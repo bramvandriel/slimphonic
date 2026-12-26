@@ -1,8 +1,4691 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-24",
+  "generated_at": "2026-12-26",
   "min_app_version": "0.7.2",
-  "plugins": [],
-  "hidden": [],
-  "categories": []
+  "plugins": [
+    {
+      "catalog_id": "surge-xt",
+      "name": "Surge XT",
+      "vendor": "Surge Synth Team",
+      "kind": "both",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/surge-synthesizer/surge",
+        "kind": "open-source"
+      },
+      "description": "A deep hybrid synthesizer with a flexible modulation system, many oscillator algorithms, a large factory patch library and a built-in effects section. Ships with a separate Surge XT Effects plugin.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/surge-synthesizer/surge/surge.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://surge-synthesizer.github.io/",
+      "source": "https://github.com/surge-synthesizer/surge",
+      "github": {
+        "owner": "surge-synthesizer",
+        "repo": "surge",
+        "snapshot": {
+          "stars": 4053,
+          "pushed_at": "2026-10-09T00:31:30Z",
+          "latest_release": "1.3.4",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "The reference open-source synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.surge-synth-team.surge-xt",
+            "org.surge-synth-team.surge-xt-fx"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "stereo",
+            "free and open source",
+            "audio-effect",
+            "filter",
+            "phaser",
+            "rotary speaker",
+            "equalizer",
+            "granular",
+            "frequency-shifter",
+            "distortion",
+            "flanger",
+            "chorus",
+            "delay",
+            "reverb",
+            "multi-effects"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb566d624153675854",
+            "abcdef019182faeb566d624153465854"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows installer, not the plugins-only ZIP: only the installer brings the factory patches and wavetables. Then restart Slimphonic.",
+          "link_url": "https://surge-synthesizer.github.io/",
+          "link_label": "Open surge-synthesizer.github.io"
+        }
+      }
+    },
+    {
+      "catalog_id": "dexed",
+      "name": "Dexed",
+      "vendor": "Digital Suburban",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/asb2m10/dexed",
+        "kind": "open-source"
+      },
+      "description": "A multi-platform FM synthesizer closely modelled on the Yamaha DX7. It loads DX7 SysEx patch banks, so thousands of existing patches work as they are.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/asb2m10/dexed/dexed.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://asb2m10.github.io/dexed/",
+      "source": "https://github.com/asb2m10/dexed",
+      "github": {
+        "owner": "asb2m10",
+        "repo": "dexed",
+        "snapshot": {
+          "stars": 3556,
+          "pushed_at": "2026-09-21T03:29:23Z",
+          "latest_release": "1.0.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Classic FM sounds.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.digital-suburban.dexed"
+          ],
+          "features": [
+            "instrument",
+            "FM",
+            "DX7"
+          ],
+          "paths": [
+            "Dexed.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb4447534244657864"
+          ],
+          "bundles": [
+            "Dexed.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.1.1",
+          "url": "https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-win.zip",
+          "sha256": "567eabcfd15674aaae51ca8cbe30b003c6562aeb18ee5bef1f86249cbb3e319c",
+          "size_bytes": 12355520,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "ob-xf",
+      "name": "OB-Xf",
+      "vendor": "Surge Synth Team",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/surge-synthesizer/OB-Xf",
+        "kind": "open-source"
+      },
+      "description": "A virtual analog synthesizer in the style of the Oberheim OB-X family, a continuation of OB-Xd. Warm polyphonic pads, brass and basses from a compact interface.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/surge-synthesizer/ob-xf/ob-xf.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/surge-synthesizer/OB-Xf",
+      "source": "https://github.com/surge-synthesizer/OB-Xf",
+      "github": {
+        "owner": "surge-synthesizer",
+        "repo": "OB-Xf",
+        "snapshot": {
+          "stars": 513,
+          "pushed_at": "2026-09-30T10:34:25Z",
+          "latest_release": "1.0.3",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Preferred over OB-Xd.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.surge-synth-team.OB-Xf"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "virtual analog",
+            "analog"
+          ],
+          "paths": [
+            "obxf_products/OB-Xf.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb535354784f425846"
+          ],
+          "bundles": [
+            "obxf_products/OB-Xf.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.1.1",
+          "url": "https://github.com/surge-synthesizer/OB-Xf/releases/download/v1.1.1/ob-xf-Windows-v1.1.1.zip",
+          "sha256": "33c05cd9010dc6f34d37cac17d6b91b0d7c93ab38d1c7aaefc8241bee68c43a0",
+          "size_bytes": 11413405,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "odin2",
+      "name": "Odin 2",
+      "vendor": "TheWaveWarden",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/TheWaveWarden/odin2",
+        "kind": "open-source"
+      },
+      "description": "A semi-modular polyphonic synthesizer with three oscillators, three filters, a modulation matrix, a step sequencer and an effects section. Many wavetables and a large preset library are included.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/thewavewarden/odin2/odin2.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://www.thewavewarden.com/pages/odin-2",
+      "source": "https://github.com/TheWaveWarden/odin2",
+      "github": {
+        "owner": "TheWaveWarden",
+        "repo": "odin2",
+        "snapshot": {
+          "stars": 818,
+          "pushed_at": "2025-09-07T09:05:31Z",
+          "latest_release": "2.4.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.thewavewarden.odin2"
+          ],
+          "features": [
+            "instrument",
+            "virtual analog"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb574157414f44494e"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://www.thewavewarden.com/pages/odin-2",
+          "link_label": "Open thewavewarden.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "dragonfly-reverb",
+      "name": "Dragonfly Reverb",
+      "vendor": "Michael Willis",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/michaelwillis/dragonfly-reverb",
+        "kind": "open-source"
+      },
+      "description": "Four reverb plugins in one download: Hall, Room, Plate and Early Reflections. Simple controls and a clean, musical sound, based on the Freeverb3 reverb library.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/michaelwillis/dragonfly-reverb/dragonfly-reverb.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://michaelwillis.github.io/dragonfly-reverb/",
+      "source": "https://github.com/michaelwillis/dragonfly-reverb",
+      "github": {
+        "owner": "michaelwillis",
+        "repo": "dragonfly-reverb",
+        "snapshot": {
+          "stars": 1154,
+          "pushed_at": "2026-05-21T15:59:51Z",
+          "latest_release": "3.2.10",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Four reverbs, 22 MB.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "michaelwillis.dragonfly.hall",
+            "michaelwillis.dragonfly.room",
+            "michaelwillis.dragonfly.plate",
+            "michaelwillis.dragonfly.early"
+          ],
+          "features": [
+            "audio-effect",
+            "reverb",
+            "stereo"
+          ],
+          "paths": [
+            "*/DragonflyHallReverb.clap",
+            "*/DragonflyRoomReverb.clap",
+            "*/DragonflyPlateReverb.clap",
+            "*/DragonflyEarlyReflections.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c633172666400000000",
+            "2046504473616c633272666400000000",
+            "2046504473616c633370666400000000",
+            "2046504473616c637265666400000000"
+          ],
+          "bundles": [
+            "*/Dragonfly*.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "3.2.10",
+          "url": "https://github.com/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-win64.zip",
+          "sha256": "ca5f35f9dcd9a33f06490d3c92f04061a1a798cb81257d5ca5851bdda0824c66",
+          "size_bytes": 22447365,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "airwindows-consolidated",
+      "name": "Airwindows Consolidated",
+      "vendor": "Chris Johnson (Airwindows), ported by Paul Walker",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": true,
+      "license": {
+        "spdx": "MIT",
+        "url": "https://github.com/baconpaul/airwin2rack",
+        "kind": "open-source"
+      },
+      "description": "Around 400 of Chris Johnson's Airwindows effects in a single plugin: saturation, dynamics, filters, tape and console emulations, reverbs and more. Pick an effect from the list inside the plugin.",
+      "image": null,
+      "homepage": "https://www.airwindows.com/",
+      "source": "https://github.com/baconpaul/airwin2rack",
+      "github": {
+        "owner": "baconpaul",
+        "repo": "airwin2rack",
+        "snapshot": {
+          "stars": 722,
+          "pushed_at": "2026-10-04T00:42:14Z",
+          "latest_release": "2026-10-04",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Download comes from a rolling release tag.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.airwindows.consolidated"
+          ],
+          "features": [
+            "audio-effect",
+            "filter",
+            "phaser",
+            "rotary speaker",
+            "equalizer",
+            "granular",
+            "frequency-shifter",
+            "distortion",
+            "flanger",
+            "chorus",
+            "delay",
+            "reverb",
+            "multi-effects",
+            "stereo",
+            "free and open source"
+          ],
+          "paths": [
+            "Airwindows Consolidated.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb44746872616c4658"
+          ],
+          "bundles": [
+            "Airwindows Consolidated.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2026-12-23",
+          "url": "https://github.com/baconpaul/airwin2rack/releases/download/DAWPlugin/AirwindowsConsolidated-2026-12-23-3117e4a-Windows.zip",
+          "sha256": "9c28c18d97717451accae809473beee02a2eb105e2bf143c0127579df53e8d50",
+          "size_bytes": 14074986,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The download is a rolling release tag whose file name changes with each drop; if the checksum no longer matches, the catalogue is out of date.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "fire",
+      "name": "Fire",
+      "vendor": "Wings",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "AGPL-3.0",
+        "url": "https://github.com/jerryuhoo/Fire",
+        "kind": "open-source"
+      },
+      "description": "A multiband distortion and saturation effect with per-band waveshaping, a drawable shaper curve, a built-in filter and an oversampling option. Suited to anything from subtle warmth to heavy destruction.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/jerryuhoo/fire/fire.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/jerryuhoo/Fire",
+      "source": "https://github.com/jerryuhoo/Fire",
+      "github": {
+        "owner": "jerryuhoo",
+        "repo": "Fire",
+        "snapshot": {
+          "stars": 642,
+          "pushed_at": "2026-10-06T04:30:37Z",
+          "latest_release": "2.0.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Multiband distortion.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.bluewingsmusic.Fire"
+          ],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": [
+            "CLAP/Fire.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb57696e6746697265"
+          ],
+          "bundles": [
+            "VST3/Fire.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2.1.1",
+          "url": "https://github.com/jerryuhoo/Fire/releases/download/v2.1.1/Fire-2.1.1-Windows.zip",
+          "sha256": "9f5570c77c00232016320eee0dd8974c842bf8c04d47d80f402f6677aad22453",
+          "size_bytes": 25781534,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "master-me",
+      "name": "master_me",
+      "vendor": "Klaus Scheuermann and others",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/trummerschlunk/master_me",
+        "kind": "open-source"
+      },
+      "description": "An automatic mastering plugin for live streaming, podcasts and music: levelling, compression, EQ and limiting in one small chain that adapts to the incoming signal.",
+      "image": null,
+      "homepage": "https://github.com/trummerschlunk/master_me",
+      "source": "https://github.com/trummerschlunk/master_me",
+      "github": {
+        "owner": "trummerschlunk",
+        "repo": "master_me",
+        "snapshot": {
+          "stars": 751,
+          "pushed_at": "2026-04-22T18:09:10Z",
+          "latest_release": "1.3.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Hands-off mastering chain.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "trummerschlunk.master_me"
+          ],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": [
+            "master_me-1.3.1/master_me.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c6347646e5300000000"
+          ],
+          "bundles": [
+            "master_me-1.3.1/master_me.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.3.1",
+          "url": "https://github.com/trummerschlunk/master_me/releases/download/1.3.1/master_me-1.3.1-win64.zip",
+          "sha256": "0122b72259fd54f99854d038cd7f850f06f6f62d68495f6cc15f57251938fd72",
+          "size_bytes": 13178088,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "wolf-shaper",
+      "name": "Wolf Shaper",
+      "vendor": "Patrick Desaulniers",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/wolf-plugins/wolf-shaper",
+        "kind": "open-source"
+      },
+      "description": "A waveshaper with a graph editor: draw the transfer curve, bend segments and add points. Includes oversampling and pre/post filters.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/wolf-plugins/wolf-shaper/wolf-shaper.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/wolf-plugins/wolf-shaper",
+      "source": "https://github.com/wolf-plugins/wolf-shaper",
+      "github": {
+        "owner": "wolf-plugins",
+        "repo": "wolf-shaper",
+        "snapshot": {
+          "stars": 262,
+          "pushed_at": "2023-11-11T14:54:32Z",
+          "latest_release": "1.0.2",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Draw your own distortion curve.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.github.wolf-plugins.wolf-shaper"
+          ],
+          "features": [
+            "audio-effect",
+            "distortion",
+            "stereo"
+          ],
+          "paths": [
+            "bin/wolf-shaper.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c637073577300000000"
+          ],
+          "bundles": [
+            "bin/wolf-shaper.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.2",
+          "url": "https://github.com/wolf-plugins/wolf-shaper/releases/download/v1.0.2/wolf-shaper-v1.0.2%2B20230515144200-windows-x64.zip",
+          "sha256": "42a703a5f71b19855d9213d57f2261d2182c73c73d39730775188df3e4c47da9",
+          "size_bytes": 5481008,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "six-sines",
+      "name": "Six Sines",
+      "vendor": "Paul Walker (baconpaul)",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "MIT",
+        "url": "https://github.com/baconpaul/six-sines",
+        "kind": "open-source"
+      },
+      "description": "A small synthesizer built from six sine-wave operators that modulate each other in any direction: FM, ring modulation and feedback from one compact matrix. Fast to program, with a distinctive sound.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/baconpaul/six-sines/six-sines.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/baconpaul/six-sines",
+      "source": "https://github.com/baconpaul/six-sines",
+      "github": {
+        "owner": "baconpaul",
+        "repo": "six-sines",
+        "snapshot": {
+          "stars": 313,
+          "pushed_at": "2026-09-29T20:57:07Z",
+          "latest_release": "1.2.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "CLAP-native FM matrix synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.baconpaul.six-sines",
+            "org.baconpaul.six-sines.seven-outs"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "Free and Open Source",
+            "Audio Rate Modulation"
+          ],
+          "paths": [
+            "installer_copy/Six Sines.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [],
+          "bundles": [
+            "installer_copy/Six Sines.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.2.1",
+          "url": "https://github.com/baconpaul/six-sines/releases/download/v1.2.1/six-sines-Windows-2026-07-20-18ecb36.zip",
+          "sha256": "9f7c7fa5cb1c5e11b53c0a9306ee443149cc7bc0a109380dbbe1578f3a7b6e5d",
+          "size_bytes": 22398434,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "vital",
+      "name": "Vital",
+      "vendor": "Matt Tytel",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/mtytel/vital",
+        "kind": "open-source"
+      },
+      "description": "A spectral warping wavetable synthesizer with a visual, drag-and-drop interface, three oscillators, a flexible modulation system and built-in effects. The download is free but needs an account at vital.audio, so it is a link here; once you install it, Slimphonic finds it.",
+      "image": null,
+      "homepage": "https://vital.audio",
+      "source": "https://github.com/mtytel/vital",
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "Free with an account; the binary cannot be redistributed.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "audio.vital.synth"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "56535456697461766974616c00000000"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download needs a free account at vital.audio. After installing, the plugin appears in the Instruments tab.",
+          "link_url": "https://vital.audio",
+          "link_label": "Open vital.audio"
+        }
+      }
+    },
+    {
+      "catalog_id": "jc303",
+      "name": "JC303",
+      "vendor": "Midilab",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/midilab/jc303",
+        "kind": "open-source"
+      },
+      "description": "A bass synthesizer modelled on the Roland TB-303 Bass Line: a sawtooth or square oscillator through a resonant diode-ladder filter, with accent, slide and an envelope that gives the classic acid squelch.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/midilab/jc303/jc303.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/midilab/jc303",
+      "source": "https://github.com/midilab/jc303",
+      "github": {
+        "owner": "midilab",
+        "repo": "jc303",
+        "snapshot": {
+          "stars": 293,
+          "pushed_at": "2026-09-28T20:25:02Z",
+          "latest_release": "0.13.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "The acid bass line.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "co.midilab.JC303"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": [
+            "*/CLAP/JC303.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb4d6c61624a333033"
+          ],
+          "bundles": [
+            "*/VST3/JC303.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.14.1",
+          "url": "https://github.com/midilab/jc303/releases/download/v0.14.1/jc303-0.14.1-windows_x64-plugins.zip",
+          "sha256": "0ce97c9b099b8d5cb9e16a7f04e8d8014c55e0b7793b66b9b6b9396eb1bacfb7",
+          "size_bytes": 27466262,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "cardinal",
+      "name": "Cardinal",
+      "vendor": "DISTRHO",
+      "kind": "both",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/DISTRHO/Cardinal",
+        "kind": "open-source"
+      },
+      "description": "A virtual modular synthesizer: the VCV Rack module system and its open-source module collection as a plugin, with a patch-cable user interface. Ships as three plugins (Cardinal, Cardinal FX and Cardinal Synth) in one bundle. A very large download.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/distrho/cardinal/cardinal.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/DISTRHO/Cardinal",
+      "source": "https://github.com/DISTRHO/Cardinal",
+      "github": {
+        "owner": "DISTRHO",
+        "repo": "Cardinal",
+        "snapshot": {
+          "stars": 3217,
+          "pushed_at": "2026-07-28T11:06:35Z",
+          "latest_release": "26.02",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Modular synth. Large: 1.1 GB download.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "studio.kx.distrho.cardinal",
+            "studio.kx.distrho.cardinal#fx",
+            "studio.kx.distrho.cardinal#synth"
+          ],
+          "features": [
+            "instrument",
+            "audio-effect"
+          ],
+          "paths": [
+            "Cardinal.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c636e64436400000000",
+            "2046504473616c63466e436400000000",
+            "2046504473616c63536e436400000000"
+          ],
+          "bundles": [
+            "Cardinal.vst3",
+            "CardinalFX.vst3",
+            "CardinalSynth.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "26.02",
+          "url": "https://github.com/DISTRHO/Cardinal/releases/download/26.02/Cardinal-win64-26.02.zip",
+          "sha256": "03407f810f99b02e62a41970ae066c1a64591edc924735f3bdec66db1958cb26",
+          "size_bytes": 1146920345,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Large download: about 1.1 GB. Contains the three Cardinal plugins in one bundle.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "stochas",
+      "name": "Stochas",
+      "vendor": "Surge Synth Team",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/surge-synthesizer/stochas",
+        "kind": "open-source"
+      },
+      "description": "A probabilistic step sequencer that plays notes through whatever instrument follows it: each step has a chance of firing, so patterns drift and vary from bar to bar. It makes no sound itself; it is a note effect.",
+      "image": null,
+      "homepage": "https://github.com/surge-synthesizer/stochas",
+      "source": "https://github.com/surge-synthesizer/stochas",
+      "github": {
+        "owner": "surge-synthesizer",
+        "repo": "stochas",
+        "snapshot": {
+          "stars": 557,
+          "pushed_at": "2026-10-05T12:45:35Z",
+          "latest_release": "1.3.13",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Chance-based sequencer; makes no sound itself.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.surge-synth-team.stochas"
+          ],
+          "features": [
+            "note-effect",
+            "sequencer",
+            "stochastic"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb70726f6a53746f63"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. A note effect: it sends notes, so route its output to an instrument.",
+          "link_url": "https://github.com/surge-synthesizer/stochas/releases",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "monique",
+      "name": "Monique",
+      "vendor": "Surge Synth Team",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": true,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/surge-synthesizer/monique-monosynth",
+        "kind": "open-source"
+      },
+      "description": "A monophonic bass and lead synthesizer with a deep modulation system: a morphing sound engine and several envelopes and LFOs. Originally the Monoplugs Monique, relaunched as open source by the Surge Synth Team.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/surge-synthesizer/monique-monosynth/monique.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/surge-synthesizer/monique-monosynth",
+      "source": "https://github.com/surge-synthesizer/monique-monosynth",
+      "github": {
+        "owner": "surge-synthesizer",
+        "repo": "monique-monosynth",
+        "snapshot": {
+          "stars": 413,
+          "pushed_at": "2024-07-30T15:45:35Z",
+          "latest_release": "Nightly 2024-08-07",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Mono bass and lead synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.surge-synth-team.monique-monosynth"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "mono synth",
+            "basses",
+            "leads"
+          ],
+          "paths": [
+            "monique_products/MoniqueMonosynth.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb566d62416d6f6e69"
+          ],
+          "bundles": [
+            "monique_products/MoniqueMonosynth.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2024-08-07",
+          "url": "https://github.com/surge-synthesizer/monique-monosynth/releases/download/Nightly/MoniqueMonosynth-2024-08-07-df7d339-Windows-64bit.zip",
+          "sha256": "483d957388e5655639a1a43092ce0f9677e512ee016186a3110909112d99b9f4",
+          "size_bytes": 11473649,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "octasine",
+      "name": "OctaSine",
+      "vendor": "Joakim Frostegård",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "AGPL-3.0",
+        "url": "https://github.com/greatest-ape/OctaSine",
+        "kind": "open-source"
+      },
+      "description": "A frequency-modulation synthesizer with four operators, written in Rust. Simple to program, light on the CPU, with four LFOs and a clean interface.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/greatest-ape/octasine/octasine.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/greatest-ape/OctaSine",
+      "source": "https://github.com/greatest-ape/OctaSine",
+      "github": {
+        "owner": "greatest-ape",
+        "repo": "OctaSine",
+        "snapshot": {
+          "stars": 816,
+          "pushed_at": "2024-07-03T10:59:21Z",
+          "latest_release": "0.9.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Small, fast FM synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "OctaSine"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "stereo"
+          ],
+          "paths": [
+            "OctaSine/CLAP/*.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.9.1",
+          "url": "https://github.com/greatest-ape/OctaSine/releases/download/v0.9.1/OctaSine-v0.9.1-Windows.zip",
+          "sha256": "7ac928ddfe8f54a26c4264b95d3f1c4ccd047db106694bf5c722748662cb2d5f",
+          "size_bytes": 4624717,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "lamb",
+      "name": "lamb",
+      "vendor": "magnetophon",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "AGPL-3.0",
+        "url": "https://github.com/magnetophon/lamb-rs",
+        "kind": "open-source"
+      },
+      "description": "A lookahead compressor and limiter that stays soft: a transparent dynamics processor for mastering and bus work, with a lookahead that avoids pumping. Written in Rust.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/magnetophon/lamb-rs/lamb.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/magnetophon/lamb-rs",
+      "source": "https://github.com/magnetophon/lamb-rs",
+      "github": {
+        "owner": "magnetophon",
+        "repo": "lamb-rs",
+        "snapshot": {
+          "stars": 134,
+          "pushed_at": "2025-09-29T09:12:09Z",
+          "latest_release": "2.1.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Gentle lookahead compressor.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "magnetophon.nl lamb"
+          ],
+          "features": [
+            "audio-effect",
+            "stereo",
+            "compressor",
+            "limiter",
+            "mastering"
+          ],
+          "paths": [
+            "lamb.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "6d61676e65746f70686f6e206c616d62"
+          ],
+          "bundles": [
+            "lamb.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2.1.0",
+          "url": "https://github.com/magnetophon/lamb-rs/releases/download/v2.1.0/lamb-v2.1.0-windows.zip",
+          "sha256": "093463e86bc88623d90e9ca33ac9386677e81513b6959627b0412e26dfafbcc2",
+          "size_bytes": 11499144,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "neuralrack",
+      "name": "NeuralRack",
+      "vendor": "brummer10",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "url": "https://github.com/brummer10/NeuralRack",
+        "kind": "open-source"
+      },
+      "description": "A guitar amp and cabinet rack: loads neural amp models (NAM and AIDA-X) and impulse responses, with a noise gate, EQ and a few effects around them. Bring your own model files.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/brummer10/neuralrack/neuralrack.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/brummer10/NeuralRack",
+      "source": "https://github.com/brummer10/NeuralRack",
+      "github": {
+        "owner": "brummer10",
+        "repo": "NeuralRack",
+        "snapshot": {
+          "stars": 217,
+          "pushed_at": "2026-08-06T17:00:27Z",
+          "latest_release": "0.4.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Neural amp models plus cabinet IRs.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.brummer10.NeuralRack"
+          ],
+          "features": [
+            "audio-effect",
+            "distortion"
+          ],
+          "paths": [
+            "*/NeuralRack.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.4.1",
+          "url": "https://github.com/brummer10/NeuralRack/releases/download/v0.4.1/NeuralRack-clap-v0.4.1-win64.zip",
+          "sha256": "f27ae5e96da0b5cafbe8c5bee7b27340e86fced0d5aa0319f5b80da1a9bc353f",
+          "size_bytes": 3138320,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Needs your own neural model (.nam or .json) and impulse response files; none are included.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "ratatouille",
+      "name": "Ratatouille",
+      "vendor": "brummer10",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "url": "https://github.com/brummer10/Ratatouille.lv2",
+        "kind": "open-source"
+      },
+      "description": "A neural model and impulse-response loader for guitar and bass: runs NAM and AIDA-X captures through two slots with a cabinet convolver and a few tone controls. Bring your own model files.",
+      "image": null,
+      "homepage": "https://github.com/brummer10/Ratatouille.lv2",
+      "source": "https://github.com/brummer10/Ratatouille.lv2",
+      "github": {
+        "owner": "brummer10",
+        "repo": "Ratatouille.lv2",
+        "snapshot": {
+          "stars": 194,
+          "pushed_at": "2026-06-22T18:44:21Z",
+          "latest_release": "0.9.11",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Neural capture loader for guitar and bass.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.brummer10.Ratatouille"
+          ],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": [
+            "*/Ratatouille.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.9.12",
+          "url": "https://github.com/brummer10/Ratatouille.lv2/releases/download/v0.9.12/Ratatouille.lv2-clap-v0.9.12-win64.zip",
+          "sha256": "aeb7367f1afe8515589ba816f38c19361d4a6f6987140e0926e6fd573dc4662b",
+          "size_bytes": 2955898,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Needs your own neural model and impulse response files; none are included.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "byod",
+      "name": "BYOD",
+      "vendor": "Chowdhury DSP",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/Chowdhury-DSP/BYOD",
+        "kind": "open-source"
+      },
+      "description": "Build-your-own guitar distortion: wire up a chain of distortion, amp, filter and modulation modules in any order, with models of classic pedals and circuits. A guitar effects pedalboard in one plugin.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/chowdhury-dsp/byod/byod.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/Chowdhury-DSP/BYOD",
+      "source": "https://github.com/Chowdhury-DSP/BYOD",
+      "github": {
+        "owner": "Chowdhury-DSP",
+        "repo": "BYOD",
+        "snapshot": {
+          "stars": 577,
+          "pushed_at": "2025-08-14T00:15:30Z",
+          "latest_release": "1.3.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Modular guitar pedalboard.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.chowdsp.byod"
+          ],
+          "features": [
+            "audio-effect",
+            "distortion"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb43686f7744717530"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://github.com/Chowdhury-DSP/BYOD",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "chow-tape-model",
+      "name": "Chow Tape Model",
+      "vendor": "Chowdhury DSP",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/jatinchowdhury18/AnalogTapeModel",
+        "kind": "open-source"
+      },
+      "description": "A physical model of a reel-to-reel tape machine: hysteresis, wow and flutter, tape loss and degradation. Adds the warmth and wobble of tape. Started as a Sony TC-260 emulation.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/chowdhury-dsp/chowtapemodel/chowtapemodel.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/jatinchowdhury18/AnalogTapeModel",
+      "source": "https://github.com/jatinchowdhury18/AnalogTapeModel",
+      "github": {
+        "owner": "jatinchowdhury18",
+        "repo": "AnalogTapeModel",
+        "snapshot": {
+          "stars": 1439,
+          "pushed_at": "2025-04-09T07:59:02Z",
+          "latest_release": "2.11.4",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Reel-to-reel tape emulation.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.chowdsp.CHOWTapeModel"
+          ],
+          "features": [
+            "audio-effect",
+            "distortion",
+            "win32-dpi-aware"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb43686f774a646f78"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://github.com/jatinchowdhury18/AnalogTapeModel",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "chow-multi-tool",
+      "name": "Chow Multi Tool",
+      "vendor": "Chowdhury DSP",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/Chowdhury-DSP/ChowMultiTool",
+        "kind": "open-source"
+      },
+      "description": "A multi-purpose audio effect: pick a processor (EQ, filters, waveshaper, mid/side and more) and shape it on screen. A compact toolbox for quick mixing jobs.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/chowdhury-dsp/chowmultitool/chowmultitool.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/Chowdhury-DSP/ChowMultiTool",
+      "source": "https://github.com/Chowdhury-DSP/ChowMultiTool",
+      "github": {
+        "owner": "Chowdhury-DSP",
+        "repo": "ChowMultiTool",
+        "snapshot": {
+          "stars": 142,
+          "pushed_at": "2026-08-12T17:21:03Z",
+          "latest_release": "1.1.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Several processors in one plugin.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.chowdsp.ChowMultiTool"
+          ],
+          "features": [
+            "audio-effect",
+            "win32-dpi-aware"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb43686f774d6c7434"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://github.com/Chowdhury-DSP/ChowMultiTool",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "chowkick",
+      "name": "ChowKick",
+      "vendor": "Chowdhury DSP",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "url": "https://github.com/Chowdhury-DSP/ChowKick",
+        "kind": "open-source"
+      },
+      "description": "A kick drum synthesizer based on old-school drum machine circuits: a resonant filter excited by a pulse, with a few controls for tone, decay and punch.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/chowdhury-dsp/chowkick/chowkick.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/Chowdhury-DSP/ChowKick",
+      "source": "https://github.com/Chowdhury-DSP/ChowKick",
+      "github": {
+        "owner": "Chowdhury-DSP",
+        "repo": "ChowKick",
+        "snapshot": {
+          "stars": 200,
+          "pushed_at": "2023-01-16T09:07:49Z",
+          "latest_release": "1.2.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Analog-style kick drum.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.chowdsp.ChowKick"
+          ],
+          "features": [
+            "instrument",
+            "drum"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb43686f774b696b35"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://github.com/Chowdhury-DSP/ChowKick",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "geonkick",
+      "name": "Geonkick",
+      "vendor": "Quamplex",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/quamplex/geonkick",
+        "kind": "open-source"
+      },
+      "description": "A percussion synthesizer for kicks, snares, claps, hi-hats and effect sounds: layered oscillators with envelopes, filters, distortion and a compressor, plus a built-in kit manager.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/quamplex/geonkick/geonkick.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/quamplex/geonkick",
+      "source": "https://github.com/quamplex/geonkick",
+      "github": {
+        "owner": "quamplex",
+        "repo": "geonkick",
+        "snapshot": {
+          "stars": 192,
+          "pushed_at": "2026-10-06T07:37:32Z",
+          "latest_release": "3.9.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Drum synth; VST3 only.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "e2cc953290e863f06405e13924e34b24"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://github.com/quamplex/geonkick",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "ripplerx",
+      "name": "RipplerX",
+      "vendor": "TiagoLr",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/tiagolr/ripplerx",
+        "kind": "open-source"
+      },
+      "description": "A physically modelled synthesizer: a resonator excited by a mallet or noise, with two resonators, partial control and many material models, in the spirit of AAS Chromaphone. Good for bells, marimbas and strange plucked sounds.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/tiagolr/ripplerx/ripplerx.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/tiagolr/ripplerx",
+      "source": "https://github.com/tiagolr/ripplerx",
+      "github": {
+        "owner": "tiagolr",
+        "repo": "ripplerx",
+        "snapshot": {
+          "stars": 651,
+          "pushed_at": "2026-08-13T12:36:29Z",
+          "latest_release": "1.5.19",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Physical-modelling synth; VST3 only.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb54696c7252697078"
+          ],
+          "bundles": [
+            "*/VST3/RipplerX.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.5.20",
+          "url": "https://github.com/tiagolr/ripplerx/releases/download/v1.5.20/ripplerx-win-v1.5.20.zip",
+          "sha256": "92c77095c8f0881a1763307cea3aae7a1ffad23a1aae800e6f51aa056998bda3",
+          "size_bytes": 6953124,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Only available as VST3; Slimphonic loads it as a VST3 plugin.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "filtr",
+      "name": "FILT-R",
+      "vendor": "TiagoLr",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "AGPL-3.0",
+        "url": "https://github.com/tiagolr/filtr",
+        "kind": "open-source"
+      },
+      "description": "A filter modulator: draw a pattern and let it sweep the cutoff in time with the music, in the spirit of ShaperBox and FilterShaper. Rhythmic filtering, gating and sidechain-style ducking from one curve.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/tiagolr/filtr/filtr.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/tiagolr/filtr",
+      "source": "https://github.com/tiagolr/filtr",
+      "github": {
+        "owner": "tiagolr",
+        "repo": "filtr",
+        "snapshot": {
+          "stars": 175,
+          "pushed_at": "2026-07-06T17:43:36Z",
+          "latest_release": "1.3.0",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Drawn rhythmic filter; VST3 only.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb54696c72666c7472"
+          ],
+          "bundles": [
+            "*/VST3/FILT-R.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.3.0",
+          "url": "https://github.com/tiagolr/filtr/releases/download/v1.3.0/filtr-win-v1.3.0.zip",
+          "sha256": "7d77c3369ebc6ca8cc85baef08b1d9d8164cf79da2a2f3f4ca48fb54a9d87b98",
+          "size_bytes": 6599776,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Only available as VST3; Slimphonic loads it as a VST3 plugin.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "zl-equalizer",
+      "name": "ZL Equalizer 2",
+      "vendor": "ZL Audio",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "AGPL-3.0",
+        "url": "https://github.com/ZL-Audio/ZLEqualizer",
+        "kind": "open-source"
+      },
+      "description": "A dynamic equalizer with up to 16 bands, each of which can be static, dynamic or side-chained, with several filter types, optional linear-phase mode and a spectrum display.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/zl-audio/zlequalizer2/zlequalizer2.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/ZL-Audio/ZLEqualizer",
+      "source": "https://github.com/ZL-Audio/ZLEqualizer",
+      "github": {
+        "owner": "ZL-Audio",
+        "repo": "ZLEqualizer",
+        "snapshot": {
+          "stars": 1026,
+          "pushed_at": "2026-10-09T03:26:32Z",
+          "latest_release": "1.4.1",
+          "at": "2026-10-09"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Dynamic EQ; VST3 only.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb5a6c697545717532"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://github.com/ZL-Audio/ZLEqualizer",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "aeolus",
+      "name": "Aeolus",
+      "vendor": "Archie3d",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/Archie3d/aeolus_plugin",
+        "kind": "open-source"
+      },
+      "description": "A pipe organ emulator built on additive synthesis, a plugin version of the Aeolus organ: a church-organ sound for playing or writing organ parts. Needs no sample libraries.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/archie3d/aeolus/aeolus.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/Archie3d/aeolus_plugin",
+      "source": "https://github.com/Archie3d/aeolus_plugin",
+      "github": {
+        "owner": "Archie3d",
+        "repo": "aeolus_plugin",
+        "snapshot": {
+          "stars": 169,
+          "pushed_at": "2026-01-11T00:21:37Z",
+          "latest_release": "0.3.0",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "A pipe organ, nothing else like it here.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.ArthurBenilov.Aeolus"
+          ],
+          "features": [
+            "instrument",
+            "virtual analog"
+          ],
+          "paths": [
+            "Aeolus.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.3.0",
+          "url": "https://github.com/Archie3d/aeolus_plugin/releases/download/v0.3.0/Aeolus-clap-win64-0.3.0.zip",
+          "sha256": "a79338d3e15ca9b2077894fdf4da67223b6b89fe2e6d96c4fa569126c500dae2",
+          "size_bytes": 6994000,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "peakeater",
+      "name": "PeakEater",
+      "vendor": "vvvar",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/vvvar/PeakEater",
+        "kind": "open-source"
+      },
+      "description": "A wave shaper and clipper: it eats the peaks of a signal with an adjustable curve, for loudness, drive and distortion. Small and quick to use. The latest release dates from 2023.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/vvvar/peakeater/peakeater.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/vvvar/PeakEater",
+      "source": "https://github.com/vvvar/PeakEater",
+      "github": {
+        "owner": "vvvar",
+        "repo": "PeakEater",
+        "snapshot": {
+          "stars": 463,
+          "pushed_at": "2023-08-20T23:56:47Z",
+          "latest_release": "0.8.2",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Simple waveshaper and clipper.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.T-Audio.peakeater"
+          ],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": [
+            "peakeater_artefacts/Release/CLAP/peakeater.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.8.2",
+          "url": "https://github.com/vvvar/PeakEater/releases/download/v0.8.2/peakeater-v0.8.2-Windows-x86_64.zip",
+          "sha256": "6bae14feb7ea19beed6faf4a6984168521d2deb1351db9da5c208d274254e075",
+          "size_bytes": 3727973,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "roomreverb",
+      "name": "RoomReverb",
+      "vendor": "Christian Voigt",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/cvde/RoomReverb",
+        "kind": "open-source"
+      },
+      "description": "A mono or stereo to stereo algorithmic reverb with a large set of room presets: add space to recordings with early reflections, a tail and a few simple controls.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/cvde/roomreverb/roomreverb.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/cvde/RoomReverb",
+      "source": "https://github.com/cvde/RoomReverb",
+      "github": {
+        "owner": "cvde",
+        "repo": "RoomReverb",
+        "snapshot": {
+          "stars": 148,
+          "pushed_at": "2025-09-15T17:11:38Z",
+          "latest_release": "1.4.1",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Algorithmic reverb with many presets.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.elephantdsp.roomreverb"
+          ],
+          "features": [
+            "audio-effect",
+            "reverb"
+          ],
+          "paths": [
+            "CLAP/RoomReverb.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.4.1",
+          "url": "https://github.com/cvde/RoomReverb/releases/download/v1.4.1/RoomReverb-1.4.1-Windows-Plugin-Files.zip",
+          "sha256": "a912f32036a648c45f65a927f959e571d10bb454fa01222f2b269b381d589d3d",
+          "size_bytes": 8243434,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "terrain",
+      "name": "Terrain",
+      "vendor": "Aaron Anderson",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/aaronaanderson/Terrain",
+        "kind": "open-source"
+      },
+      "description": "A wave terrain synthesizer: the oscillator reads a two-dimensional surface along a path you shape, which gives evolving timbres that ordinary wavetables do not.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/aaronaanderson/terrain/terrain.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/aaronaanderson/Terrain",
+      "source": "https://github.com/aaronaanderson/Terrain",
+      "github": {
+        "owner": "aaronaanderson",
+        "repo": "Terrain",
+        "snapshot": {
+          "stars": 235,
+          "pushed_at": "2025-10-04T21:19:30Z",
+          "latest_release": "1.2.2",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Wave terrain synthesis, an unusual oscillator.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.AaronAnderson.WaveTerrainSynth"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": [
+            "Terrain_1.2.2_Windows/Terrain.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.2.2",
+          "url": "https://github.com/aaronaanderson/Terrain/releases/download/1.2.2/Terrain_1.2.2_Windows.zip",
+          "sha256": "214e68cff03bb8a9dc9219698bb827554a0f3aaa58329bdfbb054fc3573194c3",
+          "size_bytes": 6277710,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "spectmorph",
+      "name": "SpectMorph",
+      "vendor": "Stefan Westerfeld",
+      "kind": "instrument",
+      "experimental": true,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "LGPL-2.1",
+        "url": "https://github.com/swesterfeld/spectmorph",
+        "kind": "open-source"
+      },
+      "description": "A spectral synthesizer that morphs between analysed instrument sounds (winds, strings, voices) to make hybrid timbres that still sound natural. Controlled by a morph plan you edit in its own window. This is a beta release.",
+      "image": null,
+      "homepage": "https://www.spectmorph.org/",
+      "source": "https://github.com/swesterfeld/spectmorph",
+      "github": {
+        "owner": "swesterfeld",
+        "repo": "spectmorph",
+        "snapshot": {
+          "stars": 121,
+          "pushed_at": "2026-10-04T17:10:04Z",
+          "latest_release": "1.0.0-beta3",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Spectral morphing between instruments. Beta.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.spectmorph.clap.SpectMorph"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://www.spectmorph.org/",
+          "link_label": "Open spectmorph.org"
+        }
+      }
+    },
+    {
+      "catalog_id": "vitalium-verb",
+      "name": "Vitalium Verb",
+      "vendor": "Billy Messenger",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/BillyDM/vitalium-verb",
+        "kind": "open-source"
+      },
+      "description": "The reverb module from the Vital synthesizer as a stand-alone effect: a lush algorithmic reverb with size, decay, pre-delay and filtering controls, ported to Rust.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/billydm/vitalium-verb/vitalium-verb.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://github.com/BillyDM/vitalium-verb",
+      "source": "https://github.com/BillyDM/vitalium-verb",
+      "github": {
+        "owner": "BillyDM",
+        "repo": "vitalium-verb",
+        "snapshot": {
+          "stars": 62,
+          "pushed_at": "2026-06-29T20:00:09Z",
+          "latest_release": "1.3.0",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "The Vital synth reverb as a plugin.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.github.billydm.vitalium-verb"
+          ],
+          "features": [
+            "audio-effect",
+            "stereo",
+            "reverb"
+          ],
+          "paths": [
+            "vitaliumverb-2025-10-03-191057-windows/VitaliumVerb.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.3.0",
+          "url": "https://github.com/BillyDM/vitalium-verb/releases/download/v1.3.0/vitaliumverb-1.3.0-windows.zip",
+          "sha256": "58a744316dcbea42d0abd7a135f5c266592bb2a39646e930e5d5b2145b001391",
+          "size_bytes": 7071712,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "floe",
+      "name": "Floe",
+      "vendor": "Floe Audio",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/floe-audio/Floe",
+        "kind": "open-source"
+      },
+      "description": "A streamlined sample-based instrument platform: it loads and plays sample libraries in the Floe format, with layers, a filter and effects. The libraries themselves are separate downloads.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/floe-audio/floe/floe.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://floe.audio/",
+      "source": "https://github.com/floe-audio/Floe",
+      "github": {
+        "owner": "floe-audio",
+        "repo": "Floe",
+        "snapshot": {
+          "stars": 93,
+          "pushed_at": "2026-10-01T11:10:01Z",
+          "latest_release": "2.0.3",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Sample library player; libraries are separate.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.floe-audio.floe"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "stereo"
+          ],
+          "paths": [
+            "Floe.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2.0.9",
+          "url": "https://github.com/floe-audio/Floe/releases/download/v2.0.9/Floe-Manual-Install-v2.0.9-Windows.zip",
+          "sha256": "72b6fa8d603c9f6abecb11fce8764a2edbe3e6a24a8a03dcedc29f1a91b27a35",
+          "size_bytes": 29779345,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Plays Floe libraries, which are downloaded separately from floe.audio (often several GB each). Without one it makes no sound.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "plugdata",
+      "name": "plugdata",
+      "vendor": "plugdata",
+      "kind": "both",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/plugdata-team/plugdata",
+        "kind": "open-source"
+      },
+      "description": "Pure Data as a plugin: visual patching to build synths, effects and generative tools inside your DAW, with the ELSE collection of externals included. Ships as an instrument and an effect plugin. A large download.",
+      "image": {
+        "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/plugdata-team/plugdata/plugdata.jpg",
+        "sha256": ""
+      },
+      "homepage": "https://plugdata.org/",
+      "source": "https://github.com/plugdata-team/plugdata",
+      "github": {
+        "owner": "plugdata-team",
+        "repo": "plugdata",
+        "snapshot": {
+          "stars": 2362,
+          "pushed_at": "2026-10-08T18:18:34Z",
+          "latest_release": "0.9.3-2",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Pure Data as a plugin.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.timothyschoen.plugdata",
+            "com.timothyschoen.plugdata-fx"
+          ],
+          "features": [
+            "instrument",
+            "audio-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://plugdata.org/",
+          "link_label": "Open plugdata.org"
+        }
+      }
+    },
+    {
+      "catalog_id": "aida-x",
+      "name": "AIDA-X",
+      "vendor": "AIDA DSP",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/AidaDSP/AIDA-X",
+        "kind": "open-source"
+      },
+      "description": "A neural amp and pedal modeller: it runs trained models of guitar amps and effects in real time, with an EQ, a gate and a cabinet impulse response around the model. Bring your own model files.",
+      "image": null,
+      "homepage": "https://github.com/AidaDSP/AIDA-X",
+      "source": "https://github.com/AidaDSP/AIDA-X",
+      "github": {
+        "owner": "AidaDSP",
+        "repo": "AIDA-X",
+        "snapshot": {
+          "stars": 276,
+          "pushed_at": "2024-12-13T23:46:41Z",
+          "latest_release": "1.1.0",
+          "at": "2026-10-10"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Neural amp and pedal modeller.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "cc.aidadsp.rt-neural-loader"
+          ],
+          "features": [
+            "audio-effect",
+            "multi-effects",
+            "mono"
+          ],
+          "paths": [
+            "AIDA-X-1.1.1/AIDA-X.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.1.1",
+          "url": "https://github.com/AidaDSP/AIDA-X/releases/download/1.1.1/AIDA-X-1.1.1-win64.zip",
+          "sha256": "e803c50377c42be9ea901c54b9f98602be0e2635756df259578e178162d70d27",
+          "size_bytes": 11688137,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Loads AIDA-X and NAM-style model files; none are included. Download models from the AIDA DSP model zoo.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "sunset-circuits",
+      "name": "Sunset Circuits",
+      "vendor": "Dusk Audio",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/dusk-audio/dusk-audio-plugins",
+        "kind": "open-source"
+      },
+      "description": "A polyphonic synthesizer with six engines modelled on classic hardware: a Juno-style DCO synth with BBD chorus, a Prophet-style poly-mod synth, a mono lead, a semi-modular voice with spring reverb, a four-operator FM synth and an acid box with a 16-step sequencer. Heavier on the CPU than most synths here.",
+      "image": null,
+      "homepage": "https://github.com/dusk-audio/dusk-audio-plugins",
+      "source": "https://github.com/dusk-audio/dusk-audio-plugins",
+      "github": {
+        "owner": "dusk-audio",
+        "repo": "dusk-audio-plugins",
+        "snapshot": {
+          "stars": 249,
+          "pushed_at": "2026-10-07T23:45:51Z",
+          "latest_release": "sunset-circuits-v1.0.7",
+          "at": "2026-10-11"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "Six vintage-style synth engines in one plugin.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.duskaudio.sunset-circuits"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "stereo"
+          ],
+          "paths": [
+            "CLAP/sunset-circuits.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c63435373446b737544"
+          ],
+          "bundles": [
+            "VST3/sunset-circuits.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.7",
+          "url": "https://github.com/dusk-audio/dusk-audio-plugins/releases/download/sunset-circuits-v1.0.7/sunset-circuits-windows.zip",
+          "sha256": "4e38eed9c4bd5bc45341de4b40c8b1ad28b9acf05923fc997083833a0841a79e",
+          "size_bytes": 3948112,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "the-usual-suspects",
+      "name": "The Usual Suspects",
+      "vendor": "The Usual Suspects (dsp56300)",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/dsp56300/gearmulator",
+        "kind": "open-source"
+      },
+      "description": "Cycle-accurate emulations of the DSP inside classic hardware synthesizers: Access Virus A/B/C (Osirus) and TI (OsTIrus), Waldorf microQ (Vavra) and Microwave II (Xenia), Clavia Nord Lead 2x (Nodal Red 2x) and Roland JP-8000 (JE-8086), each its own plugin. They need ROM images dumped from your own hardware and make no sound without them; the project's download page explains which ROM each one wants.",
+      "image": null,
+      "homepage": "https://theusualsuspects.io",
+      "source": "https://github.com/dsp56300/gearmulator",
+      "github": {
+        "owner": "dsp56300",
+        "repo": "gearmulator",
+        "snapshot": {
+          "stars": 1503,
+          "pushed_at": "2026-10-11T20:46:21Z",
+          "latest_release": "2.2.25",
+          "at": "2026-10-11"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Hardware emulations; needs ROMs from your own synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.theusualsuspects.TusV",
+            "com.theusualsuspects.Ttip",
+            "com.theusualsuspects.Tmqs",
+            "com.theusualsuspects.Txts",
+            "com.theusualsuspects.Tn2x",
+            "com.theusualsuspects.Tjpv"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the plugin for the synth you own from the project's page, install it and add the ROM it asks for. After installing, the plugin appears in the Instruments tab.",
+          "link_url": "https://theusualsuspects.io/downloads/",
+          "link_label": "Open theusualsuspects.io"
+        }
+      }
+    },
+    {
+      "catalog_id": "galdr",
+      "name": "Galdr",
+      "vendor": "Sognevo",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/andreademurtas/galdr",
+        "kind": "open-source"
+      },
+      "description": "A polyphonic synthesizer made with black metal and other dark music in mind: two band-limited oscillators with unison, a sub oscillator and noise, FM and hard sync, a morphing wavetable mode, a multimode filter with drive, an eight-slot modulation matrix, an arpeggiator and a built-in chain of distortion, bitcrusher, chorus, delay and a shimmer reverb. 27 factory presets.",
+      "image": null,
+      "homepage": "https://github.com/andreademurtas/galdr",
+      "source": "https://github.com/andreademurtas/galdr",
+      "github": {
+        "owner": "andreademurtas",
+        "repo": "galdr",
+        "snapshot": {
+          "stars": 70,
+          "pushed_at": "2026-08-18T21:26:52Z",
+          "latest_release": "v1.1.0",
+          "at": "2026-10-12"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "A dark-voiced two-oscillator synth with its own effects chain.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.sognevo.galdr"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": [
+            "CLAP/Galdr.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb53676e76476c6472"
+          ],
+          "bundles": [
+            "VST3/Galdr.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.1.0",
+          "url": "https://github.com/andreademurtas/galdr/releases/download/v1.1.0/Galdr-Windows.zip",
+          "sha256": "7969bacb2db75ce19df79a96c9d3d6d8b9e0dd2bf579a320a4651b76fb1b5bb9",
+          "size_bytes": 9896534,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "tal-noisemaker",
+      "name": "TAL-NoiseMaker",
+      "vendor": "TAL Software",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://tal-software.com/products/tal-noisemaker",
+        "kind": "free-closed-source"
+      },
+      "description": "A virtual analogue synthesizer: two oscillators plus a sub oscillator and noise, a self-oscillating filter, filter and amplitude envelopes, two LFOs, a free-drawn envelope editor, ring modulation and a built-in bitcrusher, chorus, delay and reverb, with 256 factory presets. Free, closed source.",
+      "image": null,
+      "homepage": "https://tal-software.com/products/tal-noisemaker",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free from TAL Software.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "ch.toguaudioline.talnoisemaker"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "5653546e63757474616c2d6e6f697365"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://tal-software.com/products/tal-noisemaker",
+          "link_label": "Open tal-software.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "tal-filter-2",
+      "name": "TAL-Filter-2",
+      "vendor": "TAL Software",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://tal-software.com/products/tal-filter",
+        "kind": "free-closed-source"
+      },
+      "description": "A host-synced filter module: drawn curves move the cutoff of several filter types, the panorama and the volume in time with the song, for tremolo and trance-gate effects or to move hi-hats and percussion across the stereo field. Free, closed source.",
+      "image": null,
+      "homepage": "https://tal-software.com/products/tal-filter",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free from TAL Software.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "ch.toguaudioline.talfilter2"
+          ],
+          "features": [
+            "audio-effect",
+            "filter"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "5653543032356574616c2d66696c7465"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://tal-software.com/products/tal-filter",
+          "link_label": "Open tal-software.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "tal-reverb-4",
+      "name": "TAL-Reverb-4",
+      "vendor": "TAL Software",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://tal-software.com/products/tal-reverb-4",
+        "kind": "free-closed-source"
+      },
+      "description": "A plate reverb with a vintage 1980s character: modulated, very diffuse and quick to build up even with long tails, easy to use on almost any material. Stereo only. Free, closed source.",
+      "image": null,
+      "homepage": "https://tal-software.com/products/tal-reverb-4",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free from TAL Software.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "ch.toguaudioline.talreverb4"
+          ],
+          "features": [
+            "audio-effect",
+            "reverb"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "5653547265563474616c207265766572"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://tal-software.com/products/tal-reverb-4",
+          "link_label": "Open tal-software.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "tal-chorus-lx",
+      "name": "TAL-Chorus-LX",
+      "vendor": "TAL Software",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://tal-software.com/products/tal-chorus-lx",
+        "kind": "free-closed-source"
+      },
+      "description": "A vintage chorus that recreates the one built into the Roland Juno-60, with its two classic modes, alone or together. Free, closed source.",
+      "image": null,
+      "homepage": "https://tal-software.com/products/tal-chorus-lx",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free from TAL Software.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "ch.toguaudioline.talchoruslx"
+          ],
+          "features": [
+            "audio-effect",
+            "chorus"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "56535463484c3174616c2d63686f7275"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://tal-software.com/products/tal-chorus-lx",
+          "link_label": "Open tal-software.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "tal-vocoder",
+      "name": "TAL-Vocoder",
+      "vendor": "TAL Software",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://tal-software.com/products/tal-vocoder",
+        "kind": "free-closed-source"
+      },
+      "description": "A vintage-style 11-band vocoder after the early-1980s sound, with analogue-modelled parts and a built-in carrier synth with rich overtones played from MIDI notes; an external carrier can come in through the sidechain instead. Free, closed source.",
+      "image": null,
+      "homepage": "https://tal-software.com/products/tal-vocoder",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "Free from TAL Software.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "ch.toguaudioline.talvocoder2"
+          ],
+          "features": [
+            "audio-effect",
+            "vocoder"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "565354564f433274616c2d766f636f64"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://tal-software.com/products/tal-vocoder",
+          "link_label": "Open tal-software.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "tal-bitcrusher",
+      "name": "TAL-Bitcrusher",
+      "vendor": "TAL Software",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://tal-software.com/products/tal-bitcrusher",
+        "kind": "free-closed-source"
+      },
+      "description": "A bit and sample-rate crusher, a remake of TAL's classic with its original algorithms, plus a Companding control that lifts quiet passages for more noise and sparkle, a resizable interface and a preset browser. Free, closed source.",
+      "image": null,
+      "homepage": "https://tal-software.com/products/tal-bitcrusher",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free from TAL Software.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "ch.toguaudioline.talbitcrusher"
+          ],
+          "features": [
+            "audio-effect",
+            "bitcrusher"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "5653544243723174616c2d6269746372"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://tal-software.com/products/tal-bitcrusher",
+          "link_label": "Open tal-software.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "triplecheese",
+      "name": "Triple Cheese",
+      "vendor": "u-he",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (u-he EULA)",
+        "url": "https://u-he.com/about/eula.html",
+        "kind": "free-closed-source"
+      },
+      "description": "A synthesizer that makes its sound with comb filters instead of oscillators: very short, chromatically tuned delays, often chained in series, give plucked, metallic and string-like tones, shaped by envelopes, LFOs and effects. Free, closed source.",
+      "image": null,
+      "homepage": "https://u-he.com/products/triplecheese/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "Physical-modelling flavour from comb filters; u-he's free synth with the most character.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "d39d5b69d6af42fa1234567863625379"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://u-he.com/products/triplecheese/",
+          "link_label": "Open u-he.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "zebralette3",
+      "name": "Zebralette 3",
+      "vendor": "u-he",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (u-he EULA)",
+        "url": "https://u-he.com/about/eula.html",
+        "kind": "free-closed-source"
+      },
+      "description": "One oscillator from u-he's Zebra 3 in a small synth: a spectral wavetable oscillator with morphing, shaping and oscillator effects (filter, formant, phase distortion, spectral decay), wavetable and additive renderers, an MSEG, two LFOs, an ADSR, a modulation matrix and delay and reverb. Free, closed source.",
+      "image": null,
+      "homepage": "https://u-he.com/products/plug-ins/zebralette3/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "Zebra 3's oscillator, free: deep for one oscillator, friendly to start with.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.u-he.Zebralette3"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "wavetable",
+            "wireless",
+            "modular",
+            "vegan"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "d39d5b69d6af42fa123456785a334c45"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://u-he.com/products/plug-ins/zebralette3/",
+          "link_label": "Open u-he.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "podolski",
+      "name": "Podolski",
+      "vendor": "u-he",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (u-he EULA)",
+        "url": "https://u-he.com/about/eula.html",
+        "kind": "free-closed-source"
+      },
+      "description": "A virtual analogue synthesizer: one oscillator whose shape morphs from sawtooth through triangle to pulse, with glide, a multimode filter with drive and filter FM, chorus and delay, and hundreds of factory presets. Free, closed source.",
+      "image": null,
+      "homepage": "https://u-he.com/products/podolski/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "A classic one-oscillator analogue voice with a big factory library.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "d39d5b69d6af42fa12345678506f646f"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://u-he.com/products/podolski/",
+          "link_label": "Open u-he.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "firefly-synth-2",
+      "name": "Firefly Synth 2",
+      "vendor": "Sjoerd van Kreel",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "MIT",
+        "url": "https://github.com/sjoerdvankreel/firefly-synth-2",
+        "kind": "open-source"
+      },
+      "description": "A semi-modular polyphonic synthesizer: four oscillators per voice (classic waveforms, DSF additive, FM, hard sync and a string/noise model), per-voice and global effect slots with state-variable and comb filters, waveshapers and a compressor, reverb and delays, six LFOs and seven 16-stage MSEG envelopes per voice, a large modulation matrix and a sidechain input.",
+      "image": null,
+      "homepage": "https://firefly-synth.com/",
+      "source": "https://github.com/sjoerdvankreel/firefly-synth-2",
+      "github": {
+        "owner": "sjoerdvankreel",
+        "repo": "firefly-synth-2",
+        "snapshot": {
+          "stars": 44,
+          "pushed_at": "2026-10-11T20:05:41Z",
+          "latest_release": "v2.1.6",
+          "at": "2026-10-12"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Four oscillators per voice, MSEG envelopes and a deep modulation matrix.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "754068B351A04DB4813B58D562BDFC1F"
+          ],
+          "features": [
+            "instrument",
+            "stereo"
+          ],
+          "paths": [
+            "FireflySynth2.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2.1.8",
+          "url": "https://github.com/sjoerdvankreel/firefly-synth-2/releases/download/v2.1.8/FireflySynth2-windows-clap-Release.zip",
+          "sha256": "33b4312a54a53812404a8aa0092a75c79c8adda03bcf41beff52c68d1a5eccf7",
+          "size_bytes": 12696775,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "graillon",
+      "name": "Graillon 3",
+      "vendor": "Auburn Sounds",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (free edition)",
+        "url": "https://www.auburnsounds.com/terms.html",
+        "kind": "free-closed-source"
+      },
+      "description": "A vocal pitch shifter and corrector: pitch correction to a scale, pitch and formant shifting, a bitcrusher, and a preamp with compression; no added latency. The free edition lacks the full edition's microtuning, vocal doubler and pitch-tracking modulation. Its correction can follow notes sent over MIDI (turn on MIDI in on its window). Free, closed source.",
+      "image": null,
+      "homepage": "https://www.auburnsounds.com/products/Graillon.html",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free edition of a paid plugin.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.auburnsounds.Graillon--"
+          ],
+          "features": [
+            "audio-effect",
+            "mono",
+            "stereo",
+            "pitch-correction"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "0b20ba920ce0b1456e62754133317340"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows part of the download is an installer: unpack the ZIP, run the installer, then restart Slimphonic.",
+          "link_url": "https://www.auburnsounds.com/products/Graillon.html",
+          "link_label": "Open auburnsounds.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "sforzando",
+      "name": "sforzando",
+      "vendor": "Plogue",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (Plogue EULA)",
+        "url": "https://www.plogue.com/products/sforzando.html",
+        "kind": "free-closed-source"
+      },
+      "description": "Plogue's free SFZ player: loads an .sfz instrument and plays it with the complete SFZ opcode set (the format's reference implementation), so any SFZ library sounds as its author made it. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.plogue.com/products/sforzando.html",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "The reference SFZ player: plays the whole SFZ format, the route for full SFZ support.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.Plogue Art et Technologie, Inc.sforzando"
+          ],
+          "features": [
+            "instrument",
+            "sampler"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "5c5ca79682fc437ab6539ba204bab349"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://plogue.com/downloads.html#sforzando",
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "kr106",
+      "name": "KR-106",
+      "vendor": "Kayrock",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/kayrockscreenprinting/ultramaster_kr106",
+        "kind": "open-source"
+      },
+      "description": "Ultramaster KR-106, an emulation of the Roland Juno-6, Juno-60 and Juno-106: one oscillator with saw, pulse and sub, the famous high-pass and resonant low-pass, the stereo chorus, and a Juno-60 analog or Juno-106 firmware mode. 240 factory presets from both machines.",
+      "image": null,
+      "homepage": "https://kayrock.org/kr106/",
+      "source": "https://github.com/kayrockscreenprinting/ultramaster_kr106",
+      "github": {
+        "owner": "kayrockscreenprinting",
+        "repo": "ultramaster_kr106",
+        "snapshot": {
+          "stars": 203,
+          "pushed_at": "2026-05-07T15:36:04Z",
+          "latest_release": "v2.5.13",
+          "at": "2026-11-04"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "The Juno sound: the classic polysynth pad, chorus and all.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "org.kayrock.kr106"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "analog"
+          ],
+          "paths": [
+            "Ultramaster KR-106.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb4b726f6b4b723136"
+          ],
+          "bundles": [
+            "Ultramaster KR-106.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "2.5.13",
+          "url": "https://github.com/kayrockscreenprinting/ultramaster_kr106/releases/download/v2.5.13/KR106-Windows.zip",
+          "sha256": "640c628b247fa283a40650e84be861808fa5cd58423cefb6455ea44d9880a1f0",
+          "size_bytes": 9405386,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "tyrelln6",
+      "name": "Tyrell N6",
+      "vendor": "u-he",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (u-he EULA)",
+        "url": "https://u-he.com/about/eula.html",
+        "kind": "free-closed-source"
+      },
+      "description": "u-he's free virtual analogue synthesizer, first made with the German magazine Amazona: two oscillators, noise and a ring modulator, a mixer with overdrive and filter feedback, a twin filter related to an early Diva, loopable analogue-style envelopes, two LFOs and a small modulation matrix, with over 580 factory presets. The 2025 beta adds CLAP. Free, closed source.",
+      "image": null,
+      "homepage": "https://u-he.com/products/tyrelln6/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "A warm, simple classic analogue polysynth with a big factory library.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.u-he.TyrellN6"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "analogue",
+            "polyphonic"
+          ],
+          "paths": []
+        },
+        "vst3": {
+          "class_ids": [
+            "d39d5b69d6af42fa1234567874596e36"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://u-he.com/products/tyrelln6/",
+          "link_label": "Open u-he.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "charlatan3",
+      "name": "Charlatan 3",
+      "vendor": "BlauKraut Engineering",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (BlauKraut licence)",
+        "url": "https://blaukraut.info/",
+        "kind": "free-closed-source"
+      },
+      "description": "A virtual analogue synthesizer built for sound quality, speed and low CPU: two dual oscillators per voice with drawable waveforms, cross-modulation and hard sync, two multi-mode filters, up to seven unison voices, four modulation generators that work as LFOs or envelopes, and a master effects section. Free, closed source.",
+      "image": null,
+      "homepage": "https://blaukraut.info/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "A raw, punchy, very light virtual analogue synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "info.blaukraut.charlatan3"
+          ],
+          "features": [
+            "instrument",
+            "stereo"
+          ],
+          "paths": [
+            "Charlatan3.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "565354b493fb11636861726c6174616e"
+          ],
+          "bundles": [
+            "Charlatan3.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "vendor-download",
+          "version": "3.3.2",
+          "url": "https://blaukraut.info/downloads/charlatan3_3.3.2_win.zip",
+          "sha256": "76df71fea3ae41429c661dcbb0dbbc2322ba0e193fb844809827bda07b26f3c4",
+          "size_bytes": 1997790,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The factory presets are not installed. To add them, copy the presets folder from the vendor's ZIP to %APPDATA%\\charlatan\\presets.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "tear",
+      "name": "TeAr",
+      "vendor": "FX-Mechanics",
+      "kind": "midi-effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "LGPL-3.0",
+        "url": "https://github.com/odoare/TeAr",
+        "kind": "open-source"
+      },
+      "description": "An arpeggiator that plays text patterns over the keys you hold, with several engines, scales, euclidean rhythms and probability.",
+      "image": null,
+      "homepage": "https://github.com/odoare/TeAr",
+      "source": "https://github.com/odoare/TeAr",
+      "github": {
+        "owner": "odoare",
+        "repo": "TeAr",
+        "snapshot": {
+          "stars": 58,
+          "pushed_at": null,
+          "latest_release": "0.5.0",
+          "at": "2026-11-14"
+        }
+      },
+      "score": {
+        "editors_pick": true,
+        "note": "A text-pattern arpeggiator; makes no sound itself.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.fx-mechanics.TeAr"
+          ],
+          "features": [
+            "note-effect",
+            "stereo"
+          ],
+          "paths": [
+            "CLAP/TeAr.clap"
+          ]
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "0.6.2",
+          "url": "https://github.com/odoare/TeAr/releases/download/v0.6.2/TeAr-Windows-x86_64.zip",
+          "sha256": "38125c9cc93d9a9e8f968ddb83edc775c78101a9cea32da83650ef167fa31290",
+          "size_bytes": 9394942,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "A MIDI effect: put it on a track's MIDI block, before the instrument.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "librearp",
+      "name": "LibreArp",
+      "vendor": "LibreArp",
+      "kind": "midi-effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://gitlab.com/LibreArp/LibreArp",
+        "kind": "open-source"
+      },
+      "description": "A pattern arpeggiator: draw the pattern, hold a chord, and it plays the pattern over your notes.",
+      "image": null,
+      "homepage": "https://librearp.gitlab.io/",
+      "source": "https://gitlab.com/LibreArp/LibreArp",
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "A pattern arpeggiator; makes no sound itself.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb4c6172784c617278"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. A MIDI effect: put it on a track's MIDI block, before the instrument.",
+          "link_url": "https://librearp.gitlab.io/",
+          "link_label": "Open librearp.gitlab.io"
+        }
+      }
+    },
+    {
+      "catalog_id": "unracked",
+      "name": "Unracked",
+      "vendor": "Little Fish Audio",
+      "kind": "both",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://github.com/stevelittlefish/unracked-vst/blob/v1.0.3/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "Seven plugins from Little Fish Audio built on Mutable Instruments' Eurorack code: two granular effects (after Clouds and Beads), two multi-model synths (after Braids and Plaits), a physical modelling synth (after Elements) and a resonator (after Rings) as effect and instrument.",
+      "image": null,
+      "homepage": "https://www.littlefishaudio.co.uk/unracked",
+      "source": "https://github.com/stevelittlefish/unracked-vst",
+      "github": {
+        "owner": "stevelittlefish",
+        "repo": "unracked-vst",
+        "snapshot": {
+          "stars": 10,
+          "pushed_at": "2026-12-10T23:50:13Z",
+          "latest_release": "v1.0.3",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "New project (first release December 2026).",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "audio.littlefish.granular1",
+            "audio.littlefish.granular2",
+            "audio.littlefish.macro1",
+            "audio.littlefish.macro2",
+            "audio.littlefish.physical",
+            "audio.littlefish.resonator",
+            "audio.littlefish.resonator-instrument"
+          ],
+          "features": [
+            "instrument",
+            "audio-effect",
+            "synthesizer",
+            "granular",
+            "delay",
+            "filter",
+            "stereo"
+          ],
+          "paths": [
+            "Unracked-*/CLAP/*.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "2046504473616c63316172476873464c",
+            "2046504473616c63326172476873464c",
+            "2046504473616c633163614d6873464c",
+            "2046504473616c633263614d6873464c",
+            "2046504473616c63737968506873464c",
+            "2046504473616c636e6f73526873464c",
+            "2046504473616c636e4973526873464c"
+          ],
+          "bundles": [
+            "Unracked-*/VST3/*.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.3",
+          "url": "https://github.com/stevelittlefish/unracked-vst/releases/download/v1.0.3/Unracked-1.0.3-Windows-x64.zip",
+          "sha256": "73b1f3431d599738ab477219907823ce0d828d69558032ee9506a84c66ae9f22",
+          "size_bytes": 25422500,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "bombo",
+      "name": "Bombo",
+      "vendor": "Hyperfocus DSP",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://github.com/hyperfocusdsp/bombo/blob/v1.0.1/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "A kick drum designer: a synthesized sub layered with a sample, followed by a reorderable effects rack with drive, delay, reverb, filter and ducking.",
+      "image": null,
+      "homepage": "https://hyperfocusdsp.com/plugins/bombo",
+      "source": "https://github.com/hyperfocusdsp/bombo",
+      "github": {
+        "owner": "hyperfocusdsp",
+        "repo": "bombo",
+        "snapshot": {
+          "stars": 12,
+          "pushed_at": "2026-08-19T18:47:11Z",
+          "latest_release": "v1.0.1",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Young project (first release 2026).",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.hyperfocusdsp.bombo"
+          ],
+          "features": [
+            "instrument",
+            "drum",
+            "drum-machine"
+          ],
+          "paths": [
+            "bombo-*/Bombo.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb48666473426f6d62"
+          ],
+          "bundles": [
+            "bombo-*/Bombo.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.1",
+          "url": "https://github.com/hyperfocusdsp/bombo/releases/download/v1.0.1/bombo-windows-x86_64.zip",
+          "sha256": "dbc2640f626ab7a8200c2335811b674c4b5171eaee006c58fb68d6daa30fdac5",
+          "size_bytes": 23856272,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "niner",
+      "name": "Niner",
+      "vendor": "Hyperfocus DSP",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "url": "https://github.com/hyperfocusdsp/niner/blob/v1.0.1/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "A kick drum synthesizer with sub, mid and top layers, a clap voice after the 909 and a 16-step sequencer.",
+      "image": null,
+      "homepage": "https://hyperfocusdsp.com/plugins/niner",
+      "source": "https://github.com/hyperfocusdsp/niner",
+      "github": {
+        "owner": "hyperfocusdsp",
+        "repo": "niner",
+        "snapshot": {
+          "stars": 48,
+          "pushed_at": "2026-08-02T12:34:41Z",
+          "latest_release": "v1.0.1",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Young project (first release 2026).",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [
+            "com.hyperfocusdsp.niner"
+          ],
+          "features": [
+            "instrument",
+            "synthesizer",
+            "drum"
+          ],
+          "paths": [
+            "niner-windows-x86_64/niner.clap"
+          ]
+        },
+        "vst3": {
+          "class_ids": [
+            "4e696e65724b69636b53796e74683031"
+          ],
+          "bundles": [
+            "niner-windows-x86_64/niner.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.0.1",
+          "url": "https://github.com/hyperfocusdsp/niner/releases/download/v1.0.1/niner-windows-x86_64.zip",
+          "sha256": "b2a9b9ee2dd91e740b590d20d1b6d4094b9fd118fd88c546b420c7db0714a11e",
+          "size_bytes": 22861704,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "roughrider3",
+      "name": "RoughRider3",
+      "vendor": "Audio Damage",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (Audio Damage)",
+        "url": "https://www.audiodamage.com/pages/roughrider3",
+        "kind": "free-closed-source"
+      },
+      "description": "Audio Damage's free compressor with a lot of character: ratios up to 1:1000 and a sidechain input with a high-pass filter. The download is an installer, so it is a link here. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.audiodamage.com/pages/roughrider3",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free, no account; ships as an installer.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://www.audiodamage.com/pages/roughrider3",
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "shin-ronin",
+      "name": "ShinRonin",
+      "vendor": "Audio Damage",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware (Audio Damage)",
+        "url": "https://www.audiodamage.com/pages/shin-ronin",
+        "kind": "free-closed-source"
+      },
+      "description": "Audio Damage's free modular filter and delay: two tempo-synced delay lines feeding two morphing multimode filters, with signal and modulation matrices. The download is an installer, so it is a link here. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.audiodamage.com/pages/shin-ronin",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Free, no account; ships as an installer.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "audio-effect"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "The Windows download is an installer: run it, then restart Slimphonic.",
+          "link_url": "https://www.audiodamage.com/pages/shin-ronin",
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "drumcraker",
+      "name": "DrumCraker",
+      "vendor": "Wamphyre",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "MIT",
+        "url": "https://github.com/Wamphyre/DrumCraker/blob/v1.3.4/LICENSE",
+        "kind": "open-source"
+      },
+      "description": "A player for DrumGizmo's acoustic drum kits, with velocity and timing humanization. The plugin is small, but it makes no sound until you download a kit from drumgizmo.org, and kits can be big: several gigabytes to download, and a lot of memory to use.",
+      "image": null,
+      "homepage": "https://github.com/Wamphyre/DrumCraker",
+      "source": "https://github.com/Wamphyre/DrumCraker",
+      "github": {
+        "owner": "Wamphyre",
+        "repo": "DrumCraker",
+        "snapshot": {
+          "stars": 40,
+          "pushed_at": "2026-07-18T23:00:38Z",
+          "latest_release": "v1.3.4",
+          "at": "2026-12-21"
+        }
+      },
+      "score": {
+        "editors_pick": false,
+        "note": "Needs a separately downloaded DrumGizmo kit.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "abcdef019182faeb57616d7044637674"
+          ],
+          "bundles": [
+            "DrumCraker.vst3"
+          ]
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "github-release-asset",
+          "version": "1.3.3",
+          "url": "https://github.com/Wamphyre/DrumCraker/releases/download/v1.3.3/Windows-DrumCraker.vst3.zip",
+          "sha256": "2708527847d1dfb5e79d8ba42628b9b20bcb1a0cb1a8ecda89a4b2fac1d65626",
+          "size_bytes": 4451281,
+          "archive": "zip",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "DrumCraker makes no sound without a drum kit. Download one from drumgizmo.org (kits can be several gigabytes and are held in memory), then load its kit and MIDI map files inside the plugin.",
+          "link_url": null,
+          "link_label": null
+        }
+      }
+    },
+    {
+      "catalog_id": "tetraop",
+      "name": "TetraOP",
+      "vendor": "tilr",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "GPL-3.0",
+        "url": "https://github.com/tiagolr/tetraop",
+        "kind": "open-source"
+      },
+      "description": "A synthesizer that combines FM and wavetable synthesis.",
+      "image": null,
+      "homepage": "https://github.com/tiagolr/tetraop",
+      "source": "https://github.com/tiagolr/tetraop",
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "FM and wavetable synth.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": {
+          "plugin_ids": [],
+          "features": [
+            "instrument"
+          ],
+          "paths": []
+        },
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows CLAP ZIP and copy TetraOP.clap to your CLAP folder. Copy its presets and wavetables folders to %APPDATA%\\TetraOP, then restart Slimphonic.",
+          "link_url": "https://github.com/tiagolr/tetraop/releases",
+          "link_label": "Open the project page"
+        }
+      }
+    },
+    {
+      "catalog_id": "tx16wx",
+      "name": "TX16Wx",
+      "vendor": "CWITEC",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://www.tx16wx.com/download/",
+        "kind": "free-closed-source"
+      },
+      "description": "A software sampler from CWITEC. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.tx16wx.com/download/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Sampler; its licence does not allow redistribution.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://www.tx16wx.com/download/",
+          "link_label": "Open tx16wx.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "mt-power-drum-kit-2",
+      "name": "MT Power Drum Kit 2",
+      "vendor": "Manda Audio",
+      "kind": "instrument",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://www.powerdrumkit.com/download76187.php",
+        "kind": "free-closed-source"
+      },
+      "description": "A drum kit instrument from Manda Audio. Free, closed source.",
+      "image": null,
+      "homepage": "https://www.powerdrumkit.com/download76187.php",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Drum kit.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": null
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Instruments tab.",
+          "link_url": "https://www.powerdrumkit.com/download76187.php",
+          "link_label": "Open powerdrumkit.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "valhalla-supermassive",
+      "name": "Valhalla Supermassive",
+      "vendor": "Valhalla DSP",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://valhalladsp.com/shop/reverb/valhalla-supermassive/",
+        "kind": "free-closed-source"
+      },
+      "description": "A reverb and delay effect from Valhalla DSP. Free, closed source.",
+      "image": null,
+      "homepage": "https://valhalladsp.com/shop/reverb/valhalla-supermassive/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": false,
+        "note": "Reverb and delay.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "565354734d617376616c68616c6c6173"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://valhalladsp.com/shop/reverb/valhalla-supermassive/",
+          "link_label": "Open valhalladsp.com"
+        }
+      }
+    },
+    {
+      "catalog_id": "youlean-loudness-meter",
+      "name": "Youlean Loudness Meter",
+      "vendor": "Youlean",
+      "kind": "effect",
+      "experimental": false,
+      "rolling_tag": false,
+      "license": {
+        "spdx": "Freeware",
+        "url": "https://youlean.co/end-user-license-agreement/",
+        "kind": "free-closed-source"
+      },
+      "description": "A loudness meter that shows integrated loudness, loudness range, dynamic range and true peak. Free edition of a paid plugin, closed source.",
+      "image": null,
+      "homepage": "https://youlean.co/youlean-loudness-meter/",
+      "source": null,
+      "github": null,
+      "score": {
+        "editors_pick": true,
+        "note": "Loudness meter; free edition of a paid plugin.",
+        "tested_with": null
+      },
+      "formats": {
+        "clap": null,
+        "vst3": {
+          "class_ids": [
+            "f2aee70d00de4f4e6774755975726259"
+          ],
+          "bundles": []
+        }
+      },
+      "content": null,
+      "install": {
+        "windows-x86_64": {
+          "kind": "manual-link",
+          "version": null,
+          "url": null,
+          "sha256": null,
+          "size_bytes": null,
+          "archive": "none",
+          "companions": [],
+          "min_glibc": null,
+          "distro_hint": null,
+          "post_install_notes": "Download the Windows ZIP from the page, unpack it and run the installer, then restart Slimphonic. It appears in the Effects tab.",
+          "link_url": "https://youlean.co/download-youlean-loudness-meter/",
+          "link_label": "Open youlean.co"
+        }
+      }
+    }
+  ],
+  "hidden": [
+    {
+      "key": "clap:org.baconpaul.six-sines.seven-outs",
+      "name": "Six Sines, Seven Outs"
+    }
+  ],
+  "categories": [
+    {
+      "key": "clap:754068B351A04DB4813B58D562BDFC1F",
+      "name": "Firefly Synth 2",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:OctaSine",
+      "name": "OctaSine",
+      "category": "fm"
+    },
+    {
+      "key": "clap:audio.littlefish.macro1",
+      "name": "Macro 1",
+      "category": "other"
+    },
+    {
+      "key": "clap:audio.littlefish.macro2",
+      "name": "Macro 2",
+      "category": "other"
+    },
+    {
+      "key": "clap:audio.littlefish.physical",
+      "name": "Physical Synth",
+      "category": "physical"
+    },
+    {
+      "key": "clap:audio.littlefish.resonator-instrument",
+      "name": "Resonator Instrument",
+      "category": "physical"
+    },
+    {
+      "key": "clap:audio.vital.synth",
+      "name": "Vital",
+      "category": "wavetable"
+    },
+    {
+      "key": "clap:ch.toguaudioline.talnoisemaker",
+      "name": "TAL-NoiseMaker",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:co.midilab.JC303",
+      "name": "JC303",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.AaronAnderson.WaveTerrainSynth",
+      "name": "Terrain",
+      "category": "wavetable"
+    },
+    {
+      "key": "clap:com.ArthurBenilov.Aeolus",
+      "name": "Aeolus",
+      "category": "keys"
+    },
+    {
+      "key": "clap:com.Plogue Art et Technologie, Inc.sforzando",
+      "name": "sforzando",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:com.ardura.actuate",
+      "name": "Actuate",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:com.digital-suburban.dexed",
+      "name": "Dexed",
+      "category": "fm"
+    },
+    {
+      "key": "clap:com.duskaudio.sunset-circuits",
+      "name": "Sunset Circuits",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.floe-audio.floe",
+      "name": "Floe",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:com.hyperfocusdsp.bombo",
+      "name": "Bombo",
+      "category": "drums"
+    },
+    {
+      "key": "clap:com.hyperfocusdsp.niner",
+      "name": "Niner",
+      "category": "drums"
+    },
+    {
+      "key": "clap:com.slimphonic.drumkit",
+      "name": "Slim Drum Kit",
+      "category": "drums"
+    },
+    {
+      "key": "clap:com.slimphonic.luthier",
+      "name": "Slim Luthier",
+      "category": "physical"
+    },
+    {
+      "key": "clap:com.slimphonic.sampler",
+      "name": "Slim Sampler",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:com.slimphonic.triadic_synth",
+      "name": "Slim Triadic Synth",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.sognevo.galdr",
+      "name": "Galdr",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.theusualsuspects.Tjpv",
+      "name": "The Usual Suspects",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.theusualsuspects.Tmqs",
+      "name": "The Usual Suspects",
+      "category": "wavetable"
+    },
+    {
+      "key": "clap:com.theusualsuspects.Tn2x",
+      "name": "The Usual Suspects",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.theusualsuspects.Ttip",
+      "name": "The Usual Suspects",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.theusualsuspects.TusV",
+      "name": "The Usual Suspects",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.theusualsuspects.Txts",
+      "name": "The Usual Suspects",
+      "category": "wavetable"
+    },
+    {
+      "key": "clap:com.thewavewarden.odin2",
+      "name": "Odin 2",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.timothyschoen.plugdata",
+      "name": "plugdata",
+      "category": "modular"
+    },
+    {
+      "key": "clap:com.u-he.TyrellN6",
+      "name": "Tyrell N6",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:com.u-he.Zebralette3",
+      "name": "Zebralette 3",
+      "category": "wavetable"
+    },
+    {
+      "key": "clap:in.lsp-plug.multisampler_x12",
+      "name": "Multi-Sampler x12 Stereo",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.multisampler_x12_do",
+      "name": "Multi-Sampler x12 DirectOut",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.multisampler_x24",
+      "name": "Multi-Sampler x24 Stereo",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.multisampler_x24_do",
+      "name": "Multi-Sampler x24 DirectOut",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.multisampler_x48",
+      "name": "Multi-Sampler x48 Stereo",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.multisampler_x48_do",
+      "name": "Multi-Sampler x48 DirectOut",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.sampler_mono",
+      "name": "Sampler Mono",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:in.lsp-plug.sampler_stereo",
+      "name": "Sampler Stereo",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:info.blaukraut.charlatan3",
+      "name": "Charlatan 3",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:net.stevefolta.sfzq",
+      "name": "sfzq",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:org.baconpaul.six-sines",
+      "name": "Six Sines",
+      "category": "fm"
+    },
+    {
+      "key": "clap:org.baconpaul.six-sines.seven-outs",
+      "name": "Six Sines",
+      "category": "fm"
+    },
+    {
+      "key": "clap:org.chowdsp.ChowKick",
+      "name": "ChowKick",
+      "category": "drums"
+    },
+    {
+      "key": "clap:org.kayrock.kr106",
+      "name": "KR-106",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:org.spectmorph.clap.SpectMorph",
+      "name": "SpectMorph",
+      "category": "additive"
+    },
+    {
+      "key": "clap:org.surge-synth-team.OB-Xf",
+      "name": "OB-Xf",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:org.surge-synth-team.monique-monosynth",
+      "name": "Monique",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:org.surge-synth-team.shortcircuit-xt",
+      "name": "Shortcircuit XT",
+      "category": "sampler"
+    },
+    {
+      "key": "clap:org.surge-synth-team.surge-xt",
+      "name": "Surge XT",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:studio.kx.distrho.Kars",
+      "name": "Kars",
+      "category": "physical"
+    },
+    {
+      "key": "clap:studio.kx.distrho.Nekobi",
+      "name": "Nekobi",
+      "category": "subtractive"
+    },
+    {
+      "key": "clap:studio.kx.distrho.cardinal",
+      "name": "Cardinal",
+      "category": "modular"
+    },
+    {
+      "key": "clap:studio.kx.distrho.cardinal#synth",
+      "name": "Cardinal Synth",
+      "category": "modular"
+    },
+    {
+      "key": "clap:studio.kx.distrho.ildaeil#synth",
+      "name": "Ildaeil-Synth",
+      "category": "modular"
+    },
+    {
+      "key": "vst3:5c5ca79682fc437ab6539ba204bab349",
+      "name": "sforzando",
+      "category": "sampler"
+    },
+    {
+      "key": "vst3:abcdef019182faeb54696c7252697078",
+      "name": "RipplerX",
+      "category": "physical"
+    },
+    {
+      "key": "vst3:abcdef019182faeb57616d7044637674",
+      "name": "DrumCraker",
+      "category": "drums"
+    },
+    {
+      "key": "vst3:d39d5b69d6af42fa12345678506f646f",
+      "name": "Podolski",
+      "category": "subtractive"
+    },
+    {
+      "key": "vst3:d39d5b69d6af42fa1234567863625379",
+      "name": "Triple Cheese",
+      "category": "physical"
+    },
+    {
+      "key": "vst3:e2cc953290e863f06405e13924e34b24",
+      "name": "Geonkick",
+      "category": "drums"
+    }
+  ]
 }

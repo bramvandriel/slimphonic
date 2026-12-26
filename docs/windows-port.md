@@ -140,7 +140,7 @@ Done on day 1: the `x86-64-v2` target for `windows-msvc`; the fifteen plugins bu
 `platform::memory` (working set), `platform::stdout` (stdout/stderr pipe redirect: the standard handle and
 the C runtime's fd 1; local time); VST3 on Windows (`InitDll`, the single-file `.vst3`
 layout, the COM `TUID` layout and HRESULT result codes in `vst3_abi`, class ids written and
-read in their canonical text form everywhere); each system embeds its own catalogue (Windows' has no entries yet).
+read in their canonical text form everywhere); each system embeds its own catalogue.
 Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the bundle folder
 `Contents/x86_64-win`, moduleinfo class ids against the factory's, and `platform::dylib::this`.
 
@@ -304,7 +304,7 @@ first day:
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
 | `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` when exported, `ExitDll` never (no unload) |
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
-| `web_catalog/mod.rs` | `catalogue_on` | entries in `catalog/windows.json`, and the signed file in the catalogue repo (decision 5) |
+| `web_catalog/mod.rs` | `catalogue_on` | the signed `windows.json` in the catalogue repo (decision 5) |
 
 The non-Linux arms of `audio_backend` and `fd_waker` carry no marker: they are the features
 themselves (WASAPI, an event waker).
