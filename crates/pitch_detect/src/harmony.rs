@@ -4,8 +4,10 @@
 //! `Unclear` when it is pitched and gives nothing when it is not: a wrong name is worse than none.
 //!
 //! Known limits:
-//! - At 48 kHz a lone note at C2 or below needs 0.17 s, C1 (and a major chord on C3 or below, which
-//!   repeats as slowly) 0.34 s, a bass at C2 or below a piece of 0.27 s and at C1 or B0 0.44 s.
+//! - At 48 kHz a lone note at C2 or below needs 0.17 s, C1 0.34 s, a bass at C2 or below a piece of
+//!   0.27 s and at C1 or B0 0.44 s.
+//! - At 48 kHz, not at 44.1, a chord of 0.17 to 0.34 s that repeats as slowly as C1 or B0 is
+//!   `Unclear`: a major one on B2 or C3, or its first inversion with the root on B3 or C4 (E3 G3 C4).
 //! - A change without an attack inside a cut under 0.8 s is not split.
 //! - A hollow triad (odd partials only) below D3 can read as the chord a third up: C3 E3 G3 as
 //!   E minor.
@@ -18,6 +20,8 @@
 //! - One low note can read as a major chord over itself: an organ key with the 16' and the top
 //!   drawbars (partials 1, 10, 12, 16, none of 7, 9, 11), a bass through a resonant filter that
 //!   peaks near partial 5, a low sung "oh".
+//! - A dominant seventh near C3 can go unmarked, taken for noise: a short one under drums from
+//!   6 dB below it, or one over a loud bass on a note outside it.
 //! - A distorted low fifth can read as the note an octave below it, its difference tone.
 
 use crate::{detect_root, note_hz, Detected};
@@ -25,7 +29,7 @@ use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_
 use fft::{BandAnalysis, BandPlan};
 
 /// Raised with every change that can alter a result, so a saved one is known to be stale.
-pub const DETECTOR_VERSION: u32 = 4;
+pub const DETECTOR_VERSION: u32 = 5;
 
 /// Closer onsets make one area: YIN needs 100 ms at 44.1 kHz (95 at 48) and `ONSET_LEAD_SECS`
 /// comes off, while longer would join sixteenths at 120 bpm (0.125 s) found a little early.
@@ -70,8 +74,8 @@ const CHORD_PARTIALS: [([&[usize]; 3], f32); 2] = [
 /// More than this between a chord's partials, against them, and it may be one bright note: a sung
 /// or brassy one measured 0.06 to 0.2, a chord 0.01.
 const MAX_BETWEEN: f32 = 0.02;
-/// Below D3 the strongest semitone counts as a power chord's bass from this share of the strongest
-/// one above: less is leakage.
+/// Below D3 a semitone louder than its neighbours counts as a note under a power chord from this
+/// share of the strongest one above: less is leakage.
 const LOW_SHARE: f32 = 0.1;
 /// The bass under a chord is looked for below this (G3 is the highest).
 const BASS_CEILING_HZ: f32 = 200.0;
@@ -88,9 +92,9 @@ const TONE_SHARE: f32 = 0.35;
 /// areas and more of them wrongly.
 const MARGIN: f32 = 0.06;
 /// Sound without a name or a clear period is pitched (`Unclear`) when more than this share of its
-/// power is in semitones that stand apart. The one to tune on real samples: lower marks more
-/// sounds, drums and noise in the end. Measured on made ones: noise, clicks and drums up to 0.03,
-/// chords from 0.63.
+/// power is in semitones that stand apart; a dominant seventh needs that for its name too. The one
+/// to tune on real samples: lower marks more sounds, noise and drums in the end. Measured on made
+/// ones: low noise up to 0.25, drums and clicks 0, chords alone mostly from 0.6.
 const PITCHED_SHARE: f32 = 0.3;
 /// A semitone stands apart with this many times the power of each neighbour: a tone does, noise
 /// and a drum's falling pitch spread out.
@@ -195,9 +199,11 @@ pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
 }
 
 /// How long each pitch class sounds in `areas`, in seconds (a chord counts for each of its
-/// tones, an unclear area for nothing): what `chords::names_follow_key` judges.
-pub fn sounding_time(areas: &[Area]) -> [f32; 12] {
+/// tones), and how many areas are named; an unclear one is in neither. What
+/// `chords::names_follow_key` judges.
+pub fn sounding_time(areas: &[Area]) -> ([f32; 12], usize) {
     let mut secs = [0.0; 12];
+    let mut named = 0;
     for area in areas {
         let (root, tones) = match area.reading {
             Reading::Note(note) => (note, 1),
@@ -207,11 +213,12 @@ pub fn sounding_time(areas: &[Area]) -> [f32; 12] {
             }
             Reading::Unclear => continue,
         };
+        named += 1;
         for step in (0..12).filter(|step| tones >> step & 1 == 1) {
             secs[(root as usize + step) % 12] += (area.to - area.from) as f32;
         }
     }
-    secs
+    (secs, named)
 }
 
 /// The stretches to read: the sample cut at its onsets, none closer than `shortest` to the one
@@ -433,9 +440,18 @@ impl Spectra {
         let Some((root, kind)) = fits[0].1.filter(|_| margin >= MARGIN) else {
             return unnamed;
         };
-        // C2 with G2 leaves G and D, its overtones, from D3 up: G power, were it not for the C.
-        let (note, level) = LOW_NOTES.zip(low).max_by(|a, b| a.1.total_cmp(&b.1))?;
-        if kind == Kind::Power && level > LOW_SHARE * strongest && note % 12 != root {
+        // Smeared noise fits four tones by chance. It never fitted the other kinds, and there this
+        // rule would cost real chords their names.
+        if kind == Kind::Dominant7 && !pitched {
+            return unnamed;
+        }
+        // C2 with a louder G2 leaves G and D, that one's overtones, from D3 up: G power, were it
+        // not for the C.
+        let foreign = low.windows(3).zip(LOW_NOTES.skip(1)).any(|(p, note)| {
+            let in_chord = [0, 7].contains(&((note + 12 - root) % 12));
+            !in_chord && p[1] > p[0].max(p[2]).max(LOW_SHARE * strongest)
+        });
+        if kind == Kind::Power && foreign {
             return unnamed;
         }
         Some((

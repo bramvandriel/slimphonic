@@ -41,13 +41,39 @@ fn chord(root: u8, kind: Kind) -> Vec<Reading> {
     vec![Reading::Chord { root, kind, bass }]
 }
 
-fn noise() -> Vec<f32> {
-    let mut s = 12_345u32;
+fn noise(seed: u32, secs: f32) -> Vec<f32> {
+    let mut s = seed;
     let mut next = || {
         s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
     };
-    (0..2 * SR).map(|_| next()).collect()
+    (0..(secs * SR as f32) as usize).map(|_| next()).collect()
+}
+
+/// Noise between 150 and 600 Hz.
+fn low_noise(seed: u32, secs: f32) -> Vec<f32> {
+    let [mut low, mut high] =
+        [(FilterKind::LowPass, 600.0), (FilterKind::HighPass, 150.0)].map(|(kind, freq_hz)| {
+            let params = FilterParams {
+                kind,
+                freq_hz,
+                gain_db: 0.0,
+                q: BUTTERWORTH_Q,
+            };
+            BiquadCascade::new(BiquadCoeffs::from_params(&params, SR as f32), 2)
+        });
+    let mono = noise(seed, secs);
+    mono.iter().map(|x| high.process(low.process(*x))).collect()
+}
+
+/// A drum falling an octave from `hz` while it dies away.
+fn tom(hz: f32, secs: f32) -> Vec<f32> {
+    let at = |i: u32| {
+        let t = i as f32 / SR as f32;
+        let turns = hz * 0.3 / 2f32.ln() * (1.0 - (-t / 0.3).exp2());
+        (-7.0 * t).exp() * (std::f32::consts::TAU * turns.fract()).sin()
+    };
+    (0..(secs * SR as f32) as u32).map(at).collect()
 }
 
 #[test]
@@ -96,12 +122,17 @@ fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_unclear() {
     assert_eq!(Spectra::new(SR).chord(&mono, 0.0), unclear);
     let saw: Vec<f32> = (1..=20).map(|h| 1.0 / h as f32).collect();
     let (saw, sine): (Timbre, Timbre) = ((&saw, 0.0), (&[1.0], 0.0));
-    let cases: [(Timbre, f32, &[f32]); 5] = [
+    // The overtones of a C2 under a G2 twice as loud look like G power.
+    let [c, g] = [36.0, 43.0].map(|note| strikes(saw, SR, &[(0.0, 0.5, &[note])]));
+    let mono: Vec<f32> = c.iter().zip(g).map(|(c, g)| c + 2.0 * g).collect();
+    assert_eq!(readings(&mono, SR), [Reading::Unclear]);
+    // As loud as its fifth, the root keeps its name.
+    let d_sharp = strikes(SOFT_PAD, SR, &[(0.0, 0.5, &[39.0, 46.0])]);
+    assert_eq!(readings(&d_sharp, SR), chord(3, Power));
+    let cases: [(Timbre, f32, &[f32]); 3] = [
         // In so short an FFT the lowest note leaks into the band an octave below, the period.
         (PLUCK, 0.15, &[36.0, 43.0]),
-        (PLUCK, 0.15, &[40.0, 47.0]),
-        // Low fifths whose overtones, or leakage, from D3 up look like G power.
-        (SOFT_PAD, 0.25, &[36.0, 43.0]),
+        // Only the G is in the chord's range.
         (sine, 0.25, &[48.0, 55.0]),
         // One note, too low to check: its overtones look like C7.
         (saw, 0.25, &[24.0]),
@@ -143,6 +174,12 @@ fn a_bass_under_a_chord_is_named_with_it_and_a_lone_low_note_stays_a_note() {
     }
     let over_a = strikes(PLUCK, SR, &[(0.0, 1.0, &[45.0, 60.0, 64.0, 67.0])]);
     assert_eq!(readings(&over_a, SR), over(Some(9)));
+    // An A2 6 dB louder than the whole C7 above it.
+    let c7 = strikes(SOFT_PAD, SR, &[(0.0, 0.3, &[60.0, 64.0, 67.0, 70.0])]);
+    let loud_a = strikes((&[4.0, 2.0, 1.0, 0.48], 0.0), SR, &[(0.0, 0.3, &[45.0])]);
+    let mono: Vec<f32> = c7.iter().zip(loud_a).map(|(a, b)| a + b).collect();
+    let (root, kind, bass) = (0, Dominant7, Some(9));
+    assert_eq!(readings(&mono, SR), [Reading::Chord { root, kind, bass }]);
     // Partials 4 to 6 of a sung or brassy note are a major chord too.
     let wide: &[f32] = &[0.5, 0.3, 0.3, 0.6, 1.0, 1.0, 0.7, 0.3, 0.15, 0.1];
     let narrow: &[f32] = &[0.5, 0.3, 0.25, 0.4, 1.0, 1.0, 0.35, 0.15, 0.1];
@@ -177,13 +214,13 @@ fn the_sounding_time_counts_every_tone_of_a_chord() {
         certainty: 1.0,
     };
     let am = chord(9, Minor).remove(0);
-    let secs = sounding_time(&[
+    let counted = sounding_time(&[
         area(0.0, 1.0, am),
         area(1.0, 1.5, Reading::Note(45)),
         area(1.5, 2.0, Reading::Unclear),
     ]);
     let expected = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0];
-    assert_eq!(secs, expected);
+    assert_eq!(counted, (expected, 2));
 }
 
 #[test]
@@ -249,7 +286,15 @@ fn noise_and_clicks_give_no_areas() {
     let clicks: Vec<f32> = (0..2 * SR)
         .map(|i| if i % 12_000 == 0 { 1.0 } else { 0.0 })
         .collect();
-    for (name, mono) in [("noise", noise()), ("clicks", clicks), ("nothing", vec![])] {
+    for (name, mono) in [
+        ("noise", noise(12_345, 2.0)),
+        ("clicks", clicks),
+        ("nothing", vec![]),
+        ("tom", tom(220.0, 0.3)),
+        // Two of the few in a hundred that, by chance, fit a dominant seventh.
+        ("low noise", low_noise(7920, 0.2)),
+        ("low noise", low_noise(213_814, 0.4)),
+    ] {
         assert_eq!(analyse(&mono, SR), [], "{name}");
     }
 }

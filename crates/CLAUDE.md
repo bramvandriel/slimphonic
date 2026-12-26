@@ -431,11 +431,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   root two or three octaves down repeats like that low note: strong partials 4 to 6, or 8, 10 and
   12, with nothing between them tell them apart (with something between, perhaps a bright lone
   note, it is `Unclear`). `Unclear` is every piece with a clear period, or with more than
-  `PITCHED_SHARE` of its power in semitones that stand apart, and no certain name. A chord's
+  `PITCHED_SHARE` of its power in semitones that stand apart, and no certain name; a
+  dominant seventh without that share is taken for noise and gives nothing. A chord's
   `bass` is a second `detect_root` on each piece low-passed at 200 Hz, its first 0.1 s (a
   kick) left out, kept when all certain pieces agree. Positions are in seconds.
-  `sounding_time` folds the areas into seconds per pitch class for `chords::names_follow_key`
-  (leave the unclear ones out of its count of areas too).
+  `sounding_time` folds the areas into seconds per pitch class and the count of named ones, both
+  for `chords::names_follow_key`; an unclear area is in neither.
   The known limits are in the module doc. Raise
   `DETECTOR_VERSION` with every change that can alter a result.
 - `psola` — the Fast shifter, TD-PSOLA (`lib.rs`: `Shifter`, `Config`, `latency_frames`;
