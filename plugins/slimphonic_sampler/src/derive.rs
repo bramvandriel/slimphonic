@@ -69,8 +69,8 @@ pub(crate) struct BandLimited {
 /// A finished build, handed to `process` through `DeriveShared::results`.
 pub(crate) struct Derived {
     pub(crate) request: DeriveRequest,
-    /// The edit-applied asset, caches computed. Built in Slicer mode it is the sample (frames
-    /// `0..L`) followed by its mirror (`L..2L`, the same frames backwards), and so are the
+    /// The baked sample, read raw. Built in Slicer mode it is the sample (frames `0..L`)
+    /// followed by its mirror (`L..2L`, the same frames backwards), and so are the
     /// band-limited copies: a reversed slice is an ordinary one played forward in the mirror.
     pub(crate) asset: SampleAsset,
     /// The sample's own length in frames (L), after edits and stretch: what every fraction of

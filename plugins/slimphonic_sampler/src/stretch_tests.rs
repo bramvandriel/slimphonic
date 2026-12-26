@@ -430,6 +430,28 @@ fn a_looping_voice_far_past_the_sample_end_survives_the_install() {
 }
 
 #[test]
+fn the_derived_asset_reads_raw() {
+    let data = (0..2000).map(|i| ((i * 37 % 101) as f32 - 50.0) / 60.0);
+    let mut source = SampleAsset::new(2, 48_000, data.collect());
+    let mut request = DeriveRequest {
+        generation: 0,
+        toggles: Default::default(),
+        cutoff_hz: None,
+        ratio_q: RATIO_ONE,
+        keep_onsets: false,
+        tune_cents: None,
+        slicer_mode: false,
+    };
+    request.toggles.reverse = true;
+    request.toggles.normalize = Some(sample_asset::NormalizeMode::Peak);
+    let derived = build_derived(request, &source, &|| false).unwrap();
+    assert!(derived.asset.edits_are_identity());
+    source.set_edits(request.toggles);
+    let edited = (0..2000).map(|i| source.read_edited(i % 2, i as i64 / 2));
+    assert!(derived.asset.raw_data().iter().copied().eq(edited));
+}
+
+#[test]
 fn a_stale_build_is_aborted() {
     let _serial = crate::handoff_tests::SERIAL
         .lock()

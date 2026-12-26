@@ -1009,7 +1009,6 @@ mod tests {
         edited.set_edits(request.edits);
         assert!(!edited.edits_are_identity());
         let baked = SampleAsset::new(2, 48_000, samples);
-        assert!(baked.edits_are_identity());
         for channel in 0..2 {
             let (window, stride) = baked.raw_window(channel, 100, 16).unwrap();
             for k in 0..16 {

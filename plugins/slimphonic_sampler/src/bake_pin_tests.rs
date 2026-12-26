@@ -1,6 +1,8 @@
 //! Tests: what a derive build holds (asset, band copies, time map) pinned bit for bit, a row per
 //! kind of request. Windows only: the maths library rounds the last bit differently elsewhere.
-// LINUX-CHECK: run this module there and pin its hashes beside the Windows ones.
+// LINUX-CHECK: record the Linux hashes on the code of 26155749~1 (with its `EditToggles`), pin them
+// beside the Windows ones through `slice_play_tests::pin(linux, windows)`, and see them hold here:
+// recorded on this code they prove nothing about the move to `sample_asset::bake`.
 
 use super::*;
 use crate::derive::*;
