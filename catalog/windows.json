@@ -1025,30 +1025,34 @@
             "sequencer",
             "stochastic"
           ],
-          "paths": []
+          "paths": [
+            "zip/x64/Stochas.clap"
+          ]
         },
         "vst3": {
           "class_ids": [
             "abcdef019182faeb70726f6a53746f63"
           ],
-          "bundles": []
+          "bundles": [
+            "zip/x64/Stochas.vst3"
+          ]
         }
       },
       "content": null,
       "install": {
         "windows-x86_64": {
-          "kind": "manual-link",
-          "version": null,
-          "url": null,
-          "sha256": null,
-          "size_bytes": null,
-          "archive": "none",
+          "kind": "github-release-asset",
+          "version": "1.4.0",
+          "url": "https://github.com/surge-synthesizer/stochas/releases/download/v1.4.0/stochas-1.4.0.bd4e22c-win.zip",
+          "sha256": "639f8aaf2cde25eb98c83b0f0614d5d041f46422eeb7839f99a7d3e43b3134ec",
+          "size_bytes": 6216951,
+          "archive": "zip",
           "companions": [],
           "min_glibc": null,
           "distro_hint": null,
-          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. A note effect: it sends notes, so route its output to an instrument.",
-          "link_url": "https://github.com/surge-synthesizer/stochas/releases",
-          "link_label": "Open the project page"
+          "post_install_notes": "A note effect: it sends notes, so route its output to an instrument.",
+          "link_url": null,
+          "link_label": null
         }
       }
     },
@@ -3715,24 +3719,26 @@
           "class_ids": [
             "abcdef019182faeb4c6172784c617278"
           ],
-          "bundles": []
+          "bundles": [
+            "LibreArp.vst3"
+          ]
         }
       },
       "content": null,
       "install": {
         "windows-x86_64": {
-          "kind": "manual-link",
-          "version": null,
-          "url": null,
-          "sha256": null,
-          "size_bytes": null,
-          "archive": "none",
+          "kind": "gitlab-asset",
+          "version": "2.5",
+          "url": "https://gitlab.com/LibreArp/LibreArp/-/jobs/3873390791/artifacts/raw/build/LibreArp_artefacts/Release/VST3/LibreArp.vst3.zip",
+          "sha256": "c7813d4d3ebacfb87065f19b7a7f220cb1a7f890dfe948dac97ff09278361c8f",
+          "size_bytes": 1537134,
+          "archive": "zip",
           "companions": [],
           "min_glibc": null,
           "distro_hint": null,
-          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. A MIDI effect: put it on a track's MIDI block, before the instrument.",
-          "link_url": "https://librearp.gitlab.io/",
-          "link_label": "Open librearp.gitlab.io"
+          "post_install_notes": "A MIDI effect: put it on a track's MIDI block, before the instrument.",
+          "link_url": null,
+          "link_label": null
         }
       }
     },

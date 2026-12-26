@@ -11,7 +11,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | File | Owns |
 |---|---|
 | `catalog/linux.json` | The vendored catalogue manifest, generated in the catalogue repo; never hand-edited. |
-| `catalog/windows.json` | The same for Windows: 34 installs (all ZIP), 33 links. |
+| `catalog/windows.json` | The same for Windows: 36 installs (all ZIP), 31 links. |
 | `src/app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
 | `src/app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`, a temporary settings folder and plugin folder. |
 | `src/ui/web_inspector.rs` | One entry's details in its own OS window, acting through `web_tab::apply`; also in `src/ui/CLAUDE.md`. |
