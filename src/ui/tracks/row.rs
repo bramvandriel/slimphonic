@@ -965,12 +965,7 @@ fn draw_lane_contents(
     // placement.
     // On an unfolded track that is the selected clip's row.
     if let Some(sel) = row.selected_instance.focus().filter(|sel| {
-        sel.track_id() == Some(track.id)
-            && match row.lane_clips {
-                LaneClips::Heard => true,
-                LaneClips::Empty => false,
-                LaneClips::Layer(k) => track.view.layer_rows.contains(&(sel.instance_id, k)),
-            }
+        sel.track_id() == Some(track.id) && row.lane_clips.holds(track, sel.instance_id)
     }) {
         row.actions.selected_clip_rect =
             placement_screen_rect(row, track, sel.kind, sel.instance_id, lane_rect);

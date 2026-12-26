@@ -101,6 +101,15 @@ impl LaneClips {
     pub(super) fn on_row(self) -> bool {
         matches!(self, Self::Layer(_))
     }
+
+    /// Whether clip `id` of `track` has its place here, a silent one in `Heard` too.
+    pub(super) fn holds(self, track: &Track, id: u64) -> bool {
+        match self {
+            Self::Heard => true,
+            Self::Empty => false,
+            Self::Layer(k) => track.view.layer_rows.contains(&(id, k)),
+        }
+    }
 }
 
 /// The one reader of `track.sample_instances` for what the lane shows and grabs.

@@ -7,7 +7,6 @@
 use crate::lane_owner::LaneOwner;
 use eframe::egui;
 
-use super::lane_gestures::LaneClips;
 use super::segment_rows::CutRow;
 use super::{AutomationPointEdit, ColorPick, EraserHit, NewTrackDrop, PickedInstrument};
 use crate::app_clips::ClipInstanceCopy;
@@ -310,15 +309,11 @@ impl SlimphonicApp {
             self.refuse_lane_edit(idx);
         }
         let mut hit = self.clips_in_beats(&track_ids, false, cut.beat, cut.beat);
+        let track = |id: u64| self.tracks.iter().find(|t| t.id == id);
         hit.retain(|sel| {
-            let track = self.tracks.iter().find(|t| sel.track_id() == Some(t.id));
-            track.is_some_and(|t| {
-                cut.rows.iter().any(|&(id, lane, _)| match lane {
-                    _ if id != t.id => false,
-                    LaneClips::Layer(k) => t.view.layer_rows.contains(&(sel.instance_id, k)),
-                    LaneClips::Heard => true,
-                    LaneClips::Empty => false,
-                })
+            cut.rows.iter().any(|&(id, lane, _)| {
+                sel.track_id() == Some(id)
+                    && track(id).is_some_and(|t| lane.holds(t, sel.instance_id))
             })
         });
         let (grid, libs) = (self.snap_grid(), self.clip_libraries());
