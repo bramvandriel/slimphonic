@@ -82,7 +82,7 @@ fn hit_peaks(trace: &[f32], lead_ms: f32, gap_ms: f32, n: usize) -> Vec<f32> {
 }
 
 /// Per system: the platform's C maths library rounds the last bit differently.
-const fn pin(linux: u64, windows: u64) -> u64 {
+pub(crate) const fn pin(linux: u64, windows: u64) -> u64 {
     if cfg!(windows) {
         windows
     } else {

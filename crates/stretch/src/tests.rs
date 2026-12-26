@@ -690,7 +690,7 @@ fn legacy_process_hash() -> u64 {
 
 /// Per system: the platform's C maths library rounds the last bit differently, and an MSVC
 /// build turns `powi` with a run-time exponent into a `pow` call where Linux multiplies.
-const fn pin(linux: u64, windows: u64) -> u64 {
+pub(crate) const fn pin(linux: u64, windows: u64) -> u64 {
     if cfg!(windows) {
         windows
     } else {

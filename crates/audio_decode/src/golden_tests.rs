@@ -1,6 +1,8 @@
 //! The decoded PCM of every fixture, pinned in `testdata/decode_golden/<fixture>.txt`, and the
 //! decode benchmark. A symphonia upgrade must keep the goldens (lossy formats: a stated, reported
 //! peak difference). Regenerate deliberately: `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test golden`.
+//! The platform's C maths library rounds the last bit differently: a fixture that decodes to
+//! other bits on Windows has `<fixture>.windows.txt` too. Each system regenerates its own file.
 
 use super::*;
 use std::path::PathBuf;
@@ -52,21 +54,20 @@ fn every_fixture_decodes_to_its_golden() {
     let update = std::env::var_os("SLIMPHONIC_UPDATE_GOLDEN").is_some();
     for name in FIXTURES {
         let folder = root().join("testdata/decode_golden");
-        // Per system: the platform's C maths library rounds the last bit differently, so a fixture
-        // it reaches has a second golden for Windows.
-        let windows = folder.join(format!("{name}.windows.txt"));
-        let golden = if cfg!(windows) && windows.exists() {
-            windows
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let shared = folder.join(format!("{name}.txt"));
+        let own = if cfg!(windows) {
+            folder.join(format!("{name}.windows.txt"))
         } else {
-            folder.join(format!("{name}.txt"))
+            shared.clone()
         };
         let now = summary(&decode_audio_file(&fixture(name)).unwrap());
-        if update {
-            std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
-            std::fs::write(&golden, &now).unwrap();
+        if update && now != read(&shared) {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(&own, &now).unwrap();
         }
-        let pinned = std::fs::read_to_string(&golden).unwrap_or_default();
-        assert_eq!(now, pinned, "{name} no longer decodes to its golden");
+        let golden = if own.exists() { own } else { shared };
+        assert_eq!(now, read(&golden), "{name}: {}", golden.display());
     }
 }
 

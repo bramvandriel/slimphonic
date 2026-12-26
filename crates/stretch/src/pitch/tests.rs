@@ -970,12 +970,6 @@ fn a_constant_ratio_is_bit_identical_to_before() {
         (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
     });
     println!("hash {hash:#x}");
-    // Per system: the platform's C maths library rounds the last bit differently, and an MSVC
-    // build turns `powi` with a run-time exponent into a `pow` call where Linux multiplies.
-    let pinned = if cfg!(windows) {
-        0x77a3_3231_1ecd_8d30
-    } else {
-        0x8912_20d3_db08_7020
-    };
+    let pinned = crate::tests::pin(0x8912_20d3_db08_7020, 0x77a3_3231_1ecd_8d30);
     assert_eq!(hash, pinned);
 }
