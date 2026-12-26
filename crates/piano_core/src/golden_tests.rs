@@ -4,8 +4,8 @@
 //! the piano's chorus voicing. They pin what the engine sounds like to the bit, so a
 //! refactoring that must not change the sound shows it here.
 //!
-//! The hashes pin Linux x86-64 (`x86-64-v2`), as `audio_decode`'s golden does: another
-//! target's libm may round a `sin` or `exp2` differently. A deliberate change of the sound
+//! The hashes pin Linux and Windows x86-64 (`x86-64-v2`), each with its own value (`pin`):
+//! another target's libm may round a `sin` or `exp2` differently. A deliberate change of the sound
 //! updates them in the same commit, with the reason in its message.
 //!
 //! K3 moved the layer trim from the engine into the sets' `gain` (`balance.rs`): the same
@@ -194,31 +194,44 @@ fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> 
     hash(&left, &right)
 }
 
+/// Per system: the platform's C maths library rounds the last bit differently.
+fn pin(linux: u64, windows: u64) -> u64 {
+    if cfg!(windows) {
+        windows
+    } else {
+        linux
+    }
+}
+
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0xd3e6b6f603cd4441);
+    let pinned = pin(0xd3e6b6f603cd4441, 0xc3c6c78548dd3c0a);
+    assert_eq!(render_scenario(48_000, 2, 44_100), pinned);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0xbf2a7111aae92fa4);
+    let pinned = pin(0xbf2a7111aae92fa4, 0xa51add7f16a02598);
+    assert_eq!(render_scenario(48_000, 2, 48_000), pinned);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x08758903ad90f1af);
+    let pinned = pin(0x08758903ad90f1af, 0x121391398173ff66);
+    assert_eq!(render_scenario(32_000, 1, 44_100), pinned);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0x21f366099b6efbe7);
+    let pinned = pin(0x21f366099b6efbe7, 0x166ab5e03d725782);
+    assert_eq!(render_scenario(32_000, 1, 48_000), pinned);
 }
 
 #[test]
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0x76c39a88dcb7c47d
+        pin(0x76c39a88dcb7c47d, 0x5332b79dfddb10c1)
     );
 }
 
@@ -226,7 +239,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0xde15a089d9ef6e6d
+        pin(0xde15a089d9ef6e6d, 0xac305921e1d77f89)
     );
 }
 

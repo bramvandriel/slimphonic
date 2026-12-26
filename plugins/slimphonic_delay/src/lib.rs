@@ -1540,7 +1540,13 @@ mod playback_identity_tests {
             (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
         // Pins the playback render of the tone bursts above.
-        assert_eq!(hash, 0x3add_7a2f_c21f_e4dd);
+        // Per system: the platform's C maths library rounds the last bit differently.
+        let pinned = if cfg!(windows) {
+            0xf8c6_b055_6454_d0b5
+        } else {
+            0x3add_7a2f_c21f_e4dd
+        };
+        assert_eq!(hash, pinned);
     }
 }
 

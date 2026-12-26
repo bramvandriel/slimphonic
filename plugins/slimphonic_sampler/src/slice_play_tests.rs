@@ -99,6 +99,15 @@ pub(crate) fn playback_render_hash(plugin: &TestPlugin, keys: [i16; 4]) -> u64 {
     hash(&l) ^ hash(&r).rotate_left(1)
 }
 
+/// Per system: the platform's C maths library rounds the last bit differently.
+fn pin(linux: u64, windows: u64) -> u64 {
+    if cfg!(windows) {
+        windows
+    } else {
+        linux
+    }
+}
+
 /// With Polyphony 4 nothing is stolen: pinned on master `82d3243e`, before steals faded in
 /// Playback mode (that code rendered Playback bit for bit as the Sampler before slice
 /// playback existed, `0cb842e3`), so the fading steals change nothing a steal-free render plays.
@@ -111,7 +120,8 @@ fn playback_mode_without_a_steal_renders_bit_for_bit_as_before_slice_playback() 
         playback_render_hash(&plugin, keys)
     };
     assert_eq!(hash(1.0, [60, 55, 48, 57]), 0xe192_efed_d606_85dd);
-    assert_eq!(hash(2.0, [60, 67, 72, 84]), 0xac51_1db0_51e1_635a);
+    let pinned_sinc = pin(0xac51_1db0_51e1_635a, 0xe91e_203a_e546_fb6e);
+    assert_eq!(hash(2.0, [60, 67, 72, 84]), pinned_sinc);
     assert_eq!(hash(0.0, [60, 64, 71, 50]), 0x9385_e19f_e405_25cc);
 }
 
@@ -124,7 +134,7 @@ fn playback_mode_with_a_steal_renders_as_pinned() {
     let sinc = playback_hash(2.0, [60, 67, 72, 84]);
     let none = playback_hash(0.0, [60, 64, 71, 50]);
     assert_eq!(cubic, 0x852a_e9af_eaf3_e8f6);
-    assert_eq!(sinc, 0xf2b8_7c40_4441_ed7e);
+    assert_eq!(sinc, pin(0xf2b8_7c40_4441_ed7e, 0xd363_b6b2_b2de_dcaa));
     assert_eq!(none, 0x3ea4_976f_cabd_8579);
 }
 

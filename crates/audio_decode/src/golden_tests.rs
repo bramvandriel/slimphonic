@@ -51,9 +51,15 @@ fn summary(decoded: &DecodedAudio) -> String {
 fn every_fixture_decodes_to_its_golden() {
     let update = std::env::var_os("SLIMPHONIC_UPDATE_GOLDEN").is_some();
     for name in FIXTURES {
-        let golden = root()
-            .join("testdata/decode_golden")
-            .join(format!("{name}.txt"));
+        let folder = root().join("testdata/decode_golden");
+        // Per system: the platform's C maths library rounds the last bit differently, so a fixture
+        // it reaches has a second golden for Windows.
+        let windows = folder.join(format!("{name}.windows.txt"));
+        let golden = if cfg!(windows) && windows.exists() {
+            windows
+        } else {
+            folder.join(format!("{name}.txt"))
+        };
         let now = summary(&decode_audio_file(&fixture(name)).unwrap());
         if update {
             std::fs::create_dir_all(golden.parent().unwrap()).unwrap();

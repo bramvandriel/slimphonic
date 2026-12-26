@@ -1575,24 +1575,33 @@ mod render_pin_tests {
         })
     }
 
+    /// Per system: the platform's C maths library rounds the last bit differently.
+    fn pin(linux: u64, windows: u64) -> u64 {
+        if cfg!(windows) {
+            windows
+        } else {
+            linux
+        }
+    }
+
     #[test]
     fn the_tube_renders_to_its_pinned_bits() {
         // Tube and Custom pin the offset's removal: a slow mean of the distortion (0.5 Hz).
-        assert_eq!(hash(0.0), 0x4fc8fbf064ee309d);
+        assert_eq!(hash(0.0), pin(0x4fc8fbf064ee309d, 0xba5dfd786c7dbcc1));
     }
 
     #[test]
     fn the_tape_renders_to_its_pinned_bits() {
-        assert_eq!(hash(1.0), 0x85bbded749d20b25);
+        assert_eq!(hash(1.0), pin(0x85bbded749d20b25, 0x060797131c6f3e2d));
     }
 
     #[test]
     fn the_transistor_renders_to_its_pinned_bits() {
-        assert_eq!(hash(2.0), 0xfb6c33e795714069);
+        assert_eq!(hash(2.0), pin(0xfb6c33e795714069, 0x9f5d9f03a4b8763d));
     }
 
     #[test]
     fn the_custom_curve_renders_to_its_pinned_bits() {
-        assert_eq!(hash(6.0), 0x600862b17af957a1);
+        assert_eq!(hash(6.0), pin(0x600862b17af957a1, 0x1c852418d4eaa899));
     }
 }

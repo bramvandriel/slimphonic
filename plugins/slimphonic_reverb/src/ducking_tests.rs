@@ -295,7 +295,16 @@ fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
     assert_eq!(sum, EXPECTED_SUM, "checksum {sum:#x}");
 }
 
-const EXPECTED_SUM: u64 = 0x681d_f38e_9fc8_d91f;
+/// Per system: the platform's C maths library rounds the last bit differently.
+const fn pin(linux: u64, windows: u64) -> u64 {
+    if cfg!(windows) {
+        windows
+    } else {
+        linux
+    }
+}
+
+const EXPECTED_SUM: u64 = pin(0x681d_f38e_9fc8_d91f, 0xaf87_d1fe_c583_29b0);
 
 /// A render through the two `DelayLine::read` callers the ducked pin never reaches: a predelay
 /// of 13.3 ms (638.4 samples, a fractional delay) and the shimmer's pitch-shifting taps.
@@ -319,7 +328,7 @@ fn the_predelay_and_shimmer_reads_render_bit_identical() {
     assert_eq!(sum, EXPECTED_READ_SUM, "checksum {sum:#x}");
 }
 
-const EXPECTED_READ_SUM: u64 = 0x21d6_dede_9f26_b149;
+const EXPECTED_READ_SUM: u64 = pin(0x21d6_dede_9f26_b149, 0xcc5a_bca9_1af1_89b1);
 
 /// Pinned at a feedback of 0.15, which Shimmer 50 % gives at a short Decay.
 #[test]
@@ -338,5 +347,6 @@ fn shimmer_feeding_back_0_15_renders_bit_identical() {
     let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
         (h ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
     });
-    assert_eq!(sum, 0xb12e_7c6b_1768_a139, "checksum {sum:#x}");
+    let pinned = pin(0xb12e_7c6b_1768_a139, 0xa73a_3336_bd1d_caa8);
+    assert_eq!(sum, pinned, "checksum {sum:#x}");
 }

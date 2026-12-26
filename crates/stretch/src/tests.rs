@@ -688,7 +688,17 @@ fn legacy_process_hash() -> u64 {
     fnv(all)
 }
 
-const LEGACY_HASH: u64 = 10_584_285_475_627_018_263;
+/// Per system: the platform's C maths library rounds the last bit differently, and an MSVC
+/// build turns `powi` with a run-time exponent into a `pow` call where Linux multiplies.
+const fn pin(linux: u64, windows: u64) -> u64 {
+    if cfg!(windows) {
+        windows
+    } else {
+        linux
+    }
+}
+
+const LEGACY_HASH: u64 = pin(10_584_285_475_627_018_263, 4_768_099_812_486_341_225);
 
 #[test]
 fn process_output_is_unchanged_by_the_anchored_map() {
@@ -812,8 +822,10 @@ fn the_time_only_stretcher_is_unchanged() {
     let (size, buffer, streamed) = time_only_fingerprint();
     // The stretcher grew no field for the pitch shifter, which has a state of its own.
     assert_eq!(size, 384);
-    assert_eq!(buffer, 6_042_628_004_775_103_869);
-    assert_eq!(streamed, 7_201_445_580_078_866_888);
+    let pinned_buffer = pin(6_042_628_004_775_103_869, 135_324_016_450_622_958);
+    let pinned_stream = pin(7_201_445_580_078_866_888, 9_772_901_203_375_343_949);
+    assert_eq!(buffer, pinned_buffer);
+    assert_eq!(streamed, pinned_stream);
 }
 
 #[test]

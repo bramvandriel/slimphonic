@@ -231,7 +231,13 @@ fn gain_zero_is_bit_for_bit_the_limiter_without_gain() {
         let rig = Rig::new(RATE, &settings(-1.0, 3.0, 100.0, 1.0, 100.0, true, true));
         hash = fnv1a(&rig.run(&with_tail(input), 480, &[]), hash);
     }
-    assert_eq!(format!("{hash:016x}"), "55c1d7ac295f34e8");
+    // Per system: the platform's C maths library rounds the last bit differently.
+    let pinned = if cfg!(windows) {
+        "e2c08555efe480f1"
+    } else {
+        "55c1d7ac295f34e8"
+    };
+    assert_eq!(format!("{hash:016x}"), pinned);
     // Match at Gain 0 changes nothing either.
     let mut matched = 0xcbf2_9ce4_8422_2325u64;
     for (_, input) in signals(RATE) {

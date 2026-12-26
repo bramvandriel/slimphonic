@@ -71,7 +71,12 @@ pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)
 
 /// The hash `render_hash(&[], &[])` gives: every band Stereo, both gains at 0 dB.
 /// Re-pin it only when the EQ's sound is meant to change.
-pub(crate) const EQ_REFERENCE_HASH: u64 = 0x225a_faea_07ee_d785;
+/// Per system: the platform's C maths library rounds the last bit differently.
+pub(crate) const EQ_REFERENCE_HASH: u64 = if cfg!(windows) {
+    0x89b1_fc4f_6e82_9062
+} else {
+    0x225a_faea_07ee_d785
+};
 
 pub(crate) fn channel_id(band: usize) -> u32 {
     band_param_id(band, SLOT_CHANNEL)

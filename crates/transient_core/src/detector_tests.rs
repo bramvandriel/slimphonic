@@ -81,10 +81,19 @@ fn hit_peaks(trace: &[f32], lead_ms: f32, gap_ms: f32, n: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Per system: the platform's C maths library rounds the last bit differently.
+const fn pin(linux: u64, windows: u64) -> u64 {
+    if cfg!(windows) {
+        windows
+    } else {
+        linux
+    }
+}
+
 /// Hashes taken on the detector before `MAX_RISE_DB` existed: a rise under the bound must
 /// not move by a bit.
-const EIGHTHS_HITS_2_ON: u64 = 0x73aa23edad62d6f6;
-const PAD_LOOP: u64 = 0xfed2544d2f59281b;
+const EIGHTHS_HITS_2_ON: u64 = pin(0x73aa23edad62d6f6, 0xde15d6ea9b56bde5);
+const PAD_LOOP: u64 = pin(0xfed2544d2f59281b, 0x34b53f5925b1b609);
 
 #[test]
 fn the_first_hit_after_2_s_of_silence_reads_within_1_db_of_the_next_eighth_note_hit() {
@@ -207,28 +216,29 @@ fn low_band_hit_gain_db(attack: f32, low: f32) -> f32 {
 
 /// Hashes of `shape(params(a, s, 0.0), kick_loop(1000, 250, 8, 0))` taken before the high
 /// band's attack drove the low band: at Low 0 the low band has no gain at all.
-const LOW_0_HASHES: [(f32, f32, bool, u64); 8] = [
-    (100.0, 0.0, false, 0x8106d931fdb44571),
-    (100.0, 0.0, true, 0x35def7366d4f49e4),
-    (0.0, 100.0, false, 0x8e8728365bcfffef),
-    (0.0, 100.0, true, 0xb41671f489582aef),
-    (100.0, 100.0, false, 0xf788e044aa9d4622),
-    (100.0, 100.0, true, 0x93e51f675da44bf7),
-    (-100.0, 50.0, false, 0xb5ec53a662268028),
-    (-100.0, 50.0, true, 0x9095a3e5afee3172),
+/// The last two columns are `pin`'s.
+const LOW_0_HASHES: [(f32, f32, bool, u64, u64); 8] = [
+    (100.0, 0.0, false, 0x8106d931fdb44571, 0x398edbbf019ff0ec),
+    (100.0, 0.0, true, 0x35def7366d4f49e4, 0x87d1ae3c46714b5b),
+    (0.0, 100.0, false, 0x8e8728365bcfffef, 0xdd2fdc4c9706ca0f),
+    (0.0, 100.0, true, 0xb41671f489582aef, 0x3bbef6adb5cad489),
+    (100.0, 100.0, false, 0xf788e044aa9d4622, 0x8f6a73514f20f30f),
+    (100.0, 100.0, true, 0x93e51f675da44bf7, 0x6799c685af262ddd),
+    (-100.0, 50.0, false, 0xb5ec53a662268028, 0x2e1f9e521dc4e449),
+    (-100.0, 50.0, true, 0x9095a3e5afee3172, 0x16679caee7e90c7c),
 ];
 
 #[test]
 fn at_low_band_share_0_the_output_is_bit_identical_to_before_the_low_band_took_hits() {
     let x = kick_loop(1000.0, 250.0, 8, 0.0);
-    for (a, s, link, expected) in LOW_0_HASHES {
+    for (a, s, link, linux, windows) in LOW_0_HASHES {
         let q = ShaperParams {
             link,
             ..params(a, s, 0.0)
         };
         assert_eq!(
             hash(&shape(q, &x)),
-            expected,
+            pin(linux, windows),
             "attack {a}, sustain {s}, link {link}"
         );
     }

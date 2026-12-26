@@ -775,7 +775,13 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend_from_slice(&r);
     }
     assert!(out.iter().any(|s| s.abs() > 0.001), "the blocks sound");
-    assert_eq!(hash_bits(&out), 0x164d_c559_028f_e4fb);
+    // Per system: the platform's C maths library rounds the last bit differently.
+    let pinned = if cfg!(windows) {
+        0x9ad4_ecc2_e587_4631
+    } else {
+        0x164d_c559_028f_e4fb
+    };
+    assert_eq!(hash_bits(&out), pinned);
 }
 
 /// `events` (time-sorted, as CLAP delivers them) in one block that allocates nothing, then

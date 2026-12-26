@@ -896,7 +896,12 @@ mod lows_only_tests {
     use super::*;
 
     const BLOCK: usize = 512;
-    const PINNED_DEFAULT_HASH: u64 = 17_463_085_373_945_133_653;
+    /// Per system: the platform's C maths library rounds the last bit differently.
+    const PINNED_DEFAULT_HASH: u64 = if cfg!(windows) {
+        6_341_535_951_026_166_807
+    } else {
+        17_463_085_373_945_133_653
+    };
 
     fn sine(hz: f32, start: usize, out: &mut [f32]) {
         for (i, s) in out.iter_mut().enumerate() {

@@ -833,7 +833,13 @@ fn fast_is_untouched_by_the_slew_limit() {
     let hash = mono(&x, &p).iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
         (h ^ u64::from(v.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    assert_eq!(hash, 0x4edb_2849_1013_d326, "{hash:#x}");
+    // Per system: the platform's C maths library rounds the last bit differently.
+    let pinned = if cfg!(windows) {
+        0x1e06_7ca6_470c_3f29
+    } else {
+        0x4edb_2849_1013_d326
+    };
+    assert_eq!(hash, pinned, "{hash:#x}");
 }
 
 #[test]

@@ -2478,7 +2478,13 @@ mod handoff_tests {
         // this bus runs Transients at 70 % on a kick, whose low band now rises with its click.
         // Re-pinned again: warmth's make-up moved to a 32-frame grid (Bram, 2026-11-22), which
         // moved this render by at most 1.0e-3 (-57 dB re peak) and its level by -0.002 dB.
-        assert_eq!(hash, 0x9afbad6cd995b5cf);
+        // Per system: the platform's C maths library rounds the last bit differently.
+        let pinned = if cfg!(windows) {
+            0x742b257eb5096f6f
+        } else {
+            0x9afbad6cd995b5cf
+        };
+        assert_eq!(hash, pinned);
     }
 
     /// A quiet steady sample sits under the Glue threshold, so the bus output is the

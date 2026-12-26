@@ -833,7 +833,13 @@ fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() 
     // scene's output by at most 9e-4 (-61 dB re peak) and its level by -0.003 dB; and a fourth
     // time when the Clip's ADAA quotient lost its f32 rounding noise (RMS difference -139 dB,
     // largest sample -94 dB re peak).
-    assert_eq!(hash, 0x0e66a59a2051635a);
+    // Per system: the platform's C maths library rounds the last bit differently.
+    let pinned = if cfg!(windows) {
+        0x073b388df300b36e
+    } else {
+        0x0e66a59a2051635a
+    };
+    assert_eq!(hash, pinned);
 }
 
 fn run_oversampled(params: ShaperParams, input: &[f32]) -> Vec<f32> {

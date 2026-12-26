@@ -437,7 +437,14 @@ fn clean_is_bit_identical_to_before_the_style() {
             hash = (hash ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3);
         }
     }
-    assert_eq!(hash, 14_937_056_847_548_081_317);
+    // Per system: the platform's C maths library rounds the last bit differently, and an MSVC
+    // build turns `powi` with a run-time exponent into a `pow` call where Linux multiplies.
+    let pinned = if cfg!(windows) {
+        10_366_268_364_061_500_441
+    } else {
+        14_937_056_847_548_081_317
+    };
+    assert_eq!(hash, pinned);
 }
 
 #[test]
