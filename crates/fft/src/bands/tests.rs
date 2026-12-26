@@ -49,4 +49,9 @@ fn a_shorter_plan_reads_a_tones_level_the_same() {
         assert!(level.abs() < 0.1, "{hz} Hz reads {level} dB");
         assert!(beside < level - 20.0, "beside {hz} Hz: {beside} dB");
     }
+    // A longer buffer reads as the long FFT's worth that ends at `n`.
+    let buffer = tone(100.0, 20_000);
+    let [inside, exact] = [(&buffer[..], 18_000), (&buffer[1_616..18_000], 16_384)]
+        .map(|(samples, n)| BandAnalysis::new(&plan, samples, n, SR).unwrap());
+    assert_eq!(inside.level_db_at(120.0), exact.level_db_at(120.0));
 }

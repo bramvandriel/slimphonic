@@ -2,8 +2,9 @@
 //! numbers out; the caller owns the columns, the tilt and the drawing.
 /// The two FFTs are cross-faded in power over these frequencies rather than switched at one: the
 /// long window moves four times slower and averages four times as many values per band, so a hard
-/// switch drew a visible seam in movement and height. The fade starts where the short FFT can
-/// resolve a column on its own (`MIN_BAND_BINS` bins).
+/// switch drew a visible seam in movement and height. Chosen for 8192 and 32,768 samples, where
+/// the fade starts once the short FFT can resolve a column on its own (`MIN_BAND_BINS` bins); it
+/// does not move with a plan's lengths.
 const CROSSOVER_LOW_HZ: f32 = 300.0;
 const CROSSOVER_HIGH_HZ: f32 = 800.0;
 /// A band is this wide around its frequency (a Pro-Q-style 1/24-octave smoothing).
@@ -28,10 +29,6 @@ impl FftPlan {
             twiddles: crate::precompute_twiddles(n),
             window,
         }
-    }
-
-    fn len(&self) -> usize {
-        self.window.len()
     }
 
     fn band_powers(&self, samples: &[f32], sample_rate: f32) -> BandPowers {
@@ -60,8 +57,11 @@ pub struct BandPlan {
 }
 
 impl BandPlan {
-    /// Both lengths are powers of two, `short_len` the smaller.
+    /// Panics unless both lengths are powers of two and `short_len <= long_len`; equal lengths
+    /// mean one FFT.
     pub fn new(short_len: usize, long_len: usize) -> Self {
+        assert!(short_len.is_power_of_two() && long_len.is_power_of_two());
+        assert!(short_len <= long_len);
         Self {
             short: FftPlan::new(short_len),
             long: FftPlan::new(long_len),
@@ -124,19 +124,19 @@ pub struct BandAnalysis {
 }
 
 impl BandAnalysis {
-    /// From the first `n` of `samples`, a buffer of the plan's long length filled oldest-first
-    /// from the start. `None` until a short FFT's worth has arrived.
+    /// From the newest samples of `samples[..n]` (oldest first), however long the buffer is. `None`
+    /// while `n` is below the plan's short length; from there up to the long length only the
+    /// short FFT is read, in the bass too.
     pub fn new(plan: &BandPlan, samples: &[f32], n: usize, sample_rate: f32) -> Option<Self> {
-        let short_len = plan.short.len();
+        let (short_len, long_len) = (plan.short.window.len(), plan.long.window.len());
         if n < short_len {
             return None;
         }
-        // The newest samples end at `n`, not at the buffer's end, until the caller has filled it.
-        let short = plan
-            .short
-            .band_powers(&samples[n - short_len..n], sample_rate);
-        let long = (n >= plan.long.len()).then(|| plan.long.band_powers(samples, sample_rate));
-        Some(Self { short, long })
+        let newest = |fft: &FftPlan, len: usize| fft.band_powers(&samples[n - len..n], sample_rate);
+        Some(Self {
+            short: newest(&plan.short, short_len),
+            long: (n >= long_len && long_len > short_len).then(|| newest(&plan.long, long_len)),
+        })
     }
 
     /// The linear power in the `DISPLAY_SMOOTHING_OCTAVES` band around `freq_hz`, the two FFTs
