@@ -5,7 +5,8 @@ Loaded when a file under `src/audio_input/` is read. It also covers
 `take_drift*` (read it before editing those), and the session side,
 `app_inputs.rs` (`docs/session-model.md`). Inputs come from libpulse under
 the cpal backend (`audio_backend/pulse_input.rs`; on Windows from WASAPI,
-`audio_backend/wasapi_input.rs`) and from JACK's capture
+`audio_backend/wasapi_input.rs`, which converts a device at another rate
+to the engine's before `produce`) and from JACK's capture
 ports under the JACK backend (`audio_backend/jack/input.rs`, a device on the
 output's clock). The recording plan's status: `docs/design-notes.md`, "20260927. JACK and recording
 robustness".

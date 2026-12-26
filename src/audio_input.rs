@@ -162,6 +162,15 @@ pub fn lost_ms(frames: u64, sample_rate: u32) -> u64 {
     (frames * 1000).div_ceil(sample_rate.max(1) as u64)
 }
 
+/// Something a capture device has to tell the user ([`InputCapture::take_notice`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InputNotice {
+    /// It gives only silence; never from a system that reports a blocked input.
+    Silent,
+    /// It runs at `device_rate`, converted to the capture's `sample_rate`.
+    Converted { device_rate: u32 },
+}
+
 /// Everything a capture lost since it was opened, as counts that only
 /// grow.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -302,10 +311,10 @@ pub trait InputCapture: Send + Sync {
     /// Whether the capture thread is still alive (a vanished device, a
     /// Pulse server restart).
     fn is_alive(&self) -> bool;
-    /// GUI: whether to tell the user that the device gives only silence. True once per opened
-    /// device, however many tracks share it; never on a system that reports a blocked input.
-    fn take_silence_notice(&self) -> bool {
-        false
+    /// GUI: what to tell the user about the device now, each notice once per opened device,
+    /// however many tracks share it.
+    fn take_notice(&self) -> Option<InputNotice> {
+        None
     }
     /// The track whose rope this capture records: `Some` only for an in-engine
     /// [`track_feed::TrackFeed`], whose clock is the engine's output frames.

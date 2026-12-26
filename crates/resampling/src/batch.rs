@@ -1,4 +1,5 @@
-//! A high-quality sample-rate converter for offline rendering (Export):
+//! A high-quality sample-rate converter for offline rendering (Export) and,
+//! after [`reserve`](SampleRateConverter::reserve), a live capture:
 //! any rate pair, interleaved frames fed in chunks, output frame `k` sitting
 //! exactly at input position `k * in_rate / out_rate`, so the signal does
 //! not shift and the length is `round(n * out_rate / in_rate)`.
@@ -86,6 +87,20 @@ impl SampleRateConverter {
             in_rate_hz: in_rate,
             out_rate_hz: out_rate,
         }
+    }
+
+    /// Makes room for pushes of up to `max_input_frames` each: they then never
+    /// allocate, as long as `out` has room for what they append.
+    pub fn reserve(&mut self, max_input_frames: usize) {
+        // Between pushes it keeps less than one kernel length.
+        self.buf
+            .reserve((self.weights.len() + max_input_frames) * self.channels);
+    }
+
+    /// How many input frames the output runs behind the input: what the
+    /// kernel must see past an output frame's position.
+    pub fn lookahead(&self) -> usize {
+        self.weights.len() / 2
     }
 
     /// Appends `input` (interleaved frames) and the output frames that are
@@ -230,6 +245,36 @@ mod tests {
             }
             c.finish(&mut out);
             assert_eq!(out, whole, "{i} -> {o}");
+        }
+    }
+
+    #[test]
+    fn a_reserved_converter_never_grows_and_gives_the_same_bits() {
+        let input = sine(1000.0, 48_000, 48_000);
+        for (i, o) in [(16_000, 48_000), (44_100, 48_000), (96_000, 44_100)] {
+            let mut plain = SampleRateConverter::new(2, i, o);
+            let mut reserved = SampleRateConverter::new(2, i, o);
+            reserved.reserve(480);
+            let room = reserved.buf.capacity();
+            let (mut want, mut out) = (Vec::new(), Vec::with_capacity(input.len() * 4));
+            let allocs = || alloc_counter::thread_alloc_count();
+            for frames in [480, 1, 479, 480, 160].into_iter().cycle().take(50) {
+                let block = &input[..2 * frames];
+                plain.push(block, &mut want);
+                let before = allocs();
+                reserved.push(block, &mut out);
+                assert_eq!(allocs(), before, "{i} -> {o}");
+            }
+            assert_eq!(reserved.buf.capacity(), room, "{i} -> {o}");
+            assert_eq!(out, want, "{i} -> {o}");
+            // The next output frame waits for exactly the lookahead.
+            let next = (reserved.next_out * reserved.in_rate / reserved.out_rate) as usize;
+            let behind = reserved.total_in as usize - next;
+            assert!(behind <= reserved.lookahead(), "{i} -> {o}: {behind}");
+            assert!(
+                behind + (i / o) as usize + 1 >= reserved.lookahead(),
+                "{i} -> {o}: {behind}"
+            );
         }
     }
 

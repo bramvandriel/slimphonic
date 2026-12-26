@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use super::capture_core::{take_budget, CaptureCore, History, TakeScratch};
-use super::{InputCapture, InputClock, InputLosses, InputPick};
+use super::{InputCapture, InputClock, InputLosses, InputNotice, InputPick};
 use crate::audio_backend::FrameTiming;
 use crate::clock_drift::{CaptureLatency, DriftEstimator, DriftFit, Reduce};
 use crate::lock::LockIgnorePoison;
@@ -53,6 +53,9 @@ pub(crate) struct CaptureDevice {
     /// Gives only exact zeros right now, as its backend judges it, and whether the user was told.
     silent: AtomicBool,
     silence_told: AtomicBool,
+    /// The rate the device runs at when its backend converts it to `sample_rate`; 0 when it
+    /// does not, or once the user was told.
+    converted_from: AtomicU32,
 }
 
 impl CaptureDevice {
@@ -103,6 +106,7 @@ impl CaptureDevice {
             stop: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             silence_told: AtomicBool::new(false),
+            converted_from: AtomicU32::new(0),
         });
         let producer = DeviceProducer {
             device: device.clone(),
@@ -143,6 +147,12 @@ impl CaptureDevice {
     #[cfg(any(windows, test))]
     pub(crate) fn set_silent(&self, silent: bool) {
         self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    /// A backend that converts the device itself: the rate the device runs at.
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_converted_from(&self, device_rate: u32) {
+        self.converted_from.store(device_rate, Ordering::Relaxed);
     }
 
     /// A new tap for `pick`, fed from the next block on.
@@ -354,9 +364,15 @@ impl InputCapture for DeviceTap {
     fn drift_fit(&self) -> Option<DriftFit> {
         self.owner.device.timing.fit()
     }
-    fn take_silence_notice(&self) -> bool {
+    fn take_notice(&self) -> Option<InputNotice> {
         let device = &self.owner.device;
-        device.silent.load(Ordering::Relaxed) && !device.silence_told.swap(true, Ordering::Relaxed)
+        let device_rate = device.converted_from.swap(0, Ordering::Relaxed);
+        if device_rate != 0 {
+            return Some(InputNotice::Converted { device_rate });
+        }
+        let silent = device.silent.load(Ordering::Relaxed)
+            && !device.silence_told.swap(true, Ordering::Relaxed);
+        silent.then_some(InputNotice::Silent)
     }
     fn peak(&self) -> f32 {
         self.core.peak()

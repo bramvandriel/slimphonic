@@ -16,8 +16,8 @@ use crate::audio_input::track_feed::TrackFeed;
 #[cfg(test)]
 use crate::audio_input::InputSourceKind;
 use crate::audio_input::{
-    self, lost_ms, AudioInputBackend, InputCapture, InputChannels, InputLosses, InputPick,
-    InputSource, SourceGain,
+    self, lost_ms, AudioInputBackend, InputCapture, InputChannels, InputLosses, InputNotice,
+    InputPick, InputSource, SourceGain,
 };
 use crate::clock_drift::{relative_drift, DriftFit, RelativeDrift};
 use crate::names::make_unique_name;
@@ -1226,7 +1226,7 @@ impl SlimphonicApp {
         self.collect_input_losses();
         self.collect_midi_queue_drops();
         self.report_take_losses();
-        self.report_silent_inputs();
+        self.report_input_notices();
         self.complete_ready_takes();
         self.reap_synced_takes();
 
@@ -1315,19 +1315,25 @@ impl SlimphonicApp {
         }
     }
 
-    /// Says once per opened device that an armed track records only silence. The text names
-    /// Windows because only its backend reports this (its privacy switch gives no error).
-    fn report_silent_inputs(&mut self) {
-        let silent = self.tracks.iter().find(|t| {
-            (t.audio_input.as_ref()).is_some_and(|binding| binding.arm != ArmState::Off)
-                && (t.track.input_capture()).is_some_and(|capture| capture.take_silence_notice())
+    /// Says, once per opened device, what an armed track's input has to tell. The silence text
+    /// names Windows because only its backend reports this (its privacy switch gives no error).
+    fn report_input_notices(&mut self) {
+        let told = self.tracks.iter().find_map(|t| {
+            let armed = t.audio_input.as_ref()?.arm != ArmState::Off;
+            let capture = t.track.input_capture().filter(|_| armed)?;
+            let notice = capture.take_notice()?;
+            let (id, _, name) = self.bound_device(t)?;
+            Some((notice, name.unwrap_or(id), capture.sample_rate()))
         });
-        if let Some((id, _, name)) = silent.and_then(|t| self.bound_device(t)) {
-            self.status.warn(format!(
-                "{} gives only silence. If it is not muted, check Settings > Privacy & security > \
-                 Microphone in Windows.",
-                name.unwrap_or(id)
-            ));
+        match told {
+            Some((InputNotice::Silent, device, _)) => self.status.warn(format!(
+                "{device} gives only silence. If it is not muted, check Settings > Privacy & \
+                 security > Microphone in Windows."
+            )),
+            Some((InputNotice::Converted { device_rate }, device, rate)) => self.status.info(
+                format!("{device} runs at {device_rate} Hz; Slimphonic converts it to {rate} Hz."),
+            ),
+            None => {}
         }
     }
 
@@ -3341,13 +3347,14 @@ pub(crate) mod take_tests {
     }
 
     #[test]
-    fn a_silent_input_is_told_once_and_only_while_its_track_is_armed() {
+    fn a_silent_or_converted_input_is_told_once_and_only_while_its_track_is_armed() {
         let (mut app, idx) = app_with_armed_track("silent");
         // At the rate an app without an engine opens inputs at.
         let (device, _producer) = crate::audio_input::CaptureDevice::new(44_100, 1, 480);
         let capture = device.test_tap(InputChannels::Mono(0), 480);
         app.tracks[idx].track.set_input(Some(capture));
         device.set_silent(true);
+        device.set_converted_from(16_000);
         let mut told = |arm| {
             app.tracks[idx].audio_input.as_mut().unwrap().arm = arm;
             app.status.clear();
@@ -3355,6 +3362,10 @@ pub(crate) mod take_tests {
             app.status.text().map(str::to_string)
         };
         assert_eq!(told(ArmState::Off), None);
+        assert_eq!(
+            told(ArmState::WithDaw).as_deref(),
+            Some("fake runs at 16000 Hz; Slimphonic converts it to 44100 Hz.")
+        );
         assert_eq!(
             told(ArmState::WithDaw).as_deref(),
             Some(
