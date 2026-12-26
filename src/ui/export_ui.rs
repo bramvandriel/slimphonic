@@ -13,7 +13,7 @@ use eframe::egui;
 
 use super::widgets::{
     checkbox_ui, confirm_modal, fixed_cell, form_row, pill, pill_width_for, text_width,
-    widget_state_scope, widget_state_scope_why, WidgetState,
+    widget_state_scope, WidgetState,
 };
 use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, StemTrack, TailMode};
 use crate::export_pipeline::{
@@ -897,16 +897,10 @@ fn row(
     }
 }
 
-/// A row of pills, each as wide as its own text; a pill whose `enabled`
-/// entry is an error is greyed with that reason on hover. In a
-/// right-to-left cell the last pill is added first, so the order reads
-/// left to right. Returns the pill clicked.
-fn pill_choices(
-    ui: &mut egui::Ui,
-    labels: &[&str],
-    lit: &[bool],
-    enabled: &[Result<(), String>],
-) -> Option<usize> {
+/// A row of pills, each as wide as its own text. In a right-to-left cell
+/// the last pill is added first, so the order reads left to right. Returns
+/// the pill clicked.
+fn pill_choices(ui: &mut egui::Ui, labels: &[&str], lit: &[bool]) -> Option<usize> {
     let mut clicked = None;
     let reversed = ui.layout().main_dir() == egui::Direction::RightToLeft;
     let order: Vec<usize> = if reversed {
@@ -915,23 +909,9 @@ fn pill_choices(
         (0..labels.len()).collect()
     };
     for i in order {
-        let ok = enabled.get(i).is_none_or(|e| e.is_ok());
         let width = pill_width_for(ui, &[labels[i]]);
-        let draw = |ui: &mut egui::Ui| {
-            pill(
-                ui,
-                labels[i],
-                Some(width),
-                lit[i],
-                crate::theme::palette().daw_accent,
-                ok,
-            )
-        };
-        let response = match enabled.get(i) {
-            Some(Err(reason)) => widget_state_scope_why(ui, WidgetState::Inactive, reason, draw),
-            _ => draw(ui),
-        };
-        if response.clicked() {
+        let accent = crate::theme::palette().daw_accent;
+        if pill(ui, labels[i], Some(width), lit[i], accent, true).clicked() {
             clicked = Some(i);
         }
     }
@@ -1266,7 +1246,7 @@ fn draw_panes(
     section_header(ui, "Render", true);
     row(ui, m, probe, "what", name_label("What"), |ui| {
         let lit = single_lit(3, c.what as usize);
-        match pill_choices(ui, &["Master", "Stems", "Master + stems"], &lit, &[]) {
+        match pill_choices(ui, &["Master", "Stems", "Master + stems"], &lit) {
             Some(0) => c.what = What::Master,
             Some(1) => c.what = What::Stems,
             Some(_) => c.what = What::MasterAndStems,
@@ -1276,7 +1256,7 @@ fn draw_panes(
     if info.loop_range.is_some() {
         row(ui, m, probe, "range", name_label("Range"), |ui| {
             let lit = single_lit(2, c.effective_range(info) as usize);
-            match pill_choices(ui, &["Whole song", "Loop range"], &lit, &[]) {
+            match pill_choices(ui, &["Whole song", "Loop range"], &lit) {
                 Some(0) => c.range = RangeChoice::WholeSong,
                 Some(_) => c.range = RangeChoice::LoopRange,
                 None => {}
@@ -1285,7 +1265,7 @@ fn draw_panes(
     }
     row(ui, m, probe, "tail", name_label("Tail"), |ui| {
         let lit = [c.tail == TailMode::RingOut, c.tail == TailMode::Cut];
-        match pill_choices(ui, &["Ring out", "Cut"], &lit, &[]) {
+        match pill_choices(ui, &["Ring out", "Cut"], &lit) {
             Some(0) => c.tail = TailMode::RingOut,
             Some(_) => c.tail = TailMode::Cut,
             None => {}
@@ -1319,7 +1299,7 @@ fn draw_panes(
             |ui| {
                 widget_state_scope(ui, WidgetState::active_if(on), |ui| {
                     let current = single_lit(options.len(), current);
-                    if let Some(k) = pill_choices(ui, &labels, &current, &[]) {
+                    if let Some(k) = pill_choices(ui, &labels, &current) {
                         *depth = options[k].1;
                     }
                 });
@@ -1406,7 +1386,7 @@ fn draw_panes(
                     DitherMode::TpdfNoiseShaped => 2,
                 },
             );
-            match pill_choices(ui, &["Off", "TPDF", "Shaped"], &lit, &[]) {
+            match pill_choices(ui, &["Off", "TPDF", "Shaped"], &lit) {
                 Some(0) => c.dither = DitherMode::Off,
                 Some(1) => c.dither = DitherMode::Tpdf,
                 Some(_) => c.dither = DitherMode::TpdfNoiseShaped,
@@ -1416,7 +1396,7 @@ fn draw_panes(
     });
     row(ui, m, probe, "normalize", name_label("Normalize"), |ui| {
         let lit = single_lit(3, c.normalise as usize);
-        match pill_choices(ui, &["Off", "Peak", "Loudness"], &lit, &[]) {
+        match pill_choices(ui, &["Off", "Peak", "Loudness"], &lit) {
             Some(0) => c.normalise = NormaliseChoice::Off,
             Some(1) => c.normalise = NormaliseChoice::Peak,
             Some(_) => c.normalise = NormaliseChoice::Loudness,
@@ -1799,41 +1779,6 @@ mod tests {
     }
 
     #[test]
-    fn an_inactive_export_format_still_says_why() {
-        let ctx = crate::fonts::context();
-        let reason = "Not at this sample rate";
-        let enabled = [Err(reason.to_string()), Ok(())];
-        let draw = |ctx: &egui::Context, time: f64, pointer: Option<egui::Pos2>| {
-            let input = egui::RawInput {
-                time: Some(time),
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(400.0, 200.0),
-                )),
-                events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
-                ..Default::default()
-            };
-            crate::headless_frame::run_frame(ctx, input, |ui| {
-                egui::CentralPanel::default().show_inside(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        pill_choices(ui, &["One", "Two"], &[false, false], &enabled);
-                    });
-                });
-            })
-        };
-        let first = painted_text(&draw(&ctx, 0.0, None));
-        assert!(!first.contains(reason));
-        // The first pill sits at the panel's top-left corner.
-        let over = Some(egui::pos2(14.0, 14.0));
-        let mut shown = String::new();
-        for i in 1..6 {
-            // A pointer event every frame would count as movement: the hover delay needs stillness.
-            shown = painted_text(&draw(&ctx, f64::from(i), over.filter(|_| i == 1)));
-        }
-        assert!(shown.contains(reason), "{shown}");
-    }
-
-    #[test]
     fn the_defaults_are_wav_24_tpdf_no_normalising_ring_out_in_the_exports_folder() {
         let c = defaults();
         assert_eq!(c.formats(), vec![ExportFormat::Wav24]);
@@ -2124,13 +2069,6 @@ mod tests {
                         let c = &mut app.export_dialog.as_mut().unwrap().choices;
                         c.lit = lit;
                         c.normalise = normalise;
-                    }
-                    // A lit format this machine cannot encode (no libsndfile) adds the
-                    // footer's reason line; the claim is about formats that can be written.
-                    let info = app.export_context();
-                    let c = &app.export_dialog.as_ref().unwrap().choices;
-                    if c.blocked_reason(&info).is_some() {
-                        continue;
                     }
                     let rect = settled(&ctx, &mut app, screen);
                     assert_eq!(rect.height(), base.height(), "{lit:?} {normalise:?}");

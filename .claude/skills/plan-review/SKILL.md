@@ -108,7 +108,7 @@ and fixing, is about code review and does not apply here.
    planned yet, but a plan must not make one harder than it needs to be
    (`AdversarialReviewGuide.md` chapter 10 lists what is Linux-only today).
    - Every OS call goes behind `src/platform/` (or an existing seam: `audio_backend`,
-     `plugin_format`, `embedded_gui`, `web_catalog/tools.rs`, `sndfile.rs`), with a stub or
+     `plugin_format`, `embedded_gui`, `web_catalog/tools.rs`), with a stub or
      an error for other systems, never scattered through feature code.
    - No new Linux-only assumption in shared code: paths built with `Path`/`join` (no `/`
      strings, no `/proc` or `/tmp` outside `platform/`), user folders through the existing

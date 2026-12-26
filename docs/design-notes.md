@@ -4474,3 +4474,17 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   made from the dialog only, so the details are seen before they leave; they never hold a path,
   a user, song or device name.
 - TODO: by email once info@slimphonic.eu works.
+
+## Compiled encoders (`plans/20261225.CompiledEncoders.md` v2, 2026-12-26)
+
+- **Decided** (Bram): FLAC, MP3 and OGG are encoded by crates compiled into the app, on every
+  system; this replaces E4's libsndfile (`src/sndfile.rs`) in the Export entry above.
+  `flac-codec`, not `flacenc` (which made a 24-bit sweep 7.5 times larger than PCM);
+  `mp3lame-encoder` (LAME), its LGPL-3.0 accepted in `about.toml` for the two LAME crates only;
+  `vorbis_rs` (libvorbis with aoTuV and Lancer). The formats offered are unchanged.
+- **Shipped:** `src/encoders.rs`, the only file naming the three. The ID3v2 block goes first, and
+  LAME's info frame is overwritten at the end, so an MP3 re-imports at the exact length; an empty
+  chunk never reaches libvorbis, which takes it for the end of the stream. No format is ever
+  greyed out, so the dialog's reason hover is gone.
+- **Left:** the `// LINUX-CHECK:` lines in `encoders.rs`, `THIRD-PARTY-LICENSES.txt` made anew on
+  Linux, and Bram's comparison of the old and new sound there.

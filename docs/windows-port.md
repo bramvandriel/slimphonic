@@ -30,7 +30,8 @@ errors and zero (non-dead-code) warnings and fails on either.
 
 `scripts/ritual.sh --windows-check` is clean again (the app, tests included: the four tests
 using `std::os::unix` and the `sweep_orphaned_data` re-export were the only errors since
-2026-11-07). Every `crates/*`, `plugins/*` and `tools/*` project was also run through
+2026-11-07). Since 2026-12-26 it needs `gcc-mingw-w64-x86-64`: the export encoders
+(`src/encoders.rs`) build C sources for the target. Every `crates/*`, `plugins/*` and `tools/*` project was also run through
 `cargo check --all-targets --target x86_64-pc-windows-gnu` from its own folder (the ritual checks
 only the app): all are OK, no errors and no warnings, except:
 - `tools/piano_set_builder`: no Rust error; its `ogg_next_sys` build script needs a C compiler for
@@ -187,8 +188,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `embedded_gui` (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | filled in for CLAP and VST3 (`embedded_gui/windows.rs`), see "Docked plugin editors on Windows" below | `a_gui_is_negotiated_in_this_systems_window_api`, `a_view_is_asked_for_this_systems_platform_type`, `the_hook_takes_the_grabbed_keys_of_the_docked_window_and_nothing_else`; no test opens a window |
 | Drops onto a plugin GUI (`embedded_gui/xdnd_io.rs`, `route_os_drops_to_plugin`, `take_dropped_files`, `offer_path`: a Browser drag released on the GUI, handed over as if it came from the file manager) | an XDND relay and `XdndProxy` on the wrapper window | nothing to do on Windows (OLE delivers a drop to the `IDropTarget` of the plugin's own child window); keep `with_drag_and_drop(true)` on the wrappers for the egui fallback; first-day check: a JUCE plugin and a `.wav`. macOS: the deepest registered `NSView` takes it. Both from knowledge, not verified | none on Windows; the non-Linux arm is a no-op |
 | `fd_waker`'s `mod imp` | `epoll` on the fds the GUI watches (the one OS arm left outside `platform/`; moving it there is a follow-up) | an event or socket based waker; the non-Linux arm compiles and wakes nothing | the Linux arm's tests |
-| `sndfile.rs` | dlopen of `libsndfile.so.1` through `platform::dylib` | filled in: `sndfile.dll`, then `libsndfile-1.dll` (`file_names`) by the system's own search, which starts beside the `.exe`; paths go through `sf_wchar_open`; the DLL is not shipped, without it only WAV is offered | `sndfile` tests (the real write skips without a DLL) |
-| `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | `platform::dylib` `file_names`, every plugin-loading test |
+| `platform::dylib` | `dlopen` with `RTLD_NOW\|RTLD_LOCAL`; the VST3 `ModuleEntry` raw handle | `LoadLibraryExW`; `InitDll` | every plugin-loading test |
 | `platform::fd` | `poll(…, 0)` on the GUI thread, `POLL*` mapping | nothing: fd support is not offered on Windows; a plugin asking for `posix_fd_support` gets no extension | the run loop's tests |
 | `platform::fs` | `chmod 755`, `is_file` + mode bit, `statvfs`, `renameat2(RENAME_EXCHANGE)`, `getpwuid_r`, `gnu_get_libc_version` | no mode bits (no-op); `PATHEXT` via `candidate_names`; `GetDiskFreeSpaceExW`; `ReplaceFileW` or a `MoveFileExW` pair (`place` falls back to remove + rename on `Unsupported`); none (`dirs::home_dir` serves); none (an unknown glibc never blocks) | `platform::fs` tests, `web_catalog` install tests |
 | `platform::process` | `/proc/<pid>` exists; `ExitStatusExt::signal`; `/proc/self/exe` | filled in: `OpenProcess` + `GetExitCodeProcess` for liveness, `GetProcessTimes` creation time for the session marker's start time; none; `current_exe` | `platform::process` tests, `tools::candidate_names` test |
@@ -347,9 +347,6 @@ Linux and Windows ones, though this build does not remap the home folder out of 
 
 ## Open questions for the Windows session
 
-- The Export dialog grows by one line when a lit format cannot be written (no libsndfile, so
-  FLAC/MP3/OGG on Windows today): the footer's reason line. On any system; the window-height
-  test now skips those combinations. Reserve the line, or ship libsndfile with the app?
 - On a Modern Standby laptop on battery, Windows ends a system-required request about five minutes after the sleep timeout, so a long take can still be cut: untested.
 - WASAPI shared versus exclusive mode, and the buffer sizes each allows.
 - `tools/install_clap_plugins.sh` is bash and `.so`-shaped (it symlinks into `~/.clap`); what replaces it on Windows. `scripts/rebuild-clap.ps1` stands in for `rebuild-clap`.

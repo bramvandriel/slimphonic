@@ -138,9 +138,9 @@ one area file your files belong to; do not read the rest of `docs/`.
   only crates it added. Downloads and archives go through the system `curl`,
   `tar`, `unzip`, `ar` and `7z`, all run by `web_catalog/tools.rs`, the only
   file that names `Command` (a test greps `src/` for it).
-- **Export encoders:** FLAC, MP3 and OGG through the system's
-  `libsndfile.so.1`, dlopened by `src/sndfile.rs` (the only file that names
-  it); without it only WAV is offered. WAV is our own `wav_writer`.
+- **Export encoders:** `flac-codec`, `mp3lame-encoder` (LAME, LGPL) and
+  `vorbis_rs`, compiled in on every system and named only by
+  `src/encoders.rs`. WAV is our own `wav_writer`.
 
 ## Architecture
 
