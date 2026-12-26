@@ -5,10 +5,11 @@ plain Markdown so it's easy to read/diff outside the app too.
 
 This file mirrors the piano roll's F1 list: `SHORTCUTS` in
 `src/piano_roll.rs`, and the piano roll's actions in `src/actions.rs`.
-It's written by hand; a test checks that its groups and function texts are the list's. Rows that
-name a modifier role (selection, copy, grid) or the right-click action
-follow the Control scheme dialog (Settings menu); the in-app list shows the
-current binding, this file the Slimphonic defaults.
+It's written by hand; a test checks its groups, function texts and order,
+not the keys. Rows that name a modifier role (selection, copy, grid, the
+value drag, the velocity wheel, the note double-click) or the right-click
+action follow the Control scheme dialog (Settings menu); the in-app list
+shows the current binding, this file the Slimphonic defaults.
 
 ## Navigation
 
@@ -71,7 +72,7 @@ current binding, this file the Slimphonic defaults.
 | Grid modifier + drag (Shift by default) | Ignore the grid while dragging |
 | Alt + S | Toggle snap to grid; the same Snap as the Tracks pane |
 | Right-click / Right-drag (or with Shift, per the Control scheme dialog) | Delete whatever note(s) it touches, and clears the selection |
-| The other right-click | A note's menu (Delete note) |
+| The other right-click (Shift + right-click by default) | A note's menu (Delete note) |
 | Double-click a note (off by default) | Delete the note (a Controls setting, on in the Ableton preset) |
 
 ## Tabs

@@ -390,6 +390,7 @@ DOCS_AUDITS=(
     no_glyph_literal_outside_icons_rs only_tools_rs_spawns_processes
     only_platform_names_os_scheduling_calls process_memory_mb_lives_in_platform
     the_automation_points_and_the_clip_handles_use_one_painter
+    the_shortcuts_help_file_has_the_f1_lists_groups_and_functions
 )
 
 # The app tests that load the committed .clap binaries (found with `rg -l 'bundled_plugin_path|
