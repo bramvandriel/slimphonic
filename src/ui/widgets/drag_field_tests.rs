@@ -78,7 +78,10 @@ fn a_drag_moves_the_value_by_the_travel_times_the_speed_in_every_scheme() {
 #[test]
 fn the_schemes_fine_key_slows_the_drag_by_the_fine_factor() {
     for (preset, scheme, key, held, _) in controls::snap_bypass_cases() {
-        if key != scheme.fine_key() && Some(key) != scheme.also() {
+        let second = key == Modifier::Alt
+            && preset == controls::Preset::Slimphonic
+            && !controls::ALT_MOUSE_RESERVED_HERE;
+        if key != scheme.fine_key() && !second {
             continue;
         }
         let (plain, fine) = controls::with_scheme(scheme, || {

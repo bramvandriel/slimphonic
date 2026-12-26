@@ -130,7 +130,7 @@
     "velocity_wheel": "Scroll over a note or lit step with this key to set its velocity.",
     "preset_alt_replaced": "{description}. Here Alt + mouse becomes {key}: tick \"{alt_works}\" to keep Alt.",
     "preset": {
-      "slimphonic": "Shift = precision, Ctrl = copy and select, right-click deletes, Shift+click renames",
+      "slimphonic": "Shift = ignore the grid and fine steps, Ctrl = copy and select, right-click deletes, Shift+click renames",
       "ableton": "Live: Alt = grid off, Ctrl-drag copies, right-click opens menus, double-click renames or deletes a note.",
       "fl_studio": "FL: Alt = snap off, Shift-drag clones, right-click deletes, double-click renames.",
       "bitwig": "Bitwig: Shift inverts snap, Ctrl-drag copies, right-click opens menus, double-click renames.",

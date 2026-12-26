@@ -243,8 +243,6 @@ fn a_click_with_snap_off_stays_exact() {
 }
 
 #[test]
-// Alt bypasses snap only where the desktop reserves it (`controls::ALT_MOUSE_RESERVED_HERE`).
-#[cfg(target_os = "linux")]
 fn an_alt_click_bypasses_snap() {
     let (mut app, _driver, ctx) = app();
     let pos = at(&mut app, &ctx, 5.3);
@@ -286,21 +284,26 @@ fn a_drag_on_an_empty_spot_creates_a_snapped_range() {
 }
 
 #[test]
-// Alt bypasses snap only where the desktop reserves it (`controls::ALT_MOUSE_RESERVED_HERE`).
-#[cfg(target_os = "linux")]
-fn a_leftward_alt_drag_creates_an_unsnapped_range() {
-    let (mut app, _driver, ctx) = app();
-    let (from, to) = (at(&mut app, &ctx, 7.8), at(&mut app, &ctx, 4.2));
-    drag_with(
-        &mut app,
-        &ctx,
-        egui::PointerButton::Primary,
-        from,
-        to,
-        egui::Modifiers::ALT,
-    );
-    let (start, end) = bounds(&app).expect("a range");
-    assert!(close(start, 4.2) && close(end, 7.8), "{start}..{end}");
+fn a_leftward_drag_with_the_grid_key_creates_an_unsnapped_range() {
+    use crate::controls::{with_scheme, Controls, Preset};
+    // Default's second key; Ableton's grid key, and its fine key, which leaves the snap on.
+    for (preset, mods, wanted) in [
+        (Preset::Slimphonic, egui::Modifiers::ALT, (4.2, 7.8)),
+        (Preset::Ableton, egui::Modifiers::ALT, (4.2, 7.8)),
+        (Preset::Ableton, egui::Modifiers::SHIFT, (4.0, 8.0)),
+    ] {
+        let (mut app, _driver, ctx) = app();
+        let (from, to) = (at(&mut app, &ctx, 7.8), at(&mut app, &ctx, 4.2));
+        let primary = egui::PointerButton::Primary;
+        with_scheme(Controls::preset_with(preset, true), || {
+            drag_with(&mut app, &ctx, primary, from, to, mods)
+        });
+        let (start, end) = bounds(&app).expect("a range");
+        assert!(
+            close(start, wanted.0) && close(end, wanted.1),
+            "{preset:?} {mods:?}: {start}..{end}"
+        );
+    }
 }
 
 #[test]

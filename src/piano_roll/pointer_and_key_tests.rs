@@ -467,13 +467,13 @@ mod editor_ruler {
     }
 
     #[test]
-    fn comma_and_period_move_the_editor_playhead_a_bar_or_with_precision_a_grid_step() {
-        let precision = holding(crate::controls::current().grid());
+    fn comma_and_period_move_the_editor_playhead_a_bar_or_with_the_grid_key_a_grid_step() {
+        let grid = holding(crate::controls::current().grid());
         let none = egui::Modifiers::NONE;
         // (start, key, modifiers, expected): 4/4, grid 1/4; the table is the main window's.
         for (start, key, mods, expected) in [
             (2.0, egui::Key::Comma, none, 0.0),
-            (2.0, egui::Key::Period, precision, 2.25),
+            (2.0, egui::Key::Period, grid, 2.25),
         ] {
             let mut h = Harness::new();
             let mut clip = long_clip();
@@ -1456,11 +1456,7 @@ fn alt_wheel_over_a_note_changes_velocity_and_does_not_scroll() {
         );
         h.modifiers.shift = true;
         h.frame(&mut clip, vec![alt_notch(false)]);
-        assert_eq!(
-            velocities(&clip),
-            vec![114, 100],
-            "1 with the precision modifier"
-        );
+        assert_eq!(velocities(&clip), vec![114, 100], "1 with the fine key");
 
         clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
         h.modifiers.shift = false;

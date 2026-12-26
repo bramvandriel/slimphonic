@@ -1,7 +1,7 @@
 //! The sections lane under the ruler, drawn while the song has a section: each section a bar in
 //! its muted colour over its span with its name at the left. A read-only view goes in, the app's
 //! actions come out (`SlimphonicApp::apply_section_actions`). Body drag moves and edge drag
-//! resizes through the clips' own code, snapped to bars (the precision key: the grid), previewed
+//! resizes through the clips' own code, snapped to bars (with a key that ignores the grid: to the grid), previewed
 //! through `sections::clamp_edit` and committed once on release (Escape ends the drag in egui, so nothing commits). Also the name
 //! field popup and where it sits.
 
@@ -22,9 +22,9 @@ pub(crate) struct SectionsView<'a> {
     pub selected: Option<u64>,
     pub bar_beats: f32,
     pub grid: SnapGrid,
-    /// Snap is on (the setting); `precision` held snaps to the grid instead of bars.
+    /// Snap is on (the setting); with `grid_held` it is to the grid instead of bars.
     pub snap: bool,
-    pub precision: bool,
+    pub grid_held: bool,
 }
 
 pub(crate) enum SectionAction {
@@ -52,7 +52,7 @@ pub(crate) enum SectionAction {
 
 impl SectionsView<'_> {
     fn snap_beat(&self, beat: f32) -> f32 {
-        match (self.snap, self.precision) {
+        match (self.snap, self.grid_held) {
             (false, _) => beat,
             (true, true) => span_edit::snap(beat, self.grid, true),
             (true, false) => (beat / self.bar_beats).round() * self.bar_beats,

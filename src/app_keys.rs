@@ -630,17 +630,27 @@ mod tests {
 
     #[test]
     fn the_grid_modifier_with_right_moves_the_clips_by_a_fine_step() {
-        use crate::controls::Modifier;
-        let (mut app, ctx, [a, b]) = two_selected_clips([4.0, 6.0]);
-        let mods = match crate::controls::current().grid() {
-            Modifier::Shift => egui::Modifiers::SHIFT,
-            Modifier::Ctrl => egui::Modifiers::COMMAND,
-            Modifier::Alt => egui::Modifiers::ALT,
-        };
-        press(&mut app, &ctx, egui::Key::ArrowRight, mods);
-        let fine = crate::span_edit::FINE_NUDGE_BEATS as f32;
-        assert!((start_of(&app, a) - (4.0 + fine)).abs() < 1e-5);
-        assert!((start_of(&app, b) - (6.0 + fine)).abs() < 1e-5);
+        use crate::controls::{with_scheme, Controls, Preset};
+        // Ableton's Shift is its fine key, not its grid key: a whole grid step.
+        for (preset, mods, fine) in [
+            (Preset::Slimphonic, egui::Modifiers::SHIFT, true),
+            (Preset::Ableton, egui::Modifiers::ALT, true),
+            (Preset::Ableton, egui::Modifiers::SHIFT, false),
+        ] {
+            let (mut app, ctx, [a, b]) = two_selected_clips([4.0, 6.0]);
+            with_scheme(Controls::preset_with(preset, true), || {
+                press(&mut app, &ctx, egui::Key::ArrowRight, mods)
+            });
+            let step = if fine {
+                crate::span_edit::FINE_NUDGE_BEATS as f32
+            } else {
+                1.0 / app.grid_division as f32
+            };
+            for (id, start) in [(a, 4.0), (b, 6.0)] {
+                let moved = start_of(&app, id) - start;
+                assert!((moved - step).abs() < 1e-5, "{preset:?} {mods:?}: {moved}");
+            }
+        }
     }
 
     #[test]

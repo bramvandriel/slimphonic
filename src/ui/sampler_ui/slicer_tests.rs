@@ -1464,13 +1464,13 @@ fn a_dragged_proposal_moves_in_one_undo_step_and_survives_a_knob_turn() {
     });
 }
 
-/// With Grid on a dragged point lands on a beat; with the precision modifier held it lands
+/// With Grid on a dragged point lands on a beat; with the grid modifier held it lands
 /// where it was let go.
 #[test]
-fn the_precision_modifier_frees_a_slice_drag_from_the_snap() {
+fn the_grid_modifier_frees_a_slice_drag_from_the_snap() {
     crate::settings::with_temp_config_home(|| {
         let moved = |modifiers: egui::Modifiers| {
-            let mut rig = Rig::slicer("precision");
+            let mut rig = Rig::slicer("grid_key");
             rig.app.tracks[rig.idx]
                 .view
                 .sampler_waveform_cache
@@ -1485,7 +1485,7 @@ fn the_precision_modifier_frees_a_slice_drag_from_the_snap() {
         // Two seconds at 120 BPM: a beat is a quarter of the sample.
         let snapped = moved(egui::Modifiers::NONE);
         assert!((snapped - 0.25).abs() < 1e-4, "{snapped}");
-        // Every modifier at once, whichever one the scheme calls precision.
+        // Every modifier at once, whichever one the scheme gives the grid.
         let all = egui::Modifiers {
             alt: true,
             ctrl: true,
@@ -2519,7 +2519,7 @@ fn the_envelope_picture_follows_the_heard_attack_and_returns_to_the_set_one() {
 }
 
 #[test]
-fn the_precision_key_drags_a_play_marker_a_tenth_as_far() {
+fn the_fine_key_drags_a_play_marker_a_tenth_as_far() {
     let moved = |held: egui::Modifiers| {
         let mut rig = Rig::plain("fine_marker");
         let end = rig.control("Play End").clone();

@@ -858,7 +858,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Release, Pan, Tuning, Pressure, Bright, then the clip-automation targets.
   Release, Pressure and Bright (snap to the CC74 grid, readout "Bright 64") are unipolar bars like velocity (snap 1/127),
   Pan and Tuning bipolar about a centre line (the Tuning lane's scale stays ±12; a stored value past it draws at the edge) (pan snaps to 0.05, tuning to
-  whole semitones; the precision modifier frees pan and steps tuning in
+  whole semitones; the fine modifier frees pan and steps tuning in
   cents; pressure and release stay 1/127 regardless). A note at its
   default draws a ghost tick, a double-click resets, one undo step per
   gesture.
@@ -1034,7 +1034,7 @@ inventing a third way to shape new state.
   left-edge trim does. Alt+Q/Ctrl+U (`quantize_selected_clips_start`) act on every
   member. Left/Right (`nudge_selected_clips`, from `app_keys.rs`, not while
   the Browser has the keyboard) move the set by one grid step, or by
-  `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped) with the precision
+  `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped) with the grid
   modifier; all-or-nothing, so none passes beat 0. Each of these is one undo
   step (`as_one_undo_step`). A single selected clip keeps the plain drag,
   track change included. Vertical moves of a set are not offered.
@@ -1756,8 +1756,8 @@ while Shift selects), and on Linux Alt stays off all four
 modifier rows (grid, fine, copy, select; a preset's Alt grid gets the
 permutation substitute, and an Alt fine follows it) until the user ticks "Alt with the mouse works
 on this desktop", because the desktop's window-move grab eats Alt+press. The fine key of Ableton,
-FL Studio and Cubase equals their grid key: those products' own (Shift, Ctrl, Shift) starts the
-value drag here, which would then always run in fine steps. The
+FL Studio and Cubase (Shift, Ctrl, Shift) also starts the value drag, so during such a drag the
+grid key gives the fine steps (`value_drag_fine`). The
 grid modifier also picks the fine nudge: Left/Right move selected
 clips or notes by `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped)
 instead of a grid step.

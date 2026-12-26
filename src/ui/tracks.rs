@@ -247,7 +247,7 @@ impl SlimphonicApp {
             ));
             super::widgets::main_pane_header(ui, "Tracks", trailing);
 
-            // The precision modifier (`controls`, Shift by default) bypasses
+            // The grid modifier (`controls`, Shift by default) bypasses
             // grid snapping, read every frame so it toggles live mid-drag.
             let snap_bypass_held =
                 ui.input(|inp| !crate::controls::current().snap(true, &inp.modifiers));
@@ -763,7 +763,7 @@ impl SlimphonicApp {
                     bar_beats: beats_per_bar,
                     grid: snap_grid,
                     snap: self.snap_enabled,
-                    precision: snap_bypass_held,
+                    grid_held: snap_bypass_held,
                 };
                 row.actions.sections = draw_sections_lane(ui, &sections_view);
                 self.tracks_view.selected_section_rect = self

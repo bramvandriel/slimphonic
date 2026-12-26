@@ -58,7 +58,7 @@ fn the_box_fill_is_painted_for_two_selected_notes_and_not_for_one() {
 }
 
 #[test]
-fn only_a_box_released_with_precision_is_tight_and_new_ids_round_it_again() {
+fn only_a_box_released_with_the_grid_key_is_tight_and_new_ids_round_it_again() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
     let (from, to) = (egui::pos2(450.0, 180.0), egui::pos2(600.0, 280.0));
@@ -115,7 +115,7 @@ fn a_border_strip_stretches_the_selection_and_a_click_or_a_press_beside_it_does_
         (none, 0.5, 4.0, 3.0, 8.0, [(0.0, 1.0), (1.0, 1.0)], 2),
         // a border at beat 0 has its strip inside; dragged to 2, about the right border
         (none, 0.5, 0.0, 3.0, 2.0, [(2.0, 0.25), (2.25, 0.25)], 2),
-        // beat 6.08 snaps to 6, or stays with precision held
+        // beat 6.08 snaps to 6, or stays with the grid key held
         (none, 0.5, 4.0, 3.0, 6.08, [(0.0, 0.75), (0.75, 0.75)], 2),
         (fine, 0.5, 4.0, 3.0, 6.08, [(0.0, 0.76), (0.76, 0.76)], 2),
         // notes already shorter than the smallest length do not jump at the press

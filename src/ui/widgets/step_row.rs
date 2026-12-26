@@ -5,7 +5,7 @@
 //! mouse conventions: a left click cycles a cell off, normal, accent, off; a right click
 //! clears it (no menu); a vertical left-drag sets that one cell's level like turning a knob,
 //! the readouts showing the velocity it plays; the velocity wheel over a lit cell does the same, five
-//! levels a notch (one with the scheme's precision modifier). With pitch and pan lanes
+//! levels a notch (one with the scheme's fine key). With pitch and pan lanes
 //! (`StepLanes`), Shift
 //! changes a step's pitch (up/down, a semitone per 6 px) or pan (left/right, 5 % per 4 px),
 //! the axis picked from the first 4 px of motion and then kept; Shift + click resets both.
@@ -28,7 +28,7 @@ const GROUP_GAP: f32 = 7.0;
 const ROW_HEIGHT: f32 = 24.0;
 const CELL_HEIGHT: f32 = 16.0;
 const MAX_VELOCITY: u8 = 127;
-/// Level units per velocity-wheel notch; the precision modifier gives one.
+/// Level units per velocity-wheel notch; the fine key gives one.
 const WHEEL_LEVEL_STEP: i32 = 5;
 const PIXELS_PER_SEMITONE: f32 = 6.0;
 /// A pan drag moves one 5 % step per this many pixels, on a step and on a note.
@@ -48,7 +48,7 @@ pub(crate) const STEP_SHORTCUTS: (&str, &[(&str, &str)]) = (
         ("Drag up / down", "A step's velocity"),
         (
             "{velocity_wheel}",
-            "A lit step's velocity, 5 per notch (1 with the precision modifier, with Alt as the key)",
+            "A lit step's velocity, 5 per notch (1 with the fine steps key, with Alt as the key)",
         ),
         (
             "Shift + drag up / down",

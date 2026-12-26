@@ -1,5 +1,5 @@
 //! The selection box: a faint rectangle behind two or more selected notes, rounded out to whole
-//! bars unless the box drag that made the selection was released with the precision modifier
+//! bars unless the box drag that made the selection was released with the grid modifier
 //! (`MidiClip::tight_box`), and at least `MIN_ROWS` rows high. A pure function of the notes and
 //! the selection, recomputed every frame.
 

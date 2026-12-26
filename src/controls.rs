@@ -218,7 +218,8 @@ pub(crate) enum Intention {
 pub(crate) struct Controls {
     /// Ignores the grid.
     grid: Modifier,
-    /// Fine steps. It may equal any other row's key: it is read where none of them applies.
+    /// Fine steps. It may equal any other row's key; where it starts the gesture itself, the
+    /// grid key stands in (`fine_beside`).
     fine: Modifier,
     copy: Modifier,
     select: Modifier,
@@ -258,9 +259,9 @@ impl Controls {
         c
     }
 
-    /// The column as the table spells it, Alt where the product uses it. The fine key of
-    /// Ableton, FL Studio and Cubase is not the product's own (Shift, Ctrl, Shift): that is the
-    /// key that starts the value drag there, so every such drag would run in fine steps.
+    /// The column as the table spells it (grid, fine, copy, select, ...), Alt where the product
+    /// uses it. The fine key of Ableton, FL Studio and Cubase also starts the value drag:
+    /// `fine_beside` has the rule for it.
     fn preset_unrepaired(preset: Preset) -> Controls {
         let (grid, fine, copy, select, rmb, rename, note_double_click) = match preset {
             Preset::Slimphonic | Preset::Custom => (
@@ -277,7 +278,7 @@ impl Controls {
             // deletes a note.
             Preset::Ableton => (
                 Modifier::Alt,
-                Modifier::Alt,
+                Modifier::Shift,
                 Modifier::Ctrl,
                 Modifier::Ctrl,
                 RmbAction::Menu,
@@ -288,7 +289,7 @@ impl Controls {
             // right-click deletes.
             Preset::FlStudio => (
                 Modifier::Alt,
-                Modifier::Alt,
+                Modifier::Ctrl,
                 Modifier::Shift,
                 Modifier::Ctrl,
                 RmbAction::Delete,
@@ -309,7 +310,7 @@ impl Controls {
             // Cubase: Ctrl disables snap, Alt+drag copies, Shift+click adds.
             Preset::Cubase => (
                 Modifier::Ctrl,
-                Modifier::Ctrl,
+                Modifier::Shift,
                 Modifier::Alt,
                 Modifier::Shift,
                 RmbAction::Menu,
@@ -647,19 +648,27 @@ impl Controls {
         }
     }
 
-    /// Whether a velocity-wheel notch is one unit: the fine key, unless Shift is the
-    /// wheel's own key. The second key does not count: Alt is the wheel's own.
-    pub(crate) fn velocity_wheel_fine(&self, mods: &egui::Modifiers) -> bool {
-        self.alt_press_usable() && self.fine.held(mods)
+    /// Whether fine steps are asked for in a gesture on a note that `own` starts: by the fine
+    /// key, or by the grid key where the fine key is `own`; never by `own` itself. The second key
+    /// does not count: Alt has its own jobs on a note.
+    fn fine_beside(&self, own: Modifier, mods: &egui::Modifiers) -> bool {
+        let key = [self.fine, self.grid].into_iter().find(|m| *m != own);
+        key.is_some_and(|m| m.held(mods))
     }
 
-    /// Whether a value drag runs in fine steps: the fine key, which the Ctrl+Shift
-    /// chord may already hold, so there only Alt pressed mid-drag counts (as `snap` allows it).
-    /// The second key does not count: Alt is the drag's own.
+    /// Whether a velocity-wheel notch is one unit (`fine_beside`); never while Shift is the
+    /// wheel's own key.
+    pub(crate) fn velocity_wheel_fine(&self, mods: &egui::Modifiers) -> bool {
+        self.alt_press_usable() && self.fine_beside(Modifier::Alt, mods)
+    }
+
+    /// Whether a value drag runs in fine steps (`fine_beside`). The Ctrl+Shift chord holds the
+    /// grid and the fine key already, so there only Alt pressed mid-drag counts (as `snap`
+    /// allows it).
     pub(crate) fn value_drag_fine(&self, mods: &egui::Modifiers) -> bool {
         let value = self.value_modifier();
         let alt_mid_drag = ALT_MOUSE_RESERVED_HERE && mods.alt && value != Some(Modifier::Alt);
-        alt_mid_drag || (value.is_some() && self.fine.held(mods))
+        alt_mid_drag || value.is_some_and(|own| self.fine_beside(own, mods))
     }
 
     /// How a click modifies the selection. Shift alone ranges unless Shift
@@ -781,11 +790,24 @@ impl Controls {
     }
 }
 
-/// The keys column of a shortcuts-help row: a brace token is the current
+/// The keys column of a shortcuts-help row: each brace token in it is the current
 /// scheme's binding for that intention, anything else is itself.
 pub(crate) fn shortcut_keys(keys: &str) -> String {
+    let (mut out, mut rest) = (String::new(), keys);
+    while let Some((start, len)) = rest
+        .find('{')
+        .and_then(|s| Some((s, rest[s..].find('}')? + 1)))
+    {
+        out += &Os::CURRENT.key_names(&rest[..start]);
+        out += &token_keys(&rest[start..start + len]);
+        rest = &rest[start + len..];
+    }
+    out + &Os::CURRENT.key_names(rest)
+}
+
+fn token_keys(token: &str) -> String {
     let scheme = current();
-    match keys {
+    match token {
         "{select}" => capitalized(&scheme.describe(Intention::ToggleSelect)),
         "{range}" => capitalized(&scheme.describe(Intention::RangeSelect)),
         "{rename}" => capitalized(&scheme.describe(Intention::Rename)),
@@ -804,7 +826,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
         "{cut_repeat}" => capitalized(&scheme.describe(Intention::CutRepeat)),
         "{grid}" => scheme.grid().label().to_string(),
         "{fine_nudge}" => format!("{} + Left / Right", scheme.grid().label()),
-        other => Os::CURRENT.key_names(other),
+        other => other.to_string(),
     }
 }
 
@@ -896,16 +918,16 @@ pub(crate) fn set_current(controls: Controls) {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ControlsSetting {
     pub preset: String,
-    /// Empty when absent, so the row is reported and takes the saved preset's own value.
+    /// Absent in a file from before the row existed, as `fine` and `note_double_click`: the
+    /// saved preset's own value then.
     #[serde(default)]
-    pub grid: String,
+    pub grid: Option<String>,
     #[serde(default)]
-    pub fine: String,
+    pub fine: Option<String>,
     pub copy: String,
     pub select: String,
     pub rmb: String,
     pub rename: String,
-    /// Absent in a file from before the row existed: the saved preset's own value then.
     #[serde(default)]
     pub note_double_click: Option<String>,
     #[serde(default)]
@@ -916,8 +938,8 @@ impl Controls {
     pub(crate) fn to_setting(self) -> ControlsSetting {
         ControlsSetting {
             preset: self.preset_of().id().to_string(),
-            grid: self.grid.id().to_string(),
-            fine: self.fine.id().to_string(),
+            grid: Some(self.grid.id().to_string()),
+            fine: Some(self.fine.id().to_string()),
             copy: self.copy.id().to_string(),
             select: self.select.id().to_string(),
             rmb: self.rmb.id().to_string(),
@@ -935,8 +957,8 @@ impl Controls {
         let picked = stored_choice("controls.preset", Some(&s.preset), Preset::Custom);
         let column = Controls::preset_unrepaired(picked);
         let mut c = Controls {
-            grid: stored_choice("controls.grid", Some(&s.grid), column.grid),
-            fine: stored_choice("controls.fine", Some(&s.fine), column.fine),
+            grid: stored_choice("controls.grid", s.grid.as_deref(), column.grid),
+            fine: stored_choice("controls.fine", s.fine.as_deref(), column.fine),
             copy: stored_choice("controls.copy", Some(&s.copy), base.copy),
             select: stored_choice("controls.select", Some(&s.select), base.select),
             rmb: stored_choice("controls.rmb", Some(&s.rmb), base.rmb),
@@ -1127,23 +1149,30 @@ mod tests {
     #[test]
     fn each_presets_grid_and_fine_keys_and_the_second_key_of_the_default() {
         use Modifier::{Alt, Ctrl, Shift};
-        for (preset, grid, fine, also) in [
-            (Preset::Slimphonic, Shift, Shift, Some(Alt)),
-            (Preset::Ableton, Alt, Alt, None),
-            (Preset::FlStudio, Alt, Alt, None),
-            (Preset::Bitwig, Shift, Shift, None),
-            (Preset::Cubase, Ctrl, Ctrl, None),
-        ] {
-            let c = Controls::preset_with(preset, true);
-            assert_eq!(c.also(), also, "{preset:?}");
-            for &m in Modifier::ALL {
-                let (mods, second) = (holding(m), also == Some(m));
-                let unsnaps = m == grid || second || (ALT_MOUSE_RESERVED_HERE && m == Alt);
-                assert_eq!(!c.snap(true, &mods), unsnaps, "{preset:?} {m:?}");
-                assert_eq!(c.grid_held(&mods), m == grid || second, "{preset:?} {m:?}");
-                assert_eq!(c.fine(&mods), m == fine || second, "{preset:?} {m:?}");
-            }
-        }
+        // Every key that works for a row when held alone; one assertion, so a failure shows
+        // every wrong cell.
+        let works = |reads: &dyn Fn(&egui::Modifiers) -> bool| -> Vec<Modifier> {
+            let all = Modifier::ALL.iter().copied();
+            all.filter(|m| reads(&holding(*m))).collect()
+        };
+        let table = Preset::NAMED.map(|p| {
+            let c = Controls::preset_with(p, true);
+            let (grid, fine) = (works(&|m| c.grid_held(m)), works(&|m| c.fine(m)));
+            (p, grid, fine, c.also())
+        });
+        let expected = [
+            (
+                Preset::Slimphonic,
+                vec![Shift, Alt],
+                vec![Shift, Alt],
+                Some(Alt),
+            ),
+            (Preset::Ableton, vec![Alt], vec![Shift], None),
+            (Preset::FlStudio, vec![Alt], vec![Ctrl], None),
+            (Preset::Bitwig, vec![Shift], vec![Shift], None),
+            (Preset::Cubase, vec![Ctrl], vec![Shift], None),
+        ];
+        assert_eq!(table, expected);
         // Alt keeps its own jobs on a note: the value drag and the wheel, neither of them fine.
         let mut c = Controls::preset_with(Preset::Slimphonic, true);
         let alt = holding(Alt);
@@ -1252,6 +1281,7 @@ mod tests {
         let c = Controls::default(); // Shift
         assert!(c.snap(true, &mods(false, false, false)));
         assert!(!c.snap(true, &mods(true, false, false)));
+        assert!(!c.snap(true, &mods(false, false, true)), "the second key");
         assert!(!c.snap(false, &mods(false, false, false)));
         assert!(c.fine(&mods(true, false, false)));
         assert!(!c.fine(&mods(false, true, false)));
@@ -1319,20 +1349,25 @@ mod tests {
                 }
             }
         }
+        // Alt as the fine key too: the wheel's own key alone stays coarse, the grid key is fine.
+        let mut c = Controls::preset_with(Preset::Slimphonic, true);
+        c.set_fine(Modifier::Alt);
+        assert!(!c.velocity_wheel_fine(&held(false, true, false)));
+        assert!(c.velocity_wheel_fine(&held(true, true, false)));
     }
 
     #[test]
     fn value_drag_per_preset_and_alt_state() {
         // Plan section 3: the one modifier that is neither grid nor copy; Ctrl+Shift where
-        // that is Alt and Alt with the mouse is reserved.
+        // that is Alt and Alt with the mouse is reserved. Then the key that makes the drag fine.
         let cells = [
-            (Preset::Slimphonic, "Alt"),
-            (Preset::Ableton, "Shift"),
-            (Preset::FlStudio, "Ctrl"),
-            (Preset::Bitwig, "Alt"),
-            (Preset::Cubase, "Shift"),
+            (Preset::Slimphonic, "Alt", "Shift"),
+            (Preset::Ableton, "Shift", "Alt"),
+            (Preset::FlStudio, "Ctrl", "Alt"),
+            (Preset::Bitwig, "Alt", "Shift"),
+            (Preset::Cubase, "Shift", "Ctrl"),
         ];
-        for (preset, usable) in cells {
+        for (preset, usable, fine) in cells {
             for alt_ok in [true, false] {
                 let c = Controls::preset_with(preset, alt_ok);
                 let reserved = ALT_MOUSE_RESERVED_HERE && !alt_ok;
@@ -1351,6 +1386,10 @@ mod tests {
                     let chord = held("Ctrl+Shift");
                     assert!(!c.value_drag_fine(&chord), "the chord holds fine already");
                     assert!(c.value_drag_fine(&egui::Modifiers { alt: true, ..chord }));
+                } else {
+                    assert!(!c.value_drag_fine(&held(usable)), "{preset:?}: coarse");
+                    let both = held(&format!("{usable}+{fine}"));
+                    assert!(c.value_drag_fine(&both), "{preset:?}: {fine} is fine");
                 }
             }
         }
@@ -1406,8 +1445,8 @@ mod tests {
         }
         let bad = ControlsSetting {
             preset: "nope".into(),
-            grid: "ctrl".into(),
-            fine: "nope".into(),
+            grid: Some("ctrl".into()),
+            fine: Some("nope".into()),
             copy: "ctrl".into(),
             select: "shift".into(),
             rmb: "delete".into(),
@@ -1449,5 +1488,18 @@ mod tests {
         assert_eq!(capitalized(""), "");
         assert_eq!(shortcut_keys("Ctrl + Z"), "Ctrl + Z");
         assert!(shortcut_keys("{delete}").contains(" / "));
+        let wheel = Controls::default().velocity_wheel_key();
+        for (keys, shown) in [
+            (
+                "{grid} while selecting with a box",
+                "Shift while selecting with a box",
+            ),
+            (
+                "{velocity_wheel} over a note",
+                &format!("{wheel} + wheel over a note"),
+            ),
+        ] {
+            assert_eq!(shortcut_keys(keys), shown);
+        }
     }
 }

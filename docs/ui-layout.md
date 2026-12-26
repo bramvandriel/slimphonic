@@ -57,7 +57,7 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; one decimal at rest and while dragged so it does not jump between 120 and 120.5, up to two decimals while typed; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries and, under them, the active sync mode's offset field ("Send offset" or "Follow offset", ms, -100..=100, drag with the precision key for 0.1 steps, double-click resets, beside its share of a sixteenth at the current tempo; none in Internal; `draw_sync_offset_field`, saved in `settings.json` per mode), then, under a separator, the **Ableton Link** checkbox (`ui/link_ui.rs`, `link_view`: "Ableton Link: Disabled", or "Ableton Link: Enabled (2 peers)"; a checkbox, not a fourth radio, because it combines with Send MIDI clock and turns Follow MIDI clock off, with a Status line) and, shown only while it is on and indented under it, "Start Stop Sync" (saved; off by default). While Ableton Link is on, the tempo field shows the session's tempo and a peer-count digit in the accent colour sits where Follow shows "EXT" ("0" alone, "9+" past nine; the digit carries no name), the field's tooltip reads "Ableton Link: Enabled, 2 peers" ("no peers" alone; after 10 s alone it adds "No peers found. Other Ableton Link apps must be on the same network, and a firewall must allow UDP port 20808.") and the field stays editable: an edit changes the project's tempo and is sent to the session. While a quantized launch waits (Play with peers) the Play button's face fills from the left with the bar's progress, under the icon (`paint_launch_fill`; Escape or a second Play cancels), and the **Controls** dialog
+  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; one decimal at rest and while dragged so it does not jump between 120 and 120.5, up to two decimals while typed; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries and, under them, the active sync mode's offset field ("Send offset" or "Follow offset", ms, -100..=100, drag with the fine key for 0.1 steps, double-click resets, beside its share of a sixteenth at the current tempo; none in Internal; `draw_sync_offset_field`, saved in `settings.json` per mode), then, under a separator, the **Ableton Link** checkbox (`ui/link_ui.rs`, `link_view`: "Ableton Link: Disabled", or "Ableton Link: Enabled (2 peers)"; a checkbox, not a fourth radio, because it combines with Send MIDI clock and turns Follow MIDI clock off, with a Status line) and, shown only while it is on and indented under it, "Start Stop Sync" (saved; off by default). While Ableton Link is on, the tempo field shows the session's tempo and a peer-count digit in the accent colour sits where Follow shows "EXT" ("0" alone, "9+" past nine; the digit carries no name), the field's tooltip reads "Ableton Link: Enabled, 2 peers" ("no peers" alone; after 10 s alone it adds "No peers found. Other Ableton Link apps must be on the same network, and a firewall must allow UDP port 20808.") and the field stays editable: an edit changes the project's tempo and is sent to the session. While a quantized launch waits (Play with peers) the Play button's face fills from the left with the bar's progress, under the icon (`paint_launch_fill`; Escape or a second Play cancels), and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
   `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
   first preset is called "Default", and all three Alt pills are greyed with one
@@ -328,7 +328,7 @@ conversation, not ad hoc descriptions like "the left panel":
   empty. A section is a bar over its span in `name_color::muted` of its name's colour (`color_for_name`) or its
   override, its name at the left, outlined 1 px when selected. A view goes in, `SectionAction`s come out
   (`apply_section_actions`). A body drag moves and an edge drag resizes through the clips' own `classify_press`
-  and `resize_placement`, snapped to bars (the precision key: the grid; Snap off: free), drawn clamped by
+  and `resize_placement`, snapped to bars (with a key that ignores the grid: to the grid; Snap off: free), drawn clamped by
   `sections::clamp_edit` and committed once on release (one undo step); Escape ends the drag in egui and nothing
   commits. A double-click on empty lane makes a section from that bar line (`add_section_at`) and opens its name
   field; a click selects it (clearing the clip selection) and puts the start position at its start; the scheme's
@@ -499,7 +499,7 @@ conversation, not ad hoc descriptions like "the left panel":
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
   changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it
   lays notes back to back on the row the drag began on, the first where a click would place it
-  (`snap_place`, whatever Snap or the precision modifier say), slot k at `first + k * step` on either side once the pointer reaches it, the step being the
+  (`snap_place`, whatever Snap or the grid modifier say), slot k at `first + k * step` on either side once the pointer reaches it, the step being the
   note length rounded up to the grid (`clip_placement::stamp_step`; the exact length with Snap off
   or bypassed), each note keeping its own length (`span_edit::paint_slots`). A slot a note of that pitch overlaps at all is skipped, never shortened
   or removed, and stays visited; dragging back removes nothing; no slot starts before beat 0 or past
@@ -511,7 +511,7 @@ conversation, not ad hoc descriptions like "the left panel":
   takes a second click; with nothing selected, or with the selection modifier held, it places one
   note in the same click. A press on a note, the right button, the wheel, a middle drag and the key
   column behave the same in both modes. In **Listen** (key **4**) a primary press held on a note sounds that note at its velocity while the button is down, and one held on empty space scrubs: a cut line follows the pointer and the notes under it sound at their velocities as it moves (`piano_roll/listen.rs`, `PanelResult::listened`, sent to the clip's preview tracks by the window); time does not run, release stops everything, nothing is selected, moved or placed, and nothing sounds while the song plays. In **Cut** a click on a note splits it at the pointer's beat (nearest grid
-  line while snapping, unsnapped with the precision modifier) through `edit_ops::split_note`: the
+  line while snapping, unsnapped with the grid modifier) through `edit_ops::split_note`: the
   left part keeps the id, start, velocity and the curve points before the cut, with the default
   release velocity; the right part gets a new id, the note's release velocity and each curve opening
   with the value in force at the cut, the later points rebased, so both sound as the whole did; a cut
@@ -885,11 +885,11 @@ the length the lane draws); a clip already longer keeps it until its edge is dra
 beside Ctrl+D in `ui/tracks.rs` (they read the Copy/Cut/Paste events through
 `timeline::clipboard_events`, as the piano roll does; a copy also writes the marker text "Slimphonic clips" to the OS clipboard, since egui-winit sends Paste only with text there), all behind `i.focused` and the same
 text-edit guards. In the piano roll the box is the same widget; the arrow
-keys transpose the selected notes and ring only a lone note, and the precision
+keys transpose the selected notes and ring only a lone note, and the grid
 modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 Two or more selected notes show a faint **selection box** behind them (`piano_roll/selection_box.rs`,
 in every tool, no outline): rounded out to whole bars, or tight around the notes when the box drag
-that made the selection was released with the precision modifier held (`MidiClip::tight_box`, the
+that made the selection was released with the grid modifier held (`MidiClip::tight_box`, the
 selected ids at that release; the box is tight only while it equals the selection, so
 paste, duplicate or a copy drag (new ids) gives a bar-rounded box again; arrow keys, or Ctrl+A
 over the same notes, keep it tight). It is at least 3 rows high. In Edit its left and right
@@ -898,7 +898,7 @@ inside at beat 0), a note under the pointer wins, a click on a strip does nothin
 (`DragState::Stretch`) scales the selected notes' starts, ends and curve points about the other
 border (`edit_ops::stretch`: pure proportion, off-grid results stay, velocity and pan are
 untouched); the box follows the handle meanwhile and re-rounds at release. The handle's beat is the
-pointer's, snapped like a resize unless precision is held (the border's own start is also a snap
+pointer's, snapped like a resize unless the grid modifier is held (the border's own start is also a snap
 point), between beat 0 and the grid's end as drawn at the press, and never closer to the other
 border than the shortest selected note's smallest length allows (a note already shorter does not
 jump). One undo step, only when the notes changed; Escape restores them.
@@ -1171,7 +1171,7 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
   (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its
   switch; Length, the bars the play region fills at the Sample Tempo: text and a knob flush
   right (`ValueKnob` over `LogRaw`; a drag or wheel snaps to the ladder 1/4 .. 32 bars, those
-  within the tempo range, and with the precision key to whole beats; a double-click puts back
+  within the tempo range, and with the fine key to whole beats; a double-click puts back
   the automatic length, `app_samples::automatic_tempo`; typing takes any length); Keep onsets;
   and, for a WAV that states its own tempo (ACID chunk, read once per sample into
   `WaveformCache::file_tempo`), a small read-only line "Was 90, now 65 BPM", "Was 90 BPM" with
