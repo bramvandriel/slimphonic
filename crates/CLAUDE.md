@@ -422,11 +422,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   classes, a `keep`-only note stays current but is never chosen fresh, Hold (0..1) is a
   hysteresis of up to 45 cents (`hysteresis_cents`); an accepted octave jump is simply a
   note change an octave away. `analyse(mono, sample_rate)` (`harmony.rs`) cuts a sample at its
-  `onsets`, reads each cut as a note by `detect_root` (its fundamental must sound, or a chord
-  would read as the low note its period suggests) or as a chord by `fft::BandAnalysis` per
-  semitone from D3 to B6 folded onto the pitch classes, off-pitch samples included, and merges
-  equal neighbours. Known limits: a change with no attack (a legato pad or line) may not be cut,
-  and a chord over its own root two octaves down reads as that low note. Raise
+  `onsets` and long cuts in pieces of 0.4 s or more, reads each as a note by `detect_root` (its
+  fundamental must sound, or a chord would read as the low note its period suggests) or as a chord
+  by `fft::BandAnalysis` per semitone from D3 to B6 folded onto the pitch classes, off-pitch
+  samples included, and merges equal neighbours with no silence between them. Positions are in
+  seconds. Known limits: a change with no attack (a legato pad or line) is placed only to within
+  a piece, and a chord over its own root two octaves down reads as that low note. Raise
   `DETECTOR_VERSION` with every change that can alter a result.
 - `psola` — the Fast shifter, TD-PSOLA (`lib.rs`: `Shifter`, `Config`, `latency_frames`;
   `marks.rs`: the pitch marks, the next one at the last plus the period and snapped (+-0.25 period)

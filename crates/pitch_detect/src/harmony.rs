@@ -9,9 +9,12 @@ use fft::{BandAnalysis, BandPlan};
 /// Raised with every change that can alter a result, so a saved one is known to be stale.
 pub const DETECTOR_VERSION: u32 = 1;
 
-/// Closer onsets make one area: YIN needs 95 ms (and `ONSET_LEAD_SECS` comes off), while longer
-/// would join the sixteenths at 120 bpm (125 ms).
-const MIN_AREA_SECS: f32 = 0.12;
+/// Closer onsets make one area: YIN needs 100 ms at 44.1 kHz (95 at 48) and `ONSET_LEAD_SECS`
+/// comes off, while longer would join the sixteenths at 120 bpm.
+const MIN_AREA_SECS: f32 = 0.125;
+/// A longer cut is read in pieces of at least this, or a change without an attack (a legato pad)
+/// would go by unseen: shorter pieces find it closer, but leave less to tell semitones apart.
+const PIECE_SECS: f32 = 0.4;
 /// An area stops this long before the next onset, which may be found a little after its sound
 /// begins: a few loud samples there would hide the silence between two notes.
 const ONSET_LEAD_SECS: f32 = 0.02;
@@ -23,8 +26,6 @@ const QUIET_DB: f32 = -40.0;
 const FFT_LENGTHS: [usize; 3] = [16_384, 8192, 4096];
 /// How many of `FFT_LENGTHS` are fine enough to read a chord.
 const CHORD_LENGTHS: usize = 2;
-/// The single notes named, C1 to B6 (YIN's own range).
-const NOTES: std::ops::RangeInclusive<u8> = 24..=95;
 /// The semitones a chord is read from, D3 to B6: below, one runs into the next.
 const CHORD_NOTES: std::ops::RangeInclusive<u8> = 50..=95;
 /// Half the band, in semitones, the tuning is judged by: narrow enough that energy between two
@@ -35,6 +36,9 @@ const TUNING_SHARE: f32 = 0.01;
 /// A note's fundamental holds at least this share of the power (-40 dB): lower takes a chord for
 /// the note its period suggests, higher misses a bass note that is nearly all overtones.
 const FUNDAMENTAL_SHARE: f32 = 1e-4;
+/// A fundamental lower than this many FFT bins cannot be checked: a tone an octave up leaks more
+/// than `FUNDAMENTAL_SHARE` into its band, so a short low power chord would read as a note.
+const MIN_FUNDAMENTAL_BINS: f32 = 5.5;
 /// Level compression, `ln(1 + COMPRESSION * power)` with the strongest semitone at 1: higher
 /// hears a chord's quiet tones, and its overtones as tones too.
 const COMPRESSION: f32 = 20.0;
@@ -45,14 +49,16 @@ const TONE_SHARE: f32 = 0.35;
 /// areas and more of them wrongly.
 const MARGIN: f32 = 0.06;
 
-/// A stretch of the sample, in frames, and what sounds there.
+/// A stretch of the sample and what sounds there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Area {
-    pub from: usize,
-    pub to: usize,
+    /// In seconds, so a saved area holds at whatever rate the sample is decoded next time.
+    pub from: f64,
+    pub to: f64,
     pub reading: Reading,
-    /// 0 to 1, comparable only between readings of one sort: for a note the share of it that held
-    /// the pitch, for a chord how far it beat the next reading.
+    /// The least certain piece's, on a scale per sort of reading, so each needs its own
+    /// threshold: a note's is YIN's confidence times the share of it that held the pitch (0.72
+    /// to 1), a chord's is how far it beat the next reading (from `MARGIN`, rarely above 0.3).
     pub certainty: f32,
 }
 
@@ -93,46 +99,53 @@ pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
     }
     let quiet = peak * decibel::db_to_gain(QUIET_DB);
     let shortest = (MIN_AREA_SECS * sample_rate as f32) as usize;
-    let lead = ((ONSET_LEAD_SECS * sample_rate as f32) as usize).min(mono.len());
     let spectra = Spectra::new(sample_rate);
     let tuning = spectra.tuning(mono);
 
     let mut areas: Vec<Area> = Vec::new();
-    let mut follows_named = false;
-    for cut in cuts(mono, sample_rate, shortest).windows(2) {
-        let area = sounding(mono, cut[0], cut[1] - lead, quiet).and_then(|(from, to)| {
-            let (reading, certainty) = spectra.read(&mono[from..to], tuning)?;
-            Some(Area {
+    for (from, to) in pieces(mono, sample_rate, shortest, quiet) {
+        let Some((reading, certainty)) = spectra.read(&mono[from..to], tuning) else {
+            continue;
+        };
+        let secs = |frame: usize| frame as f64 / sample_rate as f64;
+        let (from, to) = (secs(from), secs(to));
+        match areas.last_mut() {
+            Some(last) if last.reading == reading && from - last.to < f64::from(MIN_AREA_SECS) => {
+                last.to = to;
+                last.certainty = last.certainty.min(certainty);
+            }
+            _ => areas.push(Area {
                 from,
                 to,
                 reading,
                 certainty,
-            })
-        });
-        let named = area.is_some();
-        match (area, areas.last_mut()) {
-            (Some(area), Some(last)) if follows_named && last.reading == area.reading => {
-                last.to = area.to;
-                last.certainty = last.certainty.max(area.certainty);
-            }
-            (Some(area), _) => areas.push(area),
-            (None, _) => {}
+            }),
         }
-        follows_named = named;
     }
     areas
 }
 
-/// The sample's start, its onsets and its end, none closer than `shortest` to the one before.
-fn cuts(mono: &[f32], sample_rate: u32, shortest: usize) -> Vec<usize> {
+/// The stretches to read: the sample cut at its onsets, none closer than `shortest` to the one
+/// before, each cut without the silence at its ends and a long one in equal pieces.
+fn pieces(mono: &[f32], sample_rate: u32, shortest: usize, quiet: f32) -> Vec<(usize, usize)> {
+    let lead = (ONSET_LEAD_SECS * sample_rate as f32) as usize;
+    let piece = ((PIECE_SECS * sample_rate as f32) as usize).max(1);
     let mut cuts = vec![0];
     for onset in onsets::detect(mono, sample_rate, &onsets::Config::DEFAULT) {
         if onset - cuts[cuts.len() - 1] >= shortest && mono.len() - onset >= shortest {
             cuts.push(onset);
         }
     }
-    cuts.push(mono.len());
-    cuts
+    cuts.push(mono.len() + lead);
+    let mut pieces = Vec::new();
+    for cut in cuts.windows(2) {
+        if let Some((from, to)) = sounding(mono, cut[0], cut[1] - lead, quiet) {
+            let count = ((to - from) / piece).max(1);
+            let at = |i: usize| from + (to - from) * i / count;
+            pieces.extend((0..count).map(|i| (at(i), at(i + 1))));
+        }
+    }
+    pieces
 }
 
 /// `from..to` without the silence at its ends.
@@ -157,11 +170,11 @@ struct Spectra {
 
 impl Spectra {
     fn new(sample_rate: u32) -> Self {
-        let octaves = (sample_rate as f32 / 48_000.0).log2().round();
-        let scale = octaves.clamp(-2.0, 3.0).exp2();
+        // Halvings from eight times the length, which 384 kHz takes: three at 44.1 and 48 kHz.
+        let halvings = (384_000 / sample_rate.max(1)).clamp(1, 32).ilog2();
         Self {
             plans: FFT_LENGTHS.map(|len| {
-                let len = (len as f32 * scale) as usize;
+                let len = (len * 8) >> halvings;
                 (len, BandPlan::new(len, len))
             }),
             sample_rate,
@@ -220,21 +233,25 @@ impl Spectra {
             return self.chord(area, tuning);
         };
         let note = (found.note as f32 + found.cents / 100.0 - tuning).round() as u8;
-        NOTES
-            .contains(&note)
-            .then_some((Reading::Note(note), found.confidence * found.agreement))
+        Some((Reading::Note(note), found.confidence * found.agreement))
     }
 
     /// A chord repeats too, at a pitch below its notes that nobody plays: C4 with G4 at C3's
     /// period, C4 E4 G4 at C2's. A real note sounds its fundamental.
     fn is_one_note(&self, area: &[f32], found: &Detected) -> bool {
         let fundamental = band(found.note as f32 + found.cents / 100.0, 0.5);
-        self.powers(&self.plans, area, &[self.whole_band(), fundamental])
-            .is_some_and(|p| p[1] >= FUNDAMENTAL_SHARE * p[0])
+        let fits = |(len, _): &&(usize, BandPlan)| *len <= area.len();
+        let checkable = self.plans.iter().find(fits).is_some_and(|(len, _)| {
+            fundamental.0 * *len as f32 >= MIN_FUNDAMENTAL_BINS * self.sample_rate as f32
+        });
+        checkable
+            && self
+                .powers(&self.plans, area, &[self.whole_band(), fundamental])
+                .is_some_and(|p| p[1] >= FUNDAMENTAL_SHARE * p[0])
     }
 
     /// The best of the four kinds on the twelve roots, when it clearly beats every other one and
-    /// the two readings that are no chord: one pitch class alone, and all twelve alike (noise).
+    /// one pitch class alone, which is no chord.
     fn chord(&self, area: &[f32], tuning: f32) -> Option<(Reading, f32)> {
         let bands: Vec<_> = CHORD_NOTES.map(|n| band(n as f32 + tuning, 0.5)).collect();
         let powers = self.powers(&self.plans[..CHORD_LENGTHS], area, &bands)?;
@@ -254,7 +271,7 @@ impl Spectra {
             }
             levels.sum::<f32>() / (length * (tones.count_ones() as f32).sqrt())
         };
-        let mut fits = vec![(fit(0, chords::ALL_PITCH_CLASSES), None)];
+        let mut fits = Vec::new();
         for root in 0..12 {
             fits.push((fit(root, 1), None));
             fits.extend(KINDS.map(|(kind, tones)| (fit(root, tones), Some((root as u8, kind)))));
