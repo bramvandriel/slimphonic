@@ -389,7 +389,8 @@ fn raise_thread_priority_unrecorded(tid: i32, role: RtRole, exact: Option<u32>) 
 static REALTIME_ALLOWED_IN_TEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Test hook: lets the next raises through to the OS. Only for an ignored live test, run alone.
+/// Test hook: lets the next raises through to the OS. Only for an ignored live test, run alone,
+/// and on Windows for a test's plugin host child, a process of its own.
 #[cfg(test)]
 pub(crate) fn allow_realtime_in_this_test_run() {
     REALTIME_ALLOWED_IN_TEST.store(true, Ordering::Relaxed);

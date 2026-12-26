@@ -215,7 +215,8 @@ layout (a folder beside the `.exe`, an app bundle's `Resources`) changes that on
 The cpal callback (in its first block), each pool worker (as it joins) and a plugin host child's
 audio thread (before its first job) register themselves with MMCSS as "Pro Audio"; a worker the
 mixer no longer wants, or a thread that ends, gives its slot back. The Audio popup reads
-"RT (MMCSS)". There is no runaway guard. Proven by experiment (2026-12-23):
+"RT (MMCSS)". There is no runaway guard. Test builds do not register, except the sandbox tests'
+host children, each a process of its own. Proven by experiment (2026-12-23):
 
 - `AvSetMmThreadCharacteristicsW("Pro Audio", &mut index)` acts on the calling thread only and
   returns a handle; `AvRevertMmThreadCharacteristics(handle)` undoes it.

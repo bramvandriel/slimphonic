@@ -67,7 +67,10 @@ impl Transfer {
 
     /// The bytes the started call moved, or `None` when it is still pending after `timeout`.
     fn finish(&mut self, timeout: Option<Duration>) -> Result<Option<usize>> {
-        let ms = timeout.map_or(INFINITE, |t| t.as_millis().min(INFINITE as u128 - 1) as u32);
+        let ms = timeout.map_or(INFINITE, |t| {
+            let rounded_up = t.as_nanos().div_ceil(1_000_000);
+            rounded_up.min(INFINITE as u128 - 1) as u32
+        });
         // SAFETY: a live event.
         match unsafe { WaitForSingleObject(self.done.as_raw_handle(), ms) } {
             WAIT_OBJECT_0 => {}

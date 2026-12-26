@@ -115,7 +115,8 @@ impl RtOutcome {
 /// OS lets no other thread do it (Windows); a no-op elsewhere. Called once,
 /// in the audio callback's first block: `register_callback_thread` says what
 /// it costs there. The id's receiver finds the result, a refusal included.
-/// A plugin host child's audio thread calls it before its first job.
+/// A plugin host child's audio thread calls it before its first job; it hands
+/// its id to nobody and asks `current_thread_is_realtime` itself.
 pub(crate) fn raise_self_before_handover() {
     #[cfg(windows)]
     windows::register_callback_thread();

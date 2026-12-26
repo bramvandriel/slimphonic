@@ -32,7 +32,7 @@ use crate::lock::AudioMutex;
 use crate::note_input::NOTE_EVENT_ROOM;
 use crate::note_log::{NoteList, TapEvent};
 use crate::param_mirror::gesture_edges;
-use crate::platform::{channel::Channel, gui_thread};
+use crate::platform::{channel::Channel, gui_thread, rt};
 use crate::plugin_gui::NativeGui;
 use crate::plugin_readouts::{PluginReadouts, ATTENTION_RESTART};
 use crate::plugin_sleep::HeldNotes;
@@ -167,7 +167,10 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
         .name("sandbox-audio".to_string())
         .spawn(move || {
             if crate::rt_priority::realtime_disabled().is_none() {
-                crate::platform::rt::raise_self_before_handover();
+                rt::raise_self_before_handover();
+                if cfg!(windows) && !rt::current_thread_is_realtime() {
+                    eprintln!("sandbox child: MMCSS refused the audio thread");
+                }
             }
             crate::rt_priority::enable_flush_denormals();
             crate::lock::as_audio_thread(|| job_loop(&audio_wire, &for_audio))
