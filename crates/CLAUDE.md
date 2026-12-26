@@ -146,6 +146,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `SpellingKey { tonic, intervals: [u8; 7] }` spells a heptatonic key (the app's
   `midi_clip::spelling_intervals` turns a `KeyboardScale` into its seven), `note_name` is
   the app's note names, `Spelling::Key` or `Flats` the chord names' root and bass.
+  `names_follow_key` says whether a sample's names are spelt by the key at all: with fewer than 8
+  named areas always, else when `IN_SCALE_SHARE` (0.8) of the sounding time is in the scale.
   `testdata/billboard_chord_labels.txt` is the McGill Billboard vocabulary (CC0, source in
   its header), read by a Harte reader in `billboard_tests.rs` only.
 - `chorus` — a stereo chorus. To own one: `Chorus::new(sample_rate)` in the
@@ -425,9 +427,14 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `onsets` and long cuts in pieces of 0.4 s or more, reads each as a note by `detect_root` (its
   fundamental must sound, or a chord would read as the low note its period suggests) or as a chord
   by `fft::BandAnalysis` per semitone from D3 to B6 folded onto the pitch classes, off-pitch
-  samples included, and merges equal neighbours with no silence between them. Positions are in
-  seconds. Known limits: a change with no attack (a legato pad or line) is placed only to within
-  a piece, and a chord over its own root two octaves down reads as that low note. Raise
+  samples included, and merges equal neighbours with no silence between them. A chord over its own
+  root two octaves down repeats like that low note: partials 4 to 6 far above 2 and 3 tell them
+  apart. A chord's `bass` is a second `detect_root` on the area low-passed at 200 Hz, its first
+  0.1 s (a kick) left out. Positions are in seconds. `sounding_time` folds the areas into seconds
+  per pitch class for `chords::names_follow_key`. Known limits: a change with no attack (a legato
+  pad or line) is placed only to within a piece; with the octave between that low root and the
+  chord sounding too it may still read as the low note; a very bright lone low note could read as
+  a chord. Raise
   `DETECTOR_VERSION` with every change that can alter a result.
 - `psola` — the Fast shifter, TD-PSOLA (`lib.rs`: `Shifter`, `Config`, `latency_frames`;
   `marks.rs`: the pitch marks, the next one at the last plus the period and snapped (+-0.25 period)

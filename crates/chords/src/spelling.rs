@@ -4,6 +4,8 @@
 //! the tonic's letter. A pitch class outside the key, or a key that would need a double
 //! accidental, falls back to plain sharps (note names) or the key's direction (chord names).
 
+use crate::table::Mask;
+
 /// Every pitch class in sharps, C first.
 pub const SHARP_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -169,6 +171,21 @@ impl Spelling {
             },
         }
     }
+}
+
+/// The share of the sounding time that must lie in the scale for names to follow the key: low
+/// enough that a few jazzy notes do not turn every name into plain sharps.
+pub const IN_SCALE_SHARE: f32 = 0.8;
+/// With fewer named areas than this the names always follow the key, so they do not flip with
+/// every note added.
+const MIN_AREAS_JUDGED: usize = 8;
+
+/// Whether note and chord names are spelt by the key: `secs` is how long each pitch class sounds
+/// in `areas` named areas, `scale` the key's pitch classes (bit 0 is C).
+pub fn names_follow_key(secs: &[f32; 12], areas: usize, scale: Mask) -> bool {
+    let inside = (0..12).filter(|pc| scale >> pc & 1 == 1);
+    let inside: f32 = inside.map(|pc| secs[pc]).sum();
+    areas < MIN_AREAS_JUDGED || inside >= IN_SCALE_SHARE * secs.iter().sum::<f32>()
 }
 
 /// `note`'s name with its octave (C4 is MIDI 60), spelt for `key`, or in sharps for `None`

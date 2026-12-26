@@ -24,6 +24,23 @@ fn note_names_are_spelt_by_the_key() {
 }
 
 #[test]
+fn names_follow_the_key_with_few_areas_or_four_fifths_of_the_time_in_the_scale() {
+    // Seconds on D, in D minor, and on C#, outside it.
+    for (inside, outside, areas, expected) in [
+        (0.0, 5.0, 7, true),
+        (0.0, 5.0, 8, false),
+        (8.0, 2.0, 8, true),
+        (7.9, 2.1, 8, false),
+        (0.0, 0.0, 0, true),
+    ] {
+        let mut secs = [0.0; 12];
+        (secs[2], secs[1]) = (inside, outside);
+        let follow = names_follow_key(&secs, areas, Key::natural_minor(2).degrees);
+        assert_eq!(follow, expected, "{inside} {outside} {areas}");
+    }
+}
+
+#[test]
 fn a_tie_between_sharp_and_flat_roots_takes_sharps() {
     assert_eq!(name_in(SpellingKey::major(6), 6), "F#");
     assert_eq!(name_in(SpellingKey::major(6), 5), "E#");

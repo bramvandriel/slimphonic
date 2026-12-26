@@ -101,6 +101,51 @@ fn a_chord_reads_as_its_root_and_kind_and_an_unknown_one_as_nothing() {
 }
 
 #[test]
+fn a_bass_under_a_chord_is_named_with_it_and_a_lone_low_note_stays_a_note() {
+    let saw: Vec<f32> = (1..=12).map(|h| 1.0 / h as f32).collect();
+    let hollow: Vec<f32> = (1..=12).map(|h| (h % 2) as f32 / h as f32).collect();
+    let weak_fundamental: Timbre = (&[0.02, 1.0, 0.6, 0.5, 0.4, 0.2], 0.5);
+    let (saw, hollow, sine): (Timbre, Timbre, Timbre) =
+        ((&saw, 0.0), (&hollow, 0.0), (&[1.0], 0.0));
+    let over = |bass| {
+        let (root, kind) = (0, Major);
+        [Reading::Chord { root, kind, bass }]
+    };
+    let c_major: &[f32] = &[60.0, 64.0, 67.0];
+    for timbre in [SOFT_PAD, saw, PLUCK, weak_fundamental, sine, hollow] {
+        let read = |notes: &[f32]| readings(&strikes(timbre, SR, &[(0.0, 1.0, notes)]), SR);
+        assert_eq!(read(&[36.0]), [Reading::Note(36)], "{timbre:?}");
+        assert_eq!(read(&[36.0, 60.0, 64.0, 67.0]), over(Some(0)), "{timbre:?}");
+        assert_eq!(read(c_major), over(None), "{timbre:?}");
+    }
+    let over_a = strikes(PLUCK, SR, &[(0.0, 1.0, &[45.0, 60.0, 64.0, 67.0])]);
+    assert_eq!(readings(&over_a, SR), over(Some(9)));
+    // A kick is no bass note: 60 Hz falling to 30 over 80 ms.
+    let mut kicked = strikes(PLUCK, SR, &[(0.0, 1.0, c_major)]);
+    let len = 0.08 * SR as f32;
+    for (i, x) in kicked.iter_mut().take(len as usize).enumerate() {
+        let done = i as f32 / len;
+        let turns = 0.08 * (60.0 * done - 15.0 * done * done);
+        *x += 0.4 * (1.0 - done) * (std::f32::consts::TAU * turns).sin();
+    }
+    assert_eq!(readings(&kicked, SR), over(None));
+}
+
+#[test]
+fn the_sounding_time_counts_every_tone_of_a_chord() {
+    let area = |from: f64, to: f64, reading| Area {
+        from,
+        to,
+        reading,
+        certainty: 1.0,
+    };
+    let am = chord(9, Minor).remove(0);
+    let (secs, areas) = sounding_time(&[area(0.0, 1.0, am), area(1.0, 1.5, Reading::Note(45))]);
+    let expected = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0];
+    assert_eq!((secs, areas), (expected, 2));
+}
+
+#[test]
 fn a_sample_off_pitch_reads_the_same_names() {
     // Am with its third 16 cents wide (a pure one), then a C5 as much sharper than the rest.
     for cents in [0.0, 30.0, -30.0, 40.0] {

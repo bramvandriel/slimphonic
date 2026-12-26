@@ -12,7 +12,7 @@ mod tracker;
 mod yin;
 
 pub use follow::{hysteresis_cents, note_hz, Follow, Followed, MAX_HYSTERESIS_CENTS};
-pub use harmony::{analyse, Area, Kind, Reading, DETECTOR_VERSION};
+pub use harmony::{analyse, sounding_time, Area, Kind, Reading, DETECTOR_VERSION};
 pub use tracker::{Estimate, PitchTracker, CEILING_MARGIN};
 
 /// Integration window of one YIN frame, in samples.

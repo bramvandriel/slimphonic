@@ -21,7 +21,10 @@ mod table;
 pub use chord::{all_chords, Chord, Role};
 pub use identify::{identify, Alternate, Alternates, Key, Options, Reading, Score};
 pub use parse::{parse, ParseError};
-pub use spelling::{note_name, Spelling, SpellingKey, Spelt, FLAT_NAMES, SHARP_NAMES};
+pub use spelling::{
+    names_follow_key, note_name, Spelling, SpellingKey, Spelt, FLAT_NAMES, IN_SCALE_SHARE,
+    SHARP_NAMES,
+};
 pub use table::{Alteration, Alterations, Family, Kind, Mask, Prior, Shape, ALL_PITCH_CLASSES};
 
 #[cfg(test)]
