@@ -190,6 +190,16 @@ impl CompanionKeys {
         ours.then_some(event)
     }
 
+    /// Lets go of the held keys, whose releases another program gets now.
+    fn release_held(&mut self) {
+        let released = self.held.drain(..).map(|key| GrabbedKey {
+            key,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        self.events.extend(released);
+    }
+
     /// Keeps `event` for `route_keys` and wakes the wrapper by marking its window for a repaint.
     fn queue(&mut self, event: GrabbedKey) {
         self.events.push(event);
@@ -384,7 +394,11 @@ impl EditorWindow {
                 self.fit(size);
             }
         }
-        gui.set_focus(self.window.has_input_focus());
+        let focused = self.window.has_input_focus();
+        gui.set_focus(focused);
+        if !focused {
+            self.window.with_keys(CompanionKeys::release_held);
+        }
         let keys = self.window.route_keys(|key| gui.key_event(key));
         (keys, CLOSE_ASKED.take())
     }

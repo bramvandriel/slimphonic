@@ -82,7 +82,7 @@ Link shim's compile and `tools/piano_set_builder` on MSVC.
   prefix where the plain path names the same file, so canonical paths match picked ones.
 - `platform::process` is filled in (liveness, the creation time for the session marker).
 - The Crash protection sandbox runs on Windows, a protected plugin's editor in a window of its
-  child's own (`docs/plugin-hosting.md`, "The plugin's window"). The tests of the
+  child's own (`docs/plugin-hosting.md`, "The plugin's window"), and its tests run; the
   wastebasket's and the catalogue's that need a fake `curl` or Linux's entries are gated to Linux.
 - The intermittent access violation in the plugin tests (since 2026-11-25) was a test whose
   two fake plugins shared one `FakeState`, so the first dropped read the other's freed host

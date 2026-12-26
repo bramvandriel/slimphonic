@@ -174,23 +174,26 @@ fn the_childs_own_window_holds_the_plugin_gives_the_daw_its_keys_and_closes() {
 
     let (space, a) = (0x20, 0x41);
     let note = vec![(egui::Key::A, true), (egui::Key::A, false)];
-    for (to_plugin, playing, key, transport, notes) in [
-        (false, true, space, true, vec![]),
-        (false, true, a, false, note),
-        (false, false, a, false, vec![]),
-        (true, true, space, false, vec![]),
-        (true, true, a, false, vec![]),
+    // A key whose release never comes is let go: this hidden window has no focus.
+    for (to_plugin, playing, key, released, transport, notes) in [
+        (false, true, space, true, true, vec![]),
+        (false, true, a, true, false, note.clone()),
+        (false, true, a, false, false, note),
+        (false, false, a, true, false, vec![]),
+        (true, true, space, true, false, vec![]),
     ] {
         let mut grab = |_| KeyGrab::for_wrapper(to_plugin, playing);
         gui.external_window_keys(&mut grab).expect("shown");
         ask_fake(gui, FakeGuiAct::Nothing);
         post(wm::WM_KEYDOWN, key);
-        post(wm::WM_KEYUP, key);
+        if released {
+            post(wm::WM_KEYUP, key);
+        }
         // The child sends the keys at the latest between two answers.
         ask_fake(gui, FakeGuiAct::Nothing);
         ask_fake(gui, FakeGuiAct::Nothing);
         let routed = gui.external_window_keys(&mut grab).expect("shown");
-        let case = (to_plugin, playing, key);
+        let case = (to_plugin, playing, key, released);
         assert_eq!(
             (routed.transport, routed.notes),
             (transport, notes),

@@ -409,8 +409,9 @@ impl Host {
     ///
     /// Known, accepted (2026-11-13): a Show/Hide dropped here is not sent. `SandboxedGui` keeps
     /// its state unchanged and the wrapper's every-frame call tries again, so it is lost only if
-    /// the window's state moved on first; a lost hide is invisible (the plugin's window sits
-    /// inside the hidden companion window) and the next change sends a fresh one.
+    /// the window's state moved on first, and the next change sends a fresh one. A lost hide is
+    /// invisible where the plugin's window sits inside the hidden companion window; the child's
+    /// own window (Windows) stays on screen until then.
     fn tell(&mut self, request: &link::Request) -> std::io::Result<bool> {
         if !self.child.channel.writable()? {
             return Ok(false);

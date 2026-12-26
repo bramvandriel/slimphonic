@@ -121,6 +121,8 @@ struct ChildWindow {
     destroy_owed: bool,
     /// The user closed the child's own window; until then it comes with the wrapper.
     closed: bool,
+    /// The child was asked for its own window and has not answered: it may still show one.
+    unanswered: bool,
     /// The key grab last told for the child's own window.
     grab: Option<KeyGrab>,
 }
@@ -289,7 +291,9 @@ impl NativeGui for SandboxedGui {
             if self.window.created.is_some() {
                 self.show();
             } else if self.destroy_if_owed() {
-                match self.ask_gui(GuiCall::OwnWindow(title.to_string(), scale)) {
+                let answer = self.ask_gui(GuiCall::OwnWindow(title.to_string(), scale));
+                self.window.unanswered = answer.is_none();
+                match answer {
                     Some(Reply::GuiCreated(Some(created))) => {
                         self.window.created = Some((scale, created));
                         self.window.shown = true;
@@ -363,8 +367,10 @@ impl NativeGui for SandboxedGui {
         }
     }
 
-    /// A hidden window has no focus, in the child too.
+    /// A hidden window has no focus, in the child too. One the child has yet to make goes as
+    /// soon as it is there: nobody would see its [X].
     fn hide(&mut self) {
+        self.window.destroy_owed |= std::mem::take(&mut self.window.unanswered);
         if self.window.created.is_some() && self.window.shown && self.tell_gui(GuiCall::Show(false))
         {
             self.window.shown = false;
@@ -433,7 +439,7 @@ impl NativeGui for SandboxedGui {
     /// at once.
     fn destroy(&mut self) {
         if self.window.created.is_none() {
-            return;
+            return self.hide();
         }
         self.window = ChildWindow {
             supported: self.window.supported,
