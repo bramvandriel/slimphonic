@@ -401,29 +401,35 @@ fn a_replacement_that_cannot_be_renamed_in_leaves_the_old_plugin_in_place() {
     assert_eq!(std::fs::read(bundle.join("B.clap")).unwrap(), b"old");
 }
 
-/// Windows renames a loaded library but does not delete it: its bundle stays aside, unseen by
-/// the scan, until the start-up sweep.
+/// Windows renames a loaded library but does not delete it: its file or bundle stays aside,
+/// unseen by the scan, until the start-up sweep.
 #[test]
-fn a_loaded_bundle_updates_and_uninstalls_and_the_sweep_takes_what_stayed() {
-    let rig = Rig::new(|pre| {
-        std::fs::create_dir_all(pre.join("Fake.clap")).unwrap();
-        std::fs::copy(bundled_clap(), pre.join("Fake.clap/Fake.clap")).unwrap();
-    });
-    let catalog = rig.catalog(|_| {});
-    let library = rig.target.join("Fake.clap/Fake.clap");
-    let first = rig.run(&rig.plan(&catalog, &[])).unwrap();
-    // SAFETY: our own bundled plugin; its entry is never called.
-    let held = unsafe { libloading::Library::new(&library) }.unwrap();
-    // The uninstall's own aside name must pass by the update's, which is still held.
-    let record = rig.run(&rig.plan(&catalog, &[first])).unwrap();
-    uninstall_in(&record, &[], |_, _| true, &dirs_for(&rig.target), &[]).unwrap();
+fn a_loaded_file_or_bundle_updates_and_uninstalls_and_the_sweep_takes_what_stayed() {
+    for library in ["Fake.clap", "Fake.clap/Fake.clap"] {
+        let rig = Rig::new(|pre| {
+            let library = pre.join(library);
+            std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+            std::fs::copy(bundled_clap(), library).unwrap();
+        });
+        let catalog = rig.catalog(|_| {});
+        // SAFETY: our own bundled plugin; its entry is never called.
+        let load = || unsafe { libloading::Library::new(rig.target.join(library)) }.unwrap();
+        let first = rig.run(&rig.plan(&catalog, &[])).unwrap();
+        let held = load();
+        let record = rig.run(&rig.plan(&catalog, &[first])).expect(library);
+        // Let go first: Windows answers a second load of a path with the module it still holds.
+        drop(held);
+        let held = load();
+        uninstall_in(&record, &[], |_, _| true, &dirs_for(&rig.target), &[]).expect(library);
 
-    let aside = names_in(&rig.target);
-    assert_eq!(aside.len(), usize::from(cfg!(windows)), "{aside:?}");
-    assert!(crate::plugin_library::plugins_under(&rig.target, "clap").is_empty());
-    drop(held);
-    sweep_leftovers(std::slice::from_ref(&rig.target), &[]);
-    assert!(names_in(&rig.target).is_empty());
+        let aside = names_in(&rig.target);
+        let stayed = if cfg!(windows) { 2 } else { 0 };
+        assert_eq!(aside.len(), stayed, "{library}: {aside:?}");
+        assert!(crate::plugin_library::plugins_under(&rig.target, "clap").is_empty());
+        drop(held);
+        sweep_leftovers(std::slice::from_ref(&rig.target), &[]);
+        assert!(names_in(&rig.target).is_empty(), "{library}");
+    }
 }
 
 #[test]
