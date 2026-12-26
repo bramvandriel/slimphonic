@@ -151,12 +151,15 @@ windows-sys = { version = "0.61", features = [
 # The type eframe hands the main window's handle out as (embedded_gui/windows.rs); the version
 # it builds.
 raw-window-handle = "0.6"
-# The Recycle Bin's COM interfaces (platform/trash/recycle_bin.rs), which windows-sys lacks.
+# The COM interfaces of the Recycle Bin (platform/trash/recycle_bin.rs) and of a file drop
+# (embedded_gui/ole_offer.rs), which windows-sys lacks.
 # 0.62 on purpose, not the newest: the version other dependencies already build. windows-core
 # only because `#[implement]` names it.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_UI_Shell",
 ] }
 windows-core = "0.62"
@@ -176,6 +179,13 @@ clap_test_host = { path = "crates/clap_test_host" }
 test_tmp = { path = "crates/test_tmp" }
 # Export tests read tags back and decode with gapless on, as audio_decode does.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
+
+# `IDataObject::GetData`, with which a test reads a dropped file's path back.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com_StructuredStorage",
+] }
 
 # The loom model of the pool's task-graph hand-out (src/thread_pool/loom_model.rs),
 # built only under `--cfg slimphonic_loom`; a plain `--cfg loom` would also

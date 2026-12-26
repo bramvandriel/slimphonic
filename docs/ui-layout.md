@@ -685,7 +685,8 @@ conversation, not ad hoc descriptions like "the left panel":
   A file dropped on the window (from the file manager on any wrapper; a Browser sample on an
   instrument's) goes by one rule, `plugin_file_drop::drop_use` (a drop over a docked native GUI
   first meets the XDND relay of `docs/plugin-hosting.md`, which hands the plugin's own window the
-  files it takes itself and joins this rule with the rest): an audio file on an empty instrument slot or the Sampler loads as its sample
+  files it takes itself and joins this rule with the rest; on Windows the plugin's window gets a
+  file from Explorer directly, and a Browser file this rule leaves to the plugin as an OLE drop): an audio file on an empty instrument slot or the Sampler loads as its sample
   (`load_wav_as_sampler`, the first of several only, the rest named on the Status bar);
   a MIDI file on an instrument track's window (`DropUse::Midi`, any plugin) is a clip on that track at
   the playhead (`land_dropped_midi`, the main window's drop; one undo step, files end to end), an

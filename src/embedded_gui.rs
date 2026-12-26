@@ -294,6 +294,8 @@ mod xdnd_relay;
 mod xdnd_relay_tests;
 
 #[cfg(windows)]
+mod ole_offer;
+#[cfg(windows)]
 mod windows;
 #[cfg(all(test, windows))]
 mod windows_tests;
@@ -1291,6 +1293,12 @@ impl EmbeddedPluginGui {
     pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
         RoutedKeys::default()
     }
+    pub fn offer_path(&mut self, _path: std::path::PathBuf) -> bool {
+        false
+    }
+    pub fn take_offer_result(&mut self) -> Option<(std::path::PathBuf, bool)> {
+        None
+    }
 }
 
 /// What only X11 needs or has so far: the event connection and its waker, the file drop relay,
@@ -1304,13 +1312,6 @@ impl EmbeddedPluginGui {
     pub fn route_os_drops_to_plugin(&mut self, _on: bool) {}
     pub fn take_dropped_files(&mut self) -> Vec<std::path::PathBuf> {
         Vec::new()
-    }
-    // WINDOWS: an in-app drag released on a plugin GUI is handed to its drop target (OLE) here.
-    pub fn offer_path(&mut self, _path: std::path::PathBuf) -> bool {
-        false
-    }
-    pub fn take_offer_result(&mut self) -> Option<(std::path::PathBuf, bool)> {
-        None
     }
     pub fn drop_relay_active(&self) -> bool {
         false

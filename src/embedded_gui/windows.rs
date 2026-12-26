@@ -17,6 +17,7 @@ use crate::lock::LockIgnorePoison as _;
 use eframe::egui::{Key, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -292,6 +293,7 @@ pub struct EmbeddedPluginGui {
     dock_since: Option<std::time::Instant>,
     /// `try_dock` ran out of time: no more lookups until a `hide`.
     gave_up: bool,
+    offer_done: Option<(PathBuf, bool)>,
 }
 
 impl EmbeddedPluginGui {
@@ -356,7 +358,22 @@ impl EmbeddedPluginGui {
             docked: false,
             dock_since: None,
             gave_up: false,
+            offer_done: None,
         })
+    }
+
+    /// Hands `path` to the drop target of the plugin GUI under the pointer, as an OS file drag
+    /// would reach it (a Browser drag is no OLE drag). Always true, the offer was made: the
+    /// outcome comes through `take_offer_result`.
+    pub fn offer_path(&mut self, path: PathBuf) -> bool {
+        let taken = super::ole_offer::offer(self.window as HWND, &path);
+        self.offer_done = Some((path, taken));
+        true
+    }
+
+    /// The file of the last `offer_path` and whether the plugin took it, once.
+    pub fn take_offer_result(&mut self) -> Option<(PathBuf, bool)> {
+        self.offer_done.take()
     }
 
     pub fn window_id(&self) -> u64 {
