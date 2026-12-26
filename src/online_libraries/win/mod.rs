@@ -523,20 +523,15 @@ fn apply_compact(serial: u64, tab: usize) {
     let done = match step {
         CompactStep::Add => {
             let script = compact_script(&css);
-            let (shown, now) = (page.clone(), script.clone());
             add_script(serial, &page, &script, move |id| {
                 let Some(id) = id else { return };
-                let wanted = with(serial, |e| {
-                    let compact = &mut e.tabs[tab].compact;
-                    compact.script = CompactScript::Added(id);
-                    compact.wanted
+                with(serial, |e| {
+                    e.tabs[tab].compact.script = CompactScript::Added(id)
                 });
-                if wanted == Some(true) {
-                    note(serial, "the compact view", run_script(&shown, &now));
-                }
                 // It may have been switched off since.
                 apply_compact(serial, tab);
             })
+            .and_then(|()| run_script(&page, &script))
         }
         CompactStep::Remove(id) => {
             // SAFETY: a live page, on its own thread.
@@ -618,12 +613,14 @@ const MAX_REPORT_BYTES: usize = 4096;
 
 /// The watcher's report in a `message` from the document at `source`. Our script shares the
 /// page's JavaScript world, so the site itself could forge one: that gains it our compact
-/// stylesheet and its own login and home page loaded, once each.
+/// stylesheet and its own login and home page loaded, once each. Another site may only speak of
+/// itself, which switches the compact view off.
 fn accept_report(recipe: &Recipe, source: &str, message: &str) -> Option<Report> {
-    if message.len() > MAX_REPORT_BYTES || !recipe.owns(source) {
+    if message.len() > MAX_REPORT_BYTES {
         return None;
     }
-    serde_json::from_str(message).ok()
+    let report: Report = serde_json::from_str(message).ok()?;
+    (recipe.owns(source) || !recipe.owns(&report.url)).then_some(report)
 }
 
 fn on_message(
@@ -651,13 +648,11 @@ fn on_message(
     Ok(())
 }
 
-/// Why the tab's page is gone, in the words Linux uses; `None` when it is not, or when that is
-/// told already: every tab hears of the browser's end, and only the one `on_show` tells it.
-/// WebView2 starts its helper processes again itself, and a page that hangs may go on.
+/// Why the tab's page is gone, in the words Linux uses; `None` when it is not. WebView2 starts
+/// its helper processes again itself, and a page that hangs may go on.
 fn gone_because(
     kind: COREWEBVIEW2_PROCESS_FAILED_KIND,
     reason: COREWEBVIEW2_PROCESS_FAILED_REASON,
-    on_show: bool,
 ) -> Option<&'static str> {
     match (kind, reason) {
         (
@@ -665,9 +660,6 @@ fn gone_because(
             COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY,
         ) => Some("it ran out of memory"),
         (COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, _) => Some("it crashed"),
-        (COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, _) if on_show => {
-            Some("it was ended")
-        }
         _ => None,
     }
 }
@@ -687,10 +679,12 @@ fn on_process_failed(
             args.Reason(&mut reason)?;
         }
     }
-    act(serial, |logic, _| {
-        gone_because(kind, reason, logic.visible() == Some(tab))
-            .map_or_else(Vec::new, |why| logic.crashed(tab, why))
-    });
+    // Every page went with it, and Reload brings none back.
+    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+        fail(serial, "the browser process ended");
+    } else if let Some(why) = gone_because(kind, reason) {
+        act(serial, |logic, _| logic.crashed(tab, why));
+    }
     Ok(())
 }
 
