@@ -3,6 +3,7 @@
 use super::*;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver, FakeInputBackend};
 use crate::controls::{with_scheme, Controls, Preset};
+use crate::platform::os::Os;
 use crate::ui::widgets::modal_tests::{button, key, Screen};
 use WelcomeAction::*;
 
@@ -251,12 +252,16 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
     // Its texts name the control scheme's keys.
     let cubase = Controls::preset_with(Preset::Cubase, true);
     let (precision, copy) = (cubase.precision().label(), cubase.copy().label());
+    let rebound = [("duplicate".to_string(), "Ctrl+Alt+D".into())].into();
+    crate::actions::install(&screen.ctx, crate::actions::Keymap::new(Some(&rebound)));
+    let duplicate = Os::CURRENT.key_names("Ctrl+Alt+D");
     {
         let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
         let texts = with_scheme(cubase, || shown(&screen, &mut draw)).join("\n");
         for sentence in [
             format!("Hold {precision} for fine steps."),
             format!("Hold {copy} and drag to copy. Hold {precision} to ignore the grid."),
+            format!("{duplicate} repeats the selected clips."),
         ] {
             assert!(texts.contains(&sentence), "{sentence}: {texts}");
         }

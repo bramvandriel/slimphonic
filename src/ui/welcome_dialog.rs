@@ -1,4 +1,4 @@
-//! The welcome screen: getting ready, how to start, the window in four steps, the computer
+//! The welcome screen: getting ready, how to start, the window in six steps, the computer
 //! keyboard as a piano, and a knob and notes to practise on.
 //! Shown at start (`new_with`) until switched off, and by Settings > Welcome screen…. A read-only
 //! view in, an action out.
@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use chaos_osc::analog::{AnalogOsc, AnalogSettings};
+use chaos_osc::basic::BasicWave;
 use eframe::egui;
 
 use super::pace::{keep_moving, Pace};
@@ -15,6 +17,7 @@ use super::widgets::{
     pill_button, pill_button_enabled, pill_toggle, widget_state_scope, DropdownOpts, KeyLabels,
     KnobFormat, KnobSize, WidgetState, CLICK_PLAYS, DIALOG_ORDER,
 };
+use crate::actions::{chord_texts, Action};
 use crate::app_inputs::{connect_error, silence_text, CONNECTION_LOST};
 use crate::app_project_io::shipped_songs;
 use crate::audio::AudioBuffer;
@@ -42,12 +45,15 @@ const PIANO_HEIGHT: f32 = 64.0;
 /// The practice notes' octave, from the B down.
 const PRACTICE_HEIGHT: f32 = 168.0;
 const PRACTICE_TOP: u8 = 71;
-/// Between the two columns of steps, and the number's circle with its gap.
+/// Between the two columns of steps, between their rows, and the number's circle with its gap.
 const STEP_GAP: f32 = 24.0;
+const STEP_ROW_GAP: f32 = 12.0;
 const NUMBER_ROOM: f32 = 30.0;
-const STEPS: [&str; 4] = [
+const STEPS: [&str; 6] = [
     "welcome.steps.find",
     "welcome.steps.drag",
+    "welcome.steps.clips",
+    "welcome.steps.effects",
     "welcome.steps.mix",
     "welcome.steps.finish",
 ];
@@ -324,11 +330,13 @@ fn get_ready(
         Some(device) => texts::fill("welcome.sound_goes_to", &[("device", device)]),
         None => texts::text("welcome.no_sound").to_string(),
     };
-    row(ui, texts::text("welcome.sound"), &line, |ui| {
+    let bottom = row(ui, texts::text("welcome.sound"), &line, |ui| {
         if dialog.sound.is_some() && pill_button(ui, texts::text("welcome.test")).clicked() {
             *action = Some(WelcomeAction::Test);
         }
     });
+    // Up into the row's spare height, right under its line.
+    ui.add_space(bottom - ui.cursor().top());
     if audio_link(ui) {
         *action = Some(WelcomeAction::AudioSettings);
     }
@@ -415,7 +423,7 @@ fn samples(
             Some("starter_pack.cancel"),
         ),
         StarterPackView::Unpacking => (texts::text("starter_pack.unpacking").into(), None),
-        StarterPackView::Listed => (texts::text("welcome.listed").into(), None),
+        StarterPackView::Listed => (String::new(), None),
     };
     row(ui, texts::text("welcome.samples"), &about, |ui| {
         let Some(key) = button else {
@@ -482,8 +490,8 @@ fn song_name(song: &Path) -> String {
 }
 
 /// One row of a box: a name, a weak line under it (two lines at most, the rest on hover)
-/// and a button at the right.
-fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui::Ui)) {
+/// and a button at the right. Gives the bottom of its text.
+fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui::Ui)) -> f32 {
     let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let layout = egui::Layout::right_to_left(egui::Align::Center);
@@ -501,7 +509,7 @@ fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui
     };
     let name = galley(name, crate::UI_FONT_SIZE, strong, 1);
     let line = galley(about, 12.0, weak, 2);
-    let (name_height, elided) = (name.size().y, line.elided);
+    let (name_height, line_height, elided) = (name.size().y, line.size().y, line.elided);
     // The whole height, so the name sits at the top however many lines follow.
     let size = egui::vec2(width, ROW_HEIGHT);
     let (text, response) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -511,12 +519,11 @@ fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui
     if elided {
         response.on_hover_text(about);
     }
+    text.top() + name_height + line_height
 }
 
-/// The map of the window beside the four steps; the step under the pointer lights its area.
+/// The map of the window beside the six steps; the step under the pointer lights its area.
 fn how(ui: &mut egui::Ui) {
-    let size = egui::vec2(WIDTH, MAP_HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let column = (WIDTH - MAP_WIDTH - GAP - STEP_GAP) / 2.0;
     let visuals = ui.visuals();
     let (strong, normal) = (visuals.strong_text_color(), visuals.text_color());
@@ -532,12 +539,15 @@ fn how(ui: &mut egui::Ui) {
         }
         ui.painter().layout_job(job)
     });
-    let rows = [0, 2].map(|i| steps[i].size().y.max(steps[i + 1].size().y));
-    let top = rect.center().y - (rows[0] + 12.0 + rows[1]) / 2.0;
+    let rows = [0, 2, 4].map(|i| steps[i].size().y.max(steps[i + 1].size().y) + STEP_ROW_GAP);
+    let height = rows.iter().sum::<f32>() - STEP_ROW_GAP;
+    let size = egui::vec2(WIDTH, MAP_HEIGHT.max(height));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let top = rect.center().y - height / 2.0;
     let mut lit = 0;
     for (i, galley) in steps.into_iter().enumerate() {
         let x = rect.left() + MAP_WIDTH + GAP + (i % 2) as f32 * (column + STEP_GAP);
-        let y = top + (i / 2) as f32 * (rows[0] + 12.0);
+        let y = top + rows[..i / 2].iter().sum::<f32>();
         let step = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(column, galley.size().y));
         if ui.rect_contains_pointer(step) {
             lit = i + 1;
@@ -574,10 +584,12 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     // (step, x, y, width, height, name, the number's height)
     for (step, x, y, width, height, name, number_y) in [
         (1, 4.0, 18.0, 48.0, 128.0, "welcome.map.browser", 78.0),
-        (2, 56.0, 18.0, 172.0, 84.0, "welcome.map.tracks", 56.0),
-        (2, 56.0, 106.0, 172.0, 40.0, "welcome.map.effects", 119.0),
-        (3, 232.0, 18.0, 40.0, 84.0, "welcome.map.mixer", 56.0),
-        (4, 232.0, 106.0, 40.0, 40.0, "welcome.map.master", 121.0),
+        // Tracks: its two parts touch.
+        (2, 56.0, 18.0, 48.0, 84.0, "welcome.map.instruments", 56.0),
+        (3, 103.0, 18.0, 125.0, 84.0, "welcome.map.clips", 56.0),
+        (4, 56.0, 106.0, 172.0, 40.0, "welcome.map.effects", 119.0),
+        (5, 232.0, 18.0, 40.0, 84.0, "welcome.map.mixer", 56.0),
+        (6, 232.0, 106.0, 40.0, 40.0, "welcome.map.master", 121.0),
     ] {
         let area = egui::Rect::from_min_size(at(x, y), egui::vec2(width, height));
         let stroke = if step == lit {
@@ -674,7 +686,11 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
                 "welcome.practice_notes",
                 &[("copy", &scheme.copy().label()), ("precision", &precision)],
             ));
-            ui.label(texts::text("welcome.practice_clips"));
+            let duplicate = chord_texts(ui.ctx(), Action::Duplicate).join(" / ");
+            ui.label(texts::fill(
+                "welcome.practice_clips",
+                &[("duplicate", &duplicate)],
+            ));
         });
     });
 }
@@ -708,15 +724,22 @@ fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAc
 /// The Test button's pitch, 440 Hz.
 const A4: u8 = 69;
 
-/// Half a second of a soft sine at `hz`, faded in and out.
+/// Half a second of the Triadic Synth's Saw at full Chaos at `hz`, soft, faded in and out.
 fn test_tone(rate: u32, hz: f32) -> AudioBuffer {
     let frames = rate as usize / 2;
     let fade = rate as f32 * 0.02;
+    let settings = AnalogSettings::new(1.0, f64::from(rate));
+    // One fixed copy: a note sounds the same each time.
+    let mut saw = AnalogOsc::start(0);
+    let step = f64::from(hz) / f64::from(rate);
+    let mut phase = 0.0;
     let samples = (0..frames)
         .flat_map(|i| {
-            let gain = (i.min(frames - 1 - i) as f32 / fade).min(1.0);
-            let turns = i as f32 * hz / rate as f32;
-            [0.2 * gain * (std::f32::consts::TAU * turns).sin(); 2]
+            // The Saw reaches about 1.2: a peak of 0.2.
+            let gain = 0.165 * (i.min(frames - 1 - i) as f32 / fade).min(1.0);
+            let (left, right) = saw.sample(BasicWave::Saw, phase, step, &settings, 0.0);
+            phase += step * saw.rate();
+            [gain * left, gain * right]
         })
         .collect();
     AudioBuffer { samples, frames }

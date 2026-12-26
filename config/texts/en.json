@@ -302,7 +302,6 @@
     "samples": "Samples",
     "samples_about": "Starter pack: drums, bass, synths, loops ({size}\u00a0MB)",
     "download": "Download",
-    "listed": "In the Browser, under Samples",
     "plugins": "Plugins",
     "plugins_about": "Free instruments and effects from other makers",
     "find": "Find…",
@@ -319,12 +318,15 @@
     "steps": {
       "find": "Find samples, instruments and effects in the Browser on the left.",
       "drag": "Drag sounds onto Tracks, and effects onto the Effects row.",
+      "clips": "Double-click in the right part to make a clip, a piece of music, and draw its notes.",
+      "effects": "Drag effects onto the Effects row. Each track has its own.",
       "mix": "Mix in the Mixer: volume, left and right, and cables.",
       "finish": "Finish on Master, then File > Export… saves your song as audio."
     },
     "map": {
       "browser": "Browser",
-      "tracks": "Tracks",
+      "instruments": "Instruments",
+      "clips": "Clips",
       "effects": "Effects",
       "mixer": "Mixer",
       "master": "Master"
@@ -344,7 +346,7 @@
     "practice": "Try it here",
     "practice_knob": "Drag up or down to turn. Hold {precision} for fine steps. Double-click to reset. Right-click to type a value.",
     "practice_notes": "Drag a note to move it. Hold {copy} and drag to copy. Hold {precision} to ignore the grid.",
-    "practice_clips": "Clips on a track work the same way; Ctrl+D repeats the selected clips."
+    "practice_clips": "Clips on a track work the same way; {duplicate} repeats the selected clips."
   },
   "browser": {
     "hidden_by_you": "Hidden by you.",
