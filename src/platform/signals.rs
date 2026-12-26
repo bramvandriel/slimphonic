@@ -1,6 +1,9 @@
-/// The crash record's file layout, shared by the handler below and `crash_record.rs`'s reader:
-/// a `RecordHeader`, then `stack_words` 8-byte words copied from the stack pointer up, then the
-/// text of `/proc/self/maps` to the end of the file. Native byte order: the file is read back
+use std::cell::UnsafeCell;
+
+/// The crash record's file layout, shared by the handlers (below, and `signals/win.rs`) and
+/// `crash_record.rs`'s reader: a `RecordHeader`, then `stack_words` 8-byte words copied from the
+/// stack pointer up, then the text of `/proc/self/maps` (on Windows the loaded modules in the
+/// same form) to the end of the file. Native byte order: the file is read back
 /// by the same build on the same machine.
 pub(crate) const RECORD_MAGIC: u64 = u64::from_ne_bytes(*b"SLIMCRSH");
 pub(crate) const RECORD_VERSION: u32 = 1;
@@ -13,10 +16,10 @@ pub(crate) const THREAD_NAME_BYTES: usize = 16;
 pub(crate) struct RecordHeader {
     pub magic: u64,
     pub version: u32,
-    /// The signal, or `EXIT_RECORD_SIGNAL` for an `exit` call.
+    /// The signal, `EXIT_RECORD_SIGNAL` for an `exit` call or `EXCEPTION_RECORD_SIGNAL`.
     pub signal: i32,
     /// `si_code`: above 0 when the kernel raised it (a fault), 0 or below for `kill`/`raise`;
-    /// the exit status in an exit record.
+    /// the exit status in an exit record, the exception code in a Windows one.
     pub code: i32,
     pub stack_words: u32,
     pub fault_address: u64,
@@ -84,11 +87,23 @@ pub(crate) fn install_crash_recorder(file: &std::path::Path) {
     });
 }
 
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub(crate) use win::install_crash_recorder;
+
 /// Crashes go unrecorded on this system yet.
-// WINDOWS: `AddVectoredExceptionHandler`; the exception code and `ExceptionAddress` fill the
-// header, `RtlCaptureStackBackTrace` the stack words, `EnumProcessModules` the maps text.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn install_crash_recorder(_file: &std::path::Path) {}
+
+/// Static storage a crash handler writes without a lock: one crashing thread is let in, and
+/// what is set at install time is written before any handler is installed.
+struct Slot<T>(UnsafeCell<T>);
+// SAFETY: see above; no two threads touch one slot at once.
+unsafe impl<T> Sync for Slot<T> {}
+
+/// A record's `signal` when it holds a Windows exception; its `code` is then the exception code.
+pub(crate) const EXCEPTION_RECORD_SIGNAL: i32 = -1;
 
 /// A record's `signal` when it records an `exit` call rather than a signal (no signal is 0);
 /// its `code` is then the exit status.
@@ -120,19 +135,23 @@ pub(crate) fn mark_run_closing() {
     );
 }
 
-/// The run is over on purpose: the coming `exit` is the app's own.
+/// The run is over on purpose: the coming `exit` is the app's own, and on Windows a record can
+/// only be of a fault that was handled, so it goes.
 pub(crate) fn mark_run_ended() {
     RUN_STATE.store(run_state::ENDED, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(windows)]
+    win::forget_record();
 }
 
 /// Held in `main`: a panic unwinding out of it ends through `exit(101)`, which is a panic, not
-/// an exit behind the app's back, so it is left to end as before.
+/// an exit behind the app's back, so it is left to end as before. Not `mark_run_ended`: a panic
+/// is no good end, so a record stays.
 pub(crate) struct RunEndsOnUnwind;
 
 impl Drop for RunEndsOnUnwind {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            mark_run_ended();
+            RUN_STATE.store(run_state::ENDED, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -174,7 +193,6 @@ pub(crate) fn install_exit_recorder(_marker: Option<&std::path::Path>) {}
 #[cfg(target_os = "linux")]
 pub(crate) mod recorder {
     use super::*;
-    use std::cell::UnsafeCell;
     use std::ffi::{c_int, c_void};
     use std::mem::MaybeUninit;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -188,12 +206,6 @@ pub(crate) mod recorder {
     ];
     const PATH_BYTES: usize = 512;
     const COPY_BYTES: usize = 16 * 1024;
-
-    /// Static storage the handler writes without a lock: `CLAIMED` lets one crashing thread
-    /// in, and `store_path` / `old_action` are written before any handler is installed.
-    struct Slot<T>(UnsafeCell<T>);
-    // SAFETY: see above; no two threads touch one slot at once.
-    unsafe impl<T> Sync for Slot<T> {}
 
     static PATH: Slot<[u8; PATH_BYTES]> = Slot(UnsafeCell::new([0; PATH_BYTES]));
     /// This process's session marker, which the exit hook removes in the Closing state.

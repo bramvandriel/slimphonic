@@ -7,17 +7,22 @@
 //! Attribution reads the record's copy of `/proc/self/maps`. The library holding the
 //! instruction pointer is where it died, unless that is a system library (libc, libstdc++,
 //! libGL ...): then the first stack word inside code of a non-system file names it, as
-//! "probably". The offset is file-relative, for `addr2line -e <file> -f 0x<offset>`.
+//! "probably". The offset is file-relative, for `addr2line -e <file> -f 0x<offset>`. A Windows
+//! record lists the loaded modules in the same form, each one whole: its offset is relative to
+//! the module's base, and a pointer into its data on the stack counts as code.
 //!
 //! An exit record (`install_exit_recorder`: something called `exit` while the app ran) has no
 //! instruction; its stack starts in our own hook and libc's exit path, so the scan skips to the
 //! first system-library word and names the first suspect after it as the caller of `exit`.
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::platform::signals::{RecordHeader, EXIT_RECORD_SIGNAL, HEADER_BYTES, MAX_STACK_WORDS};
+use crate::platform::signals::{
+    RecordHeader, EXCEPTION_RECORD_SIGNAL, EXIT_RECORD_SIGNAL, HEADER_BYTES, MAX_STACK_WORDS,
+};
 use crate::platform::stdout::local_time;
 use crate::plugin_format::AnyPluginInfo;
 use crate::plugin_key::PluginKey;
@@ -29,6 +34,12 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_REPORTED_FRAMES: usize = 5;
 /// Files under these, as text prefixes (so `/usr/lib64` and `/lib64` too), are the system's.
 const SYSTEM_DIRS: [&str; 2] = ["/usr/lib", "/lib"];
+/// The same for a Windows path past its drive letter, in `comparable` form.
+const WINDOWS_SYSTEM_DIRS: [&str; 3] = [
+    "/windows/system32/",
+    "/windows/syswow64/",
+    "/windows/winsxs/",
+];
 
 /// `~/.cache/slimphonic/crashes`.
 pub(crate) fn directory() -> Option<PathBuf> {
@@ -230,13 +241,15 @@ impl Record {
         own_executable: &Path,
     ) -> Option<Suspect> {
         let mapping = self.mapping_at(address, code_only)?;
-        let path = Path::new(mapping.path.as_deref().filter(|p| p.starts_with('/'))?);
-        let file = path.file_name()?.to_string_lossy().into_owned();
+        let path = mapping.path.as_deref();
+        let path = path.filter(|p| p.starts_with('/') || is_windows_path(p))?;
+        let file = file_name(path).to_string();
+        let path = &*comparable(Path::new(path));
         let mut third_party = None;
         // Known files first: a system-wide plugin install lives under /usr/lib/clap.
-        let label = if path == own_executable {
+        let label = if path == comparable(own_executable) {
             "Slimphonic's own code".to_string()
-        } else if let Some(plugin) = known.iter().find(|k| path.starts_with(&k.path)) {
+        } else if let Some(plugin) = known.iter().find(|k| path.starts_with(comparable(&k.path))) {
             if plugin.bundled {
                 // Known, accepted (2026-11-13): a crash in a bundled plugin is named here but
                 // the Status line never asks the user to report it.
@@ -290,7 +303,7 @@ impl Record {
         let what = if verdict.is_exit() {
             "exit call".to_string()
         } else {
-            signal_name(verdict.signal)
+            cause(verdict.signal, verdict.code)
         };
         let code = verdict.probably
             || verdict.is_exit()
@@ -310,8 +323,7 @@ impl Record {
         let header = &self.header;
         let instruction_file = self
             .mapping_at(header.instruction, false)
-            .and_then(|m| Path::new(m.path.as_deref()?).file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+            .and_then(|m| Some(file_name(m.path.as_deref()?).to_string()));
         let instruction_offset = self
             .mapping_at(header.instruction, false)
             .map(|m| m.file_offset(header.instruction));
@@ -346,11 +358,39 @@ impl Record {
     }
 }
 
-/// Files under `SYSTEM_DIRS`, the libraries the scan looks past.
+/// Files under `SYSTEM_DIRS` or `WINDOWS_SYSTEM_DIRS`, the libraries the scan looks past.
 fn under_system_dirs(path: &Path) -> bool {
-    SYSTEM_DIRS
-        .iter()
-        .any(|d| path.to_string_lossy().starts_with(d))
+    let path = comparable(path);
+    let text = path.to_string_lossy();
+    if is_windows_path(&text) {
+        return WINDOWS_SYSTEM_DIRS.iter().any(|d| text[2..].starts_with(d));
+    }
+    SYSTEM_DIRS.iter().any(|d| text.starts_with(d))
+}
+
+/// Told by the text, not by the host: `C:\..`, `C:/..`, `\\server\..` (a maps line's path starts
+/// with `/`).
+fn is_windows_path(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':') || path.starts_with(r"\\")
+}
+
+fn file_name(path: &str) -> &str {
+    let separators: &[char] = if is_windows_path(path) {
+        &['\\', '/']
+    } else {
+        &['/']
+    };
+    path.rsplit(separators).next().unwrap_or(path)
+}
+
+/// `path` as it is compared: a Windows one in lower case with `/` between its parts, since the
+/// loader and the plugin scan may spell one file differently.
+fn comparable(path: &Path) -> Cow<'_, Path> {
+    let text = path.to_string_lossy();
+    if !is_windows_path(&text) {
+        return Cow::Borrowed(path);
+    }
+    Cow::Owned(text.replace('\\', "/").to_lowercase().into())
 }
 
 fn thread_name(raw: &[u8]) -> String {
@@ -389,6 +429,22 @@ struct Verdict {
     frames: Vec<Suspect>,
 }
 
+/// What killed the run, for the Status line, the log and the problem report.
+fn cause(signal: i32, code: i32) -> String {
+    if signal != EXCEPTION_RECORD_SIGNAL {
+        return signal_name(signal);
+    }
+    match code as u32 {
+        0xC000_0005 => "access violation".into(),
+        0xC000_0006 => "in-page error".into(),
+        0xC000_001D => "illegal instruction".into(),
+        0xC000_008D..=0xC000_0093 => "floating-point error".into(),
+        0xC000_0094 => "division by zero".into(),
+        0xC000_00FD => "stack overflow".into(),
+        other => format!("exception 0x{other:08X}"),
+    }
+}
+
 /// The Linux numbers of the five signals the recorder catches.
 fn signal_name(signal: i32) -> String {
     match signal {
@@ -414,7 +470,7 @@ impl Verdict {
         } else {
             format!(
                 "Slimphonic crashed last time ({})",
-                signal_name(self.signal)
+                cause(self.signal, self.code)
             )
         };
         let thread = if self.thread.is_empty() {
@@ -450,7 +506,7 @@ impl Verdict {
         } else {
             format!(
                 "[slimphonic] crash record from an earlier run: {} (code {}) at address {:#x}\n  thread: {thread}\n",
-                signal_name(self.signal),
+                cause(self.signal, self.code),
                 self.code,
                 self.fault_address,
             )
@@ -577,3 +633,5 @@ impl Protection {
 mod child_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_child_tests;

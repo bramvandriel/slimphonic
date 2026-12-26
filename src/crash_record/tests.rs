@@ -173,6 +173,66 @@ fn a_crash_nothing_can_place_says_so_and_names_the_signal() {
     assert!(v.block().contains("instruction 0x10: in no mapped file"));
 }
 
+/// A Windows record reads the same on every host, whatever the case the loader spelled a path in.
+#[test]
+fn a_windows_record_names_the_cause_and_the_plugin_or_library() {
+    const MODULES: &str = "\
+7ff600000000-7ff600100000 r-xp 00000000 00:00 0 C:\\Program Files\\Slimphonic\\slimphonic.exe
+7ffa00100000-7ffa00200000 r-xp 00000000 00:00 0 C:\\Program Files\\Common Files\\CLAP\\Vital.clap
+7ffa00300000-7ffa00400000 r-xp 00000000 00:00 0 C:\\WINDOWS\\SYSTEM32\\ntdll.dll
+";
+    const VITAL: u64 = 0x7ffa00100020;
+    const NTDLL: u64 = 0x7ffa00300010;
+    let known = [KnownPlugin {
+        name: "Vital".into(),
+        path: r"c:\program files\common files/clap\vital.clap".into(),
+        bundled: false,
+        key: None,
+    }];
+    let own = Path::new(r"c:\Program Files\Slimphonic\Slimphonic.exe");
+    let in_vital = " in Vital (Vital.clap +0x20)";
+    let probably = " probably in Vital (Vital.clap +0x20, via ntdll.dll)";
+    let own_code = " in Slimphonic's own code (slimphonic.exe +0x40)";
+    let nowhere = ", in code it could not place";
+    for (code, cause, instruction, stack, place) in [
+        (0xC0000005u32, "access violation", VITAL, vec![], in_vital),
+        (
+            0xC0000005,
+            "access violation",
+            NTDLL,
+            vec![0x1234, NTDLL, VITAL],
+            probably,
+        ),
+        (0xC000001D, "illegal instruction", 0x10, vec![], nowhere),
+        (
+            0xC00000FD,
+            "stack overflow",
+            0x7ff600000040,
+            vec![],
+            own_code,
+        ),
+        (0xC0000094, "division by zero", NTDLL, vec![NTDLL], nowhere),
+        (0xC000008E, "floating-point error", VITAL, vec![], in_vital),
+        (0xC0000006, "in-page error", VITAL, vec![], in_vital),
+        (0xC0000409, "exception 0xC0000409", VITAL, vec![], in_vital),
+    ] {
+        let signal = EXCEPTION_RECORD_SIGNAL;
+        let bytes = signal_record_bytes(signal, code as i32, instruction, &stack, MODULES);
+        let verdict = Record::parse(&bytes).unwrap().attribute(&known, own);
+        assert_eq!(
+            verdict.status_line(),
+            format!("Slimphonic crashed last time ({cause}){place}, thread sandbox-audio")
+        );
+    }
+}
+
+#[test]
+fn crash_protection_is_named_only_where_the_sandbox_exists() {
+    let (line, _) = report(0x7f0000100000 + 0x20, &[]);
+    let named = line.contains("Crash protection");
+    assert_eq!(named, crate::plugin_sandbox::AVAILABLE, "{line}");
+}
+
 #[test]
 fn a_record_claiming_more_than_it_holds_is_refused() {
     let mut bytes = record_bytes(0, &[1, 2, 3], "");
