@@ -11,6 +11,8 @@ pub(crate) mod fd;
 pub(crate) mod fs;
 pub(crate) mod gui_thread;
 pub(crate) mod memory;
+#[cfg(windows)]
+pub(crate) mod open_url;
 pub(crate) mod os;
 pub(crate) mod pressure;
 pub(crate) mod process;

@@ -2012,10 +2012,20 @@ mod plugin_tab {
     #[test]
     fn a_plugin_link_opens_only_as_http_or_https() {
         let ctx = crate::fonts::context();
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "xdg-open", ""] {
-            assert!(open_url(&ctx, bad).is_err(), "{bad}");
-        }
-        assert!(open_url(&ctx, "https://example.org/manual").is_ok());
+        let bad = [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "xdg-open",
+            "",
+            r"C:\Windows\notepad.exe",
+            "https://example.org/\" --flag",
+            "https://example.org/\nmanual",
+            "https://example.org/\0manual",
+        ];
+        let good = ["https://example.org/manual", "http://example.org/?b=%22"];
+        let mut opened = [&bad[..], &good].concat();
+        opened.retain(|url| open_url(&ctx, url).is_ok());
+        assert_eq!(opened, good);
     }
 
     #[test]

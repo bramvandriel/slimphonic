@@ -9,9 +9,23 @@ use crate::HostedKind;
 /// `open_url` (egui-winit's `webbrowser`, already compiled in), so there
 /// is no process to spawn here. Only http(s): the URL comes from a
 /// foreign descriptor. egui reports a failed launch to the log only.
+///
+/// Windows takes the system's own route instead: `webbrowser` starts the browser's registered
+/// command, and a browser from the Store registers one without a place for the address, so it
+/// opened an empty page. The http(s) check is also what keeps the Windows shell from opening a
+/// file or running a program. A test build never calls the shell.
 pub(in crate::ui) fn open_url(ctx: &egui::Context, url: &str) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err(format!("Not opening {url}: only http(s) links are opened."));
+    }
+    if url.contains(|c: char| c == '"' || c.is_control()) {
+        return Err(format!(
+            "Not opening {url:?}: it holds a quote or a control character."
+        ));
+    }
+    #[cfg(windows)]
+    if !cfg!(test) {
+        return crate::platform::open_url::open_web_page(url);
     }
     ctx.open_url(egui::OpenUrl::new_tab(url));
     Ok(())
