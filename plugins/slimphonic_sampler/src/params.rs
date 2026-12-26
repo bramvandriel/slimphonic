@@ -2,11 +2,10 @@
 //! value-to-enum conversions and the text a host shows. Owns nothing about playback; the
 //! voices, loop and derive modules read a `Params` and decide for themselves.
 
-use crate::derive::EditToggles;
 use clap_abi::{AtomicF32, CLAP_PARAM_IS_STEPPED};
 use clap_plugin_support::ParamSpec;
 use resampling::{AdsrParams, InterpolationQuality};
-use sample_asset::{LoopMode, NormalizeMode};
+use sample_asset::{LoopMode, NormalizeMode, SampleEdits};
 
 // Parameter identity: a flat list.
 
@@ -86,14 +85,6 @@ pub(crate) fn loop_mode_from_param(v: f32) -> LoopMode {
         2 => LoopMode::PingPong,
         3 => LoopMode::UntilRelease,
         _ => LoopMode::Off,
-    }
-}
-
-pub(crate) fn normalize_mode_from_param(v: f32) -> Option<NormalizeMode> {
-    match v.round() as i64 {
-        1 => Some(NormalizeMode::Peak { target_dbfs: -0.1 }),
-        2 => Some(NormalizeMode::Rms { target_dbfs: -18.0 }),
-        _ => None,
     }
 }
 
@@ -337,12 +328,12 @@ impl Params {
 
     /// The edit toggles as the params currently set them. The whole-sample Reverse belongs to
     /// Playback mode (B4): every reader (the load, the build, what is installed) follows this.
-    pub(crate) fn edit_toggles(&self) -> EditToggles {
-        EditToggles {
+    pub(crate) fn edit_toggles(&self) -> SampleEdits {
+        SampleEdits {
             reverse: self.reverse.get() >= 0.5 && !self.slicer_mode(),
             swap_stereo: self.swap_stereo.get() >= 0.5,
             remove_dc_offset: self.remove_dc.get() >= 0.5,
-            normalize: normalize_mode_from_param(self.normalize_mode.get()),
+            normalize: NormalizeMode::from_index(self.normalize_mode.get().round() as i32),
         }
     }
 

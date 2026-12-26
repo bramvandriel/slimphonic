@@ -11,4 +11,6 @@ publish = false
 
 [dependencies]
 decibel = { path = "../decibel" }
+onsets = { path = "../onsets" }
 resampling = { path = "../resampling" }
+stretch = { path = "../stretch" }

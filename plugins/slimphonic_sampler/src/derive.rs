@@ -9,12 +9,12 @@ use clap_abi::ClapHost;
 use clap_plugin_support::request_callback;
 use resampling::band_limited_copy;
 use rt_handoff::Mailbox;
-use sample_asset::{NormalizeMode, OnsetPoint, SampleAsset, SampleAssetChannel, SampleEdits};
+use sample_asset::{bake, BakeRequest, OnsetPoint, SampleAsset, SampleAssetChannel, SampleEdits};
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use stretch::{stretch_offline, StretchInput, Stretched, TimeMap};
+use stretch::TimeMap;
 
 // Derived data: built off the audio thread by the `sampler-derive` worker
 
@@ -32,48 +32,13 @@ pub(crate) fn quantize_cutoff_down(cutoff_hz: f32) -> f32 {
     (CUTOFF_FLOOR_HZ * (steps / CUTOFF_STEPS_PER_OCTAVE).exp2()).min(cutoff_hz)
 }
 
-/// The edit toggles a derived asset is built for (the cached DC offset
-/// and normalize gain excluded: those follow from the toggles).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct EditToggles {
-    pub(crate) reverse: bool,
-    pub(crate) swap_stereo: bool,
-    pub(crate) remove_dc_offset: bool,
-    pub(crate) normalize: Option<NormalizeMode>,
-}
-
-impl EditToggles {
-    pub(crate) fn of(edits: &SampleEdits) -> Self {
-        Self {
-            reverse: edits.reverse,
-            swap_stereo: edits.swap_stereo,
-            remove_dc_offset: edits.remove_dc_offset,
-            normalize: edits.normalize,
-        }
-    }
-
-    /// Sets `asset`'s edits to these toggles and recomputes its caches (a
-    /// whole-sample scan, so never on the audio thread); a no-op if they
-    /// already match.
-    pub(crate) fn apply(self, asset: &mut SampleAsset) {
-        if EditToggles::of(&asset.edits) == self {
-            return;
-        }
-        asset.edits.reverse = self.reverse;
-        asset.edits.swap_stereo = self.swap_stereo;
-        asset.edits.remove_dc_offset = self.remove_dc_offset;
-        asset.edits.normalize = self.normalize;
-        asset.recompute_caches();
-    }
-}
-
 /// What `process` asks the worker for: the asset `generation` to build
 /// from, the edit toggles, and the band-limit cutoff (`None`: no filtered
 /// copies). Never carries the asset itself: see `DeriveShared::source`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DeriveRequest {
     pub(crate) generation: u64,
-    pub(crate) toggles: EditToggles,
+    pub(crate) toggles: SampleEdits,
     pub(crate) cutoff_hz: Option<f32>,
     /// The stretch ratio in 1/1024ths (`RATIO_ONE`: not stretched). The one
     /// hysteresis: a tempo change that rounds to the same value rebuilds
@@ -124,19 +89,11 @@ impl Derived {
     }
 }
 
-/// `asset` followed by its frames backwards, as a new asset with no edits: the mirror
-/// appended. Made after edits, stretch and band-limiting, which never see the mirror.
-pub(crate) fn with_mirror(asset: &SampleAsset) -> SampleAsset {
-    let channels = usize::from(asset.channels.max(1));
-    let forward = asset.raw_data();
-    let mut data = Vec::with_capacity(forward.len() * 2);
-    data.extend_from_slice(forward);
-    for frame in forward.chunks_exact(channels).rev() {
-        data.extend_from_slice(frame);
-    }
+/// `sample_asset::with_mirror`, counted in tests.
+fn with_mirror(asset: &SampleAsset) -> SampleAsset {
     #[cfg(test)]
     LIVE_MIRRORS.fetch_add(1, Ordering::Relaxed);
-    SampleAsset::new(asset.channels, asset.sample_rate, data)
+    sample_asset::with_mirror(asset)
 }
 
 /// Mirrored assets alive (each band copy counts), so a test can prove they are freed.
@@ -165,34 +122,6 @@ pub(crate) fn build_band_limited_asset(
     SampleAsset::new(1, asset.sample_rate, filtered)
 }
 
-/// The edit-applied signal of `asset` as plain interleaved samples.
-pub(crate) fn bake_edits(asset: &SampleAsset) -> Vec<f32> {
-    let channels = asset.channels as usize;
-    let mut baked = Vec::with_capacity(asset.frame_count() * channels);
-    for frame in 0..asset.frame_count() as i64 {
-        for channel in 0..channels {
-            baked.push(asset.read_edited(channel, frame));
-        }
-    }
-    baked
-}
-
-/// `stretched` resampled to exactly `frames` frames (its pitch moves by the length ratio),
-/// with its map's output side scaled to match. The integer rate pair holds the pitch within
-/// 0.04 cent.
-fn retuned(stretched: Stretched, channels: usize, rate: u32, frames: usize) -> (Vec<f32>, TimeMap) {
-    let have = stretched.samples.len() / channels.max(1);
-    if have == 0 || frames == 0 {
-        return (stretched.samples, stretched.map);
-    }
-    let in_rate = (f64::from(rate) * have as f64 / frames as f64)
-        .round()
-        .max(1.0) as u32;
-    let mut samples = resampling::batch::convert(channels, in_rate, rate, &stretched.samples);
-    samples.resize(frames * channels, 0.0);
-    (samples, stretched.map.scaled_to(frames))
-}
-
 /// The worker's whole job for one request: O(sample length), off the
 /// audio thread. Always from the raw `source`, never a previous build.
 /// `None`: a newer request arrived while stretching, so this build is
@@ -202,54 +131,17 @@ pub(crate) fn build_derived(
     source: &SampleAsset,
     newer_request_waiting: &dyn Fn() -> bool,
 ) -> Option<Derived> {
-    let mut asset = source.clone();
-    request.toggles.apply(&mut asset);
-    let mut map = None;
-    let tune = request.tune_cents.unwrap_or(0);
-    if request.ratio_q != RATIO_ONE || tune != 0 {
-        let baked = bake_edits(&asset);
-        let channels = asset.channels as usize;
-        let onsets = if request.keep_onsets {
-            let mono = onsets::mono_of(&baked, channels);
-            onsets::detect(&mono, asset.sample_rate, &onsets::Config::DEFAULT)
-        } else {
-            Vec::new()
-        };
-        let input = StretchInput {
-            interleaved: &baked,
-            channels,
-            sample_rate: asset.sample_rate,
-        };
-        let ratio = request.ratio_q as f64 / RATIO_ONE as f64;
-        // Stretch by ratio * pitch, then resample back to the length the ratio alone gives:
-        // the pitch moves, the length does not. Past `RATIO_RANGE` the stretch is clamped and
-        // so is the pitch (the length stays right).
-        let pitch = (f64::from(tune) / 1200.0).exp2();
-        let stretched = stretch_offline(&input, ratio * pitch, &onsets, newer_request_waiting)?;
-        let target =
-            (input.interleaved.len() / channels.max(1)) as f64 * stretch::bounded_ratio(ratio);
-        // A build overtaken during the stretch is dropped, never handed on without its tune.
-        if tune != 0 && newer_request_waiting() {
-            return None;
-        }
-        let (samples, stretch_map) = if tune == 0 {
-            (stretched.samples, stretched.map)
-        } else {
-            retuned(
-                stretched,
-                channels,
-                asset.sample_rate,
-                target.round() as usize,
-            )
-        };
-        asset = SampleAsset::new(asset.channels, asset.sample_rate, samples);
-        map = Some(stretch_map);
-    } else if !asset.edits_are_identity() || request.slicer_mode {
-        // The installed asset reads raw: the audio thread's interpolators then take the
-        // contiguous fast path instead of applying the edits per sample. A mirror is made of
-        // the baked frames.
-        asset = SampleAsset::new(asset.channels, asset.sample_rate, bake_edits(&asset));
-    }
+    let bake_request = BakeRequest {
+        edits: request.toggles,
+        ratio: request.ratio_q as f64 / RATIO_ONE as f64,
+        tune_cents: request.tune_cents.unwrap_or(0),
+        keep_onsets: request.keep_onsets,
+        quick: false,
+    };
+    let baked = bake(source, &bake_request, newer_request_waiting)?;
+    // The installed asset reads raw: the audio thread's interpolators then take the
+    // contiguous fast path instead of applying the edits per sample.
+    let mut asset = SampleAsset::new(source.channels, source.sample_rate, baked.samples);
     // The filters are causal: each copy is filtered forward, then mirrored, never the
     // mirrored buffer filtered.
     let mut band = request.cutoff_hz.map(|cutoff_hz| {
@@ -274,7 +166,7 @@ pub(crate) fn build_derived(
         sample_frames,
         asset,
         band,
-        map,
+        map: baked.map,
     })
 }
 

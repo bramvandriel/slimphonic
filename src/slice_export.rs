@@ -81,11 +81,10 @@ fn export_slices_with(
         return Err(format!("{} has no sample rate", source.display()));
     }
     let mut asset = SampleAsset::new(decoded.channels, decoded.sample_rate, decoded.samples);
-    asset.edits = SampleEdits {
+    asset.set_edits(SampleEdits {
         reverse: false,
         ..export.edits
-    };
-    asset.recompute_caches();
+    });
 
     std::fs::create_dir_all(&export.samples)
         .map_err(|e| format!("could not create {}: {e}", export.samples.display()))?;

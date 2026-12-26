@@ -111,8 +111,7 @@ fn each_slice_is_a_file_holding_exactly_its_frames_with_the_samplers_edits() {
         remove_dc_offset: true,
         // The whole-sample Reverse plays in Playback mode only: a slice file ignores it.
         reverse: true,
-        normalize: Some(NormalizeMode::Peak { target_dbfs: -0.1 }),
-        ..SampleEdits::default()
+        normalize: Some(NormalizeMode::Peak),
     };
     let out = rig.export(&source, edits, &[span(1, 0.0, 0.25), span(2, 0.25, 1.0)]);
     assert_eq!(out.skipped, 0);

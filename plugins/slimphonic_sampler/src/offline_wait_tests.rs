@@ -3,7 +3,7 @@
 //! sits in the result slot.
 
 use super::*;
-use crate::derive::{lock, EditToggles, RATIO_ONE};
+use crate::derive::{lock, RATIO_ONE};
 use crate::handoff_tests::SERIAL;
 use crate::repeatability_tests::{go_offline, sampler};
 use std::time::Duration;
@@ -26,7 +26,7 @@ fn waiting_instance() -> Plugin {
 fn request_for(audio: &AudioState, cutoff_hz: f32) -> DeriveRequest {
     DeriveRequest {
         generation: audio.asset_generation,
-        toggles: EditToggles::of(&audio.asset.edits),
+        toggles: audio.asset.edits(),
         cutoff_hz: Some(cutoff_hz),
         ratio_q: RATIO_ONE,
         keep_onsets: false,

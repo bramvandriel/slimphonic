@@ -2,14 +2,14 @@
 //! the worker for the next one at block end, and installing a finished one at block start
 //! (voices keep their musical place). Owns no build work (`derive`).
 
-use crate::derive::{quantize_cutoff_down, DeriveRequest, Derived, EditToggles, RATIO_ONE};
+use crate::derive::{quantize_cutoff_down, DeriveRequest, Derived, RATIO_ONE};
 
 /// How long an offline render waits for one build.
 pub(crate) const OFFLINE_BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 use crate::params::Params;
 use crate::{AudioState, Shared};
 use resampling::{anti_alias_cutoff_hz, InterpolationQuality};
-use sample_asset::{LoopedSampleSource, SLICE_FADE_OUT_SECS};
+use sample_asset::{LoopedSampleSource, SampleEdits, SLICE_FADE_OUT_SECS};
 use std::sync::TryLockError;
 #[cfg(test)]
 use {crate::derive::INSTALLED_BUILDS, std::sync::atomic::Ordering};
@@ -17,7 +17,7 @@ use {crate::derive::INSTALLED_BUILDS, std::sync::atomic::Ordering};
 impl AudioState {
     /// What `process` renders with now: the edit toggles, the band-limit
     /// cutoff, the stretch ratio, whether it keeps onsets and whether it carries the mirror.
-    pub(crate) fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool, bool, Option<i32>) {
+    pub(crate) fn current_key(&self) -> (SampleEdits, Option<f32>, u32, bool, bool, Option<i32>) {
         match &self.derived {
             Some(d) => (
                 d.request.toggles,
@@ -27,14 +27,7 @@ impl AudioState {
                 d.mirrored(),
                 d.request.tune_cents,
             ),
-            None => (
-                EditToggles::of(&self.asset.edits),
-                None,
-                RATIO_ONE,
-                false,
-                false,
-                None,
-            ),
+            None => (self.asset.edits(), None, RATIO_ONE, false, false, None),
         }
     }
 

@@ -7,43 +7,74 @@
 //! with loop wrapping and crossfades), the zero-crossing search
 //! ([`zero_crossing_near`], [`snap_to_zero_crossing`]), and the Slicer's
 //! [`SliceTable`], and the project sample file name's `-<hash>` suffix ([`sample_stem_without_hash`]).
+//! [`bake`] prepares a whole sample off the audio thread.
 
 use resampling::PlaybackSource;
 
+mod bake;
+pub use bake::*;
 mod sample_name;
 pub use sample_name::*;
 mod slice_table;
 pub use slice_table::*;
 
-/// Which offline measurement `SampleEdits::normalize`'s cached gain
-/// targets.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Where [`NormalizeMode::Peak`] puts the loudest sample: just under full scale.
+pub const NORMALIZE_PEAK_DBFS: f32 = -0.1;
+/// Where [`NormalizeMode::Rms`] puts the RMS level.
+pub const NORMALIZE_RMS_DBFS: f32 = -18.0;
+
+/// Which measure of the sample Normalize brings to its target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NormalizeMode {
-    /// Scale so the loudest sample hits `target_dbfs` (a negative
-    /// number, e.g. `-0.1` to stay just under full scale).
-    Peak { target_dbfs: f32 },
-    /// Scale so the RMS level hits `target_dbfs`: loudness matching,
-    /// which peak normalization can't do.
-    Rms { target_dbfs: f32 },
+    Peak,
+    /// Loudness matching, which peak normalization can't do.
+    Rms,
 }
 
-/// Non-destructive edit metadata for a [`SampleAsset`], applied at read
-/// time. Plain mutable fields; call [`SampleAsset::recompute_caches`]
-/// after changing anything (harmless for `reverse`/`swap_stereo`, which
-/// need no cache).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+impl NormalizeMode {
+    /// The mode of the Sampler's Normalize parameter: 0 Off, 1 Peak, 2 RMS.
+    pub fn from_index(index: i32) -> Option<Self> {
+        match index {
+            1 => Some(Self::Peak),
+            2 => Some(Self::Rms),
+            _ => None,
+        }
+    }
+
+    /// The gain that brings a sample of these measures to the target. A near-silent one
+    /// returns unity rather than a huge gain.
+    pub fn gain(self, measures: &Measures) -> f32 {
+        let (level, target_dbfs) = match self {
+            Self::Peak => (measures.peak, NORMALIZE_PEAK_DBFS),
+            Self::Rms => (measures.rms, NORMALIZE_RMS_DBFS),
+        };
+        if level < 1e-9 {
+            1.0
+        } else {
+            decibel::db_to_gain(target_dbfs) / level
+        }
+    }
+}
+
+/// The non-destructive edits of a [`SampleAsset`], applied at read time: the switches alone,
+/// what they need measured is the asset's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SampleEdits {
     pub reverse: bool,
     /// No-op if the asset is mono.
     pub swap_stereo: bool,
     pub remove_dc_offset: bool,
-    /// Cached per-channel mean over the raw data; reversing or swapping
-    /// doesn't change it.
-    pub dc_offset: Option<(f32, f32)>,
     pub normalize: Option<NormalizeMode>,
-    /// Cached gain for `normalize`, measured over the reverse/swap/DC-
-    /// corrected signal.
-    pub normalize_gain: Option<f32>,
+}
+
+/// What a scan of a whole sample finds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Measures {
+    /// Per channel (up to stereo) over the raw data; reversing or swapping doesn't change it.
+    pub mean: (f32, f32),
+    /// Of every channel, after Remove DC when that edit is on, before Normalize.
+    pub peak: f32,
+    pub rms: f32,
 }
 
 /// A loaded or recorded audio asset: raw interleaved `data` at its
@@ -56,7 +87,11 @@ pub struct SampleAsset {
     /// Interleaved (`[L0, R0, L1, R1, ...]`); never mutated after
     /// construction.
     data: Vec<f32>,
-    pub edits: SampleEdits,
+    edits: SampleEdits,
+    /// For the current edits; `None` until something needs them.
+    measures: Option<Measures>,
+    /// `edits.normalize`'s, from `measures`.
+    normalize_gain: Option<f32>,
 }
 
 impl SampleAsset {
@@ -66,6 +101,8 @@ impl SampleAsset {
             sample_rate,
             data,
             edits: SampleEdits::default(),
+            measures: None,
+            normalize_gain: None,
         }
     }
 
@@ -87,8 +124,8 @@ impl SampleAsset {
     /// True when `read_edited` returns the raw data unchanged: nothing to apply at read time.
     pub fn edits_are_identity(&self) -> bool {
         let e = &self.edits;
-        let dc = e.remove_dc_offset && e.dc_offset.is_some();
-        !e.reverse && !(e.swap_stereo && self.channels == 2) && !dc && e.normalize_gain.is_none()
+        let swapped = e.swap_stereo && self.channels == 2;
+        !e.reverse && !swapped && !e.remove_dc_offset && e.normalize.is_none()
     }
 
     /// Frames `first..first + len` of `channel` as a strided view of the raw data, when the
@@ -112,22 +149,52 @@ impl SampleAsset {
 
     /// Resets every edit to its default ("reset to original").
     pub fn reset_edits(&mut self) {
-        self.edits = SampleEdits::default();
+        self.set_edits(SampleEdits::default());
     }
 
-    /// Recomputes the DC-offset and normalize-gain caches from the current
-    /// edits; call after mutating `self.edits`. Separate from mutation so
-    /// toggling `reverse`/`swap_stereo` doesn't pay for a buffer scan.
-    pub fn recompute_caches(&mut self) {
-        self.edits.dc_offset = if self.edits.remove_dc_offset {
-            Some(self.measure_dc_offset())
-        } else {
-            None
-        };
-        self.edits.normalize_gain = self
-            .edits
-            .normalize
-            .map(|mode| self.compute_normalize_gain(mode));
+    pub fn edits(&self) -> SampleEdits {
+        self.edits
+    }
+
+    /// Sets the edits. Remove DC and Normalize scan the whole sample (never on the audio
+    /// thread); setting the edits it already has does nothing.
+    pub fn set_edits(&mut self, edits: SampleEdits) {
+        if self.edits == edits {
+            return;
+        }
+        self.edits = edits;
+        self.measures = None;
+        self.normalize_gain = None;
+        if edits.remove_dc_offset || edits.normalize.is_some() {
+            let measures = self.measures();
+            self.normalize_gain = edits.normalize.map(|mode| mode.gain(&measures));
+        }
+    }
+
+    /// The measures under the current edits, scanned once.
+    pub fn measures(&mut self) -> Measures {
+        if let Some(measures) = self.measures {
+            return measures;
+        }
+        let mean = self.measure_dc_offset();
+        // The scan below reads the signal less this mean when Remove DC is on.
+        self.measures = Some(Measures {
+            mean,
+            ..Measures::default()
+        });
+        let (mut peak, mut sum_sq) = (0.0f32, 0.0f64);
+        for frame in 0..self.frame_count() as i64 {
+            for ch in 0..self.channels as usize {
+                let v = self.effective_before_normalize(ch, frame);
+                peak = peak.max(v.abs());
+                sum_sq += v as f64 * v as f64;
+            }
+        }
+        let count = (self.frame_count() * self.channels as usize).max(1);
+        let rms = (sum_sq / count as f64).sqrt() as f32;
+        let measures = Measures { mean, peak, rms };
+        self.measures = Some(measures);
+        measures
     }
 
     /// Mean sample value per channel (up to stereo) over the whole raw
@@ -177,8 +244,8 @@ impl SampleAsset {
         let idx = src_frame as usize * self.channels as usize + src_channel;
         let mut v = self.data[idx];
         if self.edits.remove_dc_offset {
-            if let Some(offset) = self.edits.dc_offset {
-                v -= if src_channel == 0 { offset.0 } else { offset.1 };
+            if let Some(Measures { mean, .. }) = self.measures {
+                v -= if src_channel == 0 { mean.0 } else { mean.1 };
             }
         }
         v
@@ -187,59 +254,12 @@ impl SampleAsset {
     /// The fully edit-applied sample at `frame`/`channel` (reverse, swap,
     /// DC, normalize, in that order) with zero allocation and no buffer
     /// scan: safe on the audio thread. The scans happen once in
-    /// [`Self::recompute_caches`].
+    /// [`Self::set_edits`].
     pub fn read_edited(&self, channel: usize, frame: i64) -> f32 {
         let v = self.effective_before_normalize(channel, frame);
-        match self.edits.normalize_gain {
+        match self.normalize_gain {
             Some(gain) => v * gain,
             None => v,
-        }
-    }
-
-    /// The gain `mode` implies, measured after reverse/swap/DC removal (the
-    /// signal the user will hear). A near-silent signal returns unity
-    /// rather than a huge gain.
-    fn compute_normalize_gain(&self, mode: NormalizeMode) -> f32 {
-        let n = self.frame_count() as i64;
-        let channels = self.channels as usize;
-        if n == 0 || channels == 0 {
-            return 1.0;
-        }
-        match mode {
-            NormalizeMode::Peak { target_dbfs } => {
-                let mut peak = 0.0f32;
-                for frame in 0..n {
-                    for ch in 0..channels {
-                        peak = peak.max(self.effective_before_normalize(ch, frame).abs());
-                    }
-                }
-                if peak < 1e-9 {
-                    1.0
-                } else {
-                    decibel::db_to_gain(target_dbfs) / peak
-                }
-            }
-            NormalizeMode::Rms { target_dbfs } => {
-                let mut sum_sq = 0.0f64;
-                let mut count = 0u64;
-                for frame in 0..n {
-                    for ch in 0..channels {
-                        let v = self.effective_before_normalize(ch, frame) as f64;
-                        sum_sq += v * v;
-                        count += 1;
-                    }
-                }
-                let rms = if count > 0 {
-                    (sum_sq / count as f64).sqrt() as f32
-                } else {
-                    0.0
-                };
-                if rms < 1e-9 {
-                    1.0
-                } else {
-                    decibel::db_to_gain(target_dbfs) / rms
-                }
-            }
         }
     }
 }
@@ -961,7 +981,10 @@ mod tests {
         assert!(off.contiguous(1785, 16, None).is_none());
         // Edits that need read-time work forbid the view.
         let mut reversed = asset.clone();
-        reversed.edits.reverse = true;
+        reversed.set_edits(SampleEdits {
+            reverse: true,
+            ..Default::default()
+        });
         assert!(looped(&reversed, 0, LoopMode::Off)
             .contiguous(10, 16, None)
             .is_none());
@@ -970,19 +993,22 @@ mod tests {
     #[test]
     fn a_baked_asset_reads_the_same_samples_as_the_edited_one() {
         let mut edited = noise_asset(2, 500, 9);
-        edited.edits.reverse = true;
-        edited.edits.swap_stereo = true;
-        edited.edits.remove_dc_offset = true;
-        edited.edits.normalize = Some(NormalizeMode::Peak { target_dbfs: -3.0 });
-        edited.recompute_caches();
+        let request = BakeRequest {
+            edits: SampleEdits {
+                reverse: true,
+                swap_stereo: true,
+                remove_dc_offset: true,
+                normalize: Some(NormalizeMode::Peak),
+            },
+            ratio: 1.0,
+            tune_cents: 0,
+            keep_onsets: false,
+            quick: false,
+        };
+        let samples = bake(&edited, &request, &|| false).unwrap().samples;
+        edited.set_edits(request.edits);
         assert!(!edited.edits_are_identity());
-        let mut data = Vec::new();
-        for frame in 0..500 {
-            for channel in 0..2 {
-                data.push(edited.read_edited(channel, frame));
-            }
-        }
-        let baked = SampleAsset::new(2, 48_000, data);
+        let baked = SampleAsset::new(2, 48_000, samples);
         assert!(baked.edits_are_identity());
         for channel in 0..2 {
             let (window, stride) = baked.raw_window(channel, 100, 16).unwrap();
@@ -1076,7 +1102,6 @@ mod tests {
     fn reverse_reads_the_buffer_backwards() {
         let mut asset = mono_asset(&[0.0, 1.0, 2.0, 3.0], 1000);
         asset.edits.reverse = true;
-        asset.recompute_caches();
         let got: Vec<f32> = (0..4).map(|i| asset.read_edited(0, i)).collect();
         assert_eq!(got, vec![3.0, 2.0, 1.0, 0.0]);
     }
@@ -1088,7 +1113,6 @@ mod tests {
         assert_eq!(asset.read_edited(0, 0), 10.0);
         assert_eq!(asset.read_edited(1, 0), -10.0);
         asset.edits.swap_stereo = true;
-        asset.recompute_caches();
         assert_eq!(asset.read_edited(0, 0), -10.0);
         assert_eq!(asset.read_edited(1, 0), 10.0);
     }
@@ -1097,7 +1121,6 @@ mod tests {
     fn swap_stereo_is_a_no_op_on_mono() {
         let mut asset = mono_asset(&[1.0, 2.0, 3.0], 1000);
         asset.edits.swap_stereo = true;
-        asset.recompute_caches();
         assert_eq!(asset.read_edited(0, 1), 2.0);
     }
 
@@ -1122,9 +1145,11 @@ mod tests {
     #[test]
     fn dc_offset_is_measured_as_exact_mean_and_removed() {
         let mut asset = mono_asset(&[1.0, 3.0, 5.0, 1.0], 1000); // mean == 2.5
-        asset.edits.remove_dc_offset = true;
-        asset.recompute_caches();
-        assert_eq!(asset.edits.dc_offset, Some((2.5, 2.5)));
+        asset.set_edits(SampleEdits {
+            remove_dc_offset: true,
+            ..Default::default()
+        });
+        assert_eq!(asset.measures().mean, (2.5, 2.5));
         let got: Vec<f32> = (0..4).map(|i| asset.read_edited(0, i)).collect();
         assert_eq!(got, vec![-1.5, 0.5, 2.5, -1.5]);
     }
@@ -1133,38 +1158,46 @@ mod tests {
     fn dc_offset_cache_is_independent_of_reverse_and_swap() {
         // The per-channel mean doesn't change with reverse/swap.
         let mut asset = SampleAsset::new(2, 1000, vec![1.0, 5.0, 3.0, 7.0]); // ch0 mean=2, ch1 mean=6
-        asset.edits.remove_dc_offset = true;
-        asset.edits.reverse = true;
-        asset.recompute_caches();
-        assert_eq!(asset.edits.dc_offset, Some((2.0, 6.0)));
+        asset.set_edits(SampleEdits {
+            remove_dc_offset: true,
+            reverse: true,
+            ..Default::default()
+        });
+        assert_eq!(asset.measures().mean, (2.0, 6.0));
     }
 
     // --- SampleEdits: normalize ---------------------------------------------
 
+    fn normalized(mode: NormalizeMode) -> SampleEdits {
+        SampleEdits {
+            normalize: Some(mode),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn peak_normalize_scales_to_target_dbfs() {
         let mut asset = mono_asset(&[0.25, -0.5, 0.4], 1000); // peak = 0.5
-        asset.edits.normalize = Some(NormalizeMode::Peak { target_dbfs: 0.0 }); // target amplitude 1.0
-        asset.recompute_caches();
-        assert!((asset.edits.normalize_gain.unwrap() - 2.0).abs() < 1e-4);
-        assert!((asset.read_edited(0, 1) - -1.0).abs() < 1e-4);
+        asset.set_edits(normalized(NormalizeMode::Peak));
+        // -0.1 dBFS is an amplitude of 0.98855.
+        assert!((asset.normalize_gain.unwrap() - 2.0 * 0.98855).abs() < 1e-4);
+        assert!((asset.read_edited(0, 1) - -0.98855).abs() < 1e-4);
     }
 
     #[test]
     fn rms_normalize_scales_to_target_rms() {
         // Constant-amplitude signal: RMS == the amplitude itself.
         let mut asset = mono_asset(&[0.1, -0.1, 0.1, -0.1], 1000);
-        asset.edits.normalize = Some(NormalizeMode::Rms { target_dbfs: 0.0 });
-        asset.recompute_caches();
-        assert!((asset.edits.normalize_gain.unwrap() - 10.0).abs() < 1e-3);
+        asset.set_edits(normalized(NormalizeMode::Rms));
+        // -18 dBFS is an amplitude of 0.12589.
+        assert!((asset.normalize_gain.unwrap() - 1.2589).abs() < 1e-3);
     }
 
     #[test]
     fn normalize_of_silence_does_not_blow_up_gain() {
         let mut asset = mono_asset(&[0.0, 0.0, 0.0], 1000);
-        asset.edits.normalize = Some(NormalizeMode::Peak { target_dbfs: 0.0 });
-        asset.recompute_caches();
-        assert_eq!(asset.edits.normalize_gain, Some(1.0));
+        asset.set_edits(normalized(NormalizeMode::Peak));
+        assert_eq!(asset.normalize_gain, Some(1.0));
     }
 
     #[test]
@@ -1172,18 +1205,21 @@ mod tests {
         // Peak normalizing must target the DC-removed peak (gain ~1.0), not
         // the raw peak.
         let mut asset = mono_asset(&[1.0, 2.0, 3.0], 1000); // mean = 2.0
-        asset.edits.remove_dc_offset = true;
-        asset.edits.normalize = Some(NormalizeMode::Peak { target_dbfs: 0.0 });
-        asset.recompute_caches();
-        assert!((asset.edits.normalize_gain.unwrap() - 1.0).abs() < 1e-3);
+        asset.set_edits(SampleEdits {
+            remove_dc_offset: true,
+            ..normalized(NormalizeMode::Peak)
+        });
+        assert!((asset.normalize_gain.unwrap() - 0.98855).abs() < 1e-3);
     }
 
     #[test]
     fn reset_edits_restores_original_reads() {
         let mut asset = mono_asset(&[1.0, 2.0, 4.0], 1000);
-        asset.edits.reverse = true;
-        asset.edits.remove_dc_offset = true;
-        asset.recompute_caches();
+        asset.set_edits(SampleEdits {
+            reverse: true,
+            remove_dc_offset: true,
+            ..Default::default()
+        });
         assert_ne!(asset.read_edited(0, 0), 1.0);
         asset.reset_edits();
         assert_eq!(asset.read_edited(0, 0), 1.0);

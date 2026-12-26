@@ -5,7 +5,7 @@ use crate::derive::*;
 use crate::handoff_tests::{shaped_pcm, SERIAL};
 use crate::slices::PlayedSlice;
 use clap_test_host::TestPlugin;
-use sample_asset::NormalizeMode;
+use sample_asset::{NormalizeMode, SampleEdits};
 
 fn derived(request: DeriveRequest) -> Box<Derived> {
     Box::new(Derived {
@@ -20,11 +20,9 @@ fn derived(request: DeriveRequest) -> Box<Derived> {
 fn request(generation: u64, normalize: bool) -> DeriveRequest {
     DeriveRequest {
         generation,
-        toggles: EditToggles {
-            reverse: false,
-            swap_stereo: false,
-            remove_dc_offset: false,
-            normalize: normalize.then_some(NormalizeMode::Peak { target_dbfs: -0.1 }),
+        toggles: SampleEdits {
+            normalize: normalize.then_some(NormalizeMode::Peak),
+            ..Default::default()
         },
         cutoff_hz: None,
         ratio_q: RATIO_ONE,

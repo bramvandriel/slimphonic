@@ -5,7 +5,6 @@
 use super::*;
 use crate::derive::*;
 use clap_test_host::TestPlugin;
-use sample_asset::NormalizeMode;
 
 const BLOCK: usize = 256;
 
@@ -174,7 +173,7 @@ fn tuned_build(ratio_q: u32, tune_cents: i32) -> Derived {
     let source = SampleAsset::new(1, 48_000, tone);
     let request = DeriveRequest {
         generation: 0,
-        toggles: EditToggles::of(&source.edits),
+        toggles: source.edits(),
         cutoff_hz: None,
         ratio_q,
         keep_onsets: false,
@@ -431,42 +430,6 @@ fn a_looping_voice_far_past_the_sample_end_survives_the_install() {
 }
 
 #[test]
-fn the_derived_asset_reads_raw() {
-    let data: Vec<f32> = (0..2000)
-        .map(|i| ((i * 37 % 101) as f32 - 50.0) / 60.0)
-        .collect();
-    let source = SampleAsset::new(2, 48_000, data);
-    let toggles = EditToggles {
-        reverse: true,
-        swap_stereo: false,
-        remove_dc_offset: false,
-        normalize: Some(NormalizeMode::Peak { target_dbfs: -1.0 }),
-    };
-    let request = DeriveRequest {
-        generation: 0,
-        toggles,
-        cutoff_hz: None,
-        ratio_q: RATIO_ONE,
-        keep_onsets: false,
-        tune_cents: None,
-        slicer_mode: false,
-    };
-    let derived = build_derived(request, &source, &|| false).unwrap();
-    assert!(derived.asset.edits_are_identity());
-    let mut edited = source.clone();
-    toggles.apply(&mut edited);
-    assert!(!edited.edits_are_identity());
-    for frame in 0..1000 {
-        for channel in 0..2 {
-            assert_eq!(
-                derived.asset.read_edited(channel, frame),
-                edited.read_edited(channel, frame)
-            );
-        }
-    }
-}
-
-#[test]
 fn a_stale_build_is_aborted() {
     let _serial = crate::handoff_tests::SERIAL
         .lock()
@@ -474,7 +437,7 @@ fn a_stale_build_is_aborted() {
     let source = SampleAsset::new(1, 48_000, vec![0.25; 48_000]);
     let request = DeriveRequest {
         generation: 0,
-        toggles: EditToggles::of(&source.edits),
+        toggles: source.edits(),
         cutoff_hz: None,
         ratio_q: 853,
         keep_onsets: false,

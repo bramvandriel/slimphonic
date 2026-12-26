@@ -172,6 +172,13 @@ name = "note_values"
 version = "0.1.0"
 
 [[package]]
+name = "onsets"
+version = "0.1.0"
+dependencies = [
+ "fft",
+]
+
+[[package]]
 name = "resampling"
 version = "0.1.0"
 dependencies = [
@@ -196,7 +203,9 @@ name = "sample_asset"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "onsets",
  "resampling",
+ "stretch",
 ]
 
 [[package]]

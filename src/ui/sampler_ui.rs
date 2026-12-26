@@ -42,6 +42,7 @@ use super::widgets::{
     WAVEFORM_EDITOR_HEIGHT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
+use sample_asset::{NormalizeMode, SampleEdits};
 
 /// GUI-side decoded copy of `handle.sample_path`, for drawing only;
 /// re-decoded when the path changes, effective peaks recomputed when the
@@ -58,7 +59,7 @@ pub(crate) struct WaveformCache {
     edited_peaks: Vec<(f32, f32)>,
     /// The edited trace's per-bucket RMS, the brighter core.
     edited_rms: Vec<f32>,
-    applied_edits: Option<EditsSnapshot>,
+    applied_edits: Option<SampleEdits>,
     /// The zoom/pan window in seconds, not beats: scrolling through audio
     /// shouldn't jump when the tempo changes.
     visible_secs: f32,
@@ -213,58 +214,28 @@ const REPITCH_NOTE: &str = " \u{b7} other keys repitch";
 const KEYS_KEEP_TEMPO_LABEL: &str = "Keep tempo";
 const BROWSE_LABEL: &str = "Browse for Sample";
 
-/// The edit-control values that change the effective trace, so it's only
-/// re-read through `SampleAsset::read_edited` when one changes. Output
-/// Gain is deliberately not one of these: unlike Reverse/Swap Stereo/
-/// Remove DC/Normalize (which change what `SampleAsset::edits` actually
-/// reads back, non-destructively), the plugin applies it as a final
-/// output multiply after a voice already renders
-/// (`plugins/slimphonic_sampler/src/lib.rs`'s own `out_l[i] *= gain`) --
-/// a playback-loudness control, not a sample edit. Baking it into this
-/// trace used to redraw the whole waveform on every knob tick and made
-/// the displayed shape visually shrink/grow with loudness, which isn't
-/// what the sample itself does.
-#[derive(Clone, Copy, PartialEq)]
-struct EditsSnapshot {
-    reverse: bool,
-    swap_stereo: bool,
-    remove_dc: bool,
-    normalize_mode: i32,
-}
-
-fn current_edits_snapshot(handle: &InstrumentHandle) -> EditsSnapshot {
+/// The edits the controls ask for, as the plugin applies them. Output Gain is not one of them:
+/// the plugin multiplies it in after a voice renders, so it changes the loudness and not the
+/// sample drawn here.
+fn current_edits(handle: &InstrumentHandle) -> SampleEdits {
     let flag =
         |name: &str| find_control(&handle.controls, name).is_some_and(|c| c.value.get() >= 0.5);
-    EditsSnapshot {
+    SampleEdits {
         // The plugin plays a Slicer forward (`Params::edit_toggles`), so it is drawn so.
         reverse: flag("Reverse") && !flag("Mode"),
         swap_stereo: flag("Swap Stereo"),
-        remove_dc: flag("Remove DC Offset"),
-        normalize_mode: find_control(&handle.controls, "Normalize")
-            .map(|c| c.value.get().round() as i32)
-            .unwrap_or(0),
+        remove_dc_offset: flag("Remove DC Offset"),
+        normalize: find_control(&handle.controls, "Normalize")
+            .and_then(|c| NormalizeMode::from_index(c.value.get().round() as i32)),
     }
 }
 
 /// The edits a slice file is written with: the panel's, but never the whole-sample Reverse,
 /// which plays in Playback mode only.
-fn slice_file_edits(handle: &InstrumentHandle) -> sample_asset::SampleEdits {
-    let snapshot = current_edits_snapshot(handle);
-    sample_asset::SampleEdits {
-        swap_stereo: snapshot.swap_stereo,
-        remove_dc_offset: snapshot.remove_dc,
-        normalize: normalize_mode_from_index(snapshot.normalize_mode),
-        ..sample_asset::SampleEdits::default()
-    }
-}
-
-/// Must match the plugin's `normalize_mode_from_param` exactly, targets
-/// included: this previews the plugin's own edit stack.
-fn normalize_mode_from_index(i: i32) -> Option<sample_asset::NormalizeMode> {
-    match i {
-        1 => Some(sample_asset::NormalizeMode::Peak { target_dbfs: -0.1 }),
-        2 => Some(sample_asset::NormalizeMode::Rms { target_dbfs: -18.0 }),
-        _ => None,
+fn slice_file_edits(handle: &InstrumentHandle) -> SampleEdits {
+    SampleEdits {
+        reverse: false,
+        ..current_edits(handle)
     }
 }
 
@@ -313,16 +284,12 @@ fn refresh_peaks(cache: &mut WaveformCache, handle: &InstrumentHandle, buckets: 
     let Some(asset) = cache.asset.as_mut() else {
         return;
     };
-    let snapshot = current_edits_snapshot(handle);
+    let edits = current_edits(handle);
     let view = (cache.scroll_secs, cache.visible_secs, buckets);
-    if cache.applied_edits == Some(snapshot) && cache.applied_view == Some(view) {
+    if cache.applied_edits == Some(edits) && cache.applied_view == Some(view) {
         return;
     }
-    asset.edits.reverse = snapshot.reverse;
-    asset.edits.swap_stereo = snapshot.swap_stereo;
-    asset.edits.remove_dc_offset = snapshot.remove_dc;
-    asset.edits.normalize = normalize_mode_from_index(snapshot.normalize_mode);
-    asset.recompute_caches();
+    asset.set_edits(edits);
 
     // Bucket both traces over the visible range, clamped to the asset's
     // bounds so a stale view can't panic.
@@ -346,7 +313,7 @@ fn refresh_peaks(cache: &mut WaveformCache, handle: &InstrumentHandle, buckets: 
         buckets,
         |ch, frame| asset.read_edited(ch, frame + start_frame),
     );
-    cache.applied_edits = Some(snapshot);
+    cache.applied_edits = Some(edits);
     cache.applied_view = Some(view);
     #[cfg(test)]
     {

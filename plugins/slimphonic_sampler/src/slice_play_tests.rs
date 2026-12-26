@@ -527,7 +527,7 @@ fn slicer_mode_plays_forward_with_the_reverse_param_on() {
         }
     });
     assert!((l[480] - ramp_at(480)).abs() < 1e-3, "{}", l[480]);
-    assert!(!audio_of(&plugin).asset.edits.reverse);
+    assert!(!audio_of(&plugin).asset.edits().reverse);
 }
 
 #[test]

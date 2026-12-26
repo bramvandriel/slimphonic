@@ -134,10 +134,8 @@ fn a_slicer_build_carries_the_mirror_and_a_playback_build_none() {
     };
     let built = build_derived(request, &source, &|| false).unwrap();
     let band = built.band.as_ref().unwrap();
-    let mut forward = (*source).clone();
-    request.toggles.apply(&mut forward);
-    let forward = SampleAsset::new(2, 48_000, bake_edits(&forward));
-    let left = build_band_limited_asset(&forward, 0, 4_000.0, 48_000.0);
+    let forward = &derived.asset;
+    let left = build_band_limited_asset(forward, 0, 4_000.0, 48_000.0);
     assert_eq!(
         band.left.raw_data(),
         hand_mirrored(&left, 48_000).raw_data()

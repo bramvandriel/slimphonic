@@ -110,7 +110,7 @@ impl Shared {
 
     /// Hands a newly decoded sample to `process`, with its slice table resolved. Main thread.
     pub(crate) fn offer_asset(&self, mut asset: SampleAsset) {
-        self.params.edit_toggles().apply(&mut asset);
+        asset.set_edits(self.params.edit_toggles());
         let asset = Arc::new(asset);
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         // The worker's clone first, so a request for this generation always
