@@ -241,7 +241,6 @@ fn breaks_link(kind: std::io::ErrorKind) -> bool {
 impl Host {
     /// Creates the block, starts a child and returns once it has mapped the block.
     pub(crate) fn start() -> std::io::Result<Self> {
-        // LINUX-CHECK: turn on Crash protection for a plugin: it loads and plays as before.
         let wire = Wire::new(SharedMemory::create(Wire::BYTES)?)?;
         let config = serde_json::json!({
             "parent": std::process::id(),

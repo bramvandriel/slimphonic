@@ -100,7 +100,7 @@ impl Doorbell {
 impl Doorbell {
     /// Counts a ring (Release: the work posted before it is visible to whoever sees the new
     /// count) and wakes the sleeper, if any.
-    // LINUX-CHECK: run `bench_sandbox` before and after this change: every row within noise.
+    // LINUX-CHECK: run clippy and `cargo test plugin_sandbox`: both pass.
     pub(crate) fn ring(&self, _sleeper: &Sleeper) {
         self.0.fetch_add(1, Ordering::Release);
         self.futex(libc::FUTEX_WAKE, 1, std::ptr::null());

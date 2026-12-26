@@ -523,6 +523,7 @@ impl Block {
 }
 
 /// What rings a bell or waits on one.
+// LINUX-CHECK: export a song with a protected plugin, and save it: both finish as before.
 impl Wire {
     /// App: the child died or was killed. Every wait on it ends at once, now and later, and
     /// the proxy stops posting.
@@ -897,13 +898,12 @@ impl Wire {
 
     /// Child: what `send` sent, a block of `len` bytes.
     pub(crate) fn receive(channel: &Channel, len: usize) -> std::io::Result<Self> {
-        let (_, fd) = channel.recv_fd()?;
-        let memory = SharedMemory::from_fd(fd, len)?;
-        Self::over(
-            memory,
-            Sleeper::receive(channel)?,
-            Sleeper::receive(channel)?,
-        )
+        let failed = |what| move |e| std::io::Error::other(format!("{what}: {e}"));
+        let (_, fd) = channel.recv_fd().map_err(failed("no shared block came"))?;
+        let memory = SharedMemory::from_fd(fd, len).map_err(failed("cannot map the block"))?;
+        let bell = Sleeper::receive(channel).map_err(failed("no job bell came"))?;
+        let result = Sleeper::receive(channel).map_err(failed("no result bell came"))?;
+        Self::over(memory, bell, result)
     }
 
     fn over(

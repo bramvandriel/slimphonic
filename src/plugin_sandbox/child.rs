@@ -154,7 +154,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     let wire = match Wire::receive(&channel, memory_len) {
         Ok(wire) => Arc::new(wire),
         Err(error) => {
-            eprintln!("sandbox child: cannot map the shared block: {error}");
+            eprintln!("sandbox child: {error}");
             return 3;
         }
     };

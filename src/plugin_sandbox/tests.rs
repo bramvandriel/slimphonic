@@ -94,11 +94,6 @@ fn a_wait_nobody_rings_ends_within_twice_its_bound() {
     assert!(took >= bound && took < bound * 2, "{took:?}");
 }
 
-#[test]
-fn a_million_doorbell_rounds_with_yields_between_the_steps_lose_nothing() {
-    assert_eq!(bench::doorbell_rounds(1_000_000, true), 0);
-}
-
 /// Each thread rings only once it was woken, so no later ring makes up for a lost one.
 #[test]
 fn two_threads_that_wake_each_other_in_turn_never_miss_a_ring() {

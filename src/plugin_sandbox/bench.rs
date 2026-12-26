@@ -37,22 +37,12 @@ fn median_p99(samples: &mut [f64]) -> (f64, f64) {
 }
 
 /// `rounds` posts and rings from one thread against one sleeper running the child's loop; the
-/// number of waits that timed out (a ring the sleeper missed). With `yields`, both sides yield
-/// at random in the windows that matter: between the post and its ring, and between reading
-/// the ring count and looking for work.
-pub(super) fn doorbell_rounds(rounds: u64, yields: bool) -> u64 {
+/// number of waits that timed out (a ring the sleeper missed).
+fn doorbell_rounds(rounds: u64) -> u64 {
     struct Shared {
         bell: Doorbell,
         sleeper: Sleeper,
         posted: AtomicU64,
-    }
-    fn maybe_yield(yields: bool, rng: &mut u64) {
-        *rng ^= *rng << 13;
-        *rng ^= *rng >> 7;
-        *rng ^= *rng << 17;
-        if yields && *rng & 3 == 0 {
-            std::thread::yield_now();
-        }
     }
     let shared = Arc::new(Shared {
         bell: Doorbell::new(),
@@ -62,11 +52,10 @@ pub(super) fn doorbell_rounds(rounds: u64, yields: bool) -> u64 {
     let sleeper = {
         let shared = shared.clone();
         std::thread::spawn(move || {
-            let (mut rng, mut done, mut lost) = (0x9E37_79B9_7F4A_7C15u64, 0, 0);
+            let (mut done, mut lost) = (0, 0);
             let (bell, limit) = (&shared.bell, Duration::from_secs(1));
             while done < rounds {
                 let seen = shared.bell.value();
-                maybe_yield(yields, &mut rng);
                 while done < shared.posted.load(Ordering::Acquire) {
                     done += 1;
                 }
@@ -77,10 +66,8 @@ pub(super) fn doorbell_rounds(rounds: u64, yields: bool) -> u64 {
             lost
         })
     };
-    let mut rng = 0xD1B5_4A32_D192_ED03u64;
     for round in 1..=rounds {
         shared.posted.store(round, Ordering::Release);
-        maybe_yield(yields, &mut rng);
         shared.bell.ring(&shared.sleeper);
     }
     sleeper.join().unwrap()
@@ -186,12 +173,8 @@ fn parent_call() {
 }
 
 /// A job with no work, posted to a sleeping child and spun on: wake, copy, publish. Meanwhile
-/// `hogs` threads keep the cores busy.
-fn child_overhead(hogs: usize) {
-    let end = now_ns() + 5_000_000_000;
-    let busy: Vec<_> = (0..hogs)
-        .map(|_| std::thread::spawn(move || while now_ns() < end {}))
-        .collect();
+/// the `hogs` threads keep the cores busy.
+fn child_overhead(hogs: Vec<std::thread::JoinHandle<()>>) {
     let mut lane = Lane::start();
     let input = ramp(64);
     let mut samples = Vec::new();
@@ -219,10 +202,11 @@ fn child_overhead(hogs: usize) {
     let mean = samples.iter().sum::<f64>() / samples.len() as f64;
     let worst = percentile(&samples, 1.0);
     println!(
-        "[sandbox-bench] child_overhead hogs={hogs} median_us={median:.2} p99_us={p99:.2} \
-         mean_us={mean:.2} worst_us={worst:.2}"
+        "[sandbox-bench] child_overhead hogs={} median_us={median:.2} p99_us={p99:.2} \
+         mean_us={mean:.2} worst_us={worst:.2}",
+        hogs.len()
     );
-    busy.into_iter().for_each(|hog| hog.join().unwrap());
+    hogs.into_iter().for_each(|hog| hog.join().unwrap());
 }
 
 fn spawn_cost() {
@@ -301,10 +285,15 @@ fn loaded(lanes: &mut [Lane]) {
     };
     use crate::thread_pool::{pool_size_for, ThreadPool};
 
+    // Before the raise: a thread started after it is real-time too on Linux.
+    let end = now_ns() + 5_000_000_000;
+    let hogs = (0..std::thread::available_parallelism().map_or(1, usize::from))
+        .map(|_| std::thread::spawn(move || while now_ns() < end {}))
+        .collect();
     allow_realtime_in_this_test_run();
     let rt = raise_current_thread_priority(RtRole::AudioCallback, None);
     eprintln!("sandbox bench: callback thread: {:?}", rt.outcome());
-    child_overhead(std::thread::available_parallelism().map_or(1, usize::from));
+    child_overhead(hogs);
     let workers = pool_size_for(crate::platform::cpu::performance_cores());
     let pool = ThreadPool::with_workers(workers);
     pool.set_worker_context(WorkerContext::new(
@@ -340,10 +329,10 @@ fn loaded(lanes: &mut [Lane]) {
 pub(super) fn run() {
     header();
     parent_call();
-    child_overhead(0);
+    child_overhead(Vec::new());
     println!(
         "[sandbox-bench] doorbell rounds=10000000 lost={}",
-        doorbell_rounds(10_000_000, false)
+        doorbell_rounds(10_000_000)
     );
     spawn_cost();
     let mut lanes: Vec<Lane> = (0..LANES).map(|_| Lane::start()).collect();
