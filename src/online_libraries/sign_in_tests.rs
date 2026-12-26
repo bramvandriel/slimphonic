@@ -1,7 +1,7 @@
 //! Test-only: the sign-in state machine and the watcher script.
 
 use super::recipe::{all, Recipe, SignInState};
-use super::sign_in::{watch_script, Report, Step, TabSignIn, HANDLER};
+use super::sign_in::{watch_script, Report, Step, TabSignIn};
 
 fn splice() -> Recipe {
     all().into_iter().find(|r| r.id == "splice").unwrap()
@@ -116,11 +116,11 @@ fn a_page_that_shows_nothing_known_by_the_deadline_is_a_mismatch() {
 }
 
 #[test]
-fn the_watcher_carries_the_recipes_selectors_and_posts_to_the_handler() {
-    let script = watch_script(&splice());
+fn the_watcher_carries_the_recipes_selectors_and_posts_through_the_engines_function() {
+    let script = watch_script(&splice(), "engine.post");
     assert!(script.contains(r#""signed_out":"[data-qa=\"navbar-sign-in\"]""#));
     assert!(script.contains(r#""signed_in":null"#));
-    assert!(script.contains(&format!("messageHandlers.{HANDLER}.postMessage")));
+    assert!(script.contains(" engine.post(key);"));
 }
 
 #[test]

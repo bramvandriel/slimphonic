@@ -14,6 +14,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Part of every compact view: animations and transitions finish at once (0.01 ms rather
+/// than none, so a page waiting for `animationend` or `transitionend` still gets it). Bram
+/// found the sites sluggish with them (prototype, 2026-10-29).
+const CALM_CSS: &str = "*, *::before, *::after { animation-duration: 0.01ms !important; \
+animation-delay: 0s !important; animation-iteration-count: 1 !important; \
+transition-duration: 0.01ms !important; transition-delay: 0s !important; \
+scroll-behavior: auto !important; }\n";
+
 /// The recipes, in the order the Samples tab and the window's tabs show them:
 /// (`sites/<id>.json`, its compact stylesheet, its fix-up script).
 const EMBEDDED: [(&str, Option<&str>, Option<&str>); 5] = [
@@ -183,6 +191,11 @@ impl Recipe {
     /// has nothing to watch for).
     pub(crate) fn watches_sign_in(&self) -> bool {
         self.ready.is_some() || self.signed_out.is_some() || self.signed_in.is_some()
+    }
+
+    /// The compact view's whole stylesheet.
+    pub(crate) fn compact_sheet(&self) -> String {
+        format!("{CALM_CSS}{}", self.compact_css.unwrap_or(""))
     }
 
     /// A library the user added, as a recipe: its id from its name, its site the search

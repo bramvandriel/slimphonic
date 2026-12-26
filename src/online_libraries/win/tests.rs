@@ -1,5 +1,6 @@
 //! Test-only: the web view's life without a web view: a late controller, a panic in a callback,
-//! which folders hold a runtime, the DAW's key in a page, a download's size and end.
+//! which folders hold a runtime, the DAW's key in a page, a download's size and end, a page's
+//! messages, the compact stylesheet's script, a page that is gone.
 
 use std::cell::RefCell;
 
@@ -138,6 +139,83 @@ fn a_download_arrives_when_completed_fails_when_interrupted_and_goes_on_otherwis
             other => panic!("{other:?}"),
         });
         assert_eq!(end, ends, "{state:?}");
+    }
+}
+
+#[test]
+fn a_forged_message_is_dropped() {
+    const SPLICE: &str = "https://splice.com/sounds/search/samples";
+    let recipes = recipe::active(&Default::default());
+    let splice = recipes.iter().find(|r| r.owns(SPLICE)).unwrap();
+    let message = |url: &str| {
+        format!(
+            r#"{{"url":"{url}","ready":true,"signed_in":false,"signed_out":false,"timed_out":false}}"#
+        )
+    };
+    let long = message(&format!("{SPLICE}?q={}", "x".repeat(MAX_REPORT_BYTES)));
+    for (case, source, message, accepted) in [
+        ("the watcher's", SPLICE, message(SPLICE), true),
+        (
+            "another site's",
+            "https://splice.com.evil.example/",
+            message(SPLICE),
+            false,
+        ),
+        ("no site's", "about:blank", message(SPLICE), false),
+        ("too long", SPLICE, long, false),
+        ("no report", SPLICE, r#"{"url":1}"#.into(), false),
+    ] {
+        let report = accept_report(splice, source, &message);
+        assert_eq!(report.is_some(), accepted, "{case}");
+    }
+}
+
+#[test]
+fn the_compact_script_holds_its_css_as_one_string_literal() {
+    let css = "a[b=\"c\"] { content: '\\201C'; }\n/* `${x}` </style> */";
+    let script = compact_script(css);
+    let (_, rest) = script.split_once("style.textContent = ").unwrap();
+    let (literal, _) = rest.split_once(";\n  const put").unwrap();
+    assert!(!literal.contains('\n'));
+    assert_eq!(serde_json::from_str::<String>(literal).unwrap(), css);
+}
+
+#[test]
+fn a_compact_view_switched_off_before_its_script_has_an_id_is_taken_out_once_it_has() {
+    let mut compact = Compact::default();
+    assert_eq!(compact.next(), None, "never wanted");
+    compact.wanted = true;
+    assert_eq!(compact.next(), Some(CompactStep::Add));
+    compact.wanted = false;
+    assert_eq!(compact.next(), None, "no id yet");
+    compact.script = CompactScript::Added("7".into());
+    assert_eq!(compact.next(), Some(CompactStep::Remove("7".into())));
+    assert_eq!(compact.next(), None, "gone");
+}
+
+#[test]
+fn only_a_page_that_is_gone_is_told_and_the_browsers_end_once() {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED;
+    const CRASHED: COREWEBVIEW2_PROCESS_FAILED_REASON = COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED;
+    const MEMORY: COREWEBVIEW2_PROCESS_FAILED_REASON =
+        COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY;
+    const BROWSER: i32 = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED.0;
+    const PAGE: i32 = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0;
+    let gone = |kind, reason, on_show| {
+        gone_because(COREWEBVIEW2_PROCESS_FAILED_KIND(kind), reason, on_show)
+    };
+    for (kind, reason, on_show, told) in [
+        (PAGE, CRASHED, true, Some("it crashed")),
+        (PAGE, CRASHED, false, Some("it crashed")),
+        (PAGE, MEMORY, true, Some("it ran out of memory")),
+        (BROWSER, CRASHED, true, Some("it was ended")),
+        (BROWSER, CRASHED, false, None),
+    ] {
+        assert_eq!(gone(kind, reason, on_show), told, "{kind} {reason:?}");
+    }
+    // Unresponsive, a frame, and the helpers.
+    for kind in 2..=9 {
+        assert_eq!(gone(kind, MEMORY, true), None, "{kind}");
     }
 }
 

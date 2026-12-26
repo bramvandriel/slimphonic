@@ -20,17 +20,24 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
     ICoreWebView2Controller4, ICoreWebView2DownloadOperation,
     ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
-    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
+    ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2NewWindowRequestedEventArgs,
+    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2ProcessFailedEventArgs2,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
     COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
     COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_REASON,
+    COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY,
 };
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, BytesReceivedChangedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{Interface as _, Result as ComResult, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -40,7 +47,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use super::child::Session;
 use super::downloads::Downloads;
 use super::protocol::{Command, Event};
-use super::recipe;
+use super::recipe::{self, Recipe};
+use super::sign_in::{self, Report};
 use super::tabs::{Action, PageFacts, Tabs, TimerKind};
 use crate::app_online_libraries::{Link, LinkCommands, LinkEvents};
 use crate::embedded_gui::{self, GrabbedKey};
@@ -69,8 +77,52 @@ struct Tab {
     /// Whether its view was asked for; it arrives later.
     asked: bool,
     view: Option<View>,
-    /// The address to load once the view is there.
+    /// Whether its page may load: our scripts are in place.
+    scripted: bool,
+    /// The address to load once it may.
     url: Option<String>,
+    compact: Compact,
+}
+
+/// A tab's compact stylesheet.
+#[derive(Default)]
+struct Compact {
+    wanted: bool,
+    script: CompactScript,
+}
+
+/// The script that puts the stylesheet into every new document.
+#[derive(Default)]
+enum CompactScript {
+    #[default]
+    None,
+    /// Asked for; WebView2 says its id later, and it can only be taken out by that.
+    Asked,
+    Added(String),
+}
+
+#[derive(Debug, PartialEq)]
+enum CompactStep {
+    Add,
+    Remove(String),
+}
+
+impl Compact {
+    /// What makes the script follow `wanted`. Nothing while its id is on the way: to be asked
+    /// again once that is there.
+    fn next(&mut self) -> Option<CompactStep> {
+        match (self.wanted, std::mem::take(&mut self.script)) {
+            (true, CompactScript::None) => {
+                self.script = CompactScript::Asked;
+                Some(CompactStep::Add)
+            }
+            (false, CompactScript::Added(id)) => Some(CompactStep::Remove(id)),
+            (_, script) => {
+                self.script = script;
+                None
+            }
+        }
+    }
 }
 
 struct Endpoint {
@@ -450,10 +502,196 @@ fn act(serial: u64, input: impl FnOnce(&mut Tabs, f64) -> Vec<Action>) {
             }
             Action::Emit(event) => emit(serial, event),
             Action::Timer { kind, gen, ms } => start_timer(serial, kind, gen, ms),
-            // W2: the watcher and the compact view.
-            Action::Compact { .. } => {}
+            Action::Compact { tab, on } => {
+                with(serial, |e| e.tabs[tab].compact.wanted = on);
+                apply_compact(serial, tab);
+            }
         }
     }
+}
+
+/// Puts the compact stylesheet in the tab's page and all that follow, or takes it out, as wanted.
+fn apply_compact(serial: u64, tab: usize) {
+    let next = with(serial, |e| {
+        let page = e.tabs[tab].view.as_ref()?.page.clone();
+        let step = e.tabs[tab].compact.next()?;
+        Some((page, step, e.logic.recipe(tab).compact_sheet()))
+    });
+    let Some((page, step, css)) = next.flatten() else {
+        return;
+    };
+    let done = match step {
+        CompactStep::Add => {
+            let script = compact_script(&css);
+            let (shown, now) = (page.clone(), script.clone());
+            add_script(serial, &page, &script, move |id| {
+                let Some(id) = id else { return };
+                let wanted = with(serial, |e| {
+                    let compact = &mut e.tabs[tab].compact;
+                    compact.script = CompactScript::Added(id);
+                    compact.wanted
+                });
+                if wanted == Some(true) {
+                    note(serial, "the compact view", run_script(&shown, &now));
+                }
+                // It may have been switched off since.
+                apply_compact(serial, tab);
+            })
+        }
+        CompactStep::Remove(id) => {
+            // SAFETY: a live page, on its own thread.
+            unsafe { page.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) }
+                .and_then(|()| run_script(&page, &format!("{COMPACT_ELEMENT}?.remove()")))
+        }
+    };
+    note(serial, "the compact view", done);
+}
+
+/// Has `script` run at the start of every new document of `page`, its iframes included. `then`
+/// gets the script's id, or `None` when it was refused.
+fn add_script(
+    serial: u64,
+    page: &ICoreWebView2,
+    script: &str,
+    then: impl FnOnce(Option<String>) + 'static,
+) -> ComResult<()> {
+    let added =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, id| {
+            guarded(serial, "script", || {
+                let id = result.is_ok().then_some(id);
+                note(serial, "adding a script", result);
+                then(id);
+            })
+        }));
+    // SAFETY: a live page and a handler of the type asked for.
+    unsafe { page.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &added) }
+}
+
+/// Runs `script` in the document `page` shows now.
+fn run_script(page: &ICoreWebView2, script: &str) -> ComResult<()> {
+    let unheard = None::<&ICoreWebView2ExecuteScriptCompletedHandler>;
+    // SAFETY: a live page; WebView2 takes no handler for an answer nobody reads.
+    unsafe { page.ExecuteScript(&HSTRING::from(script), unheard) }
+}
+
+/// The compact stylesheet's element in a page.
+const COMPACT_ELEMENT: &str = "document.getElementById('slimphonic-compact')";
+
+/// Puts `css` into the document it runs in, once. A new document has no element to hold it yet;
+/// when it is complete, ours goes last, to win from the page's own rules.
+fn compact_script(css: &str) -> String {
+    let css = serde_json::Value::from(css);
+    format!(
+        r#"(() => {{
+  if (window !== window.top || {COMPACT_ELEMENT}) return;
+  const style = document.createElement('style');
+  style.id = 'slimphonic-compact';
+  style.textContent = {css};
+  const put = () => document.documentElement?.append(style);
+  put();
+  if (!style.isConnected)
+    new MutationObserver((_, waiting) => {{ put(); if (style.isConnected) waiting.disconnect(); }})
+      .observe(document, {{ childList: true }});
+  document.addEventListener('DOMContentLoaded', () => {{ if (style.isConnected) put(); }});
+}})();"#
+    )
+}
+
+/// The sign-in watcher and the recipe's fix-up script, run once a page's document is there and
+/// never in an iframe; `None` for a library with neither.
+fn page_script(recipe: &Recipe) -> Option<String> {
+    let watch = recipe
+        .watches_sign_in()
+        .then(|| sign_in::watch_script(recipe, "window.chrome.webview.postMessage"));
+    if watch.is_none() && recipe.fixups_js.is_none() {
+        return None;
+    }
+    let (watch, fixups) = (watch.unwrap_or_default(), recipe.fixups_js.unwrap_or(""));
+    Some(format!(
+        "if (window === window.top) document.addEventListener('DOMContentLoaded', () => {{\n\
+         {watch}\n{fixups}\n}});"
+    ))
+}
+
+/// The longest watcher message read: a page's address and four yes-or-nos.
+const MAX_REPORT_BYTES: usize = 4096;
+
+/// The watcher's report in a `message` from the document at `source`. Our script shares the
+/// page's JavaScript world, so the site itself could forge one: that gains it our compact
+/// stylesheet and its own login and home page loaded, once each.
+fn accept_report(recipe: &Recipe, source: &str, message: &str) -> Option<Report> {
+    if message.len() > MAX_REPORT_BYTES || !recipe.owns(source) {
+        return None;
+    }
+    serde_json::from_str(message).ok()
+}
+
+fn on_message(
+    serial: u64,
+    tab: usize,
+    args: &ICoreWebView2WebMessageReceivedEventArgs,
+) -> ComResult<()> {
+    let (mut source, mut message) = (PWSTR::null(), PWSTR::null());
+    // SAFETY: the event's arguments, live for its callback; `take_pwstr` frees the strings.
+    let (source, message) = unsafe {
+        args.Source(&mut source)?;
+        let source = take_pwstr(source);
+        // Not a text: a message of the page's own.
+        if args.TryGetWebMessageAsString(&mut message).is_err() {
+            return Ok(());
+        }
+        (source, take_pwstr(message))
+    };
+    let report = with(serial, |e| {
+        accept_report(e.logic.recipe(tab), &source, &message)
+    });
+    if let Some(report) = report.flatten() {
+        act(serial, |logic, _| logic.report(tab, &report));
+    }
+    Ok(())
+}
+
+/// Why the tab's page is gone, in the words Linux uses; `None` when it is not, or when that is
+/// told already: every tab hears of the browser's end, and only the one `on_show` tells it.
+/// WebView2 starts its helper processes again itself, and a page that hangs may go on.
+fn gone_because(
+    kind: COREWEBVIEW2_PROCESS_FAILED_KIND,
+    reason: COREWEBVIEW2_PROCESS_FAILED_REASON,
+    on_show: bool,
+) -> Option<&'static str> {
+    match (kind, reason) {
+        (
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY,
+        ) => Some("it ran out of memory"),
+        (COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, _) => Some("it crashed"),
+        (COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, _) if on_show => {
+            Some("it was ended")
+        }
+        _ => None,
+    }
+}
+
+fn on_process_failed(
+    serial: u64,
+    tab: usize,
+    args: &ICoreWebView2ProcessFailedEventArgs,
+) -> ComResult<()> {
+    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+    let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+    // SAFETY: the event's arguments, live for its callback.
+    unsafe {
+        args.ProcessFailedKind(&mut kind)?;
+        // An old runtime gives no reason.
+        if let Ok(args) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+            args.Reason(&mut reason)?;
+        }
+    }
+    act(serial, |logic, _| {
+        gone_because(kind, reason, logic.visible() == Some(tab))
+            .map_or_else(Vec::new, |why| logic.crashed(tab, why))
+    });
+    Ok(())
 }
 
 fn emit(serial: u64, event: Event) {
@@ -462,11 +700,12 @@ fn emit(serial: u64, event: Event) {
     }
 }
 
-/// Loads `url` in the tab, or keeps it for the view that is still to come.
+/// Loads `url` in the tab, or keeps it until the view and our scripts are there.
 fn load(serial: u64, tab: usize, url: String) {
     let page = with(serial, |e| {
         let tab = &mut e.tabs[tab];
-        let page = tab.view.as_ref().map(|view| view.page.clone());
+        let view = tab.view.as_ref().filter(|_| tab.scripted);
+        let page = view.map(|view| view.page.clone());
         if page.is_none() {
             tab.url = Some(url.clone());
         }
@@ -521,7 +760,8 @@ fn on_arrival<C>(serial: u64, controller: C, keep: impl FnOnce(C), close: impl F
     }
 }
 
-/// Puts a new view in its tab, where the page area is now, and loads the tab's address.
+/// Puts a new view in its tab, where the page area is now, and loads the tab's address once our
+/// scripts are in place: they miss a document that was there before them.
 fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> ComResult<()> {
     // SAFETY: a live controller, on its own thread.
     let page = unsafe { controller.CoreWebView2()? };
@@ -535,16 +775,29 @@ fn keep_view(serial: u64, tab: usize, controller: ICoreWebView2Controller) -> Co
         controller: controller.clone(),
         page: page.clone(),
     };
-    let url = with(serial, |e| {
+    let script = with(serial, |e| {
         e.tabs[tab].view = Some(view);
-        e.tabs[tab].url.take()
+        page_script(e.logic.recipe(tab))
     });
     listen(serial, tab, &controller, &page)?;
     place(serial);
-    if let Some(url) = url.flatten() {
-        load(serial, tab, url);
+    let begin = move || {
+        let url = with(serial, |e| {
+            e.tabs[tab].scripted = true;
+            e.tabs[tab].url.take()
+        });
+        if let Some(url) = url.flatten() {
+            load(serial, tab, url);
+        }
+    };
+    match script.flatten() {
+        // Without the script the page still shows, in full.
+        Some(script) => add_script(serial, &page, &script, move |_| begin()),
+        None => {
+            begin();
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// A page starts a download: it goes where `Tabs` plans it, without WebView2's own dialog. One
@@ -728,6 +981,18 @@ fn listen(
             }
         })
     }));
+    let message = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        guarded(serial, "page message", || {
+            let read = args.map_or(Ok(()), |args| on_message(serial, tab, &args));
+            note(serial, "reading a page's message", read);
+        })
+    }));
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        guarded(serial, "process failure", || {
+            let told = args.map_or(Ok(()), |args| on_process_failed(serial, tab, &args));
+            note(serial, "reading a process failure", told);
+        })
+    }));
     // Never removed: the handlers go with the page.
     let mut token = 0;
     // SAFETY: a live page and handlers of the types asked for.
@@ -738,6 +1003,8 @@ fn listen(
         page.add_SourceChanged(&source, &mut token)?;
         page.add_HistoryChanged(&history, &mut token)?;
         page.add_NewWindowRequested(&new_window, &mut token)?;
+        page.add_WebMessageReceived(&message, &mut token)?;
+        page.add_ProcessFailed(&failed, &mut token)?;
         page.cast::<ICoreWebView2_4>()?
             .add_DownloadStarting(&download, &mut token)?;
         controller.add_AcceleratorKeyPressed(&key, &mut token)?;

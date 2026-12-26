@@ -1,9 +1,9 @@
 //! Telling whether a tab is signed in, and what follows from it (plan section 7.7). The
 //! sites draw their pages after the load has finished and move between pages without one,
-//! so a small script in its own JavaScript world (`watch_script`; the page cannot see or
-//! forge it) checks the recipe's selectors twice a second and reports each change as a
-//! `Report`. `TabSignIn` turns reports into the tab's state, the pages to load and the
-//! mismatches to tell the app about. Pure: the web child only carries the messages.
+//! so a small script (`watch_script`; on Linux in its own JavaScript world, where the page
+//! cannot see or forge it) checks the recipe's selectors twice a second and reports each change
+//! as a `Report`. `TabSignIn` turns reports into the tab's state, the pages to load and the
+//! mismatches to tell the app about. Pure: the web view's shell only carries the messages.
 
 use serde::Deserialize;
 
@@ -99,8 +99,9 @@ impl TabSignIn {
     }
 }
 
-/// The watcher for `recipe`, run at the end of every page load in `WORLD`.
-pub(crate) fn watch_script(recipe: &Recipe) -> String {
+/// The watcher for `recipe`, run once every page's document is there. It hands each message to
+/// `post`, the engine's own function for that.
+pub(crate) fn watch_script(recipe: &Recipe, post: &str) -> String {
     let selectors = serde_json::json!({
         "ready": recipe.ready,
         "signed_in": recipe.signed_in,
@@ -123,7 +124,7 @@ pub(crate) fn watch_script(recipe: &Recipe) -> String {
     const key = JSON.stringify(m);
     if (key === last) return;
     last = key;
-    window.webkit.messageHandlers.{HANDLER}.postMessage(key);
+    {post}(key);
   }};
   setInterval(tick, {POLL_MS});
 }})();"#

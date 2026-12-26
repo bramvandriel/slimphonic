@@ -27,9 +27,9 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/view.rs` | The GTK shell of `tabs.rs`: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, the signals handed to `Tabs`, its actions performed. |
 | `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
 | `src/online_libraries/child/bench.rs` | The `online-bench` mode: one site at a time, `runs` fresh contexts and views each (off-screen or visible), the web processes' RSS from `/proc`, one JSON line per run, the table on stderr. |
-| `src/online_libraries/win/mod.rs` | The web view on Windows, WebView2 in our own process: its end of the link in a GUI-thread `thread_local`, drained by the root pass; the shell of `tabs.rs` (one controller per tab, made when first shown or preloaded); the bar's commands on the tab on show, a link's new window opened in its own page, a page's downloads placed and followed for `tabs.rs`, Ctrl+Space queued for the companion's `route_keys`, the keyboard ours from a click beside the page until one on it; the guard around every callback. |
+| `src/online_libraries/win/mod.rs` | The web view on Windows, WebView2 in our own process: its end of the link in a GUI-thread `thread_local`, drained by the root pass; the shell of `tabs.rs` (one controller per tab, made when first shown or preloaded); the bar's commands on the tab on show, a link's new window opened in its own page, a page's downloads placed and followed for `tabs.rs`, the sign-in watcher and the recipe's fix-up script put in before a tab's first page and the watcher's messages checked (`accept_report`), the compact stylesheet as a `<style>` element in every document while signed in, a page whose process is gone told (`gone_because`; Reload does not bring back a dead browser process), Ctrl+Space queued for the companion's `route_keys`, the keyboard ours from a click beside the page until one on it; the guard around every callback. |
 | `src/online_libraries/win/loader.rs` | Finds the installed WebView2 runtime and asks its DLL for an environment; the only file that names them. |
-| `src/online_libraries/win/tests.rs` | Test-only: a controller arriving after Quit is closed, a panic in a callback closes the link, which folders hold a runtime, which keys in a page are the DAW's, a download's size and end. |
+| `src/online_libraries/win/tests.rs` | Test-only: a controller arriving after Quit is closed, a panic in a callback closes the link, which folders hold a runtime, which keys in a page are the DAW's, a download's size and end, a forged message dropped, the compact script's CSS literal and its late id, which process failures are told. |
 | `src/online_libraries/bench_tests.rs` | Test-only: the benchmark's statistics, table text, JSON round trip and script. |
 | `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
 | `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |
@@ -89,8 +89,10 @@ the record: `docs/design-notes.md`, "Online libraries".
 - **A fix-up script reads no more of the page than it must.** A click is a play button as
   often as anything else: `keep_scroll.js` remembers the elements the user scrolled and scans
   the page only to find a re-rendered scroller's successor.
-- **Our scripts run in their own JavaScript world** (`sign_in::WORLD`), so a page can neither
-  see nor forge the watcher's messages.
+- **On Linux our scripts run in their own JavaScript world** (`sign_in::WORLD`), so a page can
+  neither see nor forge the watcher's messages. WebView2 has none: `win::accept_report` takes a
+  message only from the tab's own site, which could forge one and gain the compact stylesheet
+  and its own login and home page loaded, once each.
 - **A page the view cannot show is a download** (`view::on_decide_policy`, `is_file_to_download`): WebKit's
   default downloads only a `Content-Disposition: attachment` and silently ignores any other unshowable
   response, so a plain link to a pack (FreePats' `.7z`) did nothing. Main frame only, never an iframe's.

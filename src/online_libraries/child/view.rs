@@ -430,10 +430,14 @@ fn make_tab(index: usize) -> GPointer {
     .expect("state is set");
     let world = c(sign_in::WORLD);
     let handler = c(sign_in::HANDLER);
+    let post = format!(
+        "window.webkit.messageHandlers.{}.postMessage",
+        sign_in::HANDLER
+    );
     // A library the user added has no selectors: nothing to watch.
     let mut scripts: Vec<String> = recipe
         .watches_sign_in()
-        .then(|| sign_in::watch_script(&recipe))
+        .then(|| sign_in::watch_script(&recipe, &post))
         .into_iter()
         .collect();
     scripts.extend(recipe.fixups_js.map(str::to_string));
@@ -514,7 +518,7 @@ fn make_tab(index: usize) -> GPointer {
 /// Installs the recipe's compact stylesheet, or removes it.
 fn apply_compact(index: usize, on: bool) {
     let Some((web, content, css)) = with_state(|s| {
-        let css = s.logic.recipe(index).compact_css;
+        let css = s.logic.recipe(index).compact_sheet();
         (s.web, s.tabs[index].content, css)
     }) else {
         return;
@@ -523,7 +527,7 @@ fn apply_compact(index: usize, on: bool) {
     unsafe {
         (web.webkit_user_content_manager_remove_all_style_sheets)(content);
         if on {
-            let source = c(&format!("{}{}", CALM_CSS, css.unwrap_or("")));
+            let source = c(&css);
             let sheet = (web.webkit_user_style_sheet_new)(
                 source.as_ptr(),
                 WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -536,14 +540,6 @@ fn apply_compact(index: usize, on: bool) {
         }
     }
 }
-
-/// Part of every compact view: animations and transitions finish at once (0.01 ms rather
-/// than none, so a page waiting for `animationend` or `transitionend` still gets it). Bram
-/// found the sites sluggish with them (prototype, 2026-10-29).
-const CALM_CSS: &str = "*, *::before, *::after { animation-duration: 0.01ms !important; \
-animation-delay: 0s !important; animation-iteration-count: 1 !important; \
-transition-duration: 0.01ms !important; transition-delay: 0s !important; \
-scroll-behavior: auto !important; }\n";
 
 /// What tab `index`'s view says about its page; `None` before it has a view.
 fn page_facts(index: usize) -> Option<PageFacts> {
