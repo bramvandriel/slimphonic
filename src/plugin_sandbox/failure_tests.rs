@@ -5,14 +5,13 @@
 //! and Bake, and Restart brings the plugin back from its last good state. The child is this test
 //! binary re-run (`tests::host_child_entry`).
 
-use super::proxy_tests::{
-    assert_shifted, bundled, in_process_of, proxy, render_with, sandboxed_of, signal,
-};
+use super::proxy_tests::{assert_shifted, in_process_of, proxy, render_with, sandboxed_of, signal};
+use super::tests::probe;
 use super::wire::CHANNELS;
 use crate::audio::{dropout_total, TapPoint};
 use crate::effects::{Effect, EffectControl, EffectSlot};
 use crate::plugin_gui::{NativeGui, PluginFailure};
-use crate::plugin_source::{Instantiated, PluginSource};
+use crate::plugin_source::Instantiated;
 use crate::{AnyPluginInfo, SlimphonicApp};
 use eframe::egui;
 #[cfg(target_os = "linux")]
@@ -23,11 +22,6 @@ use std::time::{Duration, Instant};
 use test_tmp::TestDir;
 
 const DELAY: usize = 256;
-
-fn probe() -> PluginSource {
-    let info = crate::clap_host::test_probe_tests::probe_info();
-    bundled("slimphonic_test_probe", "test_probe.clap", &info.plugin_id)
-}
 
 pub(super) fn control<'a>(controls: &'a [EffectControl], name: &str) -> &'a EffectControl {
     controls

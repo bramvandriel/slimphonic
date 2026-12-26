@@ -19,7 +19,7 @@ mod link;
 mod proxy;
 pub(crate) mod wire;
 
-// The host child runs on Linux only (`AVAILABLE`), so the tests of a hosted plugin do too.
+// Protected plugins run on Linux only (`AVAILABLE`), so the tests of a hosted plugin do too.
 #[cfg(all(test, target_os = "linux"))]
 mod bench;
 #[cfg(all(test, target_os = "linux"))]

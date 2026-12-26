@@ -3,8 +3,8 @@
 //! and the child maps by `from_fd`.
 //!
 //! Every page is populated and touched, then locked, before anyone relies on it, so the audio
-//! thread never takes a page fault on the block. A refused lock (the memlock limit, on Windows
-//! the working set's) is logged and the block still works.
+//! thread never takes a page fault on the block. A refused lock (the memlock limit) is logged and
+//! the block still works. On Windows the pages are touched, not locked.
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -162,13 +162,6 @@ impl SharedMemory {
         }
         // SAFETY: the mapping just made; 4096 is the page size of every Windows we build for.
         unsafe { touch(base, len, 4096) };
-        // SAFETY: locking the mapping just made.
-        if unsafe { VirtualLock(view.Value, len) } == 0 {
-            eprintln!(
-                "sandbox: could not lock {len} bytes of shared memory: {}",
-                std::io::Error::last_os_error()
-            );
-        }
         Ok(block)
     }
 }

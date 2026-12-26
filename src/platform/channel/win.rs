@@ -108,7 +108,8 @@ pub(crate) struct Channel {
     pipe: OwnedHandle,
 }
 
-// SAFETY: the raw pointers are to handles and a heap block that belong to no thread.
+// SAFETY: the raw pointers are to handles and a heap block any thread may use. A thread that
+// exits takes its pending I/O with it, though: a long write it started would be cut short.
 unsafe impl Send for Channel {}
 
 impl Channel {
@@ -210,14 +211,8 @@ impl Channel {
         let started = read.start(|pipe, overlapped| unsafe {
             ReadFile(pipe, buf.as_mut_ptr(), len, null_mut(), overlapped)
         });
-        let mut got = started.and_then(|()| read.finish(self.read_timeout.get()));
-        if let Ok(None) = got {
-            // Never seen, but the app must not wait on a child without a limit.
-            // SAFETY: the call just started; cancelled, it ends at once, as `TimedOut`.
-            unsafe { CancelIoEx(read.pipe, &*read.overlapped) };
-            got = read.finish(None);
-        }
-        match got {
+        // Ends at once: `readable` just said yes, and this end is the only reader.
+        match started.and_then(|()| read.finish(None)) {
             Err(error) if closed(&error) => Ok(0),
             got => got.map(Option::unwrap_or_default),
         }

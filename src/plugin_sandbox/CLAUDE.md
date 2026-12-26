@@ -20,7 +20,8 @@ builds, is `plans/20261112.PluginSandbox.md` ("Units", "Decisions": Bram's must-
   instrument's add silence. A note the plugin sends goes with its frame: void or late, it is
   dropped with that frame's audio.
 - One request/reply channel (`link.rs`, numbered, 2 s fallback); never a second channel.
-- A spawn happens on the GUI thread only (`PR_SET_PDEATHSIG` follows the spawning thread), through
+- A spawn happens on the GUI thread only (`PR_SET_PDEATHSIG` follows the spawning thread; Windows
+  cancels a thread's pending I/O when it exits, which would cut a long channel write short), through
   `web_catalog::tools::spawn_plugin_host`; OS calls stay in `src/platform/`.
 
 ## Where the app touches it
