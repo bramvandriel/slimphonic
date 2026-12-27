@@ -14,16 +14,12 @@ pub(crate) const PANE_LEFT_MARGIN: f32 = PANE_ACCENT_EDGE_WIDTH + 10.0;
 /// The right margin: 10 points, so a knob or pill never sits on the rounded edge.
 pub(crate) const PANE_RIGHT_MARGIN: f32 = 10.0;
 /// The width of the accent strip visible down a pane's own left edge.
-pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 4.0;
-/// The corner radius of the pane fill's right corners.
-const PANE_ROUNDING: f32 = 3.0;
-/// The fill's left corners curve away more than the plate's, so the accent wraps the corner.
-const PANE_FILL_LEFT_ROUNDING: f32 = 5.0;
+pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 2.0;
+/// Every corner radius of a pane, the fill's and the accent plate's.
+const PANE_ROUNDING: f32 = 2.0;
 /// The plate's right edge lies this far inside the fill's flat interior, past the end of the
 /// fill's left curve.
 const PANE_PLATE_OVERLAP: f32 = 2.0;
-/// The plate's left corner radius, smaller than the fill's so the accent shows in the curve.
-const PANE_PLATE_ROUNDING: f32 = 3.0;
 /// Set once on every pane's content `Ui` (see [`styled_pane`]).
 pub(crate) const KNOB_SPACING: f32 = 4.0;
 /// Every pill button is this wide so a row lines up as equal segments.
@@ -70,8 +66,8 @@ pub(crate) fn panel_scroll_area() -> egui::ScrollArea {
 
 /// The shared box for a dedicated plugin panel: the pane's flat fill (`widgets.noninteractive`)
 /// over an accent plate of the pane's own size. The fill starts `PANE_ACCENT_EDGE_WIDTH` in
-/// from the plate and rounds its left corners more than the plate does, so the accent wraps the corner and runs a little way along
-/// the top and bottom edges. In the rich look the strip glows. `min_height` height-matches boxes
+/// from the plate, with the same corner radius, so the accent also fills the curve of the fill's
+/// left corners. In the rich look the strip glows. `min_height` height-matches boxes
 /// in a row (`0.0` sizes to content); `fixed_width` forces a width. The accent is
 /// `ui.visuals().selection.bg_fill`.
 pub(crate) fn styled_pane<R>(
@@ -140,23 +136,12 @@ fn styled_pane_in_state<R>(
     }
 
     let plate = final_rect;
+    let rounding = egui::CornerRadius::same(PANE_ROUNDING as u8);
     // The plate is the pane's own rect, clipped to the band the accent shows in: its right edge
     // is cut under the fill's interior, so no plate edge is flush with the fill's right edge.
     ui.painter()
         .with_clip_rect(pane_plate_band(final_rect))
-        .set(
-            plate_idx,
-            egui::Shape::rect_filled(
-                plate,
-                egui::CornerRadius {
-                    nw: PANE_PLATE_ROUNDING as u8,
-                    sw: PANE_PLATE_ROUNDING as u8,
-                    ne: PANE_ROUNDING as u8,
-                    se: PANE_ROUNDING as u8,
-                },
-                edge,
-            ),
-        );
+        .set(plate_idx, egui::Shape::rect_filled(plate, rounding, edge));
     if !inactive {
         let strip = egui::Rect::from_min_size(
             plate.min,
@@ -166,23 +151,13 @@ fn styled_pane_in_state<R>(
             ui.painter().set(glow_idx, glow);
         }
     }
-    let fill_rounding = egui::CornerRadius {
-        nw: PANE_FILL_LEFT_ROUNDING as u8,
-        sw: PANE_FILL_LEFT_ROUNDING as u8,
-        ne: PANE_ROUNDING as u8,
-        se: PANE_ROUNDING as u8,
-    };
     let fill = pane_fill_rect(final_rect);
     ui.painter().set(
         fill_idx,
-        egui::Shape::rect_filled(
-            fill,
-            fill_rounding,
-            ui.visuals().widgets.noninteractive.bg_fill,
-        ),
+        egui::Shape::rect_filled(fill, rounding, ui.visuals().widgets.noninteractive.bg_fill),
     );
     // The grain is the panel's material, so an inactive pane keeps it.
-    if let Some(grain) = super::look::pane_texture(ui.painter(), fill, fill_rounding) {
+    if let Some(grain) = super::look::pane_texture(ui.painter(), fill, rounding) {
         ui.painter().set(grain_idx, grain);
     }
     ui.allocate_rect(final_rect, egui::Sense::hover());
@@ -213,7 +188,7 @@ fn pane_plate_band(pane: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_size(
         pane.min,
         egui::vec2(
-            PANE_ACCENT_EDGE_WIDTH + PANE_FILL_LEFT_ROUNDING + PANE_PLATE_OVERLAP,
+            PANE_ACCENT_EDGE_WIDTH + PANE_ROUNDING + PANE_PLATE_OVERLAP,
             pane.height(),
         ),
     )
@@ -310,7 +285,7 @@ mod pane_fill_rect_tests {
             "left: the strip is exactly the edge width"
         );
         assert!(
-            plate.max.x >= fill.min.x + PANE_FILL_LEFT_ROUNDING + PANE_PLATE_OVERLAP
+            plate.max.x >= fill.min.x + PANE_ROUNDING + PANE_PLATE_OVERLAP
                 && plate.max.x < fill.max.x,
             "the plate ends under the fill's flat interior"
         );
@@ -318,7 +293,6 @@ mod pane_fill_rect_tests {
 
     #[test]
     fn the_accent_shows_around_the_top_left_corner() {
-        const { assert!(PANE_FILL_LEFT_ROUNDING > PANE_PLATE_ROUNDING) };
         let (plate, fill) = (pane_plate_band(pane()), pane_fill_rect(pane()));
         assert_eq!(
             fill.min.y, plate.min.y,

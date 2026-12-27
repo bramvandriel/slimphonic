@@ -798,7 +798,7 @@ fn the_readouts_leave_the_panels_size_and_pane_heights_alone() {
     assert_eq!(tapped.panes().mode.height(), tapped.panes().stereo.height());
     let measured = measure_panel_size();
     assert!(
-        (measured.x - 608.6).abs() < 1.0 && (measured.y - 217.0).abs() < 1.0,
+        (measured.x - 602.6).abs() < 1.0 && (measured.y - 217.0).abs() < 1.0,
         "{measured:?}"
     );
 }

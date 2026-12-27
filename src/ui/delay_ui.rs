@@ -595,13 +595,13 @@ mod width_ballooning_regression_probe {
                 });
             });
             assert!(
-                (size - egui::vec2(128.8, 126.0)).abs().max_elem() < 0.1,
+                (size - egui::vec2(126.8, 126.0)).abs().max_elem() < 0.1,
                 "synced={synced} {size:?}"
             );
         }
         let panel = measure_panel_size();
         assert!(
-            (panel - egui::vec2(588.9, 130.0)).abs().max_elem() < 0.1,
+            (panel - egui::vec2(580.9, 130.0)).abs().max_elem() < 0.1,
             "{panel:?}"
         );
     }

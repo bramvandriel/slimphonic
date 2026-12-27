@@ -1446,7 +1446,7 @@ the image and plays in an export too.
 `ui/zuiver_ui.rs` (`BundledEffectKind::Zuiver`): a read-only `ZuiverView` in (`zuiver_view`, built from
 the slot's controls and `PluginReadouts::zuiver`), `ZuiverAction`s out (`apply_zuiver_action`, one
 parameter write each, one undo step), so a test drives it without a plugin. Fixed size, measured once
-per display scale (`measure_panel_size`, longest latency text "latency 107 ms"; 468.8 x 185 with the
+per display scale (`measure_panel_size`, longest latency text "latency 107 ms"; 466.8 x 188 with the
 safety margin, it was 452.7 x 200). Two rows. **Notes**, left to right: the **Fixed** and **From midi**
 pills stacked (the plugin's MIDI parameter, Off and On; a right-click on Fixed writes the song's key
 and scale into the set, one undo step), the piano with the semitone row under it, and **Glide**
