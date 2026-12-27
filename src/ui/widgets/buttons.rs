@@ -176,7 +176,7 @@ pub(crate) fn back_forward_pair(
 }
 
 /// The Undo and Redo chords of the shortcut table, from this window's own input, when `keys`.
-fn undo_redo_keys(ui: &egui::Ui, keys: bool) -> (bool, bool) {
+pub(crate) fn undo_redo_keys(ui: &egui::Ui, keys: bool) -> (bool, bool) {
     use crate::actions::{pressed, Action};
     let ctx = ui.ctx();
     (

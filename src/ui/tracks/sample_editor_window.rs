@@ -3,17 +3,20 @@
 //! (`draw_sample_editor`), applied by `apply_sample_editor_action`.
 
 use super::*;
-use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE};
+use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE, MAX_GAIN_DB, MIN_GAIN_DB};
+use crate::edit_history::{GestureEdge, UndoStep};
 use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
-    button_pill, sample_edit_controls, sample_edit_pill_width, waveform_playhead_ui,
-    widget_state_scope_why, DisplaySound, SampleDisplay, WaveView, WidgetState, PILL_HEIGHT,
-    WAVEFORM_SCROLLBAR_HEIGHT,
+    button_pill, sample_edit_controls, sample_edit_pill_width, undo_redo_keys,
+    waveform_playhead_ui, widget_state_scope_why, DisplaySound, KnobFormat, KnobSize,
+    SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
 };
-use crate::ui::window_placement::WindowPlacements;
+use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
 use sample_asset::SampleEdits;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 260.0);
+/// As wide as the whole row of controls.
+pub(super) const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(520.0, 160.0);
 
 /// The open Sample editor: its clip, by instance id, and the window's own state. Here and not on
 /// the clip, whose copies and undo steps would carry it along.
@@ -44,6 +47,8 @@ pub(super) struct SampleEditorView<'a> {
     pub(super) mirrored_in: Option<f32>,
     /// The clip's own, what its pills show.
     pub(super) edits: SampleEdits,
+    gain_db: f32,
+    /// What the picture is drawn with: the clip's gain and Normalize's, linear.
     gain: f32,
     fade_color: egui::Color32,
     /// The song's tempo where the clip starts and its meter, for the grid.
@@ -57,8 +62,13 @@ pub(super) enum SampleEditorAction {
     Close,
     /// Space: stop the song, or play it from this clip's start beat.
     PlayStop(f32),
-    /// A pill: the clip's edits with that one changed.
-    Edit(SampleEdits),
+    /// An undo key: the song's own step, as in the main window.
+    Step(UndoStep),
+    /// The Gain knob, in dB.
+    Gain(f32, GestureEdge),
+    Reverse,
+    /// Normalize, Swap L/R or Remove DC: the clip's edits with that one changed.
+    Sound(SampleEdits),
 }
 
 pub(crate) fn sample_editor_viewport(instance: u64) -> egui::ViewportId {
@@ -160,6 +170,7 @@ impl SlimphonicApp {
             file_secs_per_sec: (1.0 / ratio) as f32,
             mirrored_in: edits.reverse.then_some(total_secs),
             edits,
+            gain_db: inst.gain_db,
             gain: clip.as_ref().map_or(1.0, |c| c.gain) * self.clip_audio.normalize_gain(inst),
             fade_color: track_color(track),
             grid: (TempoMap::flat(bpm), self.time_sig()),
@@ -186,33 +197,28 @@ impl SlimphonicApp {
     }
 
     fn apply_sample_editor_action(&mut self, action: SampleEditorAction) {
-        match action {
-            SampleEditorAction::Close => self.dialogs.sample_editor = None,
-            SampleEditorAction::PlayStop(from) => self.toggle_song_from(from),
-            SampleEditorAction::Edit(next) => self.edit_the_open_sample(next),
-        }
-    }
-
-    /// Gives the Sample editor's clip `next`, one undo step per click: a click changes one edit.
-    fn edit_the_open_sample(&mut self, next: SampleEdits) {
         let Some(id) = self.dialogs.sample_editor.as_ref().map(|e| e.instance) else {
             return;
         };
-        let Some((track, inst, _)) = self.editable_sample(id) else {
+        let placed = |t: &Track| t.sample_instances.iter().any(|c| c.id == id);
+        let Some(idx) = self.tracks.iter().position(placed) else {
             return;
         };
-        let (track, flips) = (track.id, inst.reversed != next.reverse);
-        let Some(idx) = self.tracks.iter().position(|t| t.id == track) else {
-            return;
-        };
-        if flips {
-            return self.toggle_sample_reversed(idx, id);
+        match action {
+            SampleEditorAction::Close => self.dialogs.sample_editor = None,
+            SampleEditorAction::PlayStop(from) => self.toggle_song_from(from),
+            SampleEditorAction::Step(UndoStep::Undo) => self.undo(),
+            SampleEditorAction::Step(UndoStep::Redo) => self.redo(),
+            SampleEditorAction::Gain(db, edge) => self.set_sample_gain(idx, id, db, edge),
+            SampleEditorAction::Reverse => self.toggle_sample_reversed(idx, id),
+            SampleEditorAction::Sound(next) => {
+                let edits = crate::clip_mix::ClipEdits {
+                    swap_stereo: next.swap_stereo,
+                    remove_dc: next.remove_dc_offset,
+                };
+                self.set_sample_sound(idx, id, edits, next.normalize);
+            }
         }
-        let edits = crate::clip_mix::ClipEdits {
-            swap_stereo: next.swap_stereo,
-            remove_dc: next.remove_dc_offset,
-        };
-        self.set_sample_sound(idx, id, edits, next.normalize);
     }
 }
 
@@ -233,49 +239,75 @@ fn draw_sample_editor(
     let builder = egui::ViewportBuilder::default()
         .with_title(texts::fill("sample_editor.title", &[("name", name)]))
         .with_inner_size(WINDOW_SIZE)
-        .with_min_inner_size([400.0, 160.0])
+        .with_min_inner_size(MIN_WINDOW_SIZE)
         .with_active(true);
     let (key, viewport) = (EditorWindow::Sample(id), sample_editor_viewport(id));
-    let (mut space, mut edited) = (false, None);
+    let mut action = None;
     let closed = placements.show_editor(ctx, key, viewport, (builder, WINDOW_SIZE), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_picture(ui, editor, view);
-            edited = ui.horizontal(|ui| draw_edit_pills(ui, view)).inner;
+            // A row as tall as its pills from the start centres the label too.
+            let row = egui::vec2(ui.available_width(), PILL_HEIGHT);
+            let centred = egui::Layout::left_to_right(egui::Align::Center);
+            action =
+                (ui.allocate_ui_with_layout(row, centred, |ui| draw_controls(ui, id, view))).inner;
             ui.label(&view.readout);
         });
-        // Its own OS window, so the main window's Space check never sees this.
+        // Its own OS window, so the main window's key checks never see these.
         let typing = ui.ctx().egui_wants_keyboard_input();
-        space = !typing && ui.input(|i| i.key_pressed(egui::Key::Space));
+        let keys = !typing && !modal_dialog_showing(ui.ctx());
+        match undo_redo_keys(ui, keys) {
+            (true, _) => action = Some(SampleEditorAction::Step(UndoStep::Undo)),
+            (_, true) => action = Some(SampleEditorAction::Step(UndoStep::Redo)),
+            _ => {}
+        }
+        if !typing && ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            action = Some(SampleEditorAction::PlayStop(view.start_beat));
+        }
     });
-    let play_stop = space.then_some(SampleEditorAction::PlayStop(view.start_beat));
-    let edit = edited.map(SampleEditorAction::Edit);
-    (closed.then_some(SampleEditorAction::Close))
-        .or(play_stop)
-        .or(edit)
+    closed.then_some(SampleEditorAction::Close).or(action)
 }
 
-/// Reverse and the Sampler's Normalize, Swap L/R and Remove DC; the edits a click changed.
-fn draw_edit_pills(ui: &mut egui::Ui, view: &SampleEditorView) -> Option<SampleEdits> {
+/// Gain, Reverse and the Sampler's Normalize, Swap L/R and Remove DC, for the clip `id`.
+fn draw_controls(
+    ui: &mut egui::Ui,
+    id: u64,
+    view: &SampleEditorView,
+) -> Option<SampleEditorAction> {
+    ui.label("Gain");
+    let gain = ValueKnob {
+        id: egui::Id::new(("sample_editor_gain", id)),
+        range: (MIN_GAIN_DB, MAX_GAIN_DB),
+        default: 0.0,
+        format: KnobFormat::Raw {
+            decimals: 1,
+            suffix: " dB",
+        },
+        hover: "",
+        accent: ui.visuals().selection.bg_fill,
+        size: KnobSize::M,
+        value_in_centre: false,
+        label: None,
+    };
+    let (gain, _) = gain.show(ui, view.gain_db);
     let state = WidgetState::active_if(view.sample.reversible());
     let too_long = texts::text("sample_editor.reverse_too_long");
     let width = sample_edit_pill_width(ui);
-    let reverse = view.edits.reverse;
     let flipped = widget_state_scope_why(ui, state, too_long, |ui| {
-        let pill = button_pill(ui, "Reverse", reverse, width);
+        let pill = button_pill(ui, "Reverse", view.edits.reverse, width);
         pill.on_hover_text(texts::text("sampler.reverse")).clicked()
     });
-    let flipped = flipped.then_some(SampleEdits {
-        reverse: !reverse,
-        ..view.edits
-    });
-    sample_edit_controls(ui, view.edits).or(flipped)
+    let sound = sample_edit_controls(ui, view.edits).map(SampleEditorAction::Sound);
+    gain.map(|(db, edge)| SampleEditorAction::Gain(db, edge))
+        .or(flipped.then_some(SampleEditorAction::Reverse))
+        .or(sound)
 }
 
 /// The waveform over the room above the pills and the readout, the trimmed-away parts dimmed,
 /// the clip's fades and the playhead.
 fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEditorView) {
     let below = WAVEFORM_SCROLLBAR_HEIGHT
-        + PILL_HEIGHT.max(ui.spacing().interact_size.y)
+        + PILL_HEIGHT
         + ui.text_style_height(&egui::TextStyle::Body)
         + 3.0 * ui.spacing().item_spacing.y;
     let size = ui.available_size() - egui::vec2(0.0, below);

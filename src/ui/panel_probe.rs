@@ -516,7 +516,11 @@ pub(crate) fn key_press(key: egui::Key) -> egui::Event {
 
 /// A primary or secondary button event at `at`.
 #[cfg(test)]
-fn button_event(at: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+pub(crate) fn button_event(
+    at: egui::Pos2,
+    button: egui::PointerButton,
+    pressed: bool,
+) -> egui::Event {
     egui::Event::PointerButton {
         pos: at,
         button,

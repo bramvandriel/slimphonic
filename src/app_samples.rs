@@ -2,6 +2,7 @@
 //! `SampleClipInstance`), plus the Sampler/Recorder loading paths.
 
 use crate::app_state::new_id;
+use crate::edit_history::GestureEdge;
 use crate::lane_owner::LaneOwner;
 use crate::lock::LockIgnorePoison;
 use std::path::Path;
@@ -40,7 +41,8 @@ fn duration_secs_from_overview(overview: &waveform_overview::WaveformOverview) -
 /// The warning where a reversed clip's sample turns out too long.
 pub(crate) fn too_long_to_reverse(track_idx: usize, name: &str) -> String {
     let track = track_idx + 1;
-    format!("track {track}, sample {name:?}: Reverse works on samples shorter than one minute.")
+    let why = crate::texts::text("sample_editor.reverse_too_long");
+    format!("track {track}, sample {name:?}: {why}")
 }
 
 /// A track name from a sample's file name: strips the numeric-id-and-
@@ -611,6 +613,25 @@ impl SlimphonicApp {
         }
     }
 
+    /// Sets one clip's gain, whatever else is selected; a drag is one undo step.
+    pub(crate) fn set_sample_gain(
+        &mut self,
+        track_idx: usize,
+        instance_id: u64,
+        db: f32,
+        edge: GestureEdge,
+    ) {
+        if self.refuse_lane_edit(track_idx) {
+            return;
+        }
+        self.gesture_step(edge, Self::push_app_undo, |app| {
+            let mut clips = app.tracks[track_idx].sample_instances.iter_mut();
+            if let Some(clip) = clips.find(|c| c.id == instance_id) {
+                clip.gain_db = crate::ui::tracks::fade_handles::shifted_gain_db(db, 0.0);
+            }
+        });
+    }
+
     /// The clip menu's "Stretch to song tempo": one undo step. Without a sample tempo
     /// there is nothing to follow, so nothing happens.
     pub(crate) fn toggle_stretch_to_tempo(&mut self, track_idx: usize, instance_id: u64) {
@@ -766,14 +787,7 @@ impl SlimphonicApp {
                 if before == 0.0 || self.refuse_lane_edit(idx) {
                     return;
                 }
-                self.push_app_undo();
-                if let Some(inst) = self.tracks[idx]
-                    .sample_instances
-                    .iter_mut()
-                    .find(|c| c.id == edit.instance_id)
-                {
-                    inst.gain_db = 0.0;
-                }
+                self.set_sample_gain(idx, edit.instance_id, 0.0, GestureEdge::Instant);
                 self.status.info(gain_text(0.0));
             }
             GainEditKind::Shift(delta) => {

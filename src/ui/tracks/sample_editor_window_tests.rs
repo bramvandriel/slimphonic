@@ -1,10 +1,11 @@
 use super::central_panel_smoke_tests::{click, flat_shapes, place_closed_clip, placement_centres};
-use super::sample_editor_window::stretch_readout;
+use super::sample_editor_window::{stretch_readout, MIN_WINDOW_SIZE};
 use super::*;
+use crate::app_clips::SelectedClipInstance;
 use crate::clip_mix::ClipStretch;
 use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
-use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click};
+use crate::ui::panel_probe::{accent_frame, button_event, find_text, hover_and_click, knob_beside};
 use crate::InstrumentKind;
 use sample_asset::{NormalizeMode, SampleEdits};
 use test_tmp::TestDir;
@@ -218,7 +219,10 @@ fn each_pill_changes_its_clip_alone_as_one_undo_step() {
         };
         click_pill(&mut app, label);
         expect(&app, edits, "clicked");
-        app.undo();
+        // Ctrl+Z in the editor's own window.
+        let undo = crate::headless_frame::ctrl_key_input(egui::Key::Z);
+        let draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
+        crate::headless_frame::run_frame(&crate::fonts::context(), undo, draw);
         expect(&app, plain, "undone");
         app.redo();
         expect(&app, edits, "redone");
@@ -226,17 +230,35 @@ fn each_pill_changes_its_clip_alone_as_one_undo_step() {
 }
 
 #[test]
-fn normalize_steps_through_peak_and_rms_back_to_off() {
-    let (_dir, mut app, id) = app_with_clip();
+fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_window() {
+    let (dir, mut app, id) = app_with_clip();
+    app.create_sample_instance(1, &dir.join("hit.wav"), 8.0);
+    let track = &app.tracks[1];
+    let both = (track.sample_instances.iter())
+        .map(|c| SelectedClipInstance::on_track(track.id, ClipKind::Sample, c.id));
+    app.clip_selection.replace(both.collect());
     app.open_editor(EditorWindow::Sample(id));
-    for (label, next) in [
-        ("Normalize", Some(NormalizeMode::Peak)),
-        ("Peak", Some(NormalizeMode::Rms)),
-        ("RMS", None),
-    ] {
-        click_pill(&mut app, label);
-        assert_eq!(shown_edits(&app).0.normalize, next, "{label}");
+    let gains = |app: &SlimphonicApp| [0, 1].map(|k| app.tracks[1].sample_instances[k].gain_db);
+    let ctx = crate::fonts::context();
+    let shapes = window_frame(&mut app, &ctx, Vec::new());
+    // The last pill's label, its padding (`pill_width_for`'s) and the window's margin.
+    let last = find_text(&shapes, "Remove DC").unwrap();
+    assert!(last.right() + 24.0 < MIN_WINDOW_SIZE.x, "{last:?}");
+    let knob = knob_beside(&shapes, find_text(&shapes, "Gain").unwrap());
+    let at = |step: f32| knob.unwrap().center() - egui::vec2(0.0, 8.0 * step);
+    let button = |at, down| button_event(at, egui::PointerButton::Primary, down);
+    let moves = [0.0, 1.0, 2.0, 3.0].map(|step| egui::Event::PointerMoved(at(step)));
+    let [rest, drag @ ..] = moves;
+    window_frame(&mut app, &ctx, vec![rest]);
+    window_frame(&mut app, &ctx, vec![button(at(0.0), true)]);
+    for event in drag {
+        window_frame(&mut app, &ctx, vec![event]);
     }
+    window_frame(&mut app, &ctx, vec![button(at(3.0), false)]);
+    let [dragged, neighbour] = gains(&app);
+    assert!(dragged > 0.0 && neighbour == 0.0, "{dragged} {neighbour}");
+    app.undo();
+    assert_eq!(gains(&app), [0.0, 0.0]);
 }
 
 #[test]
