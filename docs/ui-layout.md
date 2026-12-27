@@ -1165,8 +1165,8 @@ height (the panes keep their measured sizes, left-aligned; the lower rows and th
 move down with the plot). A wider plot reveals more of the sample at the same seconds per point
 (`follow_width`, the one place a resize touches the view, clamped to the sample), it does not
 stretch the picture; peaks are bucketed one per drawn point (256..=4096), zoomed out from an
-overview of each trace, zoomed in from the frames, by the lanes' rule
-(`waveform_overview::too_coarse`; `ui/widgets/sample_display.rs`).
+overview of each trace, zoomed in from the frames, by the lanes' rule but only once each point
+has a whole bucket (`waveform_overview::too_coarse`; `ui/widgets/sample_display.rs`).
 
 - **Browse for Sample**, a pill above the panes.
 - **The top row, the sample's own panes:** Sample (Normalize, one pill cycling Off, Peak and

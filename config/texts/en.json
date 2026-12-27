@@ -610,7 +610,7 @@
       "xfade": "Crossfade at the loop points, as long as the sound outside the loop allows",
       "switch": "Loop on or off; switching on plays the last loop mode used (Forward at first)"
     },
-    "normalize": "Normalize: peaks to -0.1 dBFS.",
+    "normalize": "Normalize: Peak to -0.1 dBFS, RMS to -18 dBFS.",
     "swap_stereo": "Swap Stereo: the left and right channels trade places",
     "remove_dc": "Remove DC Offset: centre the waveform on zero",
     "keys_keep_tempo": "Every key plays as long as the sample at its own pitch. Adds 64 ms latency live; 12 keys at most.",

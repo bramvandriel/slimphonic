@@ -35,7 +35,7 @@ pub(crate) struct SampleDisplay {
     edited_rms: Vec<f32>,
     /// Both traces whole at the lanes' overview density, scanned when a zoom first needs them:
     /// the lanes' own overview has neither the channel average nor its RMS.
-    overviews: Option<[Levels; 2]>,
+    overviews: [Option<Levels>; 2],
     /// `(scroll_secs, visible_secs, buckets)` the peaks were last computed for.
     applied_view: Option<(f32, f32, usize)>,
     /// The waveform's drawn width last frame (`None` on a sample's first), so a resize can
@@ -63,9 +63,10 @@ impl SampleDisplay {
         }
     }
 
-    /// The sound's edits changed: the next frame reads it again.
+    /// The sound's edits changed: the next frame reads the edited trace again. The untouched
+    /// one keeps its overview.
     pub(crate) fn sound_changed(&mut self) {
-        (self.overviews, self.applied_view) = (None, None);
+        (self.overviews[1], self.applied_view) = (None, None);
     }
 
     /// Draws the frame, the tempo grid and the traces (`empty_text` without a sound) in `size`
@@ -133,27 +134,28 @@ impl SampleDisplay {
         };
         let start = frame_at(self.scroll_secs, 0);
         let end = frame_at(self.scroll_secs + self.visible_secs, start);
-        let scan = |from: usize, frames: usize, buckets: usize| {
-            sound.read.map(|read| {
-                compute_waveform_peaks_rms_with(frames, sound.channels, buckets, |ch, frame| {
-                    read(ch, frame + from as i64)
-                })
+        let scan = |trace: usize, from: usize, frames: usize, buckets: usize| {
+            compute_waveform_peaks_rms_with(frames, sound.channels, buckets, |ch, frame| {
+                sound.read[trace](ch, frame + from as i64)
             })
         };
         let secs = |frames: usize| frames as f32 / sound.rate;
         let density = OVERVIEW_PAIRS_PER_SECOND as f32;
-        let [raw, edited] = if too_coarse(secs(end - start), density, buckets) {
-            scan(start, end - start, buckets)
+        // Half the density: from the frames until every column has a whole bucket, where a lane
+        // lets two columns share one.
+        let [raw, edited] = if too_coarse(secs(end - start), density / 2.0, buckets) {
+            [0, 1].map(|trace| scan(trace, start, end - start, buckets))
         } else {
             let whole = (secs(sound.frames) * density).ceil() as usize;
-            let overviews = (self.overviews).get_or_insert_with(|| scan(0, sound.frames, whole));
             let per_frame = whole as f64 / sound.frames as f64;
             let step = (end - start) as f64 / buckets as f64;
             // In frames.
             let edges: Vec<f64> = (0..=buckets)
                 .map(|i| start as f64 + i as f64 * step)
                 .collect();
-            overviews.each_ref().map(|(peaks, rms)| {
+            [0, 1].map(|trace| {
+                let (peaks, rms) = &*self.overviews[trace]
+                    .get_or_insert_with(|| scan(trace, 0, sound.frames, whole));
                 column_ranges(whole, per_frame, &edges)
                     .map(|range| {
                         let squares: f32 = rms[range.clone()].iter().map(|r| r * r).sum();
@@ -195,10 +197,7 @@ pub(crate) fn sample_edit_controls(ui: &mut egui::Ui, edits: SampleEdits) -> Opt
     if let Some(step) = step {
         next.normalize = NormalizeMode::from_index(step as i32);
     }
-    // The text speaks of peaks, which is not what RMS does.
-    if edits.normalize != Some(NormalizeMode::Rms) {
-        pill.on_hover_text(text("sampler.normalize"));
-    }
+    pill.on_hover_text(text("sampler.normalize"));
     let swap = button_pill(ui, "Swap L/R", edits.swap_stereo, width);
     next.swap_stereo ^= swap.on_hover_text(text("sampler.swap_stereo")).clicked();
     let remove_dc = button_pill(ui, "Remove DC", edits.remove_dc_offset, width);
