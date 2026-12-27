@@ -238,7 +238,7 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         draw_clip_waveform(
             painter,
             time,
-            &TempoMap::flat(60.0),
+            &TempoMap::flat(60.0), // not song time: the axis is seconds, each drawn as a beat
             plot.rect,
             whole,
             0.0,
