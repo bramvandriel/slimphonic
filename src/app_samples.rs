@@ -593,14 +593,15 @@ impl SlimphonicApp {
         }
     }
 
-    /// Sets a clip's edits (`SampleClipInstance::set_edits`) and Normalize, one undo step; nothing
-    /// when it has them.
+    /// Sets a clip's edits (`SampleClipInstance::set_edits`) and Normalize, a drag as one undo
+    /// step; nothing when it has them.
     pub(crate) fn set_sample_sound(
         &mut self,
         track_idx: usize,
         instance_id: u64,
         edits: crate::clip_mix::ClipEdits,
         normalize: Option<sample_asset::NormalizeMode>,
+        edge: GestureEdge,
     ) {
         if self.refuse_lane_edit(track_idx) {
             return;
@@ -611,13 +612,27 @@ impl SlimphonicApp {
             return;
         };
         let clip = &self.tracks[track_idx].sample_instances[at];
-        let mut next = clip.clone();
-        next.set_edits(edits, &self.played_map());
-        next.normalize = normalize;
-        if (next.edits, next.normalize) != (clip.edits, clip.normalize) {
-            self.push_app_undo();
-            self.tracks[track_idx].sample_instances[at] = next;
+        let map = self.played_map();
+        let with_sound = |clip: &SampleClipInstance| {
+            let mut next = clip.clone();
+            next.set_edits(edits, &map);
+            next.normalize = normalize;
+            next
+        };
+        let next = with_sound(clip);
+        if (next.edits, next.normalize) == (clip.edits, clip.normalize) {
+            return;
         }
+        self.gesture_step(edge, Self::push_app_undo, |app| {
+            // From the clip at the press, which the gesture's step holds: scaled frame by frame,
+            // a drag out and back would not return the exact trim.
+            let step = app.undo.undo_stack.last();
+            let press = step.and_then(|step| {
+                let mut clips = step.tracks.iter().flat_map(|t| &t.sample_instances);
+                clips.find(|c| c.id == instance_id)
+            });
+            app.tracks[track_idx].sample_instances[at] = press.map_or(next, with_sound);
+        });
     }
 
     /// Sets one clip's gain, whatever else is selected; a drag is one undo step.
@@ -2451,7 +2466,7 @@ pub(crate) mod wav_meta_tests {
             (ClipStretch::ToTempo, edits(700, false), edits(700, true)),
         ] {
             app.tracks[0].sample_instances[0].stretch = stretch;
-            app.set_sample_sound(0, id, asked, None);
+            app.set_sample_sound(0, id, asked, None, GestureEdge::Instant);
             let clip = &app.tracks[0].sample_instances[0];
             assert_eq!(clip.edits, got, "{stretch:?} {asked:?}");
         }
@@ -2461,7 +2476,7 @@ pub(crate) mod wav_meta_tests {
         clip.placement.trim_start = 0.5;
         clip.placement.length = crate::clip_placement::PlacementLength::Pinned(2.0);
         let placement = clip.placement;
-        app.set_sample_sound(0, id, edits(1200, false), None);
+        app.set_sample_sound(0, id, edits(1200, false), None, GestureEdge::Instant);
         let steps = app.undo.undo_stack.len();
         app.toggle_stretch_to_tempo(0, id);
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");

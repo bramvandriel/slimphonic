@@ -325,7 +325,9 @@ conversation, not ad hoc descriptions like "the left panel":
   sounds, what the clip trims away dimmed, its fades, the playhead; under it a row with
   the Gain knob (the clip's gain over the Sampler's slice Gain range, -24 to +12 dB; the lane's gain
   handle sets values beyond it) and pills, Reverse (greyed, saying why, on a sample of a minute or
-  longer), Normalize (Off, Peak, RMS), Swap L/R and Remove DC, each changing this placed
+  longer), Normalize (Off, Peak, RMS), Swap L/R and Remove DC; under that Tune (semitones) and Fine
+  (cents), two knobs on the clip's one tune, Keep length (greyed, saying why, on a clip stretched to the
+  song's tempo) and Keep onsets (greyed where it has no effect); each changes this placed
   clip alone as one undo step; then a line saying what was done to its time. Space plays or stops the
   song, and the undo keys take the song's own steps. It closes with its clip or track, on an undo past
   the clip's creation and on Freeze.

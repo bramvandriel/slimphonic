@@ -728,6 +728,7 @@ mod tests {
     use crate::audio::test_signal;
     use crate::audio_backend::fake::FakeBackend;
     use crate::clip_mix::ClipEdits;
+    use crate::edit_history::GestureEdge;
     use crate::InstrumentKind;
     use sample_asset::NormalizeMode;
 
@@ -970,7 +971,7 @@ mod tests {
 
     fn set_sound(app: &mut SlimphonicApp, edits: ClipEdits, normalize: Option<NormalizeMode>) {
         let id = instance(app).id;
-        app.set_sample_sound(track_of(app), id, edits, normalize);
+        app.set_sample_sound(track_of(app), id, edits, normalize, GestureEdge::Instant);
     }
 
     const SWAP: ClipEdits = ClipEdits {
@@ -1574,6 +1575,30 @@ mod tests {
         app.clip_audio.released = false;
         assert_eq!(app.clip_audio.wanted_sends, before + 1, "the drop asks now");
         app.settle_clip_audio();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_tune_drag_asks_for_one_render_once_it_rests() {
+        let (mut app, path) = app_with_clip("tune_drag");
+        app.settle_clip_audio();
+        let before = app.clip_audio.wanted_sends;
+        let (track, id) = (track_of(&app), instance(&mut app).id);
+        for (cents, edge) in [
+            (100, GestureEdge::Begin),
+            (200, GestureEdge::Continue),
+            (300, GestureEdge::Continue),
+        ] {
+            app.set_sample_sound(track, id, tuned(cents, true, true), None, edge);
+            // The whole drag is longer than the calm a render waits for.
+            for _ in 0..2 {
+                app.ui_time += 0.05;
+                app.publish_clip_schedules();
+            }
+            assert_eq!(app.clip_audio.wanted_sends, before, "at {cents}");
+        }
+        app.settle_clip_audio();
+        assert_eq!(app.clip_audio.wanted_sends, before + 1);
         std::fs::remove_file(path).ok();
     }
 

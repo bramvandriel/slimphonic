@@ -648,7 +648,8 @@
     "stretched": "Stretched to {percent} %",
     "stretched_to_tempo": "{sample} bpm played at {song} bpm",
     "missing": "The file is missing: {name}",
-    "reverse_too_long": "Reverse works on samples shorter than one minute."
+    "reverse_too_long": "Reverse works on samples shorter than one minute.",
+    "keep_length_to_tempo": "A clip stretched to the song's tempo keeps its length."
   },
   "slicer": {
     "method": {

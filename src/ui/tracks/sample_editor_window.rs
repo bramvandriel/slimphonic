@@ -3,20 +3,24 @@
 //! (`draw_sample_editor`), applied by `apply_sample_editor_action`.
 
 use super::*;
-use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE};
+use crate::clip_mix::{ratio_q, ClipEdits, ClipStretch, ResolvedClip, FALLBACK_RATE};
 use crate::edit_history::{GestureEdge, UndoStep};
 use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
-    button_pill, sample_edit_controls, sample_edit_pill_width, undo_redo_keys,
-    waveform_playhead_ui, widget_state_scope_why, DisplaySound, KnobFormat, KnobSize,
-    SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
+    button_pill, pill_width_for, sample_edit_controls, sample_edit_pill_width, undo_redo_keys,
+    waveform_playhead_ui, widget_state_scope, widget_state_scope_why, DisplaySound, IntKnob,
+    KnobFormat, KnobSize, SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT,
+    WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
-use sample_asset::{SampleEdits, SLICE_GAIN_DB_RANGE};
+use sample_asset::{NormalizeMode, SampleEdits, SLICE_GAIN_DB_RANGE};
 
-const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 260.0);
-/// As wide as the whole row of controls.
-pub(super) const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(520.0, 160.0);
+/// The Tune knob's reach in semitones; Fine's is one semitone.
+const TUNE_REACH: i32 = 24;
+
+const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 284.0);
+/// As wide as the wider of the two rows of controls.
+pub(super) const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(520.0, 184.0);
 
 /// The open Sample editor: its clip, by instance id, and the window's own state. Here and not on
 /// the clip, whose copies and undo steps would carry it along.
@@ -27,6 +31,8 @@ pub(crate) struct SampleEditor {
     display: SampleDisplay,
     /// The length `display`'s zoom was last set for.
     total_secs: f32,
+    /// Where the Tune and Fine knobs were last put (`tune_knobs`).
+    tune: (i32, i32),
 }
 
 /// What the window shows this frame. Its time is seconds of the source as the clip plays it
@@ -45,8 +51,12 @@ pub(super) struct SampleEditorView<'a> {
     pub(super) file_secs_per_sec: f32,
     /// The length the file is mirrored in, when the clip plays it reversed.
     pub(super) mirrored_in: Option<f32>,
-    /// The clip's own, what its pills show.
+    /// The clip's own, what the first row's pills show.
     pub(super) edits: SampleEdits,
+    clip_edits: ClipEdits,
+    to_tempo: bool,
+    /// `ClipEdits::onsets_matter`.
+    onsets_matter: bool,
     gain_db: f32,
     /// What the picture is drawn with: the clip's gain and Normalize's, linear.
     gain: f32,
@@ -67,8 +77,19 @@ pub(super) enum SampleEditorAction {
     /// The Gain knob, in dB.
     Gain(f32, GestureEdge),
     Reverse,
-    /// Normalize, Swap L/R or Remove DC: the clip's edits with that one changed.
-    Sound(SampleEdits),
+    /// Any other control: the clip's edits and Normalize with that one changed.
+    Sound(ClipEdits, Option<NormalizeMode>, GestureEdge),
+}
+
+/// The tune `cents` as its two knobs show it, semitones and cents: where they were last `set`
+/// while that is the tune, so a Fine near its end does not become the next Tune, else from the
+/// nearest semitone.
+pub(super) fn tune_knobs(cents: i32, set: (i32, i32)) -> (i32, i32) {
+    if set.0 * 100 + set.1 == cents {
+        return set;
+    }
+    let semitones = ((cents as f32 / 100.0).round() as i32).clamp(-TUNE_REACH, TUNE_REACH);
+    (semitones, cents - semitones * 100)
 }
 
 pub(crate) fn sample_editor_viewport(instance: u64) -> egui::ViewportId {
@@ -111,6 +132,7 @@ impl SlimphonicApp {
             missing: !sample.path.is_file(),
             display: SampleDisplay::default(),
             total_secs: 0.0,
+            tune: (0, 0),
         };
         editor.total_secs = self.sample_editor_view(&editor)?.total_secs;
         editor.display = SampleDisplay::zoomed_out(editor.total_secs);
@@ -170,6 +192,9 @@ impl SlimphonicApp {
             file_secs_per_sec: (1.0 / ratio) as f32,
             mirrored_in: edits.reverse.then_some(total_secs),
             edits,
+            clip_edits: inst.edits,
+            to_tempo: inst.stretch == ClipStretch::ToTempo,
+            onsets_matter: inst.edits.onsets_matter(ratio_q(ratio)),
             gain_db: inst.gain_db,
             gain: clip.as_ref().map_or(1.0, |c| c.gain) * self.clip_audio.normalize_gain(inst),
             fade_color: track_color(track),
@@ -211,16 +236,8 @@ impl SlimphonicApp {
             SampleEditorAction::Step(UndoStep::Redo) => self.redo(),
             SampleEditorAction::Gain(db, edge) => self.set_sample_gain(idx, id, db, edge),
             SampleEditorAction::Reverse => self.toggle_sample_reversed(idx, id),
-            SampleEditorAction::Sound(next) => {
-                let mut clips = self.tracks[idx].sample_instances.iter();
-                let edits = crate::clip_mix::ClipEdits {
-                    swap_stereo: next.swap_stereo,
-                    remove_dc: next.remove_dc_offset,
-                    ..clips
-                        .find(|c| c.id == id)
-                        .map_or_else(Default::default, |c| c.edits)
-                };
-                self.set_sample_sound(idx, id, edits, next.normalize);
+            SampleEditorAction::Sound(edits, normalize, edge) => {
+                self.set_sample_sound(idx, id, edits, normalize, edge)
             }
         }
     }
@@ -250,11 +267,13 @@ fn draw_sample_editor(
     let closed = placements.show_editor(ctx, key, viewport, (builder, WINDOW_SIZE), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_picture(ui, editor, view);
-            // A row as tall as its pills from the start centres the label too.
+            // A row as tall as its pills from the start centres the labels too.
             let row = egui::vec2(ui.available_width(), PILL_HEIGHT);
             let centred = egui::Layout::left_to_right(egui::Align::Center);
-            action =
-                (ui.allocate_ui_with_layout(row, centred, |ui| draw_controls(ui, id, view))).inner;
+            let level = ui.allocate_ui_with_layout(row, centred, |ui| draw_controls(ui, id, view));
+            let tune = |ui: &mut egui::Ui| draw_tune_controls(ui, editor, view);
+            let tune = ui.allocate_ui_with_layout(row, centred, tune);
+            action = level.inner.or(tune.inner);
             ui.label(&view.readout);
         });
         // Its own OS window, so the main window's key checks never see these.
@@ -305,19 +324,74 @@ fn draw_controls(
         let pill = button_pill(ui, "Reverse", view.edits.reverse, width);
         pill.on_hover_text(texts::text("sampler.reverse")).clicked()
     });
-    let sound = sample_edit_controls(ui, view.edits).map(SampleEditorAction::Sound);
+    let sound = sample_edit_controls(ui, view.edits).map(|next| {
+        let edits = ClipEdits {
+            swap_stereo: next.swap_stereo,
+            remove_dc: next.remove_dc_offset,
+            ..view.clip_edits
+        };
+        SampleEditorAction::Sound(edits, next.normalize, GestureEdge::Instant)
+    });
     gain.map(|(db, edge)| SampleEditorAction::Gain(db, edge))
         .or(flipped.then_some(SampleEditorAction::Reverse))
         .or(sound)
 }
 
-/// The waveform over the room above the pills and the readout, the trimmed-away parts dimmed,
+/// Tune, Fine, Keep length and Keep onsets.
+fn draw_tune_controls(
+    ui: &mut egui::Ui,
+    editor: &mut SampleEditor,
+    view: &SampleEditorView,
+) -> Option<SampleEditorAction> {
+    let (mut edits, mut edge) = (view.clip_edits, GestureEdge::Instant);
+    let mut set = tune_knobs(edits.tune_cents, editor.tune);
+    for (label, reach, suffix, value) in [
+        ("Tune", TUNE_REACH, " st", &mut set.0),
+        ("Fine", 100, "\u{a2}", &mut set.1),
+    ] {
+        ui.label(label);
+        let knob = IntKnob {
+            id: egui::Id::new(("sample_editor_tune", label, editor.instance)),
+            min: -reach,
+            max: reach,
+            default: 0,
+            suffix,
+            signed: true,
+            hover: "",
+            accent: ui.visuals().selection.bg_fill,
+            size: KnobSize::M,
+            value_in_centre: false,
+        };
+        if let (Some(turned), _) = knob.show(ui, *value) {
+            (*value, edge) = turned;
+        }
+    }
+    editor.tune = set;
+    edits.tune_cents = set.0 * 100 + set.1;
+    let width = pill_width_for(ui, &["Keep length", "Keep onsets"]);
+    let to_tempo = texts::text("sample_editor.keep_length_to_tempo");
+    let free = WidgetState::active_if(!view.to_tempo);
+    edits.keep_length ^= widget_state_scope_why(ui, free, to_tempo, |ui| {
+        button_pill(ui, "Keep length", edits.keep_length, width).clicked()
+    });
+    let matters = WidgetState::active_if(view.onsets_matter);
+    edits.keep_onsets ^= widget_state_scope(ui, matters, |ui| {
+        button_pill(ui, "Keep onsets", edits.keep_onsets, width).clicked()
+    });
+    (edits != view.clip_edits).then_some(SampleEditorAction::Sound(
+        edits,
+        view.edits.normalize,
+        edge,
+    ))
+}
+
+/// The waveform over the room above the controls and the readout, the trimmed-away parts dimmed,
 /// the clip's fades and the playhead.
 fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEditorView) {
     let below = WAVEFORM_SCROLLBAR_HEIGHT
-        + PILL_HEIGHT
+        + 2.0 * PILL_HEIGHT
         + ui.text_style_height(&egui::TextStyle::Body)
-        + 3.0 * ui.spacing().item_spacing.y;
+        + 4.0 * ui.spacing().item_spacing.y;
     let size = ui.available_size() - egui::vec2(0.0, below);
     let total = view.total_secs;
     // The lane's own painters, with a second for a beat.

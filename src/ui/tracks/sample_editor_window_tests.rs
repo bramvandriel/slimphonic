@@ -1,8 +1,8 @@
 use super::central_panel_smoke_tests::{click, flat_shapes, place_closed_clip, placement_centres};
-use super::sample_editor_window::{stretch_readout, MIN_WINDOW_SIZE};
+use super::sample_editor_window::{stretch_readout, tune_knobs, MIN_WINDOW_SIZE};
 use super::*;
 use crate::app_clips::SelectedClipInstance;
-use crate::clip_mix::ClipStretch;
+use crate::clip_mix::{ClipEdits, ClipStretch};
 use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
 use crate::ui::panel_probe::{accent_frame, button_event, find_text, hover_and_click, knob_beside};
@@ -56,6 +56,29 @@ fn click_pill(app: &mut SlimphonicApp, label: &str) -> Vec<egui::epaint::Clipped
     let mut draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
     hover_and_click(&ctx, at, &mut draw);
     rested.unwrap()
+}
+
+/// Presses the knob beside `label` and drags it to each of `ups`, in points above the press.
+fn drag_knob(app: &mut SlimphonicApp, label: &str, ups: &[f32]) {
+    let ctx = crate::fonts::context();
+    let shapes = window_frame(app, &ctx, Vec::new());
+    let knob = knob_beside(&shapes, find_text(&shapes, label).unwrap());
+    let at = |up: f32| knob.unwrap().center() - egui::vec2(0.0, up);
+    let button = |up, down| button_event(at(up), egui::PointerButton::Primary, down);
+    let moved = |up: &f32| egui::Event::PointerMoved(at(*up));
+    let mut events = vec![moved(&0.0), button(0.0, true)];
+    events.extend(ups.iter().map(moved));
+    events.push(button(*ups.last().unwrap(), false));
+    for event in events {
+        window_frame(app, &ctx, vec![event]);
+    }
+}
+
+/// Ctrl+Z in the editor's own window.
+fn undo_in_the_window(app: &mut SlimphonicApp) {
+    let undo = crate::headless_frame::ctrl_key_input(egui::Key::Z);
+    let draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
+    crate::headless_frame::run_frame(&crate::fonts::context(), undo, draw);
 }
 
 /// The open editor's edits as its view shows them, and the mirroring its picture is drawn with.
@@ -219,10 +242,7 @@ fn each_pill_changes_its_clip_alone_as_one_undo_step() {
         };
         click_pill(&mut app, label);
         expect(&app, edits, "clicked");
-        // Ctrl+Z in the editor's own window.
-        let undo = crate::headless_frame::ctrl_key_input(egui::Key::Z);
-        let draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
-        crate::headless_frame::run_frame(&crate::fonts::context(), undo, draw);
+        undo_in_the_window(&mut app);
         expect(&app, plain, "undone");
         app.redo();
         expect(&app, edits, "redone");
@@ -241,20 +261,12 @@ fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_w
     let gains = |app: &SlimphonicApp| [0, 1].map(|k| app.tracks[1].sample_instances[k].gain_db);
     let ctx = crate::fonts::context();
     let shapes = window_frame(&mut app, &ctx, Vec::new());
-    // The last pill's label, its padding (`pill_width_for`'s) and the window's margin.
-    let last = find_text(&shapes, "Remove DC").unwrap();
-    assert!(last.right() + 24.0 < MIN_WINDOW_SIZE.x, "{last:?}");
-    let knob = knob_beside(&shapes, find_text(&shapes, "Gain").unwrap());
-    let at = |step: f32| knob.unwrap().center() - egui::vec2(0.0, 8.0 * step);
-    let button = |at, down| button_event(at, egui::PointerButton::Primary, down);
-    let moves = [0.0, 1.0, 2.0, 3.0].map(|step| egui::Event::PointerMoved(at(step)));
-    let [rest, drag @ ..] = moves;
-    window_frame(&mut app, &ctx, vec![rest]);
-    window_frame(&mut app, &ctx, vec![button(at(0.0), true)]);
-    for event in drag {
-        window_frame(&mut app, &ctx, vec![event]);
+    // Each row's last label, its pill's padding (`pill_width_for`'s) and the window's margin.
+    for last in ["Remove DC", "Keep onsets"] {
+        let last = find_text(&shapes, last).unwrap();
+        assert!(last.right() + 24.0 < MIN_WINDOW_SIZE.x, "{last:?}");
     }
-    window_frame(&mut app, &ctx, vec![button(at(3.0), false)]);
+    drag_knob(&mut app, "Gain", &[8.0, 16.0, 24.0]);
     let [dragged, neighbour] = gains(&app);
     // 24 px at the slice Gain knob's pace.
     assert!(
@@ -263,6 +275,88 @@ fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_w
     );
     app.undo();
     assert_eq!(gains(&app), [0.0, 0.0]);
+}
+
+fn tuned(tune_cents: i32, keep_length: bool, keep_onsets: bool) -> ClipEdits {
+    ClipEdits {
+        tune_cents,
+        keep_length,
+        keep_onsets,
+        ..ClipEdits::PLAIN
+    }
+}
+
+#[test]
+fn tune_fine_and_the_two_switches_each_change_their_clip_alone_as_one_undo_step() {
+    for (label, before, after) in [
+        ("Tune", ClipEdits::PLAIN, tuned(700, true, true)),
+        ("Fine", tuned(700, true, true), tuned(729, true, true)),
+        ("Keep length", ClipEdits::PLAIN, tuned(0, false, true)),
+        (
+            "Keep onsets",
+            tuned(700, true, true),
+            tuned(700, true, false),
+        ),
+    ] {
+        let (dir, mut app, id) = app_with_clip();
+        app.create_sample_instance(1, &dir.join("hit.wav"), 8.0);
+        app.tracks[1].sample_instances[0].edits = before;
+        app.open_editor(EditorWindow::Sample(id));
+        let edits = |app: &SlimphonicApp| [0, 1].map(|k| app.tracks[1].sample_instances[k].edits);
+        if label.starts_with("Keep") {
+            click_pill(&mut app, label);
+        } else {
+            drag_knob(&mut app, label, &[8.0, 16.0, 24.0]);
+        }
+        assert_eq!(edits(&app), [after, ClipEdits::PLAIN], "{label}");
+        undo_in_the_window(&mut app);
+        assert_eq!(edits(&app), [before, ClipEdits::PLAIN], "{label}, undone");
+    }
+}
+
+#[test]
+fn a_tape_tune_dragged_out_and_back_returns_the_exact_trim_and_length() {
+    let (_dir, mut app, id) = app_with_clip();
+    let clip = &mut app.tracks[1].sample_instances[0];
+    clip.edits = tuned(0, false, true);
+    (clip.trim_start, clip.length) = (0.3, PlacementLength::Pinned(0.7));
+    let placement = clip.placement;
+    app.open_editor(EditorWindow::Sample(id));
+    let steps = app.undo.undo_stack.len();
+    drag_knob(&mut app, "Tune", &[8.0, 16.0, 24.0, 16.0, 8.0, 0.0]);
+    assert_eq!(app.undo.undo_stack.len(), steps + 1);
+    let clip = &app.tracks[1].sample_instances[0];
+    assert_eq!(clip.edits, tuned(0, false, true));
+    assert!(clip.placement == placement, "{:?}", clip.placement);
+}
+
+#[test]
+fn a_greyed_switch_takes_no_click_and_keep_length_says_why() {
+    let why = texts::text("sample_editor.keep_length_to_tempo");
+    for (label, stretch, says) in [
+        ("Keep onsets", ClipStretch::Off, false),
+        ("Keep length", ClipStretch::ToTempo, true),
+    ] {
+        let (_dir, mut app, id) = app_with_clip();
+        app.sample_library[0].tempo_bpm = Some(100.0);
+        app.tracks[1].sample_instances[0].stretch = stretch;
+        app.open_editor(EditorWindow::Sample(id));
+        let steps = app.undo.undo_stack.len();
+        let rested = click_pill(&mut app, label);
+        assert_eq!(find_text(&rested, why).is_some(), says, "{label}");
+        assert_eq!(app.undo.undo_stack.len(), steps, "{label}");
+    }
+}
+
+#[test]
+fn a_fine_past_half_a_semitone_stays_where_it_was_put() {
+    for (cents, set, shown) in [
+        (780, (7, 80), (7, 80)),
+        (780, (0, 0), (8, -20)),
+        (2500, (0, 0), (24, 100)),
+    ] {
+        assert_eq!(tune_knobs(cents, set), shown, "{cents} {set:?}");
+    }
 }
 
 #[test]
