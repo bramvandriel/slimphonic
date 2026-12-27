@@ -35,14 +35,13 @@ pub struct Baked {
     pub map: Option<TimeMap>,
 }
 
-/// Prepares `source` as `request` says; the source's own edits do not count. `None` once
-/// `abort` answers true during a stretch.
+/// Prepares `asset` as `request` says; the asset's own edits do not count. `None` once
+/// `abort` answers true during a stretch. By value: a source nobody else needs is not copied.
 pub fn bake(
-    source: &SampleAsset,
+    mut asset: SampleAsset,
     request: &BakeRequest,
     abort: &dyn Fn() -> bool,
 ) -> Option<Baked> {
-    let mut asset = source.clone();
     asset.set_edits(request.edits);
     let (channels, sample_rate) = (asset.channels as usize, asset.sample_rate);
     let samples = if asset.edits_are_identity() {
@@ -154,7 +153,7 @@ mod tests {
                 keep_onsets: true,
                 quick: false,
             };
-            bake(source, &request, &|| false).unwrap()
+            bake(source.clone(), &request, &|| false).unwrap()
         };
         let whole = baked(&source, edits, 1.25, 700);
         let edited = SampleAsset::new(2, 48_000, baked(&source, edits, 1.0, 0).samples);

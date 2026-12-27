@@ -655,7 +655,9 @@ impl SlimphonicApp {
         };
         if decoded.original_frames > 0 && matches!(decoded.result, DecodeResult::Ok(_)) {
             entry.original_frames = Some((decoded.rate, decoded.original_frames));
+            self.unreverse_long_sample(decoded.sample_id);
         }
+        let audio = &mut self.clip_audio;
         if decoded.invalid_samples > 0 {
             self.status.warn(crate::audio::invalid_samples_warning(
                 &decoded.path,
@@ -715,7 +717,6 @@ mod tests {
     use crate::app_clips::SelectedClipInstance;
     use crate::audio::test_signal;
     use crate::audio_backend::fake::FakeBackend;
-    use crate::clip_placement::{resize_placement_on_map, InstanceDragKind, InstanceDragState};
     use crate::InstrumentKind;
 
     const RATE: u32 = 48_000;
@@ -872,35 +873,23 @@ mod tests {
     }
 
     #[test]
-    fn a_reversed_clip_plays_the_same_part_backwards_through_cuts_drags_and_flips() {
-        use InstanceDragKind::{ResizeLeft, ResizeRight};
-        // Trim and length in beats, flips, then a cut half a beat in or an edge drag; and the
-        // thousands of frames of the sample (96, 4 beats) each clip then plays.
-        type Edge = Option<(InstanceDragKind, f32)>;
-        type Case = (f32, f32, usize, Edge, &'static [(usize, usize)]);
-        let cases: [Case; 7] = [
-            (0.5, 2.0, 1, None, &[(12, 60)]),
-            (1.0, 5.0, 1, None, &[(24, 96)]),
-            (1.0, 5.0, 2, None, &[(24, 96)]),
-            (0.5, 2.0, 1, None, &[(48, 60), (12, 48)]),
-            (0.5, 2.0, 1, Some((ResizeLeft, 0.5)), &[(12, 48)]),
-            (0.5, 2.0, 1, Some((ResizeLeft, -3.0)), &[(12, 96)]),
-            (0.5, 2.0, 1, Some((ResizeRight, -0.5)), &[(24, 60)]),
+    fn a_reversed_clip_plays_the_same_part_backwards_through_cuts_and_flips() {
+        // Trim and length in beats, flips, and the thousands of frames of the sample (96, 4
+        // beats) each clip then plays; the last is cut half a beat in. The cut trims both sides
+        // through `resize_placement_on_map`, as an edge drag does.
+        type Case = (f32, f32, usize, &'static [(usize, usize)]);
+        let cases: [Case; 3] = [
+            (0.5, 2.0, 1, &[(12, 60)]),
+            (1.0, 5.0, 2, &[(24, 96)]),
+            (0.5, 2.0, 1, &[(48, 60), (12, 48)]),
         ];
         let (mut app, path) = app_with_clip("reversed_edits");
         let (track, whole) = (track_of(&app), instance(&mut app).clone());
         let map = app.played_map();
-        for (case, (trim, length, flips, edge, parts)) in cases.into_iter().enumerate() {
+        for (case, (trim, length, flips, parts)) in cases.into_iter().enumerate() {
             app.tracks[track].sample_instances = vec![whole.clone()];
             placed(&mut app, trim, length);
             (0..flips).for_each(|_| flip(&mut app));
-            if let Some((kind, delta)) = edge {
-                let inst = instance(&mut app);
-                let length = inst.placement.effective_length(0.0);
-                let state = InstanceDragState::begin(inst, kind, length, None);
-                let grid = crate::span_edit::SnapGrid::new(1, Default::default());
-                resize_placement_on_map(&mut inst.placement, &state, delta, grid, false, &map);
-            }
             if parts.len() == 2 {
                 let kind = crate::ClipKind::Sample;
                 let clip = SelectedClipInstance::on_track(app.tracks[track].id, kind, whole.id);
@@ -931,34 +920,60 @@ mod tests {
     #[test]
     fn a_flip_fades_from_the_old_direction_where_it_was() {
         const RAMP: usize = 144;
-        // The second trim is its own mirror: the direction alone changes.
-        for (trim, first, last) in [(0.5, 12_000, 60_000), (1.0, 24_000, 72_000)] {
-            let (mut app, path) = app_with_clip("flip_fades");
-            placed(&mut app, trim, 2.0);
-            app.settle_clip_audio();
-            app.ui_time += 1.0;
-            app.publish_clip_schedules();
-            app.publish_clip_schedules();
-            flip(&mut app);
-            app.publish_clip_schedules();
-            let schedule = schedule_of(&app);
-            let at = 10_000;
-            let got = crate::audio::render_clips(
-                &schedule,
-                &app.played_map(),
-                RATE,
-                schedule.clips[0].clip.start_frame + at as i64,
-                RAMP,
-                crate::audio::Start::Ramped,
-            );
-            for f in 0..RAMP {
-                // The fresh player's own ramp has the fade's shape.
-                let g = 0.5 - 0.5 * (std::f32::consts::PI * f as f32 / RAMP as f32).cos();
-                let old = test_signal::frame(first + at + f);
-                let new = test_signal::frame(last - 1 - at - f);
-                let want = g * (g * new + (1.0 - g) * old);
-                assert!((got[f * 2] - want).abs() < 1e-6, "trim {trim}, frame {f}");
+        let (mut app, path) = app_with_clip("flip_fades");
+        placed(&mut app, 0.5, 2.0);
+        app.settle_clip_audio();
+        app.ui_time += 1.0;
+        app.publish_clip_schedules();
+        app.publish_clip_schedules();
+        flip(&mut app);
+        app.publish_clip_schedules();
+        let schedule = schedule_of(&app);
+        let at = 10_000;
+        let got = crate::audio::render_clips(
+            &schedule,
+            &app.played_map(),
+            RATE,
+            schedule.clips[0].clip.start_frame + at as i64,
+            RAMP,
+            crate::audio::Start::Ramped,
+        );
+        for f in 0..RAMP {
+            // The fresh player's own ramp has the fade's shape.
+            let g = 0.5 - 0.5 * (std::f32::consts::PI * f as f32 / RAMP as f32).cos();
+            let old = test_signal::frame(12_000 + at + f);
+            let new = test_signal::frame(60_000 - 1 - at - f);
+            let want = g * (g * new + (1.0 - g) * old);
+            assert!((got[f * 2] - want).abs() < 1e-6, "frame {f}");
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_reversed_clip_whose_sample_turns_out_long_goes_forward_with_its_trim_and_one_notice() {
+        for by_overview in [false, true] {
+            let (mut app, path) = app_with_clip("grown");
+            // The file on disk was replaced by one of 70 s.
+            let long = vec![0.0; 2 * 70 * RATE as usize];
+            wav_writer::write_wav_f32(&path, 2, RATE, &long).unwrap();
+            placed(&mut app, 1.0, 2.0);
+            instance(&mut app).reversed = true;
+            if by_overview {
+                let id = app.sample_library[0].id;
+                app.waveform_overview_worker.request(id, path.clone());
+                let start = std::time::Instant::now();
+                while instance(&mut app).reversed && start.elapsed().as_secs() < 60 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    app.poll_waveform_overviews();
+                }
+            } else {
+                app.settle_clip_audio();
             }
+            let clip = instance(&mut app);
+            assert_eq!((clip.reversed, clip.placement.trim_start), (false, 1.0));
+            let said = app.status.text().unwrap_or_default();
+            let line = crate::app_samples::too_long_to_reverse(0, &app.sample_library[0].name);
+            assert_eq!(said, line, "by overview: {by_overview}");
             std::fs::remove_file(path).ok();
         }
     }

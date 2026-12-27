@@ -342,7 +342,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `src/audio/CLAUDE.md`), so tune, loop and normalize live on the
   Sampler on an Instrument track. A clip's `reversed` reads the mirrored half of its buffer
   (`AudioBuffer::played`; only a sample under a minute has one, `sample_asset::reversible`), its
-  trim then counting from the sample's end: `SampleClipInstance::flip` moves it. A `SampleClipInstance` carries its two fades
+  trim then counting from the sample's end: `SampleClipInstance::flip` moves it. A
+  sample found too long after the load clears it (`unreverse_long_sample`), the trim kept. A `SampleClipInstance` carries its two fades
   (a length in seconds, auto until dragged, and a curve tension each) and a gain in dB
   next to its `Placement`, and a flag `plays` (saved as `plays: false` only when silent, a
   file without it plays): a silent clip is left out by `clip_mix::resolve_track_with`, so it is

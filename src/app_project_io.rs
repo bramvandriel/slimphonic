@@ -1987,15 +1987,13 @@ impl SlimphonicApp {
                 let lib = self.sample_library.iter().find(|c| c.id == inst.sample_id);
                 if let Some(lib) = lib.filter(|c| !c.reversible()) {
                     inst.flip(&self.sample_library, &map);
-                    lines.push(format!(
-                        "track {}, sample {:?}: Reverse works on samples shorter than one minute.",
-                        idx + 1,
-                        lib.name
-                    ));
+                    let line = crate::app_samples::too_long_to_reverse(idx, &lib.name);
+                    if !lines.contains(&line) {
+                        lines.push(line);
+                    }
                 }
             }
         }
-        lines.dedup();
         lines.into_iter().for_each(|line| warnings.push(line));
     }
 

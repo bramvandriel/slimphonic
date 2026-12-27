@@ -216,7 +216,7 @@ fn prepared(
         quick: quality == Quality::Quick,
     };
     let source = SampleAsset::new(2, rate, source.to_vec());
-    let mut asset = SampleAsset::new(2, rate, bake(&source, &request, abort)?.samples);
+    let mut asset = SampleAsset::new(2, rate, bake(source, &request, abort)?.samples);
     let frames = asset.frame_count();
     if mirrored {
         asset = with_mirror(&asset);

@@ -37,6 +37,12 @@ fn duration_secs_from_overview(overview: &waveform_overview::WaveformOverview) -
     (overview.buckets.len() as f32 / overview.buckets_per_second).max(0.01)
 }
 
+/// The warning where a reversed clip's sample turns out too long.
+pub(crate) fn too_long_to_reverse(track_idx: usize, name: &str) -> String {
+    let track = track_idx + 1;
+    format!("track {track}, sample {name:?}: Reverse works on samples shorter than one minute.")
+}
+
 /// A track name from a sample's file name: strips the numeric-id-and-
 /// punctuation prefix many sample packs use and the extension; falls
 /// back to the plain stem if nothing would remain.
@@ -336,12 +342,33 @@ impl SlimphonicApp {
                             );
                         }
                     }
+                    self.unreverse_long_sample(sample_id);
                 }
                 Err(e) => {
                     self.status
                         .error(format!("Failed to compute a waveform overview: {e}"));
                 }
             }
+        }
+    }
+
+    /// Called once a sample's real length is known: when that is too long to reverse, its clips
+    /// go forward. Without a mirror they already played forward from their trim, so it stays.
+    pub(crate) fn unreverse_long_sample(&mut self, sample_id: u64) {
+        let lib = self.sample_library.iter().find(|c| c.id == sample_id);
+        let Some(lib) = lib.filter(|c| !c.reversible()) else {
+            return;
+        };
+        let mut first = None;
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            let clips = track.sample_instances.iter_mut();
+            for inst in clips.filter(|i| i.reversed && i.sample_id == sample_id) {
+                inst.reversed = false;
+                first.get_or_insert(idx);
+            }
+        }
+        if let Some(idx) = first {
+            self.status.warn(too_long_to_reverse(idx, &lib.name));
         }
     }
 

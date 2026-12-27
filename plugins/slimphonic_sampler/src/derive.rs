@@ -138,7 +138,7 @@ pub(crate) fn build_derived(
         keep_onsets: request.keep_onsets,
         quick: false,
     };
-    let baked = bake(source, &bake_request, newer_request_waiting)?;
+    let baked = bake(source.clone(), &bake_request, newer_request_waiting)?;
     // The installed asset reads raw: the audio thread's interpolators then take the
     // contiguous fast path instead of applying the edits per sample.
     let mut asset = SampleAsset::new(source.channels, source.sample_rate, baked.samples);

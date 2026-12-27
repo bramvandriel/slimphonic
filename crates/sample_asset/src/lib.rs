@@ -1010,7 +1010,7 @@ mod tests {
             keep_onsets: false,
             quick: false,
         };
-        let samples = bake(&edited, &request, &|| false).unwrap().samples;
+        let samples = bake(edited.clone(), &request, &|| false).unwrap().samples;
         edited.set_edits(request.edits);
         assert!(!edited.edits_are_identity());
         let baked = SampleAsset::new(2, 48_000, samples);

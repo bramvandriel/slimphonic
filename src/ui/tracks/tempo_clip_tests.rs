@@ -149,13 +149,13 @@ fn bars(
         .collect();
     let (start, trim) = (inst.placement.start_beat, inst.placement.trim_start);
     let bpm = map.bpm_at(f64::from(start)) as f32;
-    let source = (0..60_000).flat_map(|f| [level(f as f32 / 1000.0); 2]);
+    let source = (0..if coarse { 60_000 } else { 0 }).flat_map(|f| [level(f as f32 / 1000.0); 2]);
     let source = sample_asset::SampleAsset::new(2, 1000, source.collect());
     let buffer = crate::audio::AudioBuffer {
         samples: sample_asset::with_mirror(&source).into_raw_data(),
         frames: 60_000,
     };
-    let frames = Some(ClipFrames {
+    let frames = coarse.then_some(ClipFrames {
         buffer: &buffer,
         rate: 1000.0,
         song_secs_per_beat: 60.0 / bpm,
