@@ -132,9 +132,9 @@ pub(crate) enum Quality {
     Full,
 }
 
-/// A finished buffer and, with a key's first render only, the measures of the source after
+/// A finished buffer and, always (any one answer may come alone), the measures of the source after
 /// Remove DC, before the stretch.
-pub(crate) type Rendered = (Arc<AudioBuffer>, Option<Measures>);
+pub(crate) type Rendered = (Arc<AudioBuffer>, Measures);
 
 pub(crate) enum DecodeResult {
     Ok(Rendered),
@@ -252,7 +252,7 @@ fn prepared(
     let mirrored = sample_asset::reversible(source.len() / 2, rate);
     if key.is_plain() && !mirrored {
         let measures = sample_asset::measure(source, 2, false);
-        return Some((original.clone(), Some(measures)));
+        return Some((original.clone(), measures));
     }
     let request = BakeRequest {
         edits: SampleEdits {
@@ -268,8 +268,7 @@ fn prepared(
     let mut source = SampleAsset::new(2, rate, source.to_vec());
     source.set_edits(request.edits);
     // Always, not only for a normalized clip: turning Normalize on renders nothing.
-    let first = quality == Quality::Quick || key.renders_once();
-    let measures = first.then(|| source.measures());
+    let measures = source.measures();
     let mut asset = SampleAsset::new(2, rate, bake(source, &request, abort)?.samples);
     let frames = asset.frame_count();
     if mirrored {

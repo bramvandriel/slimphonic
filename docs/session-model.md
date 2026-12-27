@@ -343,7 +343,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Sampler on an Instrument track. A clip's `edits` (`clip_mix::ClipEdits`: Swap L/R, Remove DC) are
   part of its render key, the old sound playing until the new one lands; its `normalize` renders
   nothing: it is a gain (`ClipAudio::normalize_gain`) from the whole sample's measures, which the
-  worker sends with each sound's first render. A clip's `reversed` reads the mirrored half of its buffer
+  worker sends with every render. A clip's `reversed` reads the mirrored half of its buffer
   (`AudioBuffer::played`; only a sample under a minute has one, `sample_asset::reversible`), its
   trim then counting from the sample's end: `SampleClipInstance::flip` moves it. A
   sample found too long after the load clears it (`unreverse_long_sample`), the trim kept. A `SampleClipInstance` carries its two fades

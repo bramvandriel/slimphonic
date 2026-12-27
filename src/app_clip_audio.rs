@@ -674,10 +674,8 @@ impl SlimphonicApp {
         }
         match decoded.result {
             DecodeResult::Ok((buffer, measures)) => {
-                if let Some(measures) = measures {
-                    let of = (key.sample_id, key.edits.remove_dc);
-                    audio.measures.insert(of, measures);
-                }
+                let of = (key.sample_id, key.edits.remove_dc);
+                audio.measures.insert(of, measures);
                 let complete = audio.cache.get(&key, decoded.rate).is_some()
                     && !audio.pending.contains(&(key, decoded.rate));
                 if !full && complete {
@@ -1029,6 +1027,21 @@ mod tests {
         app.redo();
         app.settle_clip_audio();
         let clip = instance(&mut app).clone();
+        assert!((app.clip_audio.normalize_gain(&clip) - gain).abs() < 1e-6);
+        // The song opened again during a full render: that render's answer comes alone.
+        let hook = app.clip_audio.worker.hook();
+        hook.in_full.close();
+        stretch_to(&mut app, 2.0);
+        app.publish_clip_schedules();
+        frames_until(&mut app, "the quick render", |a| {
+            schedule_of(a).clips[0].buffer.is_some()
+        });
+        app.clip_audio.clear();
+        frames_until(&mut app, "asked again", |a| {
+            !a.clip_audio.pending.is_empty()
+        });
+        hook.in_full.open();
+        app.settle_clip_audio();
         assert!((app.clip_audio.normalize_gain(&clip) - gain).abs() < 1e-6);
         std::fs::remove_file(path).ok();
     }
