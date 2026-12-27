@@ -293,14 +293,15 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     }
     if invalid_sounds > 0 {
         cx.warnings.push(format!(
-            "track {at}: {invalid_sounds} sample clip(s) had an invalid Normalize, Swap L/R or \
-             Remove DC, which was replaced by the default"
+            "track {at}: {invalid_sounds} sample clip(s) had an invalid Normalize, Swap L/R, \
+             Remove DC, Keep length or Keep onsets, which was replaced by the default"
         ));
     }
     if invalid_tunes > 0 {
+        let range = crate::clip_mix::ClipEdits::TUNE_RANGE;
         cx.warnings.push(format!(
-            "track {at}: {invalid_tunes} sample clip(s) had an invalid Tune, which was limited \
-             to its range"
+            "track {at}: {invalid_tunes} sample clip(s) had a Tune outside {range:?} cents, \
+             which was clamped or reset"
         ));
     }
     let mut automation_placed = Vec::new();

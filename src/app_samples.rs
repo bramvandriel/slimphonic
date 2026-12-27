@@ -90,7 +90,9 @@ impl SlimphonicApp {
     pub(crate) fn restretch_sample_clips(&mut self, old: f32, new: f32) -> usize {
         let mut changed = 0;
         for inst in self.tracks.iter_mut().flat_map(|t| &mut t.sample_instances) {
-            if let Some(stretch) = crate::clip_mix::restretched_for_tempo(inst.stretch, old, new) {
+            let limits = inst.edits.stretch_limits();
+            let stretch = crate::clip_mix::restretched_for_tempo(inst.stretch, limits, old, new);
+            if let Some(stretch) = stretch {
                 inst.stretch = stretch;
                 changed += 1;
             }
@@ -2440,11 +2442,6 @@ pub(crate) mod wav_meta_tests {
         for (stretch, asked, got) in [
             (ClipStretch::Off, edits(9999, true), edits(2500, true)),
             (ClipStretch::Off, edits(-9999, false), edits(-2500, false)),
-            (
-                ClipStretch::Ratio(8.0),
-                edits(-900, true),
-                edits(-900, true),
-            ),
             (ClipStretch::Ratio(8.0), edits(-900, false), edits(0, false)),
             (
                 ClipStretch::Ratio(0.25),
@@ -2460,7 +2457,10 @@ pub(crate) mod wav_meta_tests {
         }
         // The menu's "Stretch to song tempo" on a clip tuned as on tape.
         app.toggle_stretch_to_tempo(0, id);
-        let placement = app.tracks[0].sample_instances[0].placement;
+        let clip = &mut app.tracks[0].sample_instances[0];
+        clip.placement.trim_start = 0.5;
+        clip.placement.length = crate::clip_placement::PlacementLength::Pinned(2.0);
+        let placement = clip.placement;
         app.set_sample_sound(0, id, edits(1200, false), None);
         let steps = app.undo.undo_stack.len();
         app.toggle_stretch_to_tempo(0, id);
@@ -2496,6 +2496,12 @@ pub(crate) mod wav_meta_tests {
         }
         assert!((ratios(&app)[0] - 120.0 / 90.0).abs() < 1e-4);
         assert!((ratios(&app)[1] - 1.5 * 120.0 / 90.0).abs() < 1e-4);
+        // Tuned down as on tape, a clip is stretched no further than its played length can go.
+        let clip = &mut app.tracks[0].sample_instances[0];
+        (clip.edits.tune_cents, clip.edits.keep_length) = (-2500, false);
+        let most = 8.0 / clip.edits.tape_factor();
+        app.restretch_sample_clips(90.0, 45.0);
+        assert!((ratios(&app)[0] - most).abs() < 1e-4);
         std::fs::remove_file(&wav).ok();
     }
 

@@ -2938,7 +2938,7 @@ mod tests {
 
     #[test]
     fn a_fade_or_gain_edit_on_a_sample_clip_makes_a_frozen_track_stale() {
-        for edit in 0..11 {
+        for edit in 0..9 {
             let mut r = rig();
             let placement = crate::clip_placement::Placement::at(0.0);
             let clip = crate::SampleClipInstance::new(77, 78, placement);
@@ -2955,8 +2955,6 @@ mod tests {
                 5 => inst.edits.remove_dc = true,
                 6 => inst.normalize = Some(sample_asset::NormalizeMode::Rms),
                 7 => inst.edits.tune_cents = 1,
-                8 => inst.edits.keep_length = false,
-                9 => inst.edits.keep_onsets = false,
                 _ => inst.plays = false,
             }
             assert!(goes_stale(&mut r.app, r.id), "edit {edit}");

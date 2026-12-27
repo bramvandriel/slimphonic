@@ -167,8 +167,7 @@ fn sample_clip_fields_from_data(
 }
 
 /// A clip's sound settings from its file record, the default for each that cannot be read; the
-/// flags say whether any could not, and whether the tune or one of its two switches had to be
-/// repaired.
+/// flags say whether any but the tune could not, and whether the tune had to be repaired.
 fn clip_sound_from_data(
     sd: &project::SampleInstanceData,
 ) -> (
@@ -180,7 +179,6 @@ fn clip_sound_from_data(
     use crate::clip_mix::ClipEdits;
     let (swap, dc) = (sd.swap_stereo.clone().valid(), sd.remove_dc.clone().valid());
     let normalize = sd.normalize.clone().valid();
-    let invalid = swap.is_none() || dc.is_none() || normalize.is_none();
     let tune = sd.tune_cents.clone().valid();
     let (min, max) = (*ClipEdits::TUNE_RANGE.start(), *ClipEdits::TUNE_RANGE.end());
     let tune_cents = tune.unwrap_or_default().clamp(min.into(), max.into());
@@ -188,7 +186,9 @@ fn clip_sound_from_data(
     let keep_length = (sd.keep_length.clone().valid())
         .filter(|&keep| keep || sd.stretch != project::StretchData::ToTempo);
     let keep_onsets = sd.keep_onsets.clone().valid();
-    let bad_tune = tune != Some(tune_cents) || keep_length.is_none() || keep_onsets.is_none();
+    let switches = [&swap, &dc, &keep_length, &keep_onsets];
+    let invalid = normalize.is_none() || switches.iter().any(|s| s.is_none());
+    let bad_tune = tune != Some(tune_cents);
     let edits = ClipEdits {
         swap_stereo: swap.unwrap_or_default(),
         remove_dc: dc.unwrap_or_default(),

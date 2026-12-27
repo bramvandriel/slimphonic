@@ -314,10 +314,13 @@ fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_
             let mut app = SlimphonicApp::for_test();
             app.open_project(dir.clone()).expect("open");
             let msg = app.status.text().unwrap_or_default().to_string();
-            let said = msg.matches("Normalize, Swap L/R or Remove DC").count();
-            assert_eq!(said, usize::from(bad < 3), "{value}: {msg:?}");
-            let said = msg.matches("1 sample clip(s) had an invalid Tune").count();
-            assert_eq!(said, usize::from((3..6).contains(&bad)), "{value}: {msg:?}");
+            let sound = "Normalize, Swap L/R, Remove DC, Keep length or Keep onsets, which was \
+                         replaced by the default";
+            let tune = "1 sample clip(s) had a Tune outside -2500..=2500 cents, which was clamped \
+                        or reset";
+            let said = [sound, tune].map(|line| msg.matches(line).count());
+            let of_tune = usize::from(bad == 3);
+            assert_eq!(said, [usize::from(bad < 6) - of_tune, of_tune], "{value}");
             app.save_project_as(dir.clone()).expect("save");
             let limited = (value == json!(9999)).then(|| json!(2500));
             edit_sample_instance(&dir, |inst| {

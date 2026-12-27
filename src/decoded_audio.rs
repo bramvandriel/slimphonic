@@ -81,10 +81,11 @@ impl ClipAudioKey {
     pub(crate) fn of(inst: &crate::SampleClipInstance, ratio: f64) -> Self {
         let mut edits = inst.edits;
         let ratio_q = crate::clip_mix::ratio_q(ratio);
-        // As on tape alone, nothing is stretched.
-        let stretched = ratio_q != crate::clip_mix::ratio_q(edits.tape_factor());
-        edits.keep_onsets |= !stretched && (edits.tune_cents == 0 || !edits.keep_length);
-        edits.keep_length |= edits.tune_cents == 0;
+        // As on tape alone the bake still stretches, by a hair (the ratio is quantised), except at
+        // whole octaves; the onsets are kept there whatever the switch says.
+        edits.keep_onsets |= !edits.onsets_matter(ratio_q);
+        // The ratio holds what it does to the sound.
+        edits.keep_length = true;
         Self {
             sample_id: inst.sample_id,
             ratio_q,

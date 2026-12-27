@@ -1346,6 +1346,7 @@ fn stretch_drag_continue(
     stretch_grips::apply(inst, &drag, &result);
     let text = stretch_grips::readout(
         result.ratio,
+        inst.played_ratio(drag.sample_bpm, &row.libs.map),
         drag.sample_bpm,
         result.length,
         row.libs.map.bpm_at(f64::from(drag.start_beat)) as f32,

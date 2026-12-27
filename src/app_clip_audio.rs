@@ -1031,6 +1031,13 @@ mod tests {
             app.undo();
             assert!(keys(&mut app) == plain, "undo of {edits:?} {mode:?}");
         }
+        // Shortened by the tape or by a stretch: one sound, one render.
+        let [tape, kept] = [false, true].map(|keep_length| {
+            let mut clip = instance(&mut app).clone();
+            clip.edits = tuned(1200, keep_length, true);
+            ClipAudioKey::of(&clip, 0.5)
+        });
+        assert_eq!(tape, kept);
         let sends = app.clip_audio.wanted_sends;
         set_sound(&mut app, off, peak);
         app.publish_clip_schedules();

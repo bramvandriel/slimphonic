@@ -124,6 +124,13 @@ impl ClipEdits {
         let tape = self.tape_factor();
         (min.max(min / tape), max.min(max / tape))
     }
+
+    /// Whether Keep onsets has an effect at `played_q`, the clip's quantised `played_ratio`: only
+    /// where the clip is stretched, or tuned at its length.
+    pub(crate) fn onsets_matter(&self, played_q: u32) -> bool {
+        let stretched = played_q != ratio_q(self.tape_factor());
+        stretched || (self.tune_cents != 0 && self.keep_length)
+    }
 }
 
 /// The bounds of any stretch ratio: the stretch crate's, the one place they are written.
@@ -161,10 +168,11 @@ pub(crate) fn playable_ratio(raw: f64) -> f64 {
 
 /// `stretch` restretched for a song tempo change from `old_bpm` to `new_bpm` so the clip
 /// keeps its length in beats (Bram, 2026-10-30): its ratio times `old / new`, quantised and
-/// within `STRETCH_RATIO_RANGE`. `None` for a clip that follows the song tempo already
-/// (`ToTempo`), whose beats a tempo change never moves.
+/// within `limits` (`ClipEdits::stretch_limits`). `None` for a clip that follows the song tempo
+/// already (`ToTempo`), whose beats a tempo change never moves.
 pub(crate) fn restretched_for_tempo(
     stretch: ClipStretch,
+    limits: (f64, f64),
     old_bpm: f32,
     new_bpm: f32,
 ) -> Option<ClipStretch> {
@@ -172,7 +180,7 @@ pub(crate) fn restretched_for_tempo(
         return None;
     }
     let ratio = stretch.ratio(None, old_bpm) * f64::from(old_bpm) / f64::from(new_bpm);
-    let ratio = ratio.clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+    let ratio = ratio.clamp(limits.0, limits.1);
     Some(ClipStretch::Ratio(
         (f64::from(ratio_q(ratio)) / f64::from(RATIO_Q_ONE)) as f32,
     ))

@@ -222,9 +222,11 @@ pub(crate) fn apply(inst: &mut SampleClipInstance, drag: &StretchDrag, s: &Stret
 }
 
 /// The readout beside the pointer: "×1.20 · 100.0 → 83.3 BPM · 2.5 bars", the tempo part
-/// only for a sample with a tempo. Bars are the played length at the song's tempo and meter.
+/// only for a sample with a tempo: the one it plays at, by the clip's `played_ratio`. Bars are
+/// the played length at the song's tempo and meter.
 pub(crate) fn readout(
     ratio: f64,
+    played_ratio: f64,
     sample_bpm: Option<f32>,
     length_beats: f32,
     song_bpm: f32,
@@ -239,7 +241,7 @@ pub(crate) fn readout(
         Some(bpm) => format!(
             "×{ratio:.2} · {bpm:.1} {} {:.1} BPM · {bars:.1} bars",
             crate::ui::icons::LEADS_TO,
-            f64::from(bpm) / ratio
+            f64::from(bpm) / played_ratio
         ),
         None => format!("×{ratio:.2} · {bars:.1} bars"),
     }
@@ -360,10 +362,14 @@ mod tests {
     fn the_readout_names_ratio_tempo_and_bars() {
         // 10 beats at 120 bpm in 4/4: 2.5 bars.
         assert_eq!(
-            readout(1.2, Some(100.0), 10.0, 120.0, 4.0),
+            readout(1.2, 1.2, Some(100.0), 10.0, 120.0, 4.0),
             "×1.20 · 100.0 → 83.3 BPM · 2.5 bars"
         );
-        assert_eq!(readout(1.2, None, 10.0, 120.0, 4.0), "×1.20 · 2.5 bars");
+        let untold = readout(1.2, 1.2, None, 10.0, 120.0, 4.0);
+        assert_eq!(untold, "×1.20 · 2.5 bars");
+        // Tuned an octave up as on tape.
+        let taped = readout(1.2, 0.6, Some(100.0), 10.0, 120.0, 4.0);
+        assert_eq!(taped, "×1.20 · 100.0 → 166.7 BPM · 2.5 bars");
     }
 
     #[test]
