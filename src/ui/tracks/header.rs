@@ -3,6 +3,7 @@
 use super::row::{fold_on_double_click, selection_click, start_track_drag, RowCtx};
 use super::*;
 use crate::project::pieces::PieceName;
+use crate::track_layout::StaysPut;
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::automation_targets_ui::why_of;
 use crate::ui::icons;
@@ -26,23 +27,20 @@ pub(super) fn tracks_separator_rect(
 }
 
 /// The +/- height buttons on a selected row: two small circles stacked at
-/// the lane's right edge (plus above minus), centred on the row's Standard
-/// band so they stay put when it expands.
+/// the lane's right edge, minus nearest the row's edge that stays put, centred
+/// on a Standard band at that edge so they keep their place when it expands.
 pub(super) const HEIGHT_BUTTON_DIAMETER: f32 = crate::ui::widgets::KnobSize::S.px();
 /// Between the two circles, and from them to the lane's edge.
 pub(super) const HEIGHT_BUTTON_GAP: f32 = 2.0;
 const HEIGHT_BUTTON_MARGIN: f32 = 4.0;
 
-/// The rect of `step`'s button for a row whose lane ends at `right` and
-/// whose Standard band is centred on `centre_y`. Each step has its own
-/// slot, so minus stays put when plus is gone (Expanded).
-pub(super) fn height_button_rect(right: f32, centre_y: f32, step: HeightStep) -> egui::Rect {
+/// The rect of a height button for a row whose lane ends at `right` and
+/// whose Standard band is centred on `centre_y`, in the `upper` slot or the
+/// lower. Each step has its own, so minus stays put when plus is gone (Expanded).
+pub(super) fn height_button_rect(right: f32, centre_y: f32, upper: bool) -> egui::Rect {
     let d = HEIGHT_BUTTON_DIAMETER;
     let offset = (d + HEIGHT_BUTTON_GAP) / 2.0;
-    let dy = match step {
-        HeightStep::Larger => -offset,
-        HeightStep::Smaller => offset,
-    };
+    let dy = if upper { -offset } else { offset };
     egui::Rect::from_center_size(
         egui::pos2(right - HEIGHT_BUTTON_MARGIN - d / 2.0, centre_y + dy),
         egui::vec2(d, d),
@@ -585,8 +583,8 @@ impl RowId {
 
 /// The +/- height buttons on a selected Standard or Expanded row
 /// (`HeightState::height_buttons`), at the lane's right edge on the
-/// row's Standard band (`standard_height` tall); no "+" on a row that cannot grow
-/// (the tempo row stops at Standard). Drawn after the lane, so a
+/// Standard band (`standard_height` tall) at the row's `stays_put` edge; no "+"
+/// on a row that cannot grow (the tempo row stops at Standard). Drawn after the lane, so a
 /// hovered button takes the press (click and drag both) and the lane under it
 /// never sees it. Returns the step pressed; the caller applies it (a track row
 /// steps every selected track, `track_layout::height_press`; the tempo row
@@ -598,15 +596,20 @@ pub(super) fn draw_height_buttons(
     state: HeightState,
     standard_height: f32,
     can_grow: bool,
+    stays_put: StaysPut,
 ) -> Option<HeightStep> {
-    let band_height = standard_height.min(rect.height());
-    let centre_y = rect.top() + band_height / 2.0;
+    let half_band = standard_height.min(rect.height()) / 2.0;
+    let centre_y = match stays_put {
+        StaysPut::Top => rect.top() + half_band,
+        StaysPut::Bottom => rect.bottom() - half_band,
+    };
     let mut pressed = None;
     for &step in state.height_buttons() {
         if step == HeightStep::Larger && !can_grow {
             continue;
         }
-        let button = height_button_rect(rect.right(), centre_y, step);
+        let upper = (step == HeightStep::Smaller) == (stays_put == StaysPut::Top);
+        let button = height_button_rect(rect.right(), centre_y, upper);
         let glyph = if step == HeightStep::Larger {
             "+"
         } else {

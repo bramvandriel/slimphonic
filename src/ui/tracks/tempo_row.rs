@@ -276,6 +276,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
                 HeightState::Standard,
                 v.layout.standard_height,
                 false,
+                crate::track_layout::StaysPut::Top,
             );
         }
     }

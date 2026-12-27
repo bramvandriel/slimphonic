@@ -37,17 +37,12 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
             "row {i} unselected"
         );
     }
-    // At the lane's right edge, on the Standard band: same place on
-    // the Standard row and the Expanded one.
+    // At the lane's right edge.
     let minus = |i: usize| height_button(&fresh, ids[i], Smaller).unwrap();
     let (row0, lane0) = probe.rows[0];
     assert!(lane0.contains_rect(minus(0)) && minus(0).right() < lane0.right());
     assert!(row0.contains_rect(minus(0)));
-    assert_eq!(
-        minus(2).center().y - probe.rows[2].0.top(),
-        minus(0).center().y - row0.top()
-    );
-    // Round, stacked, plus above minus with the gap between.
+    // Round, stacked with the gap between.
     let plus0 = height_button(&fresh, ids[0], Larger).unwrap();
     let d = HEIGHT_BUTTON_DIAMETER;
     for r in [plus0, minus(0)] {
@@ -55,9 +50,9 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     }
     assert!(d >= 14.0);
     assert_eq!(plus0.center().x, minus(0).center().x);
-    assert_eq!(minus(0).top() - plus0.bottom(), HEIGHT_BUTTON_GAP);
+    assert_eq!(plus0.top() - minus(0).bottom(), HEIGHT_BUTTON_GAP);
     // The stack fits the Standard band.
-    assert!(minus(0).bottom() - plus0.top() <= app.tracks_view.track_layout_config.standard_height);
+    assert!(plus0.bottom() - minus(0).top() <= app.tracks_view.track_layout_config.standard_height);
     // Each glyph is centred on its circle.
     for (step, r) in [(Larger, plus0), (Smaller, minus(0))] {
         let galley: Option<egui::Rect> =
@@ -120,6 +115,26 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     click_with(&mut app, &fresh, beside, primary, egui::Modifiers::NONE);
     assert_eq!(selected_rows(&app), vec![0]);
     assert_eq!(app.undo.undo_stack.len(), depth + 2);
+}
+
+#[test]
+fn height_buttons_stay_put_as_a_row_expands_minus_nearest_its_fixed_edge() {
+    use InstrumentKind::{Bus, Reference};
+    for (kind, minus_on_top) in [(Bus, true), (Reference, false)] {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let i = app.add_track(kind);
+        app.click_track(i, crate::track_selection::ClickMods::Plain);
+        let [standard, expanded] = [HeightState::Standard, HeightState::Expanded].map(|state| {
+            app.tracks[i].height.state = state;
+            app.refresh_track_layout();
+            let ctx = crate::fonts::context();
+            layout_at(&mut app, &ctx, 1200.0);
+            [HeightStep::Smaller, HeightStep::Larger]
+                .map(|step| height_button(&ctx, app.tracks[i].id, step).map(|r| r.center().y))
+        });
+        assert_eq!(standard[0].unwrap() < standard[1].unwrap(), minus_on_top);
+        assert_eq!(expanded, [standard[0], None], "minus stays where it was");
+    }
 }
 
 /// A drawn waveform scales with its clip: the same audio fills a clip
