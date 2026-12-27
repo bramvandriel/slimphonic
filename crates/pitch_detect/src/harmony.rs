@@ -15,6 +15,8 @@
 //!   E minor.
 //! - A chord two or three octaves above its own root in the bass can read as that bass note alone:
 //!   when it is quieter than the bass (from 6 to 10 dB on), or the octave between sounds too.
+//! - So can a chord over any much louder bass, when too few of its tones lie below that note's
+//!   twelfth partial: C4 E4 G4 as sawtooths over an A1 12 dB louder.
 //! - Notes with a strong formant, sounding together, can read as their overtones' chord: E2 B2 E3
 //!   as E major.
 //! - One low note can read as a major chord over itself: an organ key with the 16' and the top
@@ -33,7 +35,7 @@ use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_
 use fft::{BandAnalysis, BandPlan};
 
 /// Raised with every change that can alter a result, so a saved one is known to be stale.
-pub const DETECTOR_VERSION: u32 = 5;
+pub const DETECTOR_VERSION: u32 = 6;
 
 /// Closer onsets make one area: YIN needs 100 ms at 44.1 kHz (95 at 48) and `ONSET_LEAD_SECS`
 /// comes off, while longer would join sixteenths at 120 bpm (0.125 s) found a little early.
@@ -78,6 +80,10 @@ const CHORD_PARTIALS: [([&[usize]; 3], f32); 2] = [
 /// More than this between a chord's partials, against them, and it may be one bright note: a sung
 /// or brassy one measured 0.06 to 0.2, a chord 0.01.
 const MAX_BETWEEN: f32 = 0.02;
+/// A note is not alone with more than this share of the power in tones between its partials 1 to
+/// 12. Measured on 1,962 sounds: 39 fewer wrong names than without, no lone note lost; 0.001 finds
+/// as many chords, 0.01 misses some.
+const FOREIGN_SHARE: f32 = 0.003;
 /// From C#1 to C#3 a semitone louder than both neighbours counts as a note under a power chord
 /// from this share of the strongest one from D3 up: less is leakage.
 const LOW_SHARE: f32 = 0.1;
@@ -270,7 +276,7 @@ fn band(note: f32, half: f32) -> (f32, f32) {
 enum Period {
     /// The note, alone.
     Note,
-    /// The note, with a chord on its partials.
+    /// The note, with others.
     NoteUnderChord,
     /// The note, with a chord or its own bright partials.
     BrightNote,
@@ -360,12 +366,18 @@ impl Spectra {
     /// The MIDI note at whose period `area` repeats, how certain it is, and what repeats there.
     /// A chord repeats too, at a pitch below its notes that nobody plays (C4 with G4 at C3's
     /// period, C4 E4 G4 at C2's), but a real note sounds its fundamental. When C2 does sound
-    /// under that chord, the chord shows in `CHORD_PARTIALS`.
+    /// under that chord, the chord shows in `CHORD_PARTIALS`; one with tones between the partials
+    /// shows in `FOREIGN_SHARE`.
     fn note(&self, area: &[f32], tuning: f32) -> Option<(u8, f32, Period)> {
         let found = detect_root(area, self.sample_rate).filter(Detected::is_certain)?;
         let pitch = found.note as f32 + found.cents / 100.0;
+        // The whole band, the partials 1 to 12, then every semitone.
         let mut bands = vec![self.whole_band()];
-        bands.extend((1..=12).map(|k| band(pitch + 12.0 * (k as f32).log2(), 0.5)));
+        let partials = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let partials = partials.map(|k| pitch + 12.0 * (k as f32).log2());
+        let semitones = LOW_NOTES.chain(CHORD_NOTES).map(|n| n as f32 + tuning);
+        let semitones: Vec<f32> = semitones.collect();
+        bands.extend(partials.iter().chain(&semitones).map(|n| band(*n, 0.5)));
         let (len, _) = self.plans.iter().find(|(len, _)| *len <= area.len())?;
         let p = self.powers(&self.plans, area, &bands)?;
         let least = FUNDAMENTAL_SHARE * p[0];
@@ -381,6 +393,14 @@ impl Spectra {
                 }
                 period = Period::NoteUnderChord;
             }
+        }
+        // Higher partials lie about a semitone apart: up there a tone may be the note's own.
+        let foreign = p[13..].windows(3).zip(&semitones[1..]).filter(|(p, n)| {
+            let off = **n < partials[11] && partials.iter().all(|k| (*n - k).abs() >= 0.5);
+            off && p[1] > APART * p[0].max(p[2])
+        });
+        if foreign.map(|(p, _)| p[1]).sum::<f32>() > FOREIGN_SHARE * p[0] {
+            period = Period::NoteUnderChord;
         }
         if bands[1].0 < lowest {
             period = Period::Unchecked;

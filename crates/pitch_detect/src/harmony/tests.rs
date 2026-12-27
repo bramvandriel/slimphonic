@@ -200,6 +200,27 @@ fn a_bass_under_a_chord_is_named_with_it_and_a_lone_low_note_stays_a_note() {
 }
 
 #[test]
+fn a_chord_does_not_read_as_the_note_at_whose_period_it_repeats() {
+    let square: Vec<f32> = (1..=30).map(|h| (h % 2) as f32 / h as f32).collect();
+    let c_over_a = Reading::Chord {
+        root: 0,
+        kind: Major,
+        bass: Some(9),
+    };
+    // A note given more than once is that much louder.
+    let cases: [(Timbre, &[f32], Reading); 3] = [
+        (PLUCK, &[33.0, 33.0, 33.0, 33.0, 60.0, 64.0, 67.0], c_over_a),
+        (SOFT_PAD, &[54.0, 54.0, 54.0, 59.0, 66.0], Reading::Unclear),
+        // A lone note whose partials 13, 15 and 17 stand apart, on none of the first twelve.
+        ((&square, 0.0), &[36.0], Reading::Note(36)),
+    ];
+    for (timbre, notes, expected) in cases {
+        let mono = strikes(timbre, SR, &[(0.0, 1.0, notes)]);
+        assert_eq!(readings(&mono, SR), [expected], "{notes:?}");
+    }
+}
+
+#[test]
 fn the_sounding_time_counts_every_tone_of_a_chord() {
     let area = |from: f64, to: f64, reading| Area {
         from,
