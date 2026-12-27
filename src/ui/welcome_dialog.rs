@@ -36,7 +36,7 @@ use crate::{settings, texts, SlimphonicApp};
 const WIDTH: f32 = 788.0;
 const MAP_WIDTH: f32 = 276.0;
 const GAP: f32 = 16.0;
-/// The height of a line of every text here, as a factor of the font's own.
+/// The line height of the screen's texts, not its title or buttons, as a factor of the font's own.
 const LINE_SPACING: f32 = 1.0;
 /// What the title, the foot and the margins take from the screen's height.
 const CHROME: f32 = 160.0;
@@ -256,8 +256,8 @@ fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<We
             // The mock-up's greys, brighter than the DAW chrome's.
             ui.visuals_mut().widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(180);
             ui.visuals_mut().weak_text_color = Some(egui::Color32::from_gray(140));
-            let title = heading(ui, texts::text("welcome.title")).size(20.0);
-            ui.label(title.line_height(Some(line_height(ui, 20.0))));
+            let title = heading(ui, texts::text("welcome.title"));
+            ui.label(title.size(20.0).line_height(None));
             ui.label(words(ui, texts::text("welcome.intro")));
             ui.add_space(18.0);
             let height = ctx.content_rect().height() - CHROME;
@@ -291,25 +291,21 @@ fn rule(ui: &mut egui::Ui) {
     ui.add_space(8.0);
 }
 
-fn line_height(ui: &egui::Ui, size: f32) -> f32 {
-    let font = egui::FontId::proportional(size);
+fn line_height(ui: &egui::Ui) -> f32 {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
     ui.fonts_mut(|f| f.row_height(&font)) * LINE_SPACING
 }
 
-/// A text for a label, at the screen's one size and line spacing.
+/// A text for a label, at the screen's line spacing.
 fn words(ui: &egui::Ui, text: impl Into<String>) -> egui::RichText {
-    let size = crate::UI_FONT_SIZE;
-    let height = line_height(ui, size);
-    egui::RichText::new(text)
-        .size(size)
-        .line_height(Some(height))
+    egui::RichText::new(text).line_height(Some(line_height(ui)))
 }
 
 /// The same for a text laid out by hand.
 fn format(ui: &egui::Ui, color: egui::Color32) -> egui::TextFormat {
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
     egui::TextFormat {
-        line_height: Some(line_height(ui, font.size)),
+        line_height: Some(line_height(ui)),
         ..egui::TextFormat::simple(font, color)
     }
 }
@@ -544,9 +540,8 @@ fn song_name(song: &Path) -> String {
 /// and a button at the right. Gives the bottom of its text. Every row is as high as its three
 /// lines, so one that changes stays put.
 fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui::Ui)) -> f32 {
-    let line = line_height(ui, crate::UI_FONT_SIZE);
     // A laid-out line is rounded the same way.
-    let height = 3.0 * line.round_to_pixels(ui.pixels_per_point());
+    let height = 3.0 * line_height(ui).round_to_pixels(ui.pixels_per_point());
     let size = egui::vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let layout = egui::Layout::right_to_left(egui::Align::Center);
