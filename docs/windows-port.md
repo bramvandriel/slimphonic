@@ -253,10 +253,11 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
   reads the queue in the frame that follows.
 - Focus: Windows moves it to no child window on a click. The same hook does (`focus_pressed`): a
   mouse press in the plugin focuses the window pressed unless the focus is inside already, one
-  elsewhere in the wrapper takes it back. When the wrapper is active again Windows focuses
-  the wrapper itself; a subclass on it (`focus_keeper`; `WM_ACTIVATE` is sent, so the hook never
-  sees it) notes the window that had the focus and gives it back. So does lighting the keyboard
-  pill (`set_key_grab`), whose click took the focus out of the plugin.
+  on the wrapper's own area (the bar, not its title or border) takes it back. When the wrapper is
+  active again Windows focuses the wrapper itself; a subclass on it (`focus_keeper`; `WM_ACTIVATE`
+  is sent, so the hook never sees it) notes the window that had the focus and gives it back, until
+  a `hide`. So does lighting the keyboard pill (`set_key_grab`), whose click took the focus out of
+  the plugin.
 
 winit shows a new window before it sizes and places it, so a wrapper and its bar's overlay start
 hidden and are shown once placed (`window_placement::STARTS_HIDDEN`, `sync_wrapper_visible`): a

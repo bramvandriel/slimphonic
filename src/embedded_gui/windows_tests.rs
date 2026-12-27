@@ -128,7 +128,7 @@ fn the_keyboard_follows_a_mouse_press_into_the_plugin_and_back() {
         ("inside already", field, WM_LBUTTONDOWN, plugin, field),
         ("beside it", wrapper, WM_LBUTTONDOWN, companion, wrapper),
         ("the bar", field, WM_LBUTTONDOWN, wrapper, wrapper),
-        ("the title", field, WM_NCLBUTTONDOWN, wrapper, wrapper),
+        ("the title", field, WM_NCLBUTTONDOWN, wrapper, field),
         ("another window", field, WM_LBUTTONDOWN, popup, field),
         (PILL, field, WM_LBUTTONDOWN, wrapper, field),
     ] {
