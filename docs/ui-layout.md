@@ -26,12 +26,12 @@ conversation, not ad hoc descriptions like "the left panel":
   closing the screen does), Samples (the starter pack once
   published: its state in the row's line, one button until it is there), Plugins (Find…, where the
   catalogue is available). Start: the first song in `assets/songs/demo`, a Choose dropdown of
-  `templates`, Start empty; the first two are inactive while their folder is empty. Under them a
-  line, the window map (Tracks in two parts, Instruments and Clips) with six steps (the hovered step lights its area), a line, "Your keyboard
-  plays notes" (a piano without labels over the notes the letter keys play in the song's scale; a letter
+  `templates`, Start empty; the first two are inactive while their folder is empty. Every button has one width, the widest's. Under them
+  the window map (Tracks in two parts, Instruments and Clips) with six steps (the hovered step lights its area), a line, "Your computer keyboard
+  plays notes" (names the song's key; a piano without labels over the notes the letter keys play in the song's scale; a letter
   or a click sounds the Test tone, the Triadic Synth's Saw at full Chaos, at that pitch, silent while the input's Test records), a
-  line, "Try it here" (a knob bound to nothing and two bars of the piano roll's own note grid,
-  `piano_roll::draw_practice_grid`, silent, never marking the song changed; the texts name the
+  line, "Try it here" (two texts side by side, under them a knob bound to nothing and two bars, three rows
+  high, of the piano roll's own note grid, `piano_roll::draw_practice_grid`, silent, never marking the song changed; the texts name the
   control scheme's keys), and a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
   (Escape), which also shows the starter pack in the Browser when it finished downloading while
   the screen was open. The middle scrolls

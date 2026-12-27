@@ -13,11 +13,10 @@ use eframe::egui;
 use super::pace::{keep_moving, Pace};
 use super::top_bar::AUDIO_SETTINGS_POPUP;
 use super::widgets::{
-    checkbox_ui, dropdown, key_colours, knob_popup_open, knob_ui, modal_window, piano_strip_hinted,
-    pill_button, pill_button_enabled, pill_toggle, widget_state_scope, DropdownOpts, KeyLabels,
-    KnobFormat, KnobSize, WidgetState, CLICK_PLAYS, DIALOG_ORDER,
+    checkbox_ui, dropdown, dropdown_width_for, key_colours, knob_popup_open, knob_ui, modal_window,
+    piano_strip_hinted, pill, pill_width, widget_state_scope, DropdownOpts, KeyLabels, KnobFormat,
+    KnobSize, WidgetState, CLICK_PLAYS, DIALOG_ORDER,
 };
-use crate::actions::{chord_texts, Action};
 use crate::app_inputs::{connect_error, silence_text, CONNECTION_LOST};
 use crate::app_project_io::shipped_songs;
 use crate::audio::AudioBuffer;
@@ -25,7 +24,7 @@ use crate::audio_input::{AudioInputBackend, InputCapture, InputChannels, InputPi
 use crate::computer_keyboard::{
     note_for_physical_key, played_keys, HeldKeys, KeyPress, KeyboardFeed, KeyboardLayout,
 };
-use crate::midi_clip::{MidiClip, MidiNote, DEFAULT_RELEASE_VELOCITY};
+use crate::midi_clip::{pitch_class_name_in_key, MidiClip, MidiNote, DEFAULT_RELEASE_VELOCITY};
 use crate::piano_roll::draw_practice_grid;
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
 use crate::theme::palette;
@@ -42,9 +41,21 @@ const CHROME: f32 = 160.0;
 const PILL_HEIGHT: f32 = 28.0;
 const MAP_HEIGHT: f32 = 150.0;
 const PIANO_HEIGHT: f32 = 64.0;
-/// The practice notes' octave, from the B down.
-const PRACTICE_HEIGHT: f32 = 168.0;
-const PRACTICE_TOP: u8 = 71;
+/// The practice notes' three rows, from the E down.
+const PRACTICE_HEIGHT: f32 = 42.0;
+const PRACTICE_TOP: u8 = 64;
+/// Every button's text but the dropdown's: the widest sets the width of all.
+const BUTTONS: [&str; 9] = [
+    "welcome.test",
+    "welcome.recording",
+    "welcome.download",
+    "welcome.go_on",
+    "starter_pack.cancel",
+    "welcome.find",
+    "welcome.open_demo",
+    "welcome.start_empty",
+    "welcome.close",
+];
 /// Between the two columns of steps, between their rows, and the number's circle with its gap.
 const STEP_GAP: f32 = 24.0;
 const STEP_ROW_GAP: f32 = 12.0;
@@ -85,7 +96,7 @@ pub(crate) struct Practice {
 impl Default for Practice {
     fn default() -> Self {
         let mut clip = MidiClip::new(0, String::new());
-        for (note, start_beat) in [(62, 0.0), (65, 2.0), (69, 4.0)] {
+        for (note, start_beat) in [(62, 0.0), (64, 4.0)] {
             clip.notes.push(MidiNote {
                 id: clip.next_note_id,
                 note,
@@ -237,7 +248,7 @@ fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<We
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     panes(ui, dialog, now, &mut action);
-                    rule(ui);
+                    ui.add_space(12.0);
                     how(ui);
                     rule(ui);
                     let played = keyboard(ui, dialog.keys.sounding(), now.layout);
@@ -314,9 +325,17 @@ fn pane(ui: &mut egui::Ui, width: f32, title: &str, add: impl FnOnce(&mut egui::
     .inner
 }
 
-/// The blue button: the DAW pill, lit.
-fn go(ui: &mut egui::Ui, text: &str) -> bool {
-    pill_toggle(ui, text, true).clicked()
+fn button_width(ui: &egui::Ui) -> f32 {
+    let choose = dropdown_width_for(ui, [texts::text("welcome.choose")]);
+    let widths = BUTTONS.map(|key| pill_width(ui, texts::text(key)));
+    widths.into_iter().fold(choose, f32::max)
+}
+
+/// A button of the screen's one width, blue when `lit`: whether it was clicked.
+fn press(ui: &mut egui::Ui, key: &str, lit: bool, enabled: bool) -> bool {
+    let width = Some(button_width(ui));
+    let accent = palette().daw_accent;
+    pill(ui, texts::text(key), width, lit, accent, enabled).clicked()
 }
 
 /// Get ready: the sound, the starter pack once published, the plugin catalogue.
@@ -331,7 +350,7 @@ fn get_ready(
         None => texts::text("welcome.no_sound").to_string(),
     };
     let bottom = row(ui, texts::text("welcome.sound"), &line, |ui| {
-        if dialog.sound.is_some() && pill_button(ui, texts::text("welcome.test")).clicked() {
+        if dialog.sound.is_some() && press(ui, "welcome.test", false, true) {
             *action = Some(WelcomeAction::Test);
         }
     });
@@ -350,7 +369,7 @@ fn get_ready(
             Some(_) => "welcome.recording",
             None => "welcome.test",
         };
-        if dialog.input.is_some() && pill_button(ui, texts::text(test)).clicked() {
+        if dialog.input.is_some() && press(ui, test, false, true) {
             *action = Some(WelcomeAction::TestInput);
         }
     });
@@ -362,7 +381,7 @@ fn get_ready(
         ui.separator();
         let (name, about) = ("welcome.plugins", "welcome.plugins_about");
         row(ui, texts::text(name), texts::text(about), |ui| {
-            if pill_button(ui, texts::text("welcome.find")).clicked() {
+            if press(ui, "welcome.find", false, true) {
                 *action = Some(WelcomeAction::FindPlugins);
             }
         });
@@ -430,12 +449,8 @@ fn samples(
             return;
         };
         // Getting the pack is the blue one; Cancel is not.
-        let pressed = if matches!(key, "welcome.download" | "welcome.go_on") {
-            go(ui, texts::text(key))
-        } else {
-            pill_button(ui, texts::text(key)).clicked()
-        };
-        if pressed {
+        let lit = matches!(key, "welcome.download" | "welcome.go_on");
+        if press(ui, key, lit, true) {
             *action = Some(WelcomeAction::Pack);
         }
     });
@@ -445,15 +460,9 @@ fn samples(
 fn start(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAction>) {
     let (name, about) = ("welcome.demo", "welcome.demo_about");
     row(ui, texts::text(name), texts::text(about), |ui| {
-        let open = texts::text("welcome.open_demo");
-        match &dialog.demo {
-            Some(demo) if go(ui, open) => {
-                *action = Some(WelcomeAction::OpenSong(demo.clone()));
-            }
-            Some(_) => {}
-            None => {
-                pill_button_enabled(ui, open, false);
-            }
+        let there = dialog.demo.is_some();
+        if press(ui, "welcome.open_demo", there, there) {
+            *action = dialog.demo.clone().map(WelcomeAction::OpenSong);
         }
     });
     ui.separator();
@@ -464,7 +473,9 @@ fn start(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeA
         widget_state_scope(ui, state, |ui| {
             // The dropdown's label does not take the scope's colour by itself.
             let grey = empty.then(|| ui.visuals().weak_text_color());
-            let choose = DropdownOpts::new(texts::text("welcome.choose")).color(grey);
+            let choose = DropdownOpts::new(texts::text("welcome.choose"))
+                .color(grey)
+                .width(button_width(ui));
             dropdown(ui, "welcome_template", choose, |ui| {
                 for song in &dialog.templates {
                     if ui.selectable_label(false, song_name(song)).clicked() {
@@ -477,7 +488,7 @@ fn start(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeA
     ui.separator();
     let (name, about) = ("welcome.empty", "welcome.empty_about");
     row(ui, texts::text(name), texts::text(about), |ui| {
-        if pill_button(ui, texts::text("welcome.start_empty")).clicked() {
+        if press(ui, "welcome.start_empty", false, true) {
             *action = Some(WelcomeAction::StartEmpty);
         }
     });
@@ -624,7 +635,11 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
             ui.set_width(MAP_WIDTH);
             let title = texts::text("welcome.keyboard");
             ui.label(heading(ui, title, crate::UI_FONT_SIZE));
-            ui.label(texts::text("welcome.keyboard_about"));
+            // "D minor": the picker's names, without the mode's in brackets.
+            let root = pitch_class_name_in_key(layout.root, layout.note_key());
+            let scale = layout.scale.name().split(" (").next().unwrap_or_default();
+            let key = format!("{root} {}", scale.to_lowercase());
+            ui.label(texts::fill("welcome.keyboard_about", &[("key", &key)]));
         });
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         let piano = piano_strip_hinted(
@@ -649,12 +664,16 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
 /// A knob and a few notes to try the mouse on, silent, each with how it works.
 fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
     let scheme = crate::controls::current();
+    let title = texts::text("welcome.practice");
+    ui.label(heading(ui, title, crate::UI_FONT_SIZE));
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.vertical(|ui| {
             ui.set_width(MAP_WIDTH);
-            let title = texts::text("welcome.practice");
-            ui.label(heading(ui, title, crate::UI_FONT_SIZE));
+            ui.label(texts::fill(
+                "welcome.practice_knob",
+                &[("fine", &scheme.fine_key().label())],
+            ));
             ui.add_space(8.0);
             let percent = KnobFormat::Percent {
                 hundred_percent_at: 100.0,
@@ -671,28 +690,19 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
                 None,
                 Some(palette().daw_accent),
             );
-            ui.add_space(8.0);
-            ui.label(texts::fill(
-                "welcome.practice_knob",
-                &[("fine", &scheme.fine_key().label())],
-            ));
         });
         ui.vertical(|ui| {
             let size = egui::vec2(WIDTH - MAP_WIDTH - GAP, PRACTICE_HEIGHT);
             ui.set_width(size.x);
-            draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size);
             ui.label(texts::fill(
-                "welcome.practice_notes",
+                "welcome.practice_notes_and_clips",
                 &[
                     ("copy", &scheme.copy().label()),
                     ("grid", &scheme.grid().label()),
                 ],
             ));
-            let duplicate = chord_texts(ui.ctx(), Action::Duplicate).join(" / ");
-            ui.label(texts::fill(
-                "welcome.practice_clips",
-                &[("duplicate", &duplicate)],
-            ));
+            ui.add_space(8.0);
+            draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size);
         });
     });
 }
@@ -716,7 +726,7 @@ fn foot(ui: &mut egui::Ui, dialog: &WelcomeDialog, action: &mut Option<WelcomeAc
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if pill_button(ui, texts::text("welcome.close")).clicked() {
+            if press(ui, "welcome.close", false, true) {
                 *action = Some(WelcomeAction::Close);
             }
         });

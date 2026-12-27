@@ -3,7 +3,6 @@
 use super::*;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver, FakeInputBackend};
 use crate::controls::{with_scheme, Controls, Modifier, Preset};
-use crate::platform::os::Os;
 use crate::ui::widgets::modal_tests::{button, key, Screen};
 use WelcomeAction::*;
 
@@ -68,23 +67,33 @@ fn now(pack: Option<StarterPackView>) -> Now {
 
 const PACK: Option<StarterPackView> = Some(StarterPackView::Idle { size: 94_000_000 });
 
-/// The texts painted whole: inside their clip and the screen.
-fn shown(screen: &Screen, draw: &mut dyn FnMut(&mut egui::Ui)) -> Vec<String> {
+/// The texts painted whole, inside their clip and the screen, with their places; and the faces
+/// as high as a button.
+fn painted(
+    screen: &Screen,
+    draw: &mut dyn FnMut(&mut egui::Ui),
+) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
     screen.settle(draw);
     let out = screen.frame(Vec::new(), draw);
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, screen.size);
-    let mut texts = Vec::new();
+    let (mut texts, mut faces) = (Vec::new(), Vec::new());
     for clipped in &out.shapes {
-        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
-            if let egui::Shape::Text(t) = shape {
+        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| match shape {
+            egui::Shape::Text(t) => {
                 let rect = t.galley.rect.translate(t.pos.to_vec2());
                 if window.contains_rect(rect) && clipped.clip_rect.contains_rect(rect) {
-                    texts.push(t.galley.text().to_string());
+                    texts.push((t.galley.text().to_string(), rect));
                 }
             }
+            egui::Shape::Rect(r) if r.rect.height() == PILL_HEIGHT => faces.push(r.rect),
+            _ => {}
         });
     }
-    texts
+    (texts, faces)
+}
+
+fn shown(screen: &Screen, draw: &mut dyn FnMut(&mut egui::Ui)) -> Vec<String> {
+    painted(screen, draw).0.into_iter().map(|t| t.0).collect()
 }
 
 fn has(shown: &[String], key: &str) -> bool {
@@ -101,6 +110,42 @@ fn the_steps_show_without_a_scroll_at_720_and_title_and_foot_stay_at_1024_by_600
     let texts = shown(&Screen::sized(egui::vec2(1024.0, 600.0)), &mut draw);
     assert!(has(&texts, "welcome.title") && has(&texts, "welcome.close"));
     assert!(has(&texts, "welcome.show_at_start"), "{texts:?}");
+}
+
+#[test]
+fn every_button_has_one_width() {
+    let mut widths = Vec::new();
+    for (pack, input, buttons) in [(PACK, full().input, 8), (None, None, 6)] {
+        let mut dialog = WelcomeDialog { input, ..full() };
+        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(pack)));
+        let (texts, faces) = painted(&Screen::new(), &mut draw);
+        let names = BUTTONS.map(texts::text);
+        let is_button = |t: &str| t == texts::text("welcome.choose") || names.contains(&t);
+        let labels: Vec<_> = texts.iter().filter(|t| is_button(&t.0)).collect();
+        assert_eq!(labels.len(), buttons, "{labels:?}");
+        for (text, at) in labels {
+            let face = faces.iter().find(|f| f.contains(at.center()));
+            widths.push(face.unwrap_or_else(|| panic!("no face: {text}")).width());
+        }
+    }
+    assert!(widths.iter().all(|w| *w == widths[0]), "{widths:?}");
+}
+
+#[test]
+fn the_practice_texts_start_level_over_their_controls_and_all_fits_at_900() {
+    let (mut dialog, screen) = (full(), Screen::sized(egui::vec2(1280.0, 900.0)));
+    let mut show = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
+    let texts = painted(&screen, &mut show).0;
+    let at = |start: &str| texts.iter().find(|t| t.0.starts_with(start)).unwrap().1;
+    let (knob_text, notes_text) = (at("Drag up or down"), at("Drag a note"));
+    assert_eq!(knob_text.top(), notes_text.top());
+    let knob = screen.ctx.read_response(egui::Id::new(PRACTICE_KNOB));
+    let knob = knob.unwrap().rect;
+    // The first note's own name.
+    let note = texts.iter().find(|t| t.0 == "D").unwrap().1;
+    let foot = at(texts::text("welcome.close")).top();
+    assert!(knob_text.bottom() < knob.top() && knob.bottom() < foot);
+    assert!(notes_text.bottom() < note.top() && note.bottom() < foot);
 }
 
 #[test]
@@ -249,20 +294,18 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
     app.open_welcome();
     let screen = Screen::sized(egui::vec2(900.0, 1400.0));
     let knob = egui::Id::new(PRACTICE_KNOB);
-    // Its texts name the control scheme's keys.
+    // Its texts name the control scheme's keys and the song's key.
     let mut cubase = Controls::preset_with(Preset::Cubase, true);
     cubase.set_fine(Modifier::Shift);
     let (grid, copy) = (cubase.grid().label(), cubase.copy().label());
-    let rebound = [("duplicate".to_string(), "Ctrl+Alt+D".into())].into();
-    crate::actions::install(&screen.ctx, crate::actions::Keymap::new(Some(&rebound)));
-    let duplicate = Os::CURRENT.key_names("Ctrl+Alt+D");
     {
         let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
         let texts = with_scheme(cubase, || shown(&screen, &mut draw)).join("\n");
+        assert!(!texts.contains(['{', '#']), "{texts}");
         for sentence in [
-            "Hold Shift for fine steps.".to_string(),
-            format!("Hold {copy} and drag to copy. Hold {grid} to ignore the grid."),
-            format!("{duplicate} repeats the selected clips."),
+            "(D minor)".to_string(),
+            "Hold Shift to turn in small steps.".to_string(),
+            format!("Hold {copy} and drag to create a copy. Hold {grid} to stop snapping to grid."),
         ] {
             assert!(texts.contains(&sentence), "{sentence}: {texts}");
         }
