@@ -438,15 +438,9 @@ impl SlimphonicApp {
                 } if click.is_single() => {
                     self.add_midi_clip_automation_at(midi_clip_id, target, beat, self.bar_beats());
                 }
-                LaneAction::OpenEditor {
-                    owner,
-                    clip_id,
-                    rect,
-                } => {
+                LaneAction::OpenEditor { clip_id, rect } => {
                     let window = EditorWindow::Automation(clip_id);
                     self.open_editor(window);
-                    // A piano roll's lane is not in the main window's coordinates.
-                    let rect = rect.filter(|_| owner == LaneOwner::TempoRow);
                     self.window_placements.open_beside(window, rect);
                 }
                 LaneAction::Point(edit) => self.apply_automation_point_edit(edit),

@@ -337,9 +337,15 @@ fn the_piano_rolls_lane_and_the_tracks_lane_return_the_same_actions_for_the_same
                                 ),
                                 snap: false,
                             };
-                            let actions = automation_lane_gestures(
+                            let mut actions = automation_lane_gestures(
                                 ui, &response, &owner, &instances, &geo, *eraser,
                             );
+                            for action in &mut actions {
+                                if let LaneAction::OpenEditor { rect, .. } = action {
+                                    // Only the main window's lane says where the clip is.
+                                    assert_eq!(rect.take().is_some(), owner == LaneOwner::Track(0));
+                                }
+                            }
                             let owner_text = format!("{owner:?}");
                             seen.extend(
                                 actions

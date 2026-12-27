@@ -151,6 +151,9 @@ pub(crate) struct RootFrame {
     /// Title bar and borders: main window outer size minus inner size.
     pub decoration: egui::Vec2,
     pub monitor: Option<egui::Rect>,
+    /// A maximised main window's inner rect: clear of the taskbar and panels, which its outer
+    /// rect overhangs on Windows.
+    pub work_area: Option<egui::Rect>,
     /// The pointer, main-window local, when a button went down or up.
     pub click: Option<egui::Pos2>,
     /// The pointer's last known position, main-window local.
@@ -175,6 +178,7 @@ impl RootFrame {
                     .monitor_size
                     .zip(main_window)
                     .map(|(size, main)| monitor_rect(size, main)),
+                work_area: vp.inner_rect.filter(|_| vp.maximized == Some(true)),
                 click: pressed_or_released
                     .then(|| i.pointer.interact_pos())
                     .flatten(),
@@ -291,13 +295,16 @@ impl WindowPlacements {
                     .last_click
                     .or_else(|| self.frame.pointer.map(|p| origin + p.to_vec2()));
                 let lane_centre = self.lane_area.map(|r| origin + r.center().to_vec2());
-                let monitor = self.frame.monitor;
+                let remembered = self.remembered.get(&key).copied();
+                // The user may have put a window over the taskbar: it stays there.
+                let work_area = self.frame.work_area.filter(|_| remembered.is_none());
+                let area = work_area.or(self.frame.monitor);
                 let beside = || {
                     let (_, clip) = self.beside.filter(|(of, _)| *of == key)?;
-                    beside_clip(clip.translate(origin.to_vec2()), outer_size, monitor?)
+                    beside_clip(clip.translate(origin.to_vec2()), outer_size, area?)
                 };
-                let chosen = self.remembered.get(&key).copied().or_else(beside);
-                window_top_left(cursor, lane_centre, outer_size, monitor, chosen)
+                let chosen = remembered.or_else(beside);
+                window_top_left(cursor, lane_centre, outer_size, area, chosen)
             }
         }
     }
@@ -612,8 +619,7 @@ mod tests {
             content_origin: Some(pos2(0.0, 30.0)),
             decoration: vec2(0.0, 30.0),
             monitor: Some(SCREEN),
-            click: None,
-            pointer: None,
+            ..Default::default()
         }
     }
 
@@ -666,27 +672,35 @@ mod tests {
     {
         let key = EditorWindow::Sample(1);
         let clip = |x, y, height| Some(Rect::from_min_size(pos2(x, y), vec2(200.0, height)));
-        let (high, left_at) = (clip(500.0, 100.0, 50.0), Some(pos2(50.0, 60.0)));
-        // The outer window is 400 x 300, the main window's content 30 below the screen's top.
+        let (high, left_at) = (clip(500.0, 100.0, 50.0), Some(pos2(50.0, 770.0)));
+        // Maximised on Windows: 48 of the screen's 1080 are the taskbar's, the borders overhang.
+        let main = Rect::from_min_max(pos2(0.0, 30.0), pos2(1920.0, 1032.0));
+        let (mut input, mut root) = (egui::RawInput::default(), egui::ViewportInfo::default());
+        (root.maximized, root.monitor_size) = (Some(true), Some(SCREEN.size()));
+        (root.inner_rect, root.outer_rect) = (Some(main), Some(main.expand(8.0)));
+        input.viewports.insert(egui::ViewportId::ROOT, root);
+        let (ctx, mut at) = (egui::Context::default(), RootFrame::default());
+        crate::headless_frame::run_frame(&ctx, input, |ui| at = RootFrame::read(ui.ctx()));
+        // The editor's outer size is 400 x 300.
         let by_the_click = (300.0, 80.0);
         for (case, clip, remembered, expected) in [
             ("room below", high, None, (500.0, 184.0)),
             ("right", clip(1700.0, 100.0, 50.0), None, (1520.0, 184.0)),
             ("low", clip(500.0, 800.0, 50.0), None, (500.0, 526.0)),
             ("tall", clip(500.0, 200.0, 700.0), None, by_the_click),
-            ("no clip", None, None, by_the_click),
-            ("remembered", high, left_at, (50.0, 60.0)),
+            ("taskbar", clip(500.0, 690.0, 50.0), None, (500.0, 416.0)),
+            ("remembered", high, left_at, (50.0, 770.0)),
         ] {
             let mut p = WindowPlacements::default();
             p.set_lane_area(Rect::from_min_max(pos2(400.0, 0.0), pos2(1200.0, 600.0)));
             p.begin_frame(RootFrame {
                 click: Some(pos2(200.0, 100.0)),
-                ..frame(1.0)
+                ..at
             });
             p.remembered.extend(remembered.map(|at| (key, at)));
             p.open_beside(key, clip);
             let vp = egui::ViewportId::from_hash_of("a");
-            let pos = p.position_for(key, vp, vec2(400.0, 270.0));
+            let pos = p.position_for(key, vp, vec2(384.0, 284.0));
             assert_eq!(pos, Some(expected.into()), "{case}");
         }
     }

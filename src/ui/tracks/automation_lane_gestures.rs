@@ -48,9 +48,8 @@ pub(crate) enum LaneAction {
         beat: f32,
     },
     /// A double-click on a placement (off its curve, or on a point): its clip's editor.
-    /// `rect` is the placement's visible part, in the coordinates of the lane's own window.
+    /// `rect` is the placement's visible part, main-window local; `None` in a piano roll.
     OpenEditor {
-        owner: LaneOwner,
         clip_id: u64,
         rect: Option<egui::Rect>,
     },
@@ -273,9 +272,9 @@ impl Lane<'_> {
                         })
                     }
                     AutomationDoubleClickOutcome::OpenEditor => LaneAction::OpenEditor {
-                        owner: self.owner,
                         clip_id: inst.clip_id,
                         rect: automation_instance_rect(g.view, g.rect, inst, g.library)
+                            .filter(|_| !matches!(self.owner, LaneOwner::MidiLane { .. }))
                             .map(|rect| rect.intersect(g.rect).intersect(self.ui.clip_rect())),
                     },
                 }

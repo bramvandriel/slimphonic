@@ -1191,7 +1191,7 @@ pub(super) fn automation_lane(
         }
         match action {
             LaneAction::Click { click: c, .. } => click = c,
-            LaneAction::OpenEditor { clip_id, rect, .. } => {
+            LaneAction::OpenEditor { clip_id, rect } => {
                 row.actions.open_automation_editor_for = Some((clip_id, rect));
                 row.actions.focus_track_idx = Some(i);
             }
