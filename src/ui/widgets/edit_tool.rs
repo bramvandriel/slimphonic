@@ -64,6 +64,15 @@ impl EditTool {
     }
 }
 
+/// The space between two tool pills.
+const TOOL_PILL_GAP: f32 = 2.0;
+
+/// How wide the group `tool_pills` draws is.
+pub(crate) fn tool_pills_width(ui: &egui::Ui) -> f32 {
+    let count = EditTool::ALL.len() as f32;
+    count * pill_width(ui, icons::TOOL_PILL_SLOT) + (count - 1.0) * TOOL_PILL_GAP
+}
+
 /// One glyph pill per tool, the current one lit, side by side as one group. Each is as wide
 /// as a pill around `icons::TOOL_PILL_SLOT`. `hovers` follow `EditTool::ALL`. Returns the
 /// pills' rects in that order.
@@ -73,7 +82,7 @@ pub(crate) fn tool_pills(
     hovers: [&str; EditTool::ALL.len()],
 ) -> [egui::Rect; EditTool::ALL.len()] {
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().item_spacing.x = TOOL_PILL_GAP;
         let height = ui.spacing().interact_size.y;
         let size = egui::vec2(pill_width(ui, icons::TOOL_PILL_SLOT), height);
         let accent = crate::theme::palette().daw_accent;

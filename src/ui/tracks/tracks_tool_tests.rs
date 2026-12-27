@@ -104,30 +104,50 @@ fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, egui:
     out
 }
 
+/// "Clips" starts at the lanes' left edge and the pills end at their right edge; a narrow clip
+/// area leaves the label out, a narrower one cuts the pills off at its left edge.
 #[test]
-fn tracks_pills_sit_at_the_lanes_left_edge() {
+fn clips_label_and_tool_pills_share_the_clip_area() {
     let (mut app, ctx) = app_and_ctx();
     let probe = layout_at(&mut app, &ctx, 1200.0);
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 700.0),
-        )),
-        ..Default::default()
-    };
-    let output = crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui));
-    let accent = crate::theme::palette().daw_accent;
-    let lit = filled_rects(&output.shapes)
-        .into_iter()
-        .find(|(rect, fill)| *fill == accent && rect.top() < probe.ruler.top())
-        .expect("the Edit pill is lit above the ruler")
-        .0;
-    assert!(
-        (lit.left() - probe.split_x).abs() <= 0.5,
-        "pill at {}, lanes at {}",
-        lit.left(),
-        probe.split_x
-    );
+    let beside_lanes = 1200.0 - probe.ruler.width();
+    let mut lit = egui::Rect::NOTHING;
+    for (lanes, labelled) in [(110.0, false), (170.0, false), (probe.ruler.width(), true)] {
+        let width = beside_lanes + lanes;
+        let probe = layout_at(&mut app, &ctx, width);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let shapes =
+            crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui)).shapes;
+        let accent = crate::theme::palette().daw_accent;
+        let clip;
+        (lit, clip) = shapes
+            .iter()
+            .flat_map(|s| {
+                filled_rects(std::slice::from_ref(s))
+                    .into_iter()
+                    .zip([s.clip_rect])
+            })
+            .find(|((rect, fill), _)| *fill == accent && rect.top() < probe.ruler.top())
+            .map(|((rect, _), clip)| (rect, clip))
+            .expect("the Edit pill is lit above the ruler");
+        let pills_right = lit.left() + 4.0 * lit.width() + 3.0 * 2.0;
+        assert!(
+            (pills_right - probe.ruler.right()).abs() <= 0.5,
+            "lanes {lanes}: pills end at {pills_right}, lanes at {}",
+            probe.ruler.right()
+        );
+        assert!(clip.left() >= probe.split_x, "lanes {lanes}: {clip}");
+        let label = crate::ui::panel_probe::find_text(&shapes, "Clips");
+        assert_eq!(label.is_some(), labelled, "lanes {lanes}");
+        if let Some(label) = label {
+            assert!((label.left() - probe.split_x).abs() <= 0.5, "{label}");
+            assert!(label.right() + 8.0 <= lit.left(), "{label}, {lit}");
+        }
+    }
     // The Paint pill is the next one, a gap of 2 px to the right.
     let paint = egui::pos2(lit.right() + 2.0 + lit.width() / 2.0, lit.center().y);
     click_with(

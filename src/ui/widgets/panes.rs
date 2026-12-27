@@ -1167,38 +1167,56 @@ pub(crate) const MAIN_PANE_HEADER_TOP_PAD: f32 = 4.0;
 /// What `ui.separator()` allocates (egui's default), its line drawn in the middle.
 const SEPARATOR_SPACING: f32 = 6.0;
 
-/// What a main pane's header draws on the title's line: its left x and the drawing.
-pub(crate) type HeaderTrailing<'a> = (f32, &'a mut dyn FnMut(&mut egui::Ui));
+/// A second area on a main pane's header line: its own title at its left edge, and a drawing
+/// `width` wide at the header's right end.
+pub(crate) struct HeaderArea<'a> {
+    pub(crate) left: f32,
+    pub(crate) title: &'a str,
+    pub(crate) width: f32,
+    pub(crate) draw: &'a mut dyn FnMut(&mut egui::Ui),
+}
+
+/// The least space between a header area's title and its drawing.
+const HEADER_AREA_GAP: f32 = 8.0;
 
 /// The heading every main pane starts with (Tracks, Mixer): the top pad, the title and the
 /// separator line under it. Returns the line's y. The Browser has no line but starts its
 /// tab strip at that same y (`main_pane_header_line_offset`), so they can't drift apart.
 ///
-/// `trailing` draws more on the title's line, its left edge at the given x (never over the title). It is laid out
-/// beside the title without growing the line, so the separator stays where the Browser expects.
+/// `area` is laid out beside the title (never over it) without growing the line, so the
+/// separator stays where the Browser expects. Too narrow for both, it leaves out its own title;
+/// too narrow for the drawing, it cuts that off at the area's left edge.
 pub(crate) fn main_pane_header(
     ui: &mut egui::Ui,
     title: &str,
-    trailing: Option<HeaderTrailing<'_>>,
+    area: Option<HeaderArea<'_>>,
 ) -> f32 {
     ui.add_space(MAIN_PANE_HEADER_TOP_PAD);
     let label = ui.strong(title).rect;
-    if let Some((x, draw)) = trailing {
-        let height = ui.spacing().interact_size.y;
-        let left = x.max(label.right() + ui.spacing().item_spacing.x);
-        let band = egui::Rect::from_min_max(
-            egui::pos2(left, label.center().y - height / 2.0),
-            egui::pos2(
-                ui.max_rect().right().max(left),
-                label.center().y + height / 2.0,
-            ),
+    if let Some(area) = area {
+        let left = area.left.max(label.right() + ui.spacing().item_spacing.x);
+        let band = egui::Rect::from_center_size(
+            egui::pos2(ui.max_rect().right() - area.width / 2.0, label.center().y),
+            egui::vec2(area.width, ui.spacing().interact_size.y),
         );
+        let color = ui.visuals().strong_text_color();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(area.title.to_owned(), font, color);
+        if left + galley.size().x + HEADER_AREA_GAP <= band.left() {
+            ui.painter()
+                .galley(egui::pos2(left, label.top()), galley, color);
+        }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(band)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        draw(&mut child);
+        let mut clip = ui.clip_rect();
+        clip.min.x = clip.min.x.max(left);
+        child.set_clip_rect(clip);
+        (area.draw)(&mut child);
     }
     ui.separator().rect.center().y
 }

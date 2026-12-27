@@ -272,6 +272,20 @@ pub(super) fn empty_headers_hint_rect(
     drop_hint_rect(below_button, text_size)
 }
 
+/// The empty lanes' hint rect: centred across `zone`, its line level with the first line of
+/// the headers' hint; centred in height too where that one has no room.
+pub(super) fn empty_lanes_hint_rect(
+    zone: egui::Rect,
+    headers_hint: Option<egui::Rect>,
+    text_size: egui::Vec2,
+) -> Option<egui::Rect> {
+    let mut rect = drop_hint_rect(zone, text_size)?;
+    if let Some(headers) = headers_hint {
+        rect = rect.translate(egui::vec2(0.0, headers.top() - rect.top()));
+    }
+    Some(rect)
+}
+
 /// A drop hint's text: lines centred, wrapped at `wrap_width`.
 pub(super) fn drop_hint_job(
     text: &str,
@@ -285,13 +299,13 @@ pub(super) fn drop_hint_job(
 }
 
 /// Paints `text` as a dim drop hint, its lines centred and wrapped at
-/// `wrap_width`, wherever `place` puts its rect.
+/// `wrap_width`, wherever `place` puts its rect, which it returns.
 fn draw_drop_hint(
     ui: &egui::Ui,
     wrap_width: f32,
     text: &str,
     place: impl FnOnce(egui::Vec2) -> Option<egui::Rect>,
-) {
+) -> Option<egui::Rect> {
     let color = ui.visuals().weak_text_color();
     let job = drop_hint_job(
         text,
@@ -300,11 +314,11 @@ fn draw_drop_hint(
         wrap_width,
     );
     let galley = ui.painter().layout_job(job);
-    if let Some(rect) = place(galley.size()) {
-        // A centred galley's rect does not start at its origin.
-        let origin = rect.min - galley.rect.min.to_vec2();
-        ui.painter().galley(origin, galley, color);
-    }
+    let rect = place(galley.size())?;
+    // A centred galley's rect does not start at its origin.
+    let origin = rect.min - galley.rect.min.to_vec2();
+    ui.painter().galley(origin, galley, color);
+    Some(rect)
 }
 
 /// The empty headers and the empty lanes below the last track: each
@@ -332,23 +346,24 @@ pub(super) fn draw_below_tracks_drop_zones(
         below_tracks_lanes_rect(add_row, split_x, ruler.right(), lanes_bottom).intersect(visible);
     let header = below_tracks_headers_rect(add_row, split_x, lanes_bottom).intersect(visible);
 
+    let mut headers_hint = None;
+    if header.is_positive() {
+        // The header column is narrow: wrap to it, inside the margins.
+        let wrap_width = (header.width() - 2.0 * DROP_HINT_MARGIN).max(0.0);
+        headers_hint = draw_drop_hint(
+            ui,
+            wrap_width,
+            texts::text("tracks.empty_headers_hint"),
+            |size| empty_headers_hint_rect(header, add_row, size),
+        );
+    }
     if lanes.is_positive() {
         // The lanes are wide: one line, or none.
         draw_drop_hint(
             ui,
             f32::INFINITY,
             texts::text("tracks.empty_lanes_hint"),
-            |size| drop_hint_rect(lanes, size),
-        );
-    }
-    if header.is_positive() {
-        // The header column is narrow: wrap to it, inside the margins.
-        let wrap_width = (header.width() - 2.0 * DROP_HINT_MARGIN).max(0.0);
-        draw_drop_hint(
-            ui,
-            wrap_width,
-            texts::text("tracks.empty_headers_hint"),
-            |size| empty_headers_hint_rect(header, add_row, size),
+            |size| empty_lanes_hint_rect(lanes, headers_hint, size),
         );
     }
 

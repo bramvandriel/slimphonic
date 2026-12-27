@@ -232,7 +232,7 @@ impl SlimphonicApp {
         }
 
         let central = egui::CentralPanel::default().show_inside(ui, |ui| {
-            // The pills start at the lanes' left edge, which the ruler below fixes: last
+            // The clip area starts at the lanes' left edge, which the ruler below fixes: last
             // frame's value (the title's end on the very first frame).
             let tool = &mut self.tracks_view.tool;
             let mut pills = |ui: &mut egui::Ui| {
@@ -245,11 +245,13 @@ impl SlimphonicApp {
                 ];
                 super::widgets::tool_pills(ui, tool, hovers);
             };
-            let trailing = Some((
-                self.tracks_view.lanes_left.unwrap_or(0.0),
-                &mut pills as &mut dyn FnMut(&mut egui::Ui),
-            ));
-            super::widgets::main_pane_header(ui, "Tracks", trailing);
+            let clips = super::widgets::HeaderArea {
+                left: self.tracks_view.lanes_left.unwrap_or(0.0),
+                title: "Clips",
+                width: super::widgets::tool_pills_width(ui),
+                draw: &mut pills,
+            };
+            super::widgets::main_pane_header(ui, "Tracks", Some(clips));
 
             // The grid modifier (`controls`, Shift by default) bypasses
             // grid snapping, read every frame so it toggles live mid-drag.

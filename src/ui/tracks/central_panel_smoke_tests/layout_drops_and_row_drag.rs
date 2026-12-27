@@ -356,7 +356,7 @@ fn a_clip_released_in_the_empty_lanes_lands_on_a_new_track() {
 
 /// On the real layout, with room below the last track, the empty
 /// headers' hint shows, inside its zone, clear of the "+ Add"
-/// row.
+/// row, and the lanes' hint is level with its first line.
 #[test]
 fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
@@ -364,19 +364,25 @@ fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let zone = below_tracks_headers_rect(probe.add_slot, probe.split_x, probe.footer.top());
-    let font = egui::TextStyle::Body.resolve(&ctx.global_style());
-    let wrap = zone.width() - 2.0 * DROP_HINT_MARGIN;
-    let job = drop_hint_job(
-        crate::texts::text("tracks.empty_headers_hint"),
-        font,
-        egui::Color32::GRAY,
-        wrap,
-    );
-    let size = ctx.fonts_mut(|f| f.layout_job(job)).size();
-    let rect = empty_headers_hint_rect(zone, probe.add_slot, size).expect("it fits");
+    let input = egui::RawInput {
+        screen_rect: Some(ctx.content_rect()),
+        ..Default::default()
+    };
+    let output = crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui));
+    let drawn = |key| {
+        crate::ui::panel_probe::find_text(&output.shapes, crate::texts::text(key)).expect(key)
+    };
+    let rect = drawn("tracks.empty_headers_hint");
     assert!(zone.contains_rect(rect));
     assert!(rect.top() >= probe.add_slot.bottom());
     assert!(rect.right() <= probe.split_x - DROP_HINT_MARGIN);
+    let lanes = drawn("tracks.empty_lanes_hint");
+    assert!(
+        (lanes.top() - rect.top()).abs() <= 0.01,
+        "lanes' hint at {}, headers' at {}",
+        lanes.top(),
+        rect.top()
+    );
 }
 
 /// Through the real layout: a sample released well below the "+ Add
