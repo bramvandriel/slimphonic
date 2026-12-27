@@ -99,6 +99,11 @@ impl ClipAudioKey {
         *self == Self::plain(self.sample_id)
     }
 
+    /// Not stretched, so a quick render would be the full one. S7 adds "and no tune".
+    fn renders_once(&self) -> bool {
+        self.ratio_q == RATIO_Q_ONE
+    }
+
     /// Whether both sounds are equally long, frame for frame the same moment of the sample.
     pub(crate) fn same_length(&self, other: &Self) -> bool {
         (self.sample_id, self.ratio_q) == (other.sample_id, other.ratio_q)
@@ -120,7 +125,7 @@ enum Request {
     Wanted { keys: Vec<WantedKey> },
 }
 
-/// Which pass of a stretched key a reply is. A plain decode is `Full`.
+/// Which pass of a stretched key a reply is; an unstretched one has only `Full`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Quality {
     Quick,
@@ -245,6 +250,10 @@ fn prepared(
 ) -> Option<Rendered> {
     let source = original.played(false);
     let mirrored = sample_asset::reversible(source.len() / 2, rate);
+    if key.is_plain() && !mirrored {
+        let measures = sample_asset::measure(source, 2, false);
+        return Some((original.clone(), Some(measures)));
+    }
     let request = BakeRequest {
         edits: SampleEdits {
             swap_stereo: key.edits.swap_stereo,
@@ -259,10 +268,8 @@ fn prepared(
     let mut source = SampleAsset::new(2, rate, source.to_vec());
     source.set_edits(request.edits);
     // Always, not only for a normalized clip: turning Normalize on renders nothing.
-    let measures = (quality == Quality::Quick || key.is_plain()).then(|| source.measures());
-    if key.is_plain() && !mirrored {
-        return Some((original.clone(), measures));
-    }
+    let first = quality == Quality::Quick || key.renders_once();
+    let measures = first.then(|| source.measures());
     let mut asset = SampleAsset::new(2, rate, bake(source, &request, abort)?.samples);
     let frames = asset.frame_count();
     if mirrored {
@@ -280,7 +287,7 @@ struct Job {
 /// The worker thread's bookkeeping.
 struct State {
     wanted: HashSet<WantedKey>,
-    /// Plain decodes and quick renders.
+    /// Unstretched and quick renders.
     quick: VecDeque<Job>,
     full: VecDeque<Job>,
     running: Option<WantedKey>,
@@ -349,7 +356,7 @@ impl State {
                     continue;
                 }
                 new_quick = true;
-                if key.key.is_plain() {
+                if key.key.renders_once() {
                     self.quick.push_back(Job {
                         key,
                         quality: Quality::Full,
@@ -828,10 +835,13 @@ mod tests {
         let mut worker = ClipDecodeWorker::default();
         let hook = worker.hook();
         hook.before_job.close();
+        // Not stretched: one full job, edited or not.
+        let mut edited = wanted(2, crate::clip_mix::RATIO_Q_ONE, &wav);
+        edited.key.edits.swap_stereo = true;
         worker.want(vec![
             wanted(1, crate::clip_mix::ratio_q(1.5), &wav),
             wanted(1, crate::clip_mix::ratio_q(0.75), &wav),
-            wanted(2, crate::clip_mix::RATIO_Q_ONE, &wav),
+            edited,
         ]);
         hook.before_job.open();
         let got = replies(&mut worker, 5);

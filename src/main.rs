@@ -484,6 +484,23 @@ impl SampleLibraryClip {
 }
 
 impl SampleClipInstance {
+    /// A clip that plays its sample as it is.
+    fn new(id: u64, sample_id: u64, placement: Placement) -> Self {
+        Self {
+            id,
+            sample_id,
+            placement,
+            fade_in: Default::default(),
+            fade_out: Default::default(),
+            gain_db: 0.0,
+            stretch: Default::default(),
+            plays: true,
+            reversed: false,
+            edits: Default::default(),
+            normalize: None,
+        }
+    }
+
     /// The stretch ratio at the song tempo where the clip starts: a `ToTempo` clip stretches by
     /// the ratio there, then plays position-only (`TempoMap::drawn_len_beats`).
     fn stretch_ratio(&self, sample_bpm: Option<f32>, map: &tempo_map::TempoMap) -> f64 {

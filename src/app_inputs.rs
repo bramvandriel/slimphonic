@@ -1979,23 +1979,13 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get_mut(track_idx) else {
             return;
         };
-        track.sample_instances.push(SampleClipInstance {
-            id: new_id(),
-            sample_id,
-            placement: crate::clip_placement::Placement {
-                start_beat,
-                trim_start: trim_beats,
-                length: crate::clip_placement::PlacementLength::Pinned(length_beats),
-            },
-            fade_in: Default::default(),
-            fade_out: Default::default(),
-            gain_db: 0.0,
-            stretch: Default::default(),
-            plays: true,
-            reversed: false,
-            edits: Default::default(),
-            normalize: None,
-        });
+        let placement = crate::clip_placement::Placement {
+            start_beat,
+            trim_start: trim_beats,
+            length: crate::clip_placement::PlacementLength::Pinned(length_beats),
+        };
+        let clip = SampleClipInstance::new(new_id(), sample_id, placement);
+        track.sample_instances.push(clip);
     }
 
     /// Drops placed takes whose `fsync` is done, reporting one that failed.

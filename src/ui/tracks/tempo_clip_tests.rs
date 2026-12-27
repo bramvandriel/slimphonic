@@ -57,19 +57,7 @@ fn clip(start: f32, length: Option<f32>) -> SampleClipInstance {
     if let Some(l) = length {
         placement.length = PlacementLength::Pinned(l);
     }
-    SampleClipInstance {
-        id: 1,
-        sample_id: 7,
-        placement,
-        fade_in: Default::default(),
-        fade_out: Default::default(),
-        gain_db: 0.0,
-        stretch: Default::default(),
-        plays: true,
-        reversed: false,
-        edits: Default::default(),
-        normalize: None,
-    }
+    SampleClipInstance::new(1, 7, placement)
 }
 
 /// Before, straddling and after the change, cropped; and one following the sample.

@@ -1008,23 +1008,10 @@ mod tests {
         stretch: ClipStretch,
         length: crate::clip_placement::PlacementLength,
     ) -> crate::SampleClipInstance {
-        crate::SampleClipInstance {
-            id,
-            sample_id: 1,
-            placement: crate::clip_placement::Placement {
-                start_beat: start,
-                trim_start: 0.0,
-                length,
-            },
-            fade_in: ClipFade::default(),
-            fade_out: ClipFade::default(),
-            gain_db: 0.0,
-            stretch,
-            plays: true,
-            reversed: false,
-            edits: Default::default(),
-            normalize: None,
-        }
+        let placement = crate::clip_placement::Placement::at(start);
+        let mut clip = crate::SampleClipInstance::new(id, 1, placement);
+        (clip.placement.length, clip.stretch) = (length, stretch);
+        clip
     }
 
     fn follows() -> crate::clip_placement::PlacementLength {

@@ -2940,21 +2940,9 @@ mod tests {
     fn a_fade_or_gain_edit_on_a_sample_clip_makes_a_frozen_track_stale() {
         for edit in 0..8 {
             let mut r = rig();
-            r.app.tracks[r.idx]
-                .sample_instances
-                .push(crate::SampleClipInstance {
-                    id: 77,
-                    sample_id: 78,
-                    placement: crate::clip_placement::Placement::at(0.0),
-                    fade_in: crate::clip_mix::ClipFade::default(),
-                    fade_out: crate::clip_mix::ClipFade::default(),
-                    gain_db: 0.0,
-                    stretch: crate::clip_mix::ClipStretch::Off,
-                    plays: true,
-                    reversed: false,
-                    edits: Default::default(),
-                    normalize: None,
-                });
+            let placement = crate::clip_placement::Placement::at(0.0);
+            let clip = crate::SampleClipInstance::new(77, 78, placement);
+            r.app.tracks[r.idx].sample_instances.push(clip);
             r.freeze(TapPoint::Dry);
             assert!(!goes_stale(&mut r.app, r.id));
             let inst = &mut r.app.tracks[r.idx].sample_instances[0];

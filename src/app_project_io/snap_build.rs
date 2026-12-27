@@ -245,6 +245,7 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
         });
     }
     let mut invalid_clip_fields = 0;
+    let mut invalid_sounds = 0;
     let mut invalid_stretches = 0;
     let mut samples_placed = Vec::new();
     for sd in sample_instances {
@@ -255,8 +256,9 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             continue;
         };
         let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
-        let (edits, normalize, invalid_sound) = clip_sound_from_data(&sd);
-        invalid_clip_fields += usize::from(invalid || invalid_sound);
+        invalid_clip_fields += usize::from(invalid);
+        let (edits, normalize, invalid) = clip_sound_from_data(&sd);
+        invalid_sounds += usize::from(invalid);
         let (stretch, repaired) = stretch_from_data(sd.stretch);
         invalid_stretches += usize::from(repaired);
         samples_placed.push(SampleClipInstance {
@@ -283,8 +285,14 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     }
     if invalid_clip_fields > 0 {
         cx.warnings.push(format!(
-            "track {at}: {invalid_clip_fields} sample clip(s) had an invalid fade, gain, \
-             Normalize, Swap L/R or Remove DC, which was replaced by the default"
+            "track {at}: {invalid_clip_fields} sample clip(s) had an invalid fade or gain, \
+             which was replaced by the default"
+        ));
+    }
+    if invalid_sounds > 0 {
+        cx.warnings.push(format!(
+            "track {at}: {invalid_sounds} sample clip(s) had an invalid Normalize, Swap L/R or \
+             Remove DC, which was replaced by the default"
         ));
     }
     let mut automation_placed = Vec::new();

@@ -594,19 +594,7 @@ mod placement_tests {
     }
 
     fn ramp_sample(start: f32, trim: f32, length: f32) -> crate::SampleClipInstance {
-        let mut inst = crate::SampleClipInstance {
-            id: 1,
-            sample_id: 1,
-            placement: Placement::at(start),
-            fade_in: Default::default(),
-            fade_out: Default::default(),
-            gain_db: 0.0,
-            stretch: crate::clip_mix::ClipStretch::Off,
-            plays: true,
-            reversed: false,
-            edits: Default::default(),
-            normalize: None,
-        };
+        let mut inst = crate::SampleClipInstance::new(1, 1, Placement::at(start));
         inst.placement.trim_start = trim;
         inst.placement.length = PlacementLength::Pinned(length);
         inst

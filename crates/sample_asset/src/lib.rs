@@ -77,6 +77,36 @@ pub struct Measures {
     pub rms: f32,
 }
 
+/// Scans interleaved `data`, the levels taken after Remove DC when `remove_dc` is on.
+pub fn measure(data: &[f32], channels: u16, remove_dc: bool) -> Measures {
+    let frames = safe_frame_count(data.len(), channels);
+    if frames == 0 || channels == 0 {
+        return Measures::default();
+    }
+    let channels = usize::from(channels);
+    let data = &data[..frames * channels];
+    // One mean for the whole sample: a running high-pass would add edge artifacts on a short one.
+    let mut sums = [0.0f64; 2];
+    for frame in data.chunks_exact(channels) {
+        for (sum, v) in sums.iter_mut().zip(frame) {
+            *sum += f64::from(*v);
+        }
+    }
+    let [left, right] = sums.map(|sum| (sum / frames as f64) as f32);
+    let mean = (left, if channels == 1 { left } else { right });
+    let offset = if remove_dc { mean } else { (0.0, 0.0) };
+    let (mut peak, mut sum_sq) = (0.0f32, 0.0f64);
+    for frame in data.chunks_exact(channels) {
+        for (ch, v) in frame.iter().enumerate() {
+            let v = v - if ch == 0 { offset.0 } else { offset.1 };
+            peak = peak.max(v.abs());
+            sum_sq += f64::from(v) * f64::from(v);
+        }
+    }
+    let rms = (sum_sq / data.len() as f64).sqrt() as f32;
+    Measures { mean, peak, rms }
+}
+
 /// A loaded or recorded audio asset: raw interleaved `data` at its
 /// native rate, never touched, plus a [`SampleEdits`] stack applied at
 /// read time.
@@ -178,52 +208,9 @@ impl SampleAsset {
 
     /// The measures under the current edits, scanned once.
     pub fn measures(&mut self) -> Measures {
-        if let Some(measures) = self.measures {
-            return measures;
-        }
-        let mean = self.measure_dc_offset();
-        // The scan below reads the signal less this mean when Remove DC is on.
-        self.measures = Some(Measures {
-            mean,
-            ..Measures::default()
-        });
-        let (mut peak, mut sum_sq) = (0.0f32, 0.0f64);
-        for frame in 0..self.frame_count() as i64 {
-            for ch in 0..self.channels as usize {
-                let v = self.effective_before_normalize(ch, frame);
-                peak = peak.max(v.abs());
-                sum_sq += v as f64 * v as f64;
-            }
-        }
-        let count = (self.frame_count() * self.channels as usize).max(1);
-        let rms = (sum_sq / count as f64).sqrt() as f32;
-        let measures = Measures { mean, peak, rms };
-        self.measures = Some(measures);
-        measures
-    }
-
-    /// Mean sample value per channel (up to stereo) over the whole raw
-    /// buffer: a one-shot measurement, since a running high-pass would add
-    /// edge artifacts on a short buffer.
-    fn measure_dc_offset(&self) -> (f32, f32) {
-        let n = self.frame_count();
-        if n == 0 || self.channels == 0 {
-            return (0.0, 0.0);
-        }
-        let mut sums = [0.0f64; 2];
-        let channels = self.channels as usize;
-        for frame in 0..n {
-            for (ch, sum) in sums.iter_mut().enumerate().take(channels.min(2)) {
-                *sum += self.data[frame * channels + ch] as f64;
-            }
-        }
-        let mean0 = (sums[0] / n as f64) as f32;
-        let mean1 = if channels >= 2 {
-            (sums[1] / n as f64) as f32
-        } else {
-            mean0
-        };
-        (mean0, mean1)
+        *self
+            .measures
+            .get_or_insert_with(|| measure(&self.data, self.channels, self.edits.remove_dc_offset))
     }
 
     /// The signal with every edit except normalize at `frame`/`channel`;

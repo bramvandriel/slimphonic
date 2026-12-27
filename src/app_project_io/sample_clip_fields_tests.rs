@@ -268,7 +268,11 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
         assert_eq!(inst.fade_out, ClipFade::default());
         assert_eq!(inst.gain_db, crate::clip_mix::MAX_GAIN_DB, "clamped");
         let msg = reopened.status.text().unwrap_or_default().to_string();
-        assert_eq!(msg.matches("invalid fade, gain").count(), 1, "got: {msg:?}");
+        assert_eq!(
+            msg.matches("invalid fade or gain").count(),
+            1,
+            "got: {msg:?}"
+        );
         std::fs::remove_dir_all(&dir).ok();
         let _ = std::fs::remove_file(wav);
     });

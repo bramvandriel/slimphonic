@@ -315,19 +315,9 @@ impl ClipInstanceCopy {
                 midi_id,
                 placement,
             }),
-            ClipRef::Sample(sample_id) => Self::Sample(SampleClipInstance {
-                id: 0,
-                sample_id,
-                placement,
-                fade_in: Default::default(),
-                fade_out: Default::default(),
-                gain_db: 0.0,
-                stretch: Default::default(),
-                plays: true,
-                reversed: false,
-                edits: Default::default(),
-                normalize: None,
-            }),
+            ClipRef::Sample(sample_id) => {
+                Self::Sample(SampleClipInstance::new(0, sample_id, placement))
+            }
             ClipRef::Automation(clip_id) => Self::Automation(AutomationClipInstance {
                 id: 0,
                 clip_id,

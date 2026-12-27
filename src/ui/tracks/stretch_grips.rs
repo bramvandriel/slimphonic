@@ -285,19 +285,7 @@ mod tests {
     }
 
     fn instance() -> SampleClipInstance {
-        SampleClipInstance {
-            id: 1,
-            sample_id: 1,
-            placement: crate::clip_placement::Placement::at(0.0),
-            fade_in: Default::default(),
-            fade_out: Default::default(),
-            gain_db: 0.0,
-            stretch: ClipStretch::Off,
-            plays: true,
-            reversed: false,
-            edits: Default::default(),
-            normalize: None,
-        }
+        SampleClipInstance::new(1, 1, crate::clip_placement::Placement::at(0.0))
     }
 
     #[test]

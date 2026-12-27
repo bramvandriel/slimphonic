@@ -406,8 +406,6 @@ impl SlimphonicApp {
         self.clip_audio.cache.retain(|key| keep.contains(key));
         let library: HashSet<u64> = self.sample_library.iter().map(|c| c.id).collect();
         self.clip_audio.failed.retain(|id, _| library.contains(id));
-        let measures = &mut self.clip_audio.measures;
-        measures.retain(|(id, _), _| library.contains(id));
     }
 
     /// Once a frame: takes what the worker decoded, asks for the samples the tracks place
@@ -1023,6 +1021,15 @@ mod tests {
         assert_fades(&app, sound, |f| gain * sound(f));
         app.settle_clip_audio();
         assert_eq!(app.clip_audio.wanted_sends, sends, "nothing is rendered");
+        // Back past the drop of the sample and forward again: still at its level.
+        app.undo();
+        app.undo();
+        assert!(app.sample_library.is_empty(), "the drop is undone");
+        app.redo();
+        app.redo();
+        app.settle_clip_audio();
+        let clip = instance(&mut app).clone();
+        assert!((app.clip_audio.normalize_gain(&clip) - gain).abs() < 1e-6);
         std::fs::remove_file(path).ok();
     }
 
@@ -1043,8 +1050,6 @@ mod tests {
             set_sound(&mut app, ClipEdits::default(), peak);
             settled_at_beat_half(&mut app);
             let before = schedule_of(&app).clips[0].clone();
-            let hook = app.clip_audio.worker.hook();
-            hook.in_full.close();
             set_sound(&mut app, edits, peak);
             app.publish_clip_schedules();
             assert!(schedule_of(&app).clips[0] == before, "{edits:?}");
@@ -1054,8 +1059,6 @@ mod tests {
             });
             let old = |f| to_peak(&left) * left[12_000 + f];
             assert_fades(&app, old, |f| new_gain * new[12_000 + f]);
-            hook.in_full.open();
-            app.settle_clip_audio();
             std::fs::remove_file(path).ok();
         }
     }

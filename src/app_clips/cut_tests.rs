@@ -116,19 +116,8 @@ fn halves_keep_the_audio(map: TempoMap) {
         waiting: &[],
     };
     for stretch in [ClipStretch::Off, ClipStretch::Ratio(1.5)] {
-        let mut whole = crate::SampleClipInstance {
-            id: 1,
-            sample_id: 1,
-            placement: Placement::at(2.0),
-            fade_in: Default::default(),
-            fade_out: Default::default(),
-            gain_db: 0.0,
-            stretch,
-            plays: true,
-            reversed: false,
-            edits: Default::default(),
-            normalize: None,
-        };
+        let mut whole = crate::SampleClipInstance::new(1, 1, Placement::at(2.0));
+        whole.stretch = stretch;
         whole.placement.trim_start = 1.0;
         whole.placement.length = pinned(5.0);
         // The cut falls on the ramp, past the clip's start tempo.

@@ -1489,22 +1489,9 @@ mod song_end_tests {
             overview: None,
             original_frames: Some((rate, frames)),
         });
-        app.tracks[idx].sample_instances.push(SampleClipInstance {
-            id: 2,
-            sample_id: 1,
-            placement: Placement {
-                length,
-                ..Placement::at(0.0)
-            },
-            fade_in: Default::default(),
-            fade_out: Default::default(),
-            gain_db: 0.0,
-            stretch,
-            plays: true,
-            reversed: false,
-            edits: Default::default(),
-            normalize: None,
-        });
+        let mut clip = SampleClipInstance::new(2, 1, Placement::at(0.0));
+        (clip.placement.length, clip.stretch) = (length, stretch);
+        app.tracks[idx].sample_instances.push(clip);
         app
     }
 
