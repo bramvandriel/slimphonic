@@ -22,7 +22,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetStockObject, InvalidateRect, PtInRect, ScreenToClient, WindowFromDC, BLACK_BRUSH,
+    ClientToScreen, GetStockObject, InvalidateRect, PtInRect, ScreenToClient, WindowFromDC,
+    BLACK_BRUSH,
 };
 use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentDC;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -479,11 +480,20 @@ impl EditorWindow {
     }
 }
 
+/// `SLIMPHONIC_GUI_FLOAT=1`, an experiment: a companion floats over its wrapper instead of being
+/// its child, to see whether a plugin's window inside our OpenGL window breaks our drawing.
+fn floats() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::env_switch::read_off_by_default("SLIMPHONIC_GUI_FLOAT"))
+}
+
 pub struct EmbeddedPluginGui {
     window: isize,
     router: super::KeyRouter,
-    /// Last applied rect (physical pixels, wrapper-relative).
+    /// Last applied rect (physical pixels, wrapper-relative; on the screen while floating).
     rect: Option<(i32, i32, u32, u32)>,
+    /// The wrapper it floats over (`floats`), 0 otherwise.
+    floats_over: isize,
     shown: bool,
     /// The plugin's `set_parent` has been called on this window; stays set across a `hide`.
     plugin_parented: bool,
@@ -560,6 +570,7 @@ impl EmbeddedPluginGui {
             window,
             router: super::KeyRouter::default(),
             rect: None,
+            floats_over: 0,
             shown: false,
             plugin_parented: false,
             docked: false,
@@ -650,7 +661,12 @@ impl EmbeddedPluginGui {
     /// Moves, resizes and shows the companion, once docked; nothing while the rect is
     /// unchanged. It takes no keyboard focus: the wrapper keeps it (Space still plays) until the
     /// user clicks into the plugin (`focus_pressed`).
-    pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+    pub fn sync_rect(&mut self, mut x: i32, mut y: i32, width: u32, height: u32) {
+        if self.floats_over != 0 {
+            let mut at = POINT { x, y };
+            unsafe { ClientToScreen(self.floats_over as HWND, &mut at) };
+            (x, y) = (at.x, at.y);
+        }
         let target = (x, y, width.max(1), height.max(1));
         if !self.docked || (self.shown && self.rect == Some(target)) {
             return;
@@ -688,10 +704,19 @@ impl EmbeddedPluginGui {
         let since = self.dock_since.get_or_insert_with(std::time::Instant::now);
         let waited = since.elapsed();
         if let Some(wrapper) = wrapper_window(app_id) {
-            self.docked = self.set_parent(wrapper);
+            if floats() {
+                self.set_owner(wrapper);
+                self.floats_over = wrapper;
+                self.docked = true;
+            } else {
+                self.docked = self.set_parent(wrapper);
+            }
         }
         let decision = dock_decision(self.docked, waited);
-        if self.docked {
+        if self.floats_over != 0 {
+            gui_debug!("companion {:#x}: floats over {app_id}", self.window);
+            self.rect = None;
+        } else if self.docked {
             gui_debug!("companion {:#x}: docked into {app_id}", self.window);
             self.rect = None;
         } else if decision == Dock::GiveUp {
@@ -725,9 +750,15 @@ impl EmbeddedPluginGui {
         unsafe { SetParent(window, std::ptr::null_mut()) };
         style(WS_POPUP);
         if let Some(&main) = MAIN_WINDOW.get() {
-            unsafe { SetWindowLongPtrW(window, GWLP_HWNDPARENT, main) };
+            self.set_owner(main);
         }
         false
+    }
+
+    /// Windows keeps a window above its owner, hides it with a minimised one and destroys it
+    /// with a destroyed one.
+    fn set_owner(&self, owner: isize) {
+        unsafe { SetWindowLongPtrW(self.window as HWND, GWLP_HWNDPARENT, owner) };
     }
 
     /// Hides without destroying, and leaves the wrapper: its viewport closes after a hide, and
@@ -737,8 +768,13 @@ impl EmbeddedPluginGui {
             gui_debug!("companion {:#x}: hidden", self.window);
             unsafe { ShowWindow(self.window as HWND, SW_HIDE) };
         }
+        let floated = std::mem::take(&mut self.floats_over) != 0;
         if std::mem::take(&mut self.docked) {
-            self.set_parent(0);
+            if floated {
+                self.set_owner(MAIN_WINDOW.get().copied().unwrap_or_default());
+            } else {
+                self.set_parent(0);
+            }
         }
         self.dock_since = None;
         self.gave_up = false;
