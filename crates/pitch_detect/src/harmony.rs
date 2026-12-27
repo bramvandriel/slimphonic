@@ -153,9 +153,18 @@ const KINDS: [(Kind, chords::Mask); 4] = [
 /// The areas of `mono` that hold one note, one chord or an unclear pitch, in order. Offline and
 /// allocation-happy: never call it from the audio thread.
 pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
+    analyse_while(mono, sample_rate, &|| true).unwrap_or_default()
+}
+
+/// [`analyse`], asking `keep_going` before each piece: `None` once it says stop.
+pub fn analyse_while(
+    mono: &[f32],
+    sample_rate: u32,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<Vec<Area>> {
     let peak = mono.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     if peak <= 0.0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let quiet = peak * decibel::db_to_gain(QUIET_DB);
     let shortest = (MIN_AREA_SECS * sample_rate as f32) as usize;
@@ -165,6 +174,9 @@ pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
     // Each with the pitch classes its pieces have in the bass.
     let mut areas: Vec<(Area, chords::Mask)> = Vec::new();
     for (from, to) in pieces(mono, sample_rate, shortest, quiet) {
+        if !keep_going() {
+            return None;
+        }
         let piece = &mono[from..to];
         let Some((reading, certainty)) = spectra.read(piece, tuning) else {
             continue;
@@ -199,7 +211,7 @@ pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
             *bass = (basses.count_ones() == 1).then(|| basses.trailing_zeros() as u8);
         }
     }
-    areas.into_iter().map(|(area, _)| area).collect()
+    Some(areas.into_iter().map(|(area, _)| area).collect())
 }
 
 /// How long each pitch class sounds in `areas`, in seconds (a chord counts for each of its

@@ -286,3 +286,13 @@ fn noise_and_clicks_give_no_areas() {
         assert_eq!(analyse(&mono, SR), [], "{name}");
     }
 }
+
+#[test]
+fn an_analysis_told_to_stop_gives_nothing_and_one_let_run_gives_every_area() {
+    let mono = strikes(PLUCK, SR, &[(0.0, 1.0, &[57.0]), (1.0, 1.0, &[64.0])]);
+    let asked = std::cell::Cell::new(0);
+    let one_piece = || asked.replace(asked.get() + 1) == 0;
+    assert_eq!(analyse_while(&mono, SR, &one_piece), None);
+    assert_eq!(asked.get(), 2, "it stops at the first no");
+    assert_eq!(analyse_while(&mono, SR, &|| true), Some(analyse(&mono, SR)));
+}
