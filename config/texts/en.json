@@ -647,7 +647,8 @@
     "not_stretched": "Not stretched",
     "stretched": "Stretched to {percent} %",
     "stretched_to_tempo": "{sample} bpm played at {song} bpm",
-    "missing": "The file is missing: {name}"
+    "missing": "The file is missing: {name}",
+    "reverse_too_long": "Reverse works on samples shorter than one minute."
   },
   "slicer": {
     "method": {

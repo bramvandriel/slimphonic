@@ -6,9 +6,12 @@ use super::*;
 use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE};
 use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
-    waveform_playhead_ui, DisplaySound, SampleDisplay, WaveView, WAVEFORM_SCROLLBAR_HEIGHT,
+    button_pill, sample_edit_controls, sample_edit_pill_width, waveform_playhead_ui,
+    widget_state_scope_why, DisplaySound, SampleDisplay, WaveView, WidgetState, PILL_HEIGHT,
+    WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::WindowPlacements;
+use sample_asset::SampleEdits;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 260.0);
 
@@ -39,7 +42,8 @@ pub(super) struct SampleEditorView<'a> {
     pub(super) file_secs_per_sec: f32,
     /// The length the file is mirrored in, when the clip plays it reversed.
     pub(super) mirrored_in: Option<f32>,
-    swapped: bool,
+    /// The clip's own, what its pills show.
+    pub(super) edits: SampleEdits,
     gain: f32,
     fade_color: egui::Color32,
     /// The song's tempo where the clip starts and its meter, for the grid.
@@ -53,6 +57,8 @@ pub(super) enum SampleEditorAction {
     Close,
     /// Space: stop the song, or play it from this clip's start beat.
     PlayStop(f32),
+    /// A pill: the clip's edits with that one changed.
+    Edit(SampleEdits),
 }
 
 pub(crate) fn sample_editor_viewport(instance: u64) -> egui::ViewportId {
@@ -134,6 +140,12 @@ impl SlimphonicApp {
         let key = crate::decoded_audio::ClipAudioKey::of(inst, ratio);
         let frames = self.clip_audio.cache.get(&key, rate);
         let total_secs = (sample.source_secs(ratio) as f32).max(0.001);
+        let edits = SampleEdits {
+            reverse: inst.reversed && sample.reversible(),
+            swap_stereo: inst.edits.swap_stereo,
+            remove_dc_offset: inst.edits.remove_dc,
+            normalize: inst.normalize,
+        };
         Some(SampleEditorView {
             sample,
             total_secs,
@@ -146,8 +158,8 @@ impl SlimphonicApp {
             }),
             rate: rate as f32,
             file_secs_per_sec: (1.0 / ratio) as f32,
-            mirrored_in: (inst.reversed && sample.reversible()).then_some(total_secs),
-            swapped: inst.edits.swap_stereo,
+            mirrored_in: edits.reverse.then_some(total_secs),
+            edits,
             gain: clip.as_ref().map_or(1.0, |c| c.gain) * self.clip_audio.normalize_gain(inst),
             fade_color: track_color(track),
             grid: (TempoMap::flat(bpm), self.time_sig()),
@@ -177,7 +189,30 @@ impl SlimphonicApp {
         match action {
             SampleEditorAction::Close => self.dialogs.sample_editor = None,
             SampleEditorAction::PlayStop(from) => self.toggle_song_from(from),
+            SampleEditorAction::Edit(next) => self.edit_the_open_sample(next),
         }
+    }
+
+    /// Gives the Sample editor's clip `next`, one undo step per click: a click changes one edit.
+    fn edit_the_open_sample(&mut self, next: SampleEdits) {
+        let Some(id) = self.dialogs.sample_editor.as_ref().map(|e| e.instance) else {
+            return;
+        };
+        let Some((track, inst, _)) = self.editable_sample(id) else {
+            return;
+        };
+        let (track, flips) = (track.id, inst.reversed != next.reverse);
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track) else {
+            return;
+        };
+        if flips {
+            return self.toggle_sample_reversed(idx, id);
+        }
+        let edits = crate::clip_mix::ClipEdits {
+            swap_stereo: next.swap_stereo,
+            remove_dc: next.remove_dc_offset,
+        };
+        self.set_sample_sound(idx, id, edits, next.normalize);
     }
 }
 
@@ -201,10 +236,11 @@ fn draw_sample_editor(
         .with_min_inner_size([400.0, 160.0])
         .with_active(true);
     let (key, viewport) = (EditorWindow::Sample(id), sample_editor_viewport(id));
-    let mut space = false;
+    let (mut space, mut edited) = (false, None);
     let closed = placements.show_editor(ctx, key, viewport, (builder, WINDOW_SIZE), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_picture(ui, editor, view);
+            edited = ui.horizontal(|ui| draw_edit_pills(ui, view)).inner;
             ui.label(&view.readout);
         });
         // Its own OS window, so the main window's Space check never sees this.
@@ -212,15 +248,36 @@ fn draw_sample_editor(
         space = !typing && ui.input(|i| i.key_pressed(egui::Key::Space));
     });
     let play_stop = space.then_some(SampleEditorAction::PlayStop(view.start_beat));
-    closed.then_some(SampleEditorAction::Close).or(play_stop)
+    let edit = edited.map(SampleEditorAction::Edit);
+    (closed.then_some(SampleEditorAction::Close))
+        .or(play_stop)
+        .or(edit)
 }
 
-/// The waveform over the room above the readout, the trimmed-away parts dimmed, the clip's fades
-/// and the playhead.
+/// Reverse and the Sampler's Normalize, Swap L/R and Remove DC; the edits a click changed.
+fn draw_edit_pills(ui: &mut egui::Ui, view: &SampleEditorView) -> Option<SampleEdits> {
+    let state = WidgetState::active_if(view.sample.reversible());
+    let too_long = texts::text("sample_editor.reverse_too_long");
+    let width = sample_edit_pill_width(ui);
+    let reverse = view.edits.reverse;
+    let flipped = widget_state_scope_why(ui, state, too_long, |ui| {
+        let pill = button_pill(ui, "Reverse", reverse, width);
+        pill.on_hover_text(texts::text("sampler.reverse")).clicked()
+    });
+    let flipped = flipped.then_some(SampleEdits {
+        reverse: !reverse,
+        ..view.edits
+    });
+    sample_edit_controls(ui, view.edits).or(flipped)
+}
+
+/// The waveform over the room above the pills and the readout, the trimmed-away parts dimmed,
+/// the clip's fades and the playhead.
 fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEditorView) {
     let below = WAVEFORM_SCROLLBAR_HEIGHT
+        + PILL_HEIGHT.max(ui.spacing().interact_size.y)
         + ui.text_style_height(&egui::TextStyle::Body)
-        + 2.0 * ui.spacing().item_spacing.y;
+        + 3.0 * ui.spacing().item_spacing.y;
     let size = ui.available_size() - egui::vec2(0.0, below);
     let total = view.total_secs;
     // The lane's own painters, with a second for a beat.
@@ -246,7 +303,7 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
             0.0,
             total,
             view.mirrored_in,
-            view.swapped,
+            view.edits.swap_stereo,
             view.file_secs_per_sec,
             &overview.buckets,
             overview.buckets_per_second,

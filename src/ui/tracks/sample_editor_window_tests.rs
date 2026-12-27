@@ -4,8 +4,9 @@ use super::*;
 use crate::clip_mix::ClipStretch;
 use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
-use crate::ui::panel_probe::find_text;
+use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click};
 use crate::InstrumentKind;
+use sample_asset::{NormalizeMode, SampleEdits};
 use test_tmp::TestDir;
 
 /// A synth track with a placed clip and, last in the undo history, a one-second sample on a
@@ -30,10 +31,37 @@ fn app_with_clip() -> (TestDir, SlimphonicApp, u64) {
 
 /// What one frame of the editor's window paints.
 fn window_shapes(app: &mut SlimphonicApp) -> Vec<egui::epaint::ClippedShape> {
+    window_frame(app, &crate::fonts::context(), Vec::new())
+}
+
+fn window_frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    crate::headless_frame::draw_viewports_in_the_frame(ctx);
+    let mut draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
+    accent_frame(ctx, events, &mut draw).shapes
+}
+
+/// Rests the pointer on the pill reading `label`, then clicks it; what the rest painted.
+fn click_pill(app: &mut SlimphonicApp, label: &str) -> Vec<egui::epaint::ClippedShape> {
     let ctx = crate::fonts::context();
-    crate::headless_frame::draw_viewports_in_the_frame(&ctx);
-    let draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
-    crate::headless_frame::run_frame(&ctx, Default::default(), draw).shapes
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let at = find_text(&window_frame(app, &ctx, Vec::new()), label);
+    let at = at.expect(label).center();
+    window_frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    let rested = (0..4).map(|_| window_frame(app, &ctx, Vec::new())).last();
+    let mut draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
+    hover_and_click(&ctx, at, &mut draw);
+    rested.unwrap()
+}
+
+/// The open editor's edits as its view shows them, and the mirroring its picture is drawn with.
+fn shown_edits(app: &SlimphonicApp) -> (SampleEdits, bool) {
+    let editor = app.dialogs.sample_editor.as_ref().unwrap();
+    let view = app.sample_editor_view(editor).unwrap();
+    (view.edits, view.mirrored_in.is_some())
 }
 
 /// The rects filled with `color`, left to right.
@@ -153,6 +181,74 @@ fn the_view_places_the_clip_in_its_source_as_it_plays() {
         assert_eq!(place, (total, 0.25, 0.5));
         let drawn = (view.playhead_secs, view.mirrored_in, view.file_secs_per_sec);
         assert_eq!(drawn, (playhead, mirrored, file_secs));
+    }
+}
+
+#[test]
+fn each_pill_changes_its_clip_alone_as_one_undo_step() {
+    let plain = SampleEdits::default();
+    let set = |f: fn(&mut SampleEdits)| {
+        let mut edits = plain;
+        f(&mut edits);
+        edits
+    };
+    for (label, edits) in [
+        ("Reverse", set(|e| e.reverse = true)),
+        ("Swap L/R", set(|e| e.swap_stereo = true)),
+        ("Remove DC", set(|e| e.remove_dc_offset = true)),
+        (
+            "Normalize",
+            set(|e| e.normalize = Some(NormalizeMode::Peak)),
+        ),
+    ] {
+        let (dir, mut app, id) = app_with_clip();
+        app.create_sample_instance(1, &dir.join("hit.wav"), 8.0);
+        app.open_editor(EditorWindow::Sample(id));
+        let expect = |app: &SlimphonicApp, edits: SampleEdits, when: &str| {
+            // What the lane draws and the engine plays both clips with.
+            let of = |c: &SampleClipInstance| SampleEdits {
+                reverse: c.reversed,
+                swap_stereo: c.edits.swap_stereo,
+                remove_dc_offset: c.edits.remove_dc,
+                normalize: c.normalize,
+            };
+            let lane: Vec<_> = app.tracks[1].sample_instances.iter().map(of).collect();
+            assert_eq!(lane, [edits, plain], "{label}, {when}");
+            assert_eq!(shown_edits(app), (edits, edits.reverse), "{label}, {when}");
+        };
+        click_pill(&mut app, label);
+        expect(&app, edits, "clicked");
+        app.undo();
+        expect(&app, plain, "undone");
+        app.redo();
+        expect(&app, edits, "redone");
+    }
+}
+
+#[test]
+fn normalize_steps_through_peak_and_rms_back_to_off() {
+    let (_dir, mut app, id) = app_with_clip();
+    app.open_editor(EditorWindow::Sample(id));
+    for (label, next) in [
+        ("Normalize", Some(NormalizeMode::Peak)),
+        ("Peak", Some(NormalizeMode::Rms)),
+        ("RMS", None),
+    ] {
+        click_pill(&mut app, label);
+        assert_eq!(shown_edits(&app).0.normalize, next, "{label}");
+    }
+}
+
+#[test]
+fn reverse_is_greyed_with_its_reason_from_a_minute_on() {
+    let why = texts::text("sample_editor.reverse_too_long");
+    for (frames, reverses) in [(60 * 44_100 - 1, true), (60 * 44_100, false)] {
+        let (_dir, mut app, id) = app_with_clip();
+        app.sample_library[0].original_frames = Some((44_100, frames));
+        app.open_editor(EditorWindow::Sample(id));
+        let rested = click_pill(&mut app, "Reverse");
+        assert_eq!(find_text(&rested, why).is_none(), reverses);
+        assert_eq!(shown_edits(&app).0.reverse, reverses);
     }
 }
 

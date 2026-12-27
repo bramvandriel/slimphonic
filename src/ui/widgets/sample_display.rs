@@ -189,11 +189,16 @@ pub(crate) fn normalize_index(mode: Option<NormalizeMode>) -> i32 {
     mode.map_or(0, |mode| mode as i32 + 1)
 }
 
-/// Normalize (its pill reading the mode while on), Swap L/R and Remove DC, one column; the
-/// edits with the one a click changed.
+/// The one width of [`sample_edit_controls`]' pills.
+pub(crate) fn sample_edit_pill_width(ui: &egui::Ui) -> f32 {
+    pill_width_for(ui, &["Normalize", "Swap L/R", "Remove DC"])
+}
+
+/// Normalize (its pill reading the mode while on), Swap L/R and Remove DC, in `ui`'s own
+/// direction; the edits with the one a click changed.
 pub(crate) fn sample_edit_controls(ui: &mut egui::Ui, edits: SampleEdits) -> Option<SampleEdits> {
     let mut next = edits;
-    let width = pill_width_for(ui, &["Normalize", "Swap L/R", "Remove DC"]);
+    let width = sample_edit_pill_width(ui);
     let steps = CycleValues {
         off: 0,
         once: 1,

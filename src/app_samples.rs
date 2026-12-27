@@ -571,7 +571,6 @@ impl SlimphonicApp {
 
     /// Turns a clip's Reverse over, one undo step (`SampleClipInstance::flip`); nothing for a
     /// sample too long to reverse.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn toggle_sample_reversed(&mut self, track_idx: usize, instance_id: u64) {
         if self.refuse_lane_edit(track_idx) {
             return;
@@ -591,7 +590,6 @@ impl SlimphonicApp {
     }
 
     /// Sets a clip's Swap L/R, Remove DC and Normalize, one undo step; nothing when it has them.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_sample_sound(
         &mut self,
         track_idx: usize,

@@ -321,8 +321,10 @@ conversation, not ad hoc descriptions like "the left panel":
   clip's handles shown. A single note in the piano roll lights the same line while its edge would resize
   (the press's own `edge_grab_inside`); the selection box's border keeps its own 1 px line.
   A double-click on a sample clip, or Open in its menu, opens the **Sample editor**
-  (`ui/tracks/sample_editor_window.rs`), one at a time and read-only: the clip's whole source as it
-  sounds, what the clip trims away dimmed, its fades, the playhead, and a line saying what was done to
+  (`ui/tracks/sample_editor_window.rs`), one at a time: the clip's whole source as it
+  sounds, what the clip trims away dimmed, its fades, the playhead; under it a row of pills, Reverse
+  (greyed, saying why, on a sample of a minute or longer), Normalize (Off, Peak, RMS), Swap L/R and
+  Remove DC, each changing this placed clip alone as one undo step; then a line saying what was done to
   its time. It closes with its clip or track, on an undo past the clip's creation and on Freeze.
   The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
   ruler and the tempo row, one ruler-height tall (`app_sections::ROW_HEIGHT`), drawn only while the song has a
