@@ -3,7 +3,7 @@
 //! (`draw_sample_editor`), applied by `apply_sample_editor_action`.
 
 use super::*;
-use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE, MAX_GAIN_DB, MIN_GAIN_DB};
+use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE};
 use crate::edit_history::{GestureEdge, UndoStep};
 use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
@@ -12,7 +12,7 @@ use crate::ui::widgets::{
     SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
-use sample_asset::SampleEdits;
+use sample_asset::{SampleEdits, SLICE_GAIN_DB_RANGE};
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 260.0);
 /// As wide as the whole row of controls.
@@ -277,7 +277,11 @@ fn draw_controls(
     ui.label("Gain");
     let gain = ValueKnob {
         id: egui::Id::new(("sample_editor_gain", id)),
-        range: (MIN_GAIN_DB, MAX_GAIN_DB),
+        // Wide enough for a gain the lane's handle set, so a drag starts from it.
+        range: (
+            SLICE_GAIN_DB_RANGE.start().min(view.gain_db),
+            SLICE_GAIN_DB_RANGE.end().max(view.gain_db),
+        ),
         default: 0.0,
         format: KnobFormat::Raw {
             decimals: 1,

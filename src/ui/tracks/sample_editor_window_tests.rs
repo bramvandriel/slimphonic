@@ -256,7 +256,11 @@ fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_w
     }
     window_frame(&mut app, &ctx, vec![button(at(3.0), false)]);
     let [dragged, neighbour] = gains(&app);
-    assert!(dragged > 0.0 && neighbour == 0.0, "{dragged} {neighbour}");
+    // 24 px at the slice Gain knob's pace.
+    assert!(
+        (dragged - 5.184).abs() < 0.01 && neighbour == 0.0,
+        "{dragged} {neighbour}"
+    );
     app.undo();
     assert_eq!(gains(&app), [0.0, 0.0]);
 }
