@@ -5,7 +5,6 @@
 //! docked the bar draws them in a small borderless, always-on-top OS window
 //! of its own (`overlay_window`); otherwise they stay egui's popup and tooltip.
 
-use super::window_placement::STARTS_HIDDEN;
 use eframe::egui;
 
 /// Where a wrapper bar draws its picker and hover texts.
@@ -366,7 +365,6 @@ fn overlay_window<R>(
             OverlayKind::Dropdown => egui::X11WindowType::DropdownMenu,
         })
         .with_mouse_passthrough(kind == OverlayKind::Tooltip)
-        .with_visible(!STARTS_HIDDEN || overlay_scale.is_some())
         .with_position(position)
         .with_inner_size(size);
     let mut add_contents = Some(add_contents);

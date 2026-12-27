@@ -422,6 +422,8 @@ the panel's own knobs were tuned narrower). Instead:
   repainting, `ctx.repaint_causes()` names the file and line of every
   request (only those; a viewport command's shows egui's own
   `context.rs`).
+- **Never create a viewport with `with_visible(false)` to show it later**: on Windows, optimised
+  builds then left our windows white (`docs/windows-port.md`, "Docked plugin editors on Windows").
 
 ## 7. Reuse before building — the standing rule
 

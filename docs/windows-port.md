@@ -270,17 +270,24 @@ lit (no `focus_keeper`, and the wrapper is not the companion's root); the wrappe
 inactive while the plugin has the focus; the editor trails the wrapper by a frame in a drag. The
 Online libraries' page floats too, and cannot hand the keyboard back to its window.
 
-winit shows a new window before it sizes and places it, so a wrapper and its bar's overlay start
-hidden and are shown once placed (`window_placement::STARTS_HIDDEN`, `sync_wrapper_visible`): a
-wrapper on its second frame, or, while a plugin GUI is still to dock, once it has docked or given
-up (`wrapper_ready`). winit also makes a window on a monitor of the system's choice, in that
-monitor's scale, so the overlay is sent its position again once its own scale is known
+Never create a window of ours invisible to show it later: they draw with OpenGL. Wrappers and their
+bar's overlay did so from `7e830433` (25 December) on, to hide that winit shows a new window before
+it sizes and places it. In optimised builds, once a third-party plugin's editor had been open, a
+reopened wrapper and every window of ours opened after it (a MIDI editor) stayed white, the main
+window stopped updating while the app kept working, and later the graphics driver faulted. Debug
+builds were stable, so timing plays a part; the mechanism inside eframe, glutin or the driver is
+not known. Bisected on 2026-12-27 with optimised builds: `2985df53` stable, `ed09588f` white, master
+white, master with only the hidden start off stable (Surge XT, Vital, Serum 2; CLAP and VST3). Ruled
+out: docking with `SetParent` against floating, egui_glow's GL error checks, the keyboard focus
+commits, the driver's state (a restart). The cost: a wrapper may show at a wrong place for an
+instant on opening.
+
+winit also makes a window on a monitor of the system's choice, in that monitor's scale, so the
+overlay is sent its position again once its own scale is known
 (`wrapper_overlay::overlay_position`).
 
 Not tried yet:
 - The overlay on two monitors of different scaling.
-- A plugin's GUI is now created inside a hidden wrapper on first open, and some toolkits read their
-  ancestors' visible state once, at creation: check with Surge XT and ValhallaSupermassive.
 - Keys in a plugin that runs its own thread for its window (the hook does not see that thread), or
   through an IME; keys in a JUCE plugin, which installs its own `WH_GETMESSAGE` hook that runs
   before ours and may eat a key first (try with Surge XT).

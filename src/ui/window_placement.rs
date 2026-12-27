@@ -425,40 +425,28 @@ pub(crate) fn wrapper_wanted_visible(ctx: &egui::Context, editor_open: bool) -> 
     editor_open && !modal_dialog_showing(ctx)
 }
 
-/// winit on Windows shows a new window before it sizes and places it: a white box in the wrong
-/// spot. So there a wrapper and its bar's overlay start hidden and are shown once placed. An
-/// X11 window manager places a window as it is mapped.
-pub(crate) const STARTS_HIDDEN: bool = cfg!(windows);
-
-/// A wrapper's builder with `STARTS_HIDDEN` applied: `sync_wrapper_visible` shows the window.
-pub(crate) fn start_hidden(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
-    if STARTS_HIDDEN {
-        builder.with_visible(false)
-    } else {
-        builder
-    }
-}
+// Never create a window of ours invisible to show it later on Windows: they draw with OpenGL.
+// Wrappers and their bar's overlay did so from 7e830433 on (bisected 2026-12-27). In optimised
+// builds only, once a third-party plugin's editor had been open, a reopened wrapper and any window
+// opened after it stayed white, the main window stopped updating, and later the graphics driver
+// faulted. The mechanism is unknown. The cost of creating them visible: winit shows a window before
+// it places it, so a wrapper may show at a wrong place for an instant.
 
 /// Bookkeeping of `sync_wrapper_visible`, per viewport.
 #[derive(Clone, Copy, Debug, Default)]
 struct VisibleState {
     sent: Option<bool>,
-    /// Wanted visible, but held back.
-    held: bool,
     scale: f32,
     /// As `TransientState::last_pass`.
     last_pass: u64,
 }
 
 /// Keeps the viewport's mapped state at `wanted`, sending a command only on
-/// a change (each one also requests a repaint). Where a window `STARTS_HIDDEN`,
-/// showing it waits one frame, whose position and size commands then come
-/// first, and for `ready`: no plugin GUI still to dock.
+/// a change (each one also requests a repaint). Never takes the focus.
 pub(crate) fn sync_wrapper_visible(
     ctx: &egui::Context,
     viewport_id: egui::ViewportId,
     wanted: bool,
-    ready: bool,
 ) {
     let id = egui::Id::new("wrapper_visible_state").with(viewport_id);
     let (pass, scale) = (root_pass(ctx), ctx.pixels_per_point());
@@ -475,12 +463,7 @@ pub(crate) fn sync_wrapper_visible(
         );
         state.scale = scale;
     }
-    let placed = state.held && ready;
-    state.held = STARTS_HIDDEN && wanted && state.sent != Some(true) && !placed;
-    if state.held {
-        // Of the main window: a hidden window's own repaints are slowed down.
-        ctx.request_repaint_of(egui::ViewportId::ROOT);
-    } else if state.sent != Some(wanted) {
+    if state.sent != Some(wanted) {
         crate::embedded_gui::gui_debug!("wrapper {viewport_id:?}: visible {wanted}");
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(wanted));
         state.sent = Some(wanted);
@@ -859,15 +842,11 @@ mod tests {
                     note_modal_dialog(ctx);
                 }
                 let wanted = wrapper_wanted_visible(ctx, true);
-                sync_wrapper_visible(ctx, vp, wanted, true);
+                sync_wrapper_visible(ctx, vp, wanted);
             })
         };
         let visible = egui::ViewportCommand::Visible(true);
         let hidden = egui::ViewportCommand::Visible(false);
-        if STARTS_HIDDEN {
-            let first = root_commands(&frame(&ctx, false));
-            assert!(first.is_empty(), "not before its size and place");
-        }
         assert_eq!(root_commands(&frame(&ctx, false)), vec![visible.clone()]);
         assert!(
             root_commands(&frame(&ctx, false)).is_empty(),
