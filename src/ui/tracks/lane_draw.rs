@@ -740,6 +740,7 @@ fn draw_sample_pass(
                                 overview.channels,
                                 color,
                                 resolved.map_or(1.0, |r| r.gain) * audio.normalize_gain(inst),
+                                1.0,
                                 frames,
                                 region,
                             );
@@ -886,6 +887,9 @@ pub(crate) struct ClipFrames<'a> {
     pub song_secs_per_beat: f32,
 }
 
+/// The bare strip above and below a clip's waveform in its box.
+pub(super) const WAVEFORM_INSET: f32 = 2.0;
+
 /// Draws a placed sample clip's waveform (a library overview, or a
 /// growing take's own live buckets -- both share this) into `clip_rect`,
 /// clipped to `lane_rect`'s own visible columns
@@ -903,7 +907,7 @@ pub(crate) struct ClipFrames<'a> {
 /// clip's beats then count from the sample's end, and its picture is the forward one mirrored.
 /// `swapped` draws the overview's left channel as the right one and the other way round.
 /// `frames`, when given, is drawn from instead once the overview is too coarse; it holds the
-/// clip's edits already.
+/// clip's edits already. `headroom` is the level (linear) at the box's edge: 1.0 on a lane.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip_waveform(
     painter: &egui::Painter,
@@ -923,6 +927,7 @@ pub(super) fn draw_clip_waveform(
     channels: u8,
     color: egui::Color32,
     gain: f32,
+    headroom: f32,
     frames: Option<ClipFrames<'_>>,
     region: Option<&clip_shape::Region>,
 ) {
@@ -956,10 +961,13 @@ pub(super) fn draw_clip_waveform(
     // there, the waveform at its true playtime instead of spread over the box.
     let content_x = |beat: f32| view.beat_to_x(lane_rect, drawn_beat(beat));
     let wave_rect = egui::Rect::from_min_max(
-        egui::pos2(content_x(first_beat).max(vis_left), clip_rect.top() + 2.0),
+        egui::pos2(
+            content_x(first_beat).max(vis_left),
+            clip_rect.top() + WAVEFORM_INSET,
+        ),
         egui::pos2(
             content_x(last_beat).min(vis_right),
-            clip_rect.bottom() - 2.0,
+            clip_rect.bottom() - WAVEFORM_INSET,
         ),
     );
     if wave_rect.width() < 1.0 {
@@ -1014,15 +1022,28 @@ pub(super) fn draw_clip_waveform(
         channels,
         color,
         gain,
+        headroom,
         waveform_scale::signed,
         region,
     );
 }
 
+/// How far above its centre line a waveform `height` tall draws `value` (negative: below it),
+/// the linear gain `headroom` landing on its edge and anything louder held there.
+pub(super) fn waveform_reach(
+    height: f32,
+    value: f32,
+    headroom: f32,
+    law: impl Fn(f32) -> f32,
+) -> f32 {
+    (law(value) / law(headroom)).clamp(-1.0, 1.0) * (height * 0.5 - 1.0).max(0.0)
+}
+
 /// Paints one pixel column per entry of `cols` from `rect`'s left: stereo shares a centre
 /// line, the left channel rectified upward in the upper half, the right channel rectified
 /// downward in the lower half; mono is one envelope, full height. `gain` scales the peaks
-/// first, then `law` (the app's waveform law, a parameter for the test seam) gives the height.
+/// first, then `law` (the app's waveform law, a parameter for the test seam) gives the height
+/// (`waveform_reach`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_waveform_columns(
     painter: &egui::Painter,
@@ -1031,6 +1052,7 @@ pub(super) fn paint_waveform_columns(
     channels: u8,
     color: egui::Color32,
     gain: f32,
+    headroom: f32,
     law: impl Fn(f32) -> f32,
     region: Option<&clip_shape::Region>,
 ) {
@@ -1049,21 +1071,19 @@ pub(super) fn paint_waveform_columns(
         }
     };
     let mid_y = rect.center().y;
-    let half_h = (rect.height() * 0.5 - 1.0).max(0.0);
+    let reach = |value: f32| waveform_reach(rect.height(), value * gain, headroom, &law);
     for (i, bucket) in cols.iter().enumerate() {
         let x0 = rect.left() + i as f32;
         let x1 = (x0 + 1.0).min(rect.right());
         if channels <= 1 {
-            let y_top = mid_y - law(bucket[1] * gain).clamp(-1.0, 1.0) * half_h;
-            let y_bot = mid_y - law(bucket[0] * gain).clamp(-1.0, 1.0) * half_h;
+            let (y_top, y_bot) = (mid_y - reach(bucket[1]), mid_y - reach(bucket[0]));
             put(egui::Rect::from_min_max(
                 egui::pos2(x0, y_top.min(y_bot)),
                 egui::pos2(x1, y_top.max(y_bot).max(y_top.min(y_bot) + 0.5)),
             ));
         } else {
-            let l = law(bucket[1].max(bucket[0].abs()) * gain).clamp(0.0, 1.0);
-            let r = law(bucket[3].max(bucket[2].abs()) * gain).clamp(0.0, 1.0);
-            let (y_up, y_down) = (mid_y - l * half_h, mid_y + r * half_h);
+            let y_up = mid_y - reach(bucket[1].max(bucket[0].abs()));
+            let y_down = mid_y + reach(bucket[3].max(bucket[2].abs()));
             put(egui::Rect::from_min_max(
                 egui::pos2(x0, y_up),
                 egui::pos2(x1, mid_y),

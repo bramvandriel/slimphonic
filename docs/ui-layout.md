@@ -323,7 +323,9 @@ conversation, not ad hoc descriptions like "the left panel":
   (the press's own `edge_grab_inside`); the selection box's border keeps its own 1 px line.
   A double-click on a sample clip, or Open in its menu, opens the **Sample editor**
   (`ui/tracks/sample_editor_window.rs`), one at a time: the clip's whole source as it
-  sounds, what the clip trims away dimmed, its fades, the playhead; under it a row with
+  sounds, with 6 dB of room above full scale and a quiet line at plus and minus 100 %, what the clip
+  trims away dimmed, a line in the selected clip's border colour at each end of the played part (drawn
+  only, not dragged), its fades, the playhead; under it a row with
   the Gain knob (the clip's gain over the Sampler's slice Gain range, -24 to +12 dB; the lane's gain
   handle sets values beyond it) and pills, Reverse (greyed, saying why, on a sample of a minute or
   longer), Normalize (Off, Peak, RMS), Swap L/R and Remove DC; under that Tune (semitones) and Fine

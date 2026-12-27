@@ -9,7 +9,7 @@ use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
     button_pill, pill_width_for, sample_edit_controls, sample_edit_pill_width, undo_redo_keys,
     waveform_playhead_ui, widget_state_scope, widget_state_scope_why, DisplaySound, IntKnob,
-    KnobFormat, KnobSize, SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT,
+    KnobFormat, KnobSize, MarkerBand, SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT,
     WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
@@ -17,6 +17,10 @@ use sample_asset::{NormalizeMode, SampleEdits, SLICE_GAIN_DB_RANGE};
 
 /// The Tune knob's reach in semitones; Fine's is one semitone.
 const TUNE_REACH: i32 = 24;
+
+/// The level at the waveform's edge, linear (+6 dB): a clip's gain does not clip, so what it
+/// lifts past full scale is drawn.
+const HEADROOM: f32 = 2.0;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 284.0);
 /// As wide as the wider of the two rows of controls.
@@ -386,7 +390,7 @@ fn draw_tune_controls(
 }
 
 /// The waveform over the room above the controls and the readout, the trimmed-away parts dimmed,
-/// the clip's fades and the playhead.
+/// lines at full scale and at the played part's two ends, the clip's fades and the playhead.
 fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEditorView) {
     let below = WAVEFORM_SCROLLBAR_HEIGHT
         + 2.0 * PILL_HEIGHT
@@ -424,6 +428,7 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
             overview.channels,
             clip_content_color(),
             view.gain,
+            HEADROOM,
             view.frames,
             None,
         );
@@ -456,7 +461,19 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
     let (from, to) = (view.clip.as_ref()).map_or((0.0, 0.0), |c| (c.start_beat, c.end_beat));
     plot.region(ui, 0.0, frac(from), dim);
     plot.region(ui, frac(to), 1.0, dim);
+    let wave_height = plot.rect.height() - 2.0 * WAVEFORM_INSET;
+    let full = waveform_reach(wave_height, 1.0, HEADROOM, waveform_scale::signed);
+    // The tempo grid's bar line tone.
+    let quiet = ui.visuals().weak_text_color().gamma_multiply(0.6);
+    for y in [-full, full].map(|dy| plot.rect.center().y + dy) {
+        let line = egui::Stroke::new(1.0_f32, quiet);
+        ui.painter().hline(plot.rect.x_range(), y, line);
+    }
     if let Some(clip) = &view.clip {
+        let (edge, height) = (theme::palette().selection_stroke, plot.rect.height());
+        for at in [from, to] {
+            plot.tick(ui, frac(at), MarkerBand::Upper, height, edge);
+        }
         let (time, whole) = seconds(&plot);
         draw_fade_curves(
             &ui.painter().with_clip_rect(plot.rect),

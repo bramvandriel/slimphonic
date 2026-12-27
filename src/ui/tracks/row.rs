@@ -1013,6 +1013,7 @@ fn draw_lane_contents(
                             channels,
                             egui::Color32::WHITE.gamma_multiply(0.8),
                             1.0,
+                            1.0,
                             None,
                             None,
                         )

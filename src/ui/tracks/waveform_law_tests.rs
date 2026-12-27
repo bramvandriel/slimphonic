@@ -1,7 +1,7 @@
 //! Every waveform's height goes through `waveform_scale`: the lane painter and the shared
 //! peaks painter, gain before the law, and the law as the one thing that decides.
 
-use super::lane_draw::paint_waveform_columns;
+use super::lane_draw::{paint_waveform_columns, waveform_reach};
 use crate::ui::widgets::{waveform_peaks_ui, waveform_peaks_with, waveform_rms_with};
 
 const COLOR: egui::Color32 = egui::Color32::from_rgb(10, 200, 30);
@@ -35,6 +35,7 @@ fn lane_bar(peak: f32, gain: f32, law: impl Fn(f32) -> f32) -> egui::Rect {
             1,
             COLOR,
             gain,
+            1.0,
             &law,
             None,
         );
@@ -90,6 +91,18 @@ fn clip_gain_is_applied_before_the_law() {
 }
 
 #[test]
+fn headroom_lowers_full_scale_and_a_lane_without_it_draws_the_plain_law() {
+    use waveform_scale::Scale::{Decibel, Linear, SquareRoot};
+    for scale in [Linear, SquareRoot, Decibel] {
+        let reach = |v, room| waveform_reach(PLOT.height(), v, room, |v| scale.signed(v));
+        let plain = |v: f32| reach(v, 1.0) == scale.signed(v).clamp(-1.0, 1.0) * HALF;
+        assert!([-2.0, -0.3, 0.0, 0.01, 1.0, 4.0].into_iter().all(plain));
+        let raised = [1.0, 2.0, 4.0].map(|v| reach(v, 2.0));
+        assert_eq!(raised, [1.0 / scale.signed(2.0) * HALF, HALF, HALF]);
+    }
+}
+
+#[test]
 fn a_stereo_lane_column_gives_each_half_its_own_law_height() {
     let rects = bars(|ui| {
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
@@ -101,6 +114,7 @@ fn a_stereo_lane_column_gives_each_half_its_own_law_height() {
             &cols,
             2,
             COLOR,
+            1.0,
             1.0,
             waveform_scale::signed,
             None,

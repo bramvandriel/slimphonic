@@ -214,6 +214,7 @@ fn the_waveform_columns_stay_inside_their_ranges() {
             2,
             egui::Color32::WHITE,
             1.0,
+            1.0,
             |p| p,
             Some(region),
         );

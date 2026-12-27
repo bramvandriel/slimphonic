@@ -162,7 +162,7 @@ fn bars(
             #[rustfmt::skip]
             draw_clip_waveform(
                 &painter, view, map, lane, rect, start, trim, trim, end, mirrored_in, false, 60.0 / bpm,
-                &buckets, bps, 2, egui::Color32::WHITE, 1.0, frames, None,
+                &buckets, bps, 2, egui::Color32::WHITE, 1.0, 1.0, frames, None,
             );
         },
     );
