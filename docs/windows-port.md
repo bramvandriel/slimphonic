@@ -263,24 +263,24 @@ An experiment, off by default: with `SLIMPHONIC_GUI_FLOAT=1` the companion is no
 wrapper but a window of its own, owned by the wrapper and kept over its plugin area by `sync_rect`
 (debug line `companion ...: floats over ...`). It is there for one question: with Serum 2 (Direct2D
 on Direct3D 11) in-process, a reopened wrapper's bar stays white and a second instance stops the
-main window's picture; does that come from a plugin's window inside our OpenGL window? What does not
-work with it: a taken key (Space, a note) waits for the wrapper's next frame, as the hook wakes the
-companion instead; the plugin does not get its focus back after Alt+Tab or when the keyboard pill is
-lit (no `focus_keeper`, and the wrapper is not the companion's root); the wrapper's title looks
-inactive while the plugin has the focus; the editor trails the wrapper by a frame in a drag. The
-Online libraries' page floats too, and cannot hand the keyboard back to its window.
+main window's picture; does that come from a plugin's window inside our OpenGL window? Answered on
+2026-12-27: no, the hidden start below was the trigger. What does not work with it: a taken key
+(Space, a note) waits for the wrapper's next frame, as the hook wakes the companion instead; the
+plugin does not get its focus back after Alt+Tab or when the keyboard pill is lit (no
+`focus_keeper`, and the wrapper is not the companion's root); the wrapper's title looks inactive
+while the plugin has the focus; the editor trails the wrapper by a frame in a drag. The Online
+libraries' page floats too, and cannot hand the keyboard back to its window.
 
 Never create a window of ours invisible to show it later: they draw with OpenGL. Wrappers and their
 bar's overlay did so from `7e830433` (25 December) on, to hide that winit shows a new window before
 it sizes and places it. In optimised builds, once a third-party plugin's editor had been open, a
 reopened wrapper and every window of ours opened after it (a MIDI editor) stayed white, the main
 window stopped updating while the app kept working, and later the graphics driver faulted. Debug
-builds were stable, so timing plays a part; the mechanism inside eframe, glutin or the driver is
-not known. Bisected on 2026-12-27 with optimised builds: `2985df53` stable, `ed09588f` white, master
-white, master with only the hidden start off stable (Surge XT, Vital, Serum 2; CLAP and VST3). Ruled
-out: docking with `SetParent` against floating, egui_glow's GL error checks, the keyboard focus
-commits, the driver's state (a restart). The cost: a wrapper may show at a wrong place for an
-instant on opening.
+builds were stable; the mechanism inside eframe, glutin or the driver is not known. Bisected on
+2026-12-27 with optimised builds: `2985df53` stable, `ed09588f` white, master white, master
+with only the hidden start off stable (Surge XT, Vital, Serum 2; CLAP and VST3). Ruled out: docking
+with `SetParent` against floating, egui_glow's GL error checks, the keyboard focus commits, the
+driver's state (a restart).
 
 winit also makes a window on a monitor of the system's choice, in that monitor's scale, so the
 overlay is sent its position again once its own scale is known

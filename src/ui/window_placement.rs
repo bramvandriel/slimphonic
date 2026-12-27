@@ -430,7 +430,10 @@ pub(crate) fn wrapper_wanted_visible(ctx: &egui::Context, editor_open: bool) -> 
 // builds only, once a third-party plugin's editor had been open, a reopened wrapper and any window
 // opened after it stayed white, the main window stopped updating, and later the graphics driver
 // faulted. The mechanism is unknown. The cost of creating them visible: winit shows a window before
-// it places it, so a wrapper may show at a wrong place for an instant.
+// it places it, so a wrapper may show at a wrong place for an instant. One case is left: an
+// instrument editor first opened while a modal dialog shows, or in the frame after
+// (`instrument_window.rs`, `with_visible`). The stable build had it too; untested as a trigger.
+// (`docs/windows-port.md`)
 
 /// Bookkeeping of `sync_wrapper_visible`, per viewport.
 #[derive(Clone, Copy, Debug, Default)]
@@ -442,7 +445,7 @@ struct VisibleState {
 }
 
 /// Keeps the viewport's mapped state at `wanted`, sending a command only on
-/// a change (each one also requests a repaint). Never takes the focus.
+/// a change (each one also requests a repaint).
 pub(crate) fn sync_wrapper_visible(
     ctx: &egui::Context,
     viewport_id: egui::ViewportId,
