@@ -451,10 +451,9 @@ pub(super) struct SampleClips<'a> {
     pub track_bg_color: egui::Color32,
     /// Whether the row is tall enough for clip content (`track_layout::shows_clip_content`).
     pub show_content: bool,
-    /// Instances whose full render has not landed: their waveform draws dimmed.
-    pub provisional: &'a std::collections::HashSet<u64>,
-    /// The renders the clips play: a clip zoomed in past its overview draws from its frames.
-    pub renders: &'a crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
+    /// What the clips play: one without its full render draws dimmed, one zoomed in past its
+    /// overview from its render's frames, one with Normalize on at that level.
+    pub audio: &'a crate::app_clip_audio::ClipAudio,
     pub mix_rate: u32,
     /// The placements waiting for a clip, with the resolver's reasons: drawn as stubs.
     pub waiting: &'a [(ClipKind, u64, String)],
@@ -595,8 +594,7 @@ fn draw_sample_pass(
         selected,
         track_bg_color,
         show_content,
-        provisional: provisional_clips,
-        renders: clip_renders,
+        audio,
         mix_rate,
         waiting,
         pointer_pos,
@@ -702,7 +700,7 @@ fn draw_sample_pass(
                         .min(inst.trim_start + inst.local_length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
                         let dim = |c: egui::Color32| {
-                            if provisional_clips.contains(&inst.id) {
+                            if audio.provisional.contains(&inst.id) {
                                 c.gamma_multiply(PROVISIONAL_WAVE_ALPHA)
                             } else {
                                 c
@@ -714,17 +712,15 @@ fn draw_sample_pass(
                         let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
                         let source_secs_per_beat =
                             stretch_grips::source_secs_per_beat(tempo_bpm, ratio);
-                        let render = crate::app_clip_audio::ClipAudioKey::of(inst.sample_id, ratio);
-                        let frames = clip_renders
-                            .get(&render, mix_rate)
-                            .map(|buffer| ClipFrames {
-                                buffer,
-                                rate: mix_rate as f32,
-                                song_secs_per_beat: crate::time::seconds_at_beat_f32(
-                                    1.0,
-                                    tempo_bpm.max(1.0),
-                                ),
-                            });
+                        let render = crate::decoded_audio::ClipAudioKey::of(inst, ratio);
+                        let frames = audio.cache.get(&render, mix_rate).map(|buffer| ClipFrames {
+                            buffer,
+                            rate: mix_rate as f32,
+                            song_secs_per_beat: crate::time::seconds_at_beat_f32(
+                                1.0,
+                                tempo_bpm.max(1.0),
+                            ),
+                        });
                         let bare_wave = bare.as_ref().map(|r| (Some(r), tone(dim(track_bg_color))));
                         for (region, color) in
                             [(solid.as_ref(), wave_color)].into_iter().chain(bare_wave)
@@ -740,12 +736,13 @@ fn draw_sample_pass(
                                 inst.trim_start,
                                 content_end_beats,
                                 (inst.reversed && lib_clip.reversible()).then_some(natural_beats),
+                                inst.edits.swap_stereo,
                                 source_secs_per_beat,
                                 &overview.buckets,
                                 overview.buckets_per_second,
                                 overview.channels,
                                 color,
-                                resolved.map_or(1.0, |r| r.gain),
+                                resolved.map_or(1.0, |r| r.gain) * audio.normalize_gain(inst),
                                 frames,
                                 region,
                             );
@@ -907,7 +904,9 @@ pub(crate) struct ClipFrames<'a> {
 /// each call site).
 /// `mirrored_in`, given for a reversed clip, is the whole sample's length in clip beats: the
 /// clip's beats then count from the sample's end, and its picture is the forward one mirrored.
-/// `frames`, when given, is drawn from instead once the overview is too coarse.
+/// `swapped` draws the overview's left channel as the right one and the other way round.
+/// `frames`, when given, is drawn from instead once the overview is too coarse; it holds the
+/// clip's edits already.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip_waveform(
     painter: &egui::Painter,
@@ -920,6 +919,7 @@ pub(super) fn draw_clip_waveform(
     content_start_beat: f32,
     content_end_beat: f32,
     mirrored_in: Option<f32>,
+    swapped: bool,
     source_secs_per_beat: f32,
     buckets: &[[f32; 4]],
     buckets_per_second: f32,
@@ -980,7 +980,9 @@ pub(super) fn draw_clip_waveform(
         .map(|col| local_beat_at(wave_rect.left() + col as f32))
         .collect();
     let scaled = |per_beat: f64| edges.iter().map(|b| b * per_beat).collect::<Vec<f64>>();
-    let cols = match (frames.filter(|_| overview_too_coarse), mirrored_in) {
+    let frames = frames.filter(|_| overview_too_coarse);
+    let swap_overview = swapped && channels > 1 && frames.is_none();
+    let mut cols = match (frames, mirrored_in) {
         (Some(f), _) => {
             // not song time: the edges are clip beats, and this scale turns a clip beat into
             // seconds and, times the buffer's rate, into frames
@@ -1005,6 +1007,9 @@ pub(super) fn draw_clip_waveform(
             &scaled(f64::from(source_secs_per_beat)),
         ),
     };
+    if swap_overview {
+        cols.iter_mut().for_each(|col| col.rotate_left(2));
+    }
     paint_waveform_columns(
         painter,
         wave_rect,

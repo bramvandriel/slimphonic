@@ -1993,6 +1993,8 @@ impl SlimphonicApp {
             stretch: Default::default(),
             plays: true,
             reversed: false,
+            edits: Default::default(),
+            normalize: None,
         });
     }
 

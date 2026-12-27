@@ -67,6 +67,8 @@ fn clip(start: f32, length: Option<f32>) -> SampleClipInstance {
         stretch: Default::default(),
         plays: true,
         reversed: false,
+        edits: Default::default(),
+        normalize: None,
     }
 }
 
@@ -171,7 +173,7 @@ fn bars(
             let painter = ui.ctx().clone().layer_painter(egui::LayerId::background());
             #[rustfmt::skip]
             draw_clip_waveform(
-                &painter, view, map, lane, rect, start, trim, trim, end, mirrored_in, 60.0 / bpm,
+                &painter, view, map, lane, rect, start, trim, trim, end, mirrored_in, false, 60.0 / bpm,
                 &buckets, bps, 2, egui::Color32::WHITE, 1.0, frames, None,
             );
         },

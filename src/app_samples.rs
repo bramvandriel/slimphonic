@@ -590,6 +590,29 @@ impl SlimphonicApp {
         }
     }
 
+    /// Sets a clip's Swap L/R, Remove DC and Normalize, one undo step; nothing when it has them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_sample_sound(
+        &mut self,
+        track_idx: usize,
+        instance_id: u64,
+        edits: crate::clip_mix::ClipEdits,
+        normalize: Option<sample_asset::NormalizeMode>,
+    ) {
+        if self.refuse_lane_edit(track_idx) {
+            return;
+        }
+        let changes = |c: &crate::SampleClipInstance| {
+            c.id == instance_id && (c.edits, c.normalize) != (edits, normalize)
+        };
+        let clips = self.tracks.get(track_idx).map(|t| &t.sample_instances);
+        if let Some(at) = clips.and_then(|clips| clips.iter().position(changes)) {
+            self.push_app_undo();
+            let clip = &mut self.tracks[track_idx].sample_instances[at];
+            (clip.edits, clip.normalize) = (edits, normalize);
+        }
+    }
+
     /// The clip menu's "Stretch to song tempo": one undo step. Without a sample tempo
     /// there is nothing to follow, so nothing happens.
     pub(crate) fn toggle_stretch_to_tempo(&mut self, track_idx: usize, instance_id: u64) {

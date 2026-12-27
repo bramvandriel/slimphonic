@@ -295,6 +295,8 @@ mod tests {
             stretch: ClipStretch::Off,
             plays: true,
             reversed: false,
+            edits: Default::default(),
+            normalize: None,
         }
     }
 

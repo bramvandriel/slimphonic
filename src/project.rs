@@ -539,6 +539,49 @@ pub struct SampleInstanceData {
     /// the sample's end.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reversed: bool,
+    #[serde(default, skip_serializing_if = "Checked::is_default")]
+    pub swap_stereo: Checked<bool>,
+    #[serde(default, skip_serializing_if = "Checked::is_default")]
+    pub remove_dc: Checked<bool>,
+    /// Absent means Off.
+    #[serde(default, skip_serializing_if = "Checked::is_default")]
+    pub normalize: Checked<Option<NormalizeData>>,
+}
+
+/// Mirrors `sample_asset::NormalizeMode`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalizeData {
+    Peak,
+    Rms,
+}
+
+/// A saved value of which a wrong name or type costs only itself, not the file it is in.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum Checked<T> {
+    Valid(T),
+    Invalid(serde_json::Value),
+}
+
+impl<T: Default> Default for Checked<T> {
+    fn default() -> Self {
+        Self::Valid(T::default())
+    }
+}
+
+impl<T: Default + PartialEq> Checked<T> {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Valid(value) if *value == T::default())
+    }
+
+    /// The value, or `None` for one that cannot be read.
+    pub fn valid(self) -> Option<T> {
+        match self {
+            Self::Valid(value) => Some(value),
+            Self::Invalid(_) => None,
+        }
+    }
 }
 
 /// Mirrors `clip_mix::ClipStretch`: `"off"`, `"to_tempo"` or `{"ratio": 1.2}`

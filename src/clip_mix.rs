@@ -77,6 +77,13 @@ pub(crate) enum ClipStretch {
     Ratio(f32),
 }
 
+/// The settings of a placed clip that its sound is prepared again for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub(crate) struct ClipEdits {
+    pub swap_stereo: bool,
+    pub remove_dc: bool,
+}
+
 /// The bounds of any stretch ratio: the stretch crate's, the one place they are written.
 pub(crate) use stretch::RATIO_RANGE as STRETCH_RATIO_RANGE;
 /// A ratio is quantised to this many steps per unit, once, where it is made
@@ -1015,6 +1022,8 @@ mod tests {
             stretch,
             plays: true,
             reversed: false,
+            edits: Default::default(),
+            normalize: None,
         }
     }
 

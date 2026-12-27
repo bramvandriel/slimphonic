@@ -5,9 +5,9 @@
 //! `taken_ids`) and the piece's real position (`idx`), for its warnings and references.
 
 use super::{
-    adopt_id, audio_input_from_data, color_from_data, height_from_data, level_from_data,
-    placement_from_data, read_saved_state, sample_clip_fields_from_data, source_from_data,
-    stretch_from_data, PlacementAudit,
+    adopt_id, audio_input_from_data, clip_sound_from_data, color_from_data, height_from_data,
+    level_from_data, placement_from_data, read_saved_state, sample_clip_fields_from_data,
+    source_from_data, stretch_from_data, PlacementAudit,
 };
 use crate::app_state::{new_id, StateOwner};
 use crate::app_undo::{ChainSnap, EffectSnap, RemovedEffect, SlotSnap, TrackSnap};
@@ -255,7 +255,8 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             continue;
         };
         let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
-        invalid_clip_fields += usize::from(invalid);
+        let (edits, normalize, invalid_sound) = clip_sound_from_data(&sd);
+        invalid_clip_fields += usize::from(invalid || invalid_sound);
         let (stretch, repaired) = stretch_from_data(sd.stretch);
         invalid_stretches += usize::from(repaired);
         samples_placed.push(SampleClipInstance {
@@ -268,6 +269,8 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             stretch,
             plays: sd.plays,
             reversed: sd.reversed,
+            edits,
+            normalize,
         });
     }
     if invalid_stretches > 0 {
@@ -280,8 +283,8 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     }
     if invalid_clip_fields > 0 {
         cx.warnings.push(format!(
-            "track {at}: {invalid_clip_fields} sample clip(s) had an invalid fade or gain, \
-             which was replaced by the default"
+            "track {at}: {invalid_clip_fields} sample clip(s) had an invalid fade, gain, \
+             Normalize, Swap L/R or Remove DC, which was replaced by the default"
         ));
     }
     let mut automation_placed = Vec::new();

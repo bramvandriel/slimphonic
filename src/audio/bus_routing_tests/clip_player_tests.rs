@@ -712,6 +712,7 @@ fn swapped(
     schedule.clips[0].swap = Some(Swap {
         from: from.cloned(),
         from_reversed: false,
+        from_gain: schedule.clips[0].clip.gain,
         from_shift: 0,
         serial,
     });

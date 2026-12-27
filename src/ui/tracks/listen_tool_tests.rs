@@ -212,7 +212,7 @@ fn sample_rig(
         inst.gain_db = gain_db;
     }
     app.tracks[idx].sample_instances[0].placement.trim_start = 1.0;
-    let key = crate::app_clip_audio::ClipAudioKey::of(sample_id, 1.0);
+    let key = crate::decoded_audio::ClipAudioKey::plain(sample_id);
     let buffer = std::sync::Arc::new(crate::audio::AudioBuffer {
         // A ramp: frame `f` holds f * 1e-6, so what plays says where in the file it came from.
         samples: (0..960_000).map(|i| (i / 2) as f32 * 1e-6).collect(),

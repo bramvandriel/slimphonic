@@ -44,7 +44,7 @@ pub struct ScheduledClip {
     pub buffer: Option<Arc<AudioBuffer>>,
     /// Plays the buffer's mirror; `clip`'s source offset then counts from the sample's end.
     pub reversed: bool,
-    /// Set while the buffer or the direction has just changed under a playing clip.
+    /// Set while the buffer, the direction or Normalize has just changed under a playing clip.
     pub swap: Option<Swap>,
 }
 
@@ -55,12 +55,14 @@ impl ScheduledClip {
     }
 }
 
-/// A buffer or direction change: the clip fades from `from` (`None` is silence) to its buffer
+/// A buffer, direction or Normalize change: the clip fades from `from` (`None` is silence) to its buffer
 /// when the player first meets this `serial`. Serials are never 0 and never reused.
 #[derive(Clone)]
 pub struct Swap {
     pub from: Option<Arc<AudioBuffer>>,
     pub from_reversed: bool,
+    /// The old side's clip gain: Normalize may have changed it with the buffer or alone.
+    pub from_gain: f32,
     /// Added to the clip's source offset where `from` is read: a change of direction also
     /// moves the trim, and the old side goes on where it was.
     pub from_shift: i64,
@@ -80,6 +82,7 @@ impl PartialEq for Swap {
         self.serial == other.serial
             && same_buffer(&self.from, &other.from)
             && (self.from_reversed, self.from_shift) == (other.from_reversed, other.from_shift)
+            && self.from_gain == other.from_gain
     }
 }
 
@@ -396,7 +399,8 @@ fn play_run(
                             let fade = ramp_gain(a.fade_done, ramp_len);
                             let old = (&swap.from, swap.from_reversed);
                             add_frame(new, src, weight * fade, frame_out);
-                            add_frame(old, src + swap.from_shift, weight * (1.0 - fade), frame_out);
+                            let was = g * remaining * swap.from_gain;
+                            add_frame(old, src + swap.from_shift, was * (1.0 - fade), frame_out);
                         }
                         _ => add_frame(new, src, weight, frame_out),
                     }

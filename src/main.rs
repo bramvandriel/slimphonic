@@ -453,6 +453,10 @@ struct SampleClipInstance {
     /// Plays its part of the sample backwards; the placement's trim then counts from the
     /// sample's end (`flip`).
     reversed: bool,
+    edits: clip_mix::ClipEdits,
+    /// Brings the whole sample to a target level, trimmed or not: a gain on top of `gain_db`
+    /// (`ClipAudio::normalize_gain`). `None` is Off.
+    normalize: Option<sample_asset::NormalizeMode>,
 }
 
 impl SampleLibraryClip {

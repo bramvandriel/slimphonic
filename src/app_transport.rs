@@ -1502,6 +1502,8 @@ mod song_end_tests {
             stretch,
             plays: true,
             reversed: false,
+            edits: Default::default(),
+            normalize: None,
         });
         app
     }

@@ -268,13 +268,42 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
         assert_eq!(inst.fade_out, ClipFade::default());
         assert_eq!(inst.gain_db, crate::clip_mix::MAX_GAIN_DB, "clamped");
         let msg = reopened.status.text().unwrap_or_default().to_string();
-        assert_eq!(
-            msg.matches("invalid fade or gain").count(),
-            1,
-            "got: {msg:?}"
-        );
+        assert_eq!(msg.matches("invalid fade, gain").count(), 1, "got: {msg:?}");
         std::fs::remove_dir_all(&dir).ok();
         let _ = std::fs::remove_file(wav);
+    });
+}
+
+#[test]
+fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_warning() {
+    use serde_json::json;
+    let keys = ["swap_stereo", "remove_dc", "normalize"];
+    let good = [json!(true), json!(true), json!("rms")];
+    // Which of the three is bad in the file (3: none), and how; the others are kept.
+    let bad_values = [json!(0), json!("yes"), json!(1), json!("loud"), json!(3)];
+    crate::settings::with_temp_config_home(|| {
+        for (bad, value) in [3, 0, 1, 2, 2].into_iter().zip(bad_values) {
+            let (dir, wav) = saved_project("sound");
+            edit_sample_instance(&dir, |inst| {
+                for (i, (key, saved)) in keys.iter().zip(&good).enumerate() {
+                    assert!(inst.get(key).is_none(), "{key}: a default is not written");
+                    inst[key] = if i == bad { &value } else { saved }.clone();
+                }
+            });
+            let mut app = SlimphonicApp::for_test();
+            app.open_project(dir.clone()).expect("open");
+            let msg = app.status.text().unwrap_or_default().to_string();
+            let said = msg.matches("Normalize, Swap L/R or Remove DC").count();
+            assert_eq!(said, usize::from(bad < 3), "{value}: {msg:?}");
+            app.save_project_as(dir.clone()).expect("save");
+            edit_sample_instance(&dir, |inst| {
+                for (i, (key, saved)) in keys.iter().zip(&good).enumerate() {
+                    assert_eq!(inst.get(key), (i != bad).then_some(saved), "{value}");
+                }
+            });
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        }
     });
 }
 

@@ -573,8 +573,7 @@ impl SlimphonicApp {
                     .as_ref()
                     .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
                 declick_clip_edges: self.declick_clip_edges,
-                provisional_clips: &self.clip_audio.provisional,
-                clip_renders: &self.clip_audio.cache,
+                clip_audio: &self.clip_audio,
                 automation_target_params: &automation_target_params,
                 target_whys: &target_whys,
                 last_touched_target: last_touched_target.as_ref(),

@@ -122,11 +122,8 @@ pub(super) struct RowCtx<'a> {
     /// `clip_mix::FALLBACK_RATE` without a device) and the project's declick switch.
     pub mix_rate: u32,
     pub declick_clip_edges: bool,
-    /// The sample instances not yet playing their full render (`ClipAudio::provisional`).
-    pub provisional_clips: &'a std::collections::HashSet<u64>,
-    /// The renders the sample clips play (`ClipAudio::cache`), drawn from when zoomed in.
-    pub clip_renders:
-        &'a crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
+    /// What the sample clips play (`SampleClips::audio`).
+    pub clip_audio: &'a crate::app_clip_audio::ClipAudio,
     pub pointer_pos: Option<egui::Pos2>,
     pub pointer_released: bool,
     /// The x of the header/lane separator (every lane's left edge), for
@@ -861,8 +858,7 @@ fn draw_lane_contents(
             lane_rect.height(),
             &row.layout_config,
         ),
-        provisional: row.provisional_clips,
-        renders: row.clip_renders,
+        audio: row.clip_audio,
         mix_rate: row.mix_rate,
         waiting: row.libs.waiting,
         pointer_pos: row.pointer_pos,
@@ -1009,6 +1005,7 @@ fn draw_lane_contents(
                             skipped_beats,
                             skipped_beats + local,
                             None,
+                            false,
                             // Clip beats are beats at the tempo of the pass's start; the map bends them.
                             secs_per_beat,
                             buckets,
@@ -1200,8 +1197,7 @@ fn draw_landed_copy(
                 selected: &[],
                 track_bg_color: color,
                 show_content,
-                provisional: row.provisional_clips,
-                renders: row.clip_renders,
+                audio: row.clip_audio,
                 mix_rate: row.mix_rate,
                 waiting: &[],
                 pointer_pos: None,

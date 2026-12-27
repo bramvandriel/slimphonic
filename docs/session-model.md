@@ -339,8 +339,11 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`start_from_remembered_slicing`, B16), in Playback mode.
 - **Sample and Recording tracks have no Sampler.** Their instrument slot is
   `Empty`: the engine plays their clips itself (`audio/clip_player.rs`,
-  `src/audio/CLAUDE.md`), so tune, loop and normalize live on the
-  Sampler on an Instrument track. A clip's `reversed` reads the mirrored half of its buffer
+  `src/audio/CLAUDE.md`), so tune and loop live on the
+  Sampler on an Instrument track. A clip's `edits` (`clip_mix::ClipEdits`: Swap L/R, Remove DC) are
+  part of its render key, the old sound playing until the new one lands; its `normalize` renders
+  nothing: it is a gain (`ClipAudio::normalize_gain`) from the whole sample's measures, which the
+  worker sends with each sound's first render. A clip's `reversed` reads the mirrored half of its buffer
   (`AudioBuffer::played`; only a sample under a minute has one, `sample_asset::reversible`), its
   trim then counting from the sample's end: `SampleClipInstance::flip` moves it. A
   sample found too long after the load clears it (`unreverse_long_sample`), the trim kept. A `SampleClipInstance` carries its two fades
@@ -363,8 +366,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   warning. A clip can be stretched (`ClipStretch`: Off, ToTempo, or a fixed
   ratio, always played length / original length) from the library entry's own
   `tempo_bpm`; `resolve_track_with` takes the stretched length as the source, and
-  `app_clip_audio.rs` renders each (sample, ratio) on the decode worker, always from
-  the file, playing the nearest earlier render until the new one lands. The clip menu
+  `app_clip_audio.rs` renders each `ClipAudioKey` (sample, ratio, edits) on the decode worker,
+  always from the file; a clip whose length changed is silent until its new render lands. The clip menu
   has "Stretch to song tempo", tempo halve/double and "Tempo from song"; a grip in the
   clip's lower corner stretches by drag (`ui/tracks/stretch_grips.rs`, one undo step).
   Keep onsets is always on for clips.

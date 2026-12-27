@@ -166,6 +166,36 @@ fn sample_clip_fields_from_data(
     )
 }
 
+/// A clip's sound settings from its file record, the default for each that cannot be read; the
+/// flag says whether any could not.
+fn clip_sound_from_data(
+    sd: &project::SampleInstanceData,
+) -> (
+    crate::clip_mix::ClipEdits,
+    Option<sample_asset::NormalizeMode>,
+    bool,
+) {
+    let (swap, dc) = (sd.swap_stereo.clone().valid(), sd.remove_dc.clone().valid());
+    let normalize = sd.normalize.clone().valid();
+    let invalid = swap.is_none() || dc.is_none() || normalize.is_none();
+    let edits = crate::clip_mix::ClipEdits {
+        swap_stereo: swap.unwrap_or_default(),
+        remove_dc: dc.unwrap_or_default(),
+    };
+    let normalize = normalize.flatten().map(|mode| match mode {
+        project::NormalizeData::Peak => sample_asset::NormalizeMode::Peak,
+        project::NormalizeData::Rms => sample_asset::NormalizeMode::Rms,
+    });
+    (edits, normalize, invalid)
+}
+
+fn normalize_to_data(mode: sample_asset::NormalizeMode) -> project::NormalizeData {
+    match mode {
+        sample_asset::NormalizeMode::Peak => project::NormalizeData::Peak,
+        sample_asset::NormalizeMode::Rms => project::NormalizeData::Rms,
+    }
+}
+
 /// A stored stretch as the model; the flag is set when it had to be repaired.
 fn stretch_from_data(d: project::StretchData) -> (crate::clip_mix::ClipStretch, bool) {
     use crate::clip_mix::{ClipStretch, STRETCH_RATIO_RANGE};

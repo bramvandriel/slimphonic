@@ -3,8 +3,8 @@
 //! `autosave.state_paths`, the last Full or Manual write's).
 
 use super::{
-    audio_input_to_data, clip_fade_to_data, height_to_data, placement_to_data, source_to_data,
-    stretch_to_data,
+    audio_input_to_data, clip_fade_to_data, height_to_data, normalize_to_data, placement_to_data,
+    source_to_data, stretch_to_data,
 };
 use crate::app_state::{StateOwner, StatePaths};
 use crate::app_undo::{is_users_value, AutomatedCells};
@@ -404,6 +404,9 @@ impl SlimphonicApp {
                 stretch: stretch_to_data(inst.stretch),
                 plays: inst.plays,
                 reversed: inst.reversed,
+                swap_stereo: project::Checked::Valid(inst.edits.swap_stereo),
+                remove_dc: project::Checked::Valid(inst.edits.remove_dc),
+                normalize: project::Checked::Valid(inst.normalize.map(normalize_to_data)),
             })
             .collect();
         let instrument = match &track.slot {

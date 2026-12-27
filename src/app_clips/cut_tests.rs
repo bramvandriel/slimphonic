@@ -126,6 +126,8 @@ fn halves_keep_the_audio(map: TempoMap) {
             stretch,
             plays: true,
             reversed: false,
+            edits: Default::default(),
+            normalize: None,
         };
         whole.placement.trim_start = 1.0;
         whole.placement.length = pinned(5.0);

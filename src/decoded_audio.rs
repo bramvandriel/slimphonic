@@ -2,7 +2,8 @@
 //! player share, and the worker that decodes a library sample off the GUI thread.
 
 use crate::audio::{self, AudioBuffer};
-use sample_asset::{bake, with_mirror, BakeRequest, SampleAsset, SampleEdits};
+use crate::clip_mix::{ClipEdits, RATIO_Q_ONE};
+use sample_asset::{bake, with_mirror, BakeRequest, Measures, SampleAsset, SampleEdits};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -65,20 +66,51 @@ impl<K: Hash + Eq + Copy> DecodedAudioCache<K> {
     }
 }
 
-/// One stretched (or plain) render the app wants: a library sample at one stretch.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct WantedKey {
+/// What a clip's prepared sound depends on, and all of it: a library sample, its stretch
+/// (`clip_mix::ratio_q`) and its edits. Reverse and Normalize are not in it: the one reads the
+/// buffer's mirror, the other is a gain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ClipAudioKey {
     pub sample_id: u64,
-    /// The stretch to render (`clip_mix::ratio_q`); `RATIO_Q_ONE` is the file as it is.
     pub ratio_q: u32,
-    pub rate: u32,
-    pub path: PathBuf,
+    pub edits: ClipEdits,
 }
 
-impl WantedKey {
-    fn is_plain(&self) -> bool {
-        self.ratio_q == crate::clip_mix::RATIO_Q_ONE
+impl ClipAudioKey {
+    /// What `inst` plays at the stretch `ratio`.
+    pub(crate) fn of(inst: &crate::SampleClipInstance, ratio: f64) -> Self {
+        Self {
+            sample_id: inst.sample_id,
+            ratio_q: crate::clip_mix::ratio_q(ratio),
+            edits: inst.edits,
+        }
     }
+
+    /// The file as it is.
+    pub(crate) fn plain(sample_id: u64) -> Self {
+        Self {
+            sample_id,
+            ratio_q: RATIO_Q_ONE,
+            edits: ClipEdits::default(),
+        }
+    }
+
+    pub(crate) fn is_plain(&self) -> bool {
+        *self == Self::plain(self.sample_id)
+    }
+
+    /// Whether both sounds are equally long, frame for frame the same moment of the sample.
+    pub(crate) fn same_length(&self, other: &Self) -> bool {
+        (self.sample_id, self.ratio_q) == (other.sample_id, other.ratio_q)
+    }
+}
+
+/// One render the app wants.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WantedKey {
+    pub key: ClipAudioKey,
+    pub rate: u32,
+    pub path: PathBuf,
 }
 
 /// What the app tells the worker.
@@ -95,8 +127,12 @@ pub(crate) enum Quality {
     Full,
 }
 
+/// A finished buffer and, with a key's first render only, the measures of the source after
+/// Remove DC, before the stretch.
+pub(crate) type Rendered = (Arc<AudioBuffer>, Option<Measures>);
+
 pub(crate) enum DecodeResult {
-    Ok(Arc<AudioBuffer>),
+    Ok(Rendered),
     /// The key is not wanted any more (or its job was not run): not a failure.
     Superseded,
     Err(String),
@@ -104,8 +140,7 @@ pub(crate) enum DecodeResult {
 
 /// A finished job, applied by `poll`.
 pub(crate) struct Decoded {
-    pub sample_id: u64,
-    pub ratio_q: u32,
+    pub key: ClipAudioKey,
     pub rate: u32,
     pub path: PathBuf,
     pub quality: Quality,
@@ -189,42 +224,52 @@ pub(crate) fn render(
     ratio_q: u32,
 ) -> Result<Arc<AudioBuffer>, String> {
     let original = audio::load_audio_file_resampled(path, rate)?;
-    prepared(&original, rate, ratio_q, Quality::Full, &|| false)
+    let key = ClipAudioKey {
+        ratio_q,
+        ..ClipAudioKey::plain(0)
+    };
+    prepared(&original, rate, &key, Quality::Full, &|| false)
+        .map(|(buffer, _)| buffer)
         .ok_or_else(|| "the stretch was aborted".to_string())
 }
 
-/// What a clip plays of `original` at `ratio_q`, always from the decoded original, never from
+/// What a clip plays of `original` under `key`, always from the decoded original, never from
 /// an earlier render, with the mirror a reversed clip reads unless the sample is too long to
 /// reverse. `None` is an abort.
 fn prepared(
     original: &Arc<AudioBuffer>,
     rate: u32,
-    ratio_q: u32,
+    key: &ClipAudioKey,
     quality: Quality,
     abort: &dyn Fn() -> bool,
-) -> Option<Arc<AudioBuffer>> {
+) -> Option<Rendered> {
     let source = original.played(false);
     let mirrored = sample_asset::reversible(source.len() / 2, rate);
-    if ratio_q == crate::clip_mix::RATIO_Q_ONE && !mirrored {
-        return Some(original.clone());
-    }
     let request = BakeRequest {
-        edits: SampleEdits::default(),
-        ratio: f64::from(ratio_q) / f64::from(crate::clip_mix::RATIO_Q_ONE),
+        edits: SampleEdits {
+            swap_stereo: key.edits.swap_stereo,
+            remove_dc_offset: key.edits.remove_dc,
+            ..SampleEdits::default()
+        },
+        ratio: f64::from(key.ratio_q) / f64::from(RATIO_Q_ONE),
         tune_cents: 0,
         keep_onsets: true,
         quick: quality == Quality::Quick,
     };
-    let source = SampleAsset::new(2, rate, source.to_vec());
+    let mut source = SampleAsset::new(2, rate, source.to_vec());
+    source.set_edits(request.edits);
+    // Always, not only for a normalized clip: turning Normalize on renders nothing.
+    let measures = (quality == Quality::Quick || key.is_plain()).then(|| source.measures());
+    if key.is_plain() && !mirrored {
+        return Some((original.clone(), measures));
+    }
     let mut asset = SampleAsset::new(2, rate, bake(source, &request, abort)?.samples);
     let frames = asset.frame_count();
     if mirrored {
         asset = with_mirror(&asset);
     }
-    Some(Arc::new(AudioBuffer {
-        samples: asset.into_raw_data(),
-        frames,
-    }))
+    let samples = asset.into_raw_data();
+    Some((Arc::new(AudioBuffer { samples, frames }), measures))
 }
 
 struct Job {
@@ -254,8 +299,7 @@ impl State {
         result: DecodeResult,
     ) {
         let reply = Decoded {
-            sample_id: key.sample_id,
-            ratio_q: key.ratio_q,
+            key: key.key,
             rate: key.rate,
             path: key.path.clone(),
             quality,
@@ -305,7 +349,7 @@ impl State {
                     continue;
                 }
                 new_quick = true;
-                if key.is_plain() {
+                if key.key.is_plain() {
                     self.quick.push_back(Job {
                         key,
                         quality: Quality::Full,
@@ -362,7 +406,7 @@ fn original_of(
 /// What a job came to.
 enum Outcome {
     /// The result, the original's frames and the invalid samples its decode replaced.
-    Done(Result<Arc<AudioBuffer>, String>, (usize, u64)),
+    Done(Result<Rendered, String>, (usize, u64)),
     /// A full render stopped for a new quick job: queue it again.
     Yielded,
 }
@@ -398,16 +442,10 @@ fn run_job(
         stop.get()
     };
     let rendered = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        prepared(
-            &original,
-            job.key.rate,
-            job.key.ratio_q,
-            job.quality,
-            &abort,
-        )
+        prepared(&original, job.key.rate, &job.key.key, job.quality, &abort)
     }));
     match rendered {
-        Ok(Some(buffer)) => Outcome::Done(Ok(buffer), original_frames),
+        Ok(Some(rendered)) => Outcome::Done(Ok(rendered), original_frames),
         Ok(None) if stop.get() => Outcome::Yielded,
         Ok(None) => Outcome::Done(Err("the stretch was aborted".to_string()), original_frames),
         Err(_) => Outcome::Done(Err("the decoder failed".to_string()), original_frames),
@@ -464,7 +502,7 @@ fn worker_loop(
                 Outcome::Yielded => s.full.push_back(job),
                 Outcome::Done(result, counts) => {
                     let result = match result {
-                        Ok(buffer) => DecodeResult::Ok(buffer),
+                        Ok(rendered) => DecodeResult::Ok(rendered),
                         Err(e) => DecodeResult::Err(e),
                     };
                     s.reply(&job.key, job.quality, counts, result);
@@ -642,8 +680,10 @@ mod tests {
 
     fn wanted(sample_id: u64, ratio_q: u32, wav: &TempWav) -> WantedKey {
         WantedKey {
-            sample_id,
-            ratio_q,
+            key: ClipAudioKey {
+                ratio_q,
+                ..ClipAudioKey::plain(sample_id)
+            },
             rate: 48_000,
             path: wav.0.clone(),
         }
@@ -674,7 +714,7 @@ mod tests {
 
     fn buffer_of(decoded: Decoded) -> Arc<AudioBuffer> {
         match decoded.result {
-            DecodeResult::Ok(buffer) => buffer,
+            DecodeResult::Ok((buffer, _)) => buffer,
             DecodeResult::Superseded => panic!("superseded"),
             DecodeResult::Err(e) => panic!("{e}"),
         }
@@ -704,7 +744,7 @@ mod tests {
         let mut both = replies(&mut worker, 2);
         assert_eq!(both[0].quality, Quality::Quick);
         assert_eq!(both[1].quality, Quality::Full);
-        assert_eq!(both[1].ratio_q, crate::clip_mix::ratio_q(1.5));
+        assert_eq!(both[1].key.ratio_q, crate::clip_mix::ratio_q(1.5));
         assert_eq!(both[1].original_frames, 24_000);
         for decoded in both.drain(..) {
             let buffer = buffer_of(decoded);
@@ -759,10 +799,10 @@ mod tests {
             for quality in [Quality::Quick, Quality::Full] {
                 let decoded = got
                     .iter()
-                    .find(|d| d.ratio_q == ratio_q && d.quality == quality)
+                    .find(|d| d.key.ratio_q == ratio_q && d.quality == quality)
                     .expect("both passes of both ratios answer");
                 match &decoded.result {
-                    DecodeResult::Ok(buffer) => assert_eq!(buffer.frames, frames),
+                    DecodeResult::Ok((buffer, _)) => assert_eq!(buffer.frames, frames),
                     _ => panic!("rendered"),
                 }
             }
@@ -795,7 +835,7 @@ mod tests {
         ]);
         hook.before_job.open();
         let got = replies(&mut worker, 5);
-        let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.ratio_q, d.quality)).collect();
+        let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.key.ratio_q, d.quality)).collect();
         let one = crate::clip_mix::RATIO_Q_ONE;
         assert_eq!(
             order,
@@ -825,7 +865,7 @@ mod tests {
         ]);
         hook.in_full.open();
         let got = replies(&mut worker, 4);
-        let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.ratio_q, d.quality)).collect();
+        let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.key.ratio_q, d.quality)).collect();
         assert_eq!(
             order,
             [
