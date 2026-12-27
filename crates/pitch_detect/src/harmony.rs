@@ -8,7 +8,9 @@
 //!   0.27 s and at C1 or B0 0.44 s.
 //! - At 48 kHz, not at 44.1, a chord of 0.17 to 0.34 s that repeats as slowly as C1 or B0 is
 //!   `Unclear`: a major one on B2 or C3, or its first inversion with the root on B3 or C4 (E3 G3 C4).
-//! - A change without an attack inside a cut under 0.8 s is not split.
+//! - A change without an attack inside a cut under 0.8 s is not split. A piece that ends in another
+//!   note this way can read `Unclear`.
+//! - So can a note with strong inharmonic partials: a bell, a mallet, FM.
 //! - A hollow triad (odd partials only) below D3 can read as the chord a third up: C3 E3 G3 as
 //!   E minor.
 //! - A bass whose third partial is foreign to the chord can pull the name: E2 under C major as

@@ -200,22 +200,21 @@ fn a_bass_under_a_chord_is_named_with_it_and_a_lone_low_note_stays_a_note() {
 }
 
 #[test]
-fn a_chord_does_not_read_as_the_note_at_whose_period_it_repeats() {
+fn a_clear_second_note_makes_a_note_unclear_a_faint_one_or_bright_partials_do_not() {
     let square: Vec<f32> = (1..=30).map(|h| (h % 2) as f32 / h as f32).collect();
-    let formant: &[f32] = &[0.5, 0.3, 0.25, 0.4, 1.0, 1.0, 0.35, 0.15, 0.1];
     let bright: Vec<f32> = (1..)
         .zip(&square)
         .map(|(h, a)| if h > 12 { 4.0 * a } else { *a })
         .collect();
-    let [square, bright, formant]: [Timbre; 3] = [&square, &bright, formant].map(|t| (t, 0.0));
+    let (square, bright): (Timbre, Timbre) = ((&square, 0.0), (&bright, 0.0));
     // The loud note, the others and their level against it.
     let cases: [(Timbre, f32, &[f32], f32, Reading); 4] = [
         (SOFT_PAD, 54.0, &[59.0, 66.0], 0.33, Reading::Unclear),
         // Partials 13, 15 and 17 stand apart: why only tones below partial 12 count.
         (bright, 36.0, &[], 0.0, Reading::Note(36)),
-        // One note before it ringing on, 20 and 14 dB down, makes no chord of a note.
+        // The same second note 20 dB down, as one ringing on, and 10: never a chord's name.
         (square, 48.0, &[51.0], 0.1, Reading::Note(48)),
-        (formant, 48.0, &[53.0], 0.2, Reading::Unclear),
+        (square, 48.0, &[51.0], 0.3, Reading::Unclear),
     ];
     for (timbre, loud, others, level, expected) in cases {
         let [a, b] = [&[loud], others].map(|n| strikes(timbre, SR, &[(0.0, 1.0, n)]));
