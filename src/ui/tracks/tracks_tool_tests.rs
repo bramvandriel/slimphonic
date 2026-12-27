@@ -90,17 +90,18 @@ fn keys_1234_switch_tracks_tool_not_while_typing() {
     assert!(app.piano_roll_windows.modes.is_empty());
 }
 
-/// Every filled rect of one frame's shapes.
-fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, egui::Color32)> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
-        match shape {
-            egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            _ => {}
-        }
-    }
+/// Every filled rect of one frame's shapes, with its fill and its clip rect.
+fn filled_rects(
+    shapes: &[egui::epaint::ClippedShape],
+) -> Vec<(egui::Rect, egui::Color32, egui::Rect)> {
     let mut out = Vec::new();
-    shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    for s in shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                out.push((r.rect, r.fill, s.clip_rect));
+            }
+        });
+    }
     out
 }
 
@@ -124,15 +125,9 @@ fn clips_label_and_tool_pills_share_the_clip_area() {
             crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui)).shapes;
         let accent = crate::theme::palette().daw_accent;
         let clip;
-        (lit, clip) = shapes
-            .iter()
-            .flat_map(|s| {
-                filled_rects(std::slice::from_ref(s))
-                    .into_iter()
-                    .zip([s.clip_rect])
-            })
-            .find(|((rect, fill), _)| *fill == accent && rect.top() < probe.ruler.top())
-            .map(|((rect, _), clip)| (rect, clip))
+        (lit, _, clip) = filled_rects(&shapes)
+            .into_iter()
+            .find(|(rect, fill, _)| *fill == accent && rect.top() < probe.ruler.top())
             .expect("the Edit pill is lit above the ruler");
         let pills_right = lit.left() + 4.0 * lit.width() + 3.0 * 2.0;
         assert!(

@@ -1213,9 +1213,7 @@ pub(crate) fn main_pane_header(
                 .max_rect(band)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        let mut clip = ui.clip_rect();
-        clip.min.x = clip.min.x.max(left);
-        child.set_clip_rect(clip);
+        child.shrink_clip_rect(egui::Rect::everything_right_of(left));
         (area.draw)(&mut child);
     }
     ui.separator().rect.center().y

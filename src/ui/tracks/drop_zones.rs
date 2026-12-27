@@ -272,20 +272,6 @@ pub(super) fn empty_headers_hint_rect(
     drop_hint_rect(below_button, text_size)
 }
 
-/// The empty lanes' hint rect: centred across `zone`, its line level with the first line of
-/// the headers' hint; centred in height too where that one has no room.
-pub(super) fn empty_lanes_hint_rect(
-    zone: egui::Rect,
-    headers_hint: Option<egui::Rect>,
-    text_size: egui::Vec2,
-) -> Option<egui::Rect> {
-    let mut rect = drop_hint_rect(zone, text_size)?;
-    if let Some(headers) = headers_hint {
-        rect = rect.translate(egui::vec2(0.0, headers.top() - rect.top()));
-    }
-    Some(rect)
-}
-
 /// A drop hint's text: lines centred, wrapped at `wrap_width`.
 pub(super) fn drop_hint_job(
     text: &str,
@@ -358,12 +344,16 @@ pub(super) fn draw_below_tracks_drop_zones(
         );
     }
     if lanes.is_positive() {
-        // The lanes are wide: one line, or none.
+        // The lanes are wide: one line, or none, level with the headers' first line.
         draw_drop_hint(
             ui,
             f32::INFINITY,
             texts::text("tracks.empty_lanes_hint"),
-            |size| empty_lanes_hint_rect(lanes, headers_hint, size),
+            |size| {
+                let rect = drop_hint_rect(lanes, size)?;
+                let top = headers_hint.map_or(rect.top(), |headers| headers.top());
+                Some(rect.translate(egui::vec2(0.0, top - rect.top())))
+            },
         );
     }
 
