@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use chaos_osc::analog::{AnalogOsc, AnalogSettings};
 use chaos_osc::basic::BasicWave;
-use eframe::egui;
+use eframe::egui::{self, emath::GuiRounding};
 
 use super::pace::{keep_moving, Pace};
 use super::top_bar::AUDIO_SETTINGS_POPUP;
@@ -36,8 +36,8 @@ use crate::{settings, texts, SlimphonicApp};
 const WIDTH: f32 = 788.0;
 const MAP_WIDTH: f32 = 276.0;
 const GAP: f32 = 16.0;
-/// Every row of the boxes: a name and two lines under it, so a row that changes stays put.
-const ROW_HEIGHT: f32 = 48.0;
+/// The height of a line of every text here, as a factor of the font's own.
+const LINE_SPACING: f32 = 1.0;
 /// What the title, the foot and the margins take from the screen's height.
 const CHROME: f32 = 160.0;
 const PILL_HEIGHT: f32 = 28.0;
@@ -256,8 +256,9 @@ fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<We
             // The mock-up's greys, brighter than the DAW chrome's.
             ui.visuals_mut().widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(180);
             ui.visuals_mut().weak_text_color = Some(egui::Color32::from_gray(140));
-            ui.label(heading(ui, texts::text("welcome.title"), 20.0));
-            ui.label(texts::text("welcome.intro"));
+            let title = heading(ui, texts::text("welcome.title")).size(20.0);
+            ui.label(title.line_height(Some(line_height(ui, 20.0))));
+            ui.label(words(ui, texts::text("welcome.intro")));
             ui.add_space(18.0);
             let height = ctx.content_rect().height() - CHROME;
             egui::ScrollArea::vertical()
@@ -290,10 +291,31 @@ fn rule(ui: &mut egui::Ui) {
     ui.add_space(8.0);
 }
 
-fn heading(ui: &egui::Ui, text: &str, size: f32) -> egui::RichText {
+fn line_height(ui: &egui::Ui, size: f32) -> f32 {
+    let font = egui::FontId::proportional(size);
+    ui.fonts_mut(|f| f.row_height(&font)) * LINE_SPACING
+}
+
+/// A text for a label, at the screen's one size and line spacing.
+fn words(ui: &egui::Ui, text: impl Into<String>) -> egui::RichText {
+    let size = crate::UI_FONT_SIZE;
+    let height = line_height(ui, size);
     egui::RichText::new(text)
         .size(size)
-        .color(ui.visuals().strong_text_color())
+        .line_height(Some(height))
+}
+
+/// The same for a text laid out by hand.
+fn format(ui: &egui::Ui, color: egui::Color32) -> egui::TextFormat {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    egui::TextFormat {
+        line_height: Some(line_height(ui, font.size)),
+        ..egui::TextFormat::simple(font, color)
+    }
+}
+
+fn heading(ui: &egui::Ui, text: &str) -> egui::RichText {
+    words(ui, text).color(ui.visuals().strong_text_color())
 }
 
 /// The two boxes, Get ready and Start, equal in width and height.
@@ -335,7 +357,7 @@ fn pane(ui: &mut egui::Ui, width: f32, title: &str, add: impl FnOnce(&mut egui::
         let shown = frame.show(ui, |ui| {
             ui.set_width(width - 32.0);
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(heading(ui, title, crate::UI_FONT_SIZE));
+            ui.label(heading(ui, title));
             ui.add_space(2.0);
             add(ui);
         });
@@ -393,7 +415,6 @@ fn get_ready(
         }
     });
     if let Some(pack) = now.pack {
-        ui.separator();
         samples(ui, pack, now.ended.as_ref(), action);
     }
     if now.catalogue {
@@ -411,15 +432,14 @@ fn get_ready(
 fn audio_link(ui: &mut egui::Ui) -> bool {
     let sentence = texts::text("welcome.check_audio");
     let (before, after) = sentence.split_once("{link}").unwrap_or((sentence, ""));
-    let small = |text: &str| egui::RichText::new(text).size(12.0);
     // Not `horizontal`: that is as tall as a pill.
     let line = egui::Layout::left_to_right(egui::Align::Min);
     let size = egui::vec2(ui.available_width(), 0.0);
     let shown = ui.allocate_ui_with_layout(size, line, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.label(small(before).weak());
-        let link = ui.link(small(texts::text("welcome.audio_settings")));
-        ui.label(small(after).weak());
+        ui.label(words(ui, before).weak());
+        let link = ui.link(words(ui, texts::text("welcome.audio_settings")));
+        ui.label(words(ui, after).weak());
         link
     });
     let link = shown.inner;
@@ -427,7 +447,7 @@ fn audio_link(ui: &mut egui::Ui) -> bool {
     link.clicked()
 }
 
-/// The starter pack's row: its line and one button follow the download.
+/// The starter pack's row: its line and one button follow the download. None once it is there.
 fn samples(
     ui: &mut egui::Ui,
     pack: StarterPackView,
@@ -461,8 +481,9 @@ fn samples(
             Some("starter_pack.cancel"),
         ),
         StarterPackView::Unpacking => (texts::text("starter_pack.unpacking").into(), None),
-        StarterPackView::Listed => (String::new(), None),
+        StarterPackView::Listed => return,
     };
+    ui.separator();
     row(ui, texts::text("welcome.samples"), &about, |ui| {
         let Some(key) = button else {
             return;
@@ -520,9 +541,13 @@ fn song_name(song: &Path) -> String {
 }
 
 /// One row of a box: a name, a weak line under it (two lines at most, the rest on hover)
-/// and a button at the right. Gives the bottom of its text.
+/// and a button at the right. Gives the bottom of its text. Every row is as high as its three
+/// lines, so one that changes stays put.
 fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui::Ui)) -> f32 {
-    let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+    let line = line_height(ui, crate::UI_FONT_SIZE);
+    // A laid-out line is rounded the same way.
+    let height = 3.0 * line.round_to_pixels(ui.pixels_per_point());
+    let size = egui::vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
@@ -531,17 +556,17 @@ fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui
     let width = ui.available_width();
     let visuals = ui.visuals();
     let (strong, weak) = (visuals.strong_text_color(), visuals.weak_text_color());
-    let galley = |text: &str, size: f32, color: egui::Color32, rows: usize| {
-        let font = egui::FontId::proportional(size);
-        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
+    let galley = |text: &str, color: egui::Color32, rows: usize| {
+        let mut job = egui::text::LayoutJob::single_section(text.to_string(), format(&ui, color));
+        job.wrap.max_width = width;
         job.wrap.max_rows = rows;
         ui.painter().layout_job(job)
     };
-    let name = galley(name, crate::UI_FONT_SIZE, strong, 1);
-    let line = galley(about, 12.0, weak, 2);
+    let name = galley(name, strong, 1);
+    let line = galley(about, weak, 2);
     let (name_height, line_height, elided) = (name.size().y, line.size().y, line.elided);
     // The whole height, so the name sits at the top however many lines follow.
-    let size = egui::vec2(width, ROW_HEIGHT);
+    let size = egui::vec2(width, height);
     let (text, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter().galley(text.min, name, strong);
     ui.painter()
@@ -562,10 +587,8 @@ fn how(ui: &mut egui::Ui) {
         let (first, rest) = text.split_at(text.find(' ').unwrap_or(text.len()));
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = column - NUMBER_ROOM;
-        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         for (part, color) in [(first, strong), (rest, normal)] {
-            let format = egui::TextFormat::simple(font.clone(), color);
-            job.append(part, 0.0, format);
+            job.append(part, 0.0, format(ui, color));
         }
         ui.painter().layout_job(job)
     });
@@ -615,7 +638,7 @@ fn window_map(ui: &egui::Ui, origin: egui::Pos2, lit: usize) {
     for (step, x, y, width, height, name, number_y) in [
         (1, 4.0, 18.0, 48.0, 128.0, "welcome.map.browser", 78.0),
         // Tracks: its two parts touch.
-        (2, 56.0, 18.0, 48.0, 84.0, "welcome.map.instruments", 56.0),
+        (2, 56.0, 18.0, 48.0, 84.0, "welcome.map.tracks", 56.0),
         (3, 104.0, 18.0, 124.0, 84.0, "welcome.map.clips", 56.0),
         (4, 56.0, 106.0, 172.0, 40.0, "welcome.map.effects", 119.0),
         (5, 232.0, 18.0, 40.0, 84.0, "welcome.map.mixer", 56.0),
@@ -653,12 +676,13 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
         ui.vertical(|ui| {
             ui.set_width(MAP_WIDTH);
             let title = texts::text("welcome.keyboard");
-            ui.label(heading(ui, title, crate::UI_FONT_SIZE));
+            ui.label(heading(ui, title));
             // "D minor": the picker's names, without the mode's in brackets.
             let root = pitch_class_name_in_key(layout.root, layout.note_key());
             let scale = layout.scale.name().split(" (").next().unwrap_or_default();
             let key = format!("{root} {}", scale.to_lowercase());
-            ui.label(texts::fill("welcome.keyboard_about", &[("key", &key)]));
+            let about = texts::fill("welcome.keyboard_about", &[("key", &key)]);
+            ui.label(words(ui, about));
         });
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         let piano = piano_strip_hinted(
@@ -685,15 +709,14 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
     let scheme = crate::controls::current();
     let delete = capitalized(&scheme.describe(Intention::DeleteItem));
     let title = texts::text("welcome.practice");
-    ui.label(heading(ui, title, crate::UI_FONT_SIZE));
+    ui.label(heading(ui, title));
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.vertical(|ui| {
             ui.set_width(MAP_WIDTH);
-            ui.label(texts::fill(
-                "welcome.practice_knob",
-                &[("fine", &scheme.fine_key().label())],
-            ));
+            let fine = scheme.fine_key().label();
+            let text = texts::fill("welcome.practice_knob", &[("fine", &fine)]);
+            ui.label(words(ui, text));
             ui.add_space(8.0);
             let percent = KnobFormat::Percent {
                 hundred_percent_at: 100.0,
@@ -714,20 +737,21 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
         ui.vertical(|ui| {
             let size = egui::vec2(WIDTH - MAP_WIDTH - GAP, PRACTICE_HEIGHT);
             ui.set_width(size.x);
-            ui.label(texts::fill(
+            let text = texts::fill(
                 "welcome.practice_notes_and_clips",
                 &[
                     ("copy", &scheme.copy().label()),
                     ("grid", &scheme.grid().label()),
                     ("delete", &delete),
                 ],
-            ));
+            );
+            ui.label(words(ui, text));
             ui.add_space(8.0);
             let playhead = practice
                 .playing
                 .map(|(_, beat)| beat as f32 % PRACTICE_BEATS);
             draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size, playhead);
-            ui.label(texts::text("welcome.practice_space"));
+            ui.label(words(ui, texts::text("welcome.practice_space")));
         });
     });
 }

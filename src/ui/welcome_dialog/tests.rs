@@ -378,7 +378,7 @@ fn a_download_that_ended_short_says_so_beside_its_button() {
 }
 
 #[test]
-fn the_packs_name_and_the_row_under_it_stay_put_in_every_state() {
+fn the_packs_name_and_the_row_under_it_stay_put_until_it_is_there() {
     let long = "curl: (6) Could not resolve host: ".repeat(8);
     let idle = |ended| (PACK, ended);
     let at = [
@@ -390,7 +390,6 @@ fn the_packs_name_and_the_row_under_it_stay_put_in_every_state() {
             None,
         ),
         (Some(StarterPackView::Unpacking), None),
-        (Some(StarterPackView::Listed), None),
     ]
     .map(|(pack, ended)| {
         let (mut dialog, screen) = (full(), Screen::new());
@@ -400,6 +399,28 @@ fn the_packs_name_and_the_row_under_it_stay_put_in_every_state() {
         ["welcome.samples", "welcome.find"].map(|key| screen.centre_of(texts::text(key), &mut draw))
     });
     assert!(at.iter().all(|p| *p == at[0]), "{at:?}");
+}
+
+#[test]
+fn every_text_has_one_size_and_the_samples_row_goes_once_the_pack_is_there() {
+    for (pack, drawn) in [(PACK, true), (Some(StarterPackView::Listed), false)] {
+        let (mut dialog, screen) = (full(), Screen::sized(egui::vec2(900.0, 1200.0)));
+        let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(pack)));
+        assert_eq!(has(&shown(&screen, &mut draw), "welcome.samples"), drawn);
+        for clipped in &screen.frame(Vec::new(), &mut draw).shapes {
+            crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                let egui::Shape::Text(t) = shape else { return };
+                let (text, size) = (
+                    t.galley.text(),
+                    t.galley.job.sections[0].format.font_id.size,
+                );
+                // The drawings' own: the map's names, the numbers and the notes' names.
+                if size != 8.0 && text.len() > 2 && text != texts::text("welcome.title") {
+                    assert_eq!(size, crate::UI_FONT_SIZE, "{text}");
+                }
+            });
+        }
+    }
 }
 
 #[test]

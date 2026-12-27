@@ -316,16 +316,16 @@
     "empty_about": "Start from a blank slate (for the daring)",
     "start_empty": "Start empty",
     "steps": {
-      "find": "Find samples (recorded audio), instruments, effects, and your own clips in the Browser on the left.",
+      "find": "Find samples, instruments, effects, and your own clips in the Browser (left).",
       "drag": "Drag an instrument or a sample from the Browser to the empty space to create a track.",
-      "clips": "Double-click to the right of an instrument to create a clip (a piece of music in which you can draw notes).",
+      "clips": "Double-click on a track to create a clip (a piece of music in which you can store notes).",
       "effects": "Drag effects like Reverb onto the Effects row; each track has its own.",
       "mix": "Mix in the Mixer: volume, pan (left / right), and routing of audio via draggable cables.",
       "finish": "Finish your song on Master; File > Export… saves your song as a WAV or MP3."
     },
     "map": {
       "browser": "Browser",
-      "instruments": "Instruments",
+      "tracks": "Tracks",
       "clips": "Clips",
       "effects": "Effects",
       "mixer": "Mixer",
