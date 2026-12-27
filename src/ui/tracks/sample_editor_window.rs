@@ -10,7 +10,7 @@ use crate::ui::widgets::{
     button_pill, l_knob_column_width, label_knob_row_of, label_knob_row_width, normalize_pill,
     pill_width_for, remove_dc_pill, sample_edit_pill_width, swap_stereo_pill, undo_redo_keys,
     waveform_playhead_ui, widget_state_scope, widget_state_scope_why, DisplaySound, IntKnob,
-    KnobFormat, KnobSize, MarkerBand, SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT,
+    KnobFormat, KnobSize, SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT,
     WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
@@ -33,7 +33,7 @@ pub(crate) struct SampleEditor {
     pub(crate) instance: u64,
     /// The sample's file was not there when the window opened.
     missing: bool,
-    display: SampleDisplay,
+    pub(super) display: SampleDisplay,
     /// The length `display`'s zoom was last set for.
     total_secs: f32,
     /// Where the Step and Fine knobs were last put (`tune_knobs`).
@@ -468,7 +468,7 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         );
     };
     let sound = DisplaySound {
-        frames: (total * view.rate) as usize,
+        frames: (total * view.rate).round() as usize,
         rate: view.rate,
         channels: 2,
         read: [&|_, _| 0.0; 2],
@@ -491,7 +491,6 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         return;
     }
     let dim = crate::ui::sampler_ui::unplayed_dim(ui.visuals());
-    // An end, or a length, rounded up to a frame would put the end line a hair out of view.
     let frac = |secs: f64| (secs as f32 / total).min(1.0);
     let (from, to) = (view.clip.as_ref()).map_or((0.0, 0.0), |c| (c.start_beat, c.end_beat));
     plot.region(ui, 0.0, frac(from), dim);
@@ -505,9 +504,11 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         ui.painter().hline(plot.rect.x_range(), y, line);
     }
     if let Some(clip) = &view.clip {
-        let (edge, height) = (theme::palette().selection_stroke, plot.rect.height());
-        for at in [from, to] {
-            plot.tick(ui, frac(at), MarkerBand::Upper, height, edge);
+        // An end can stand a rounding step outside the plot: `x_of` keeps it, the clip shows it.
+        let painter = ui.painter().with_clip_rect(plot.rect.expand(1.0));
+        let edge = egui::Stroke::new(1.0_f32, theme::palette().selection_stroke);
+        for x in [from, to].iter().filter_map(|&at| plot.x_of(frac(at))) {
+            painter.vline(x, plot.rect.y_range(), edge);
         }
         let (time, whole) = seconds(&plot);
         draw_fade_curves(

@@ -212,6 +212,16 @@ fn lines_mark_full_scale_and_the_played_parts_ends() {
     let dim = crate::ui::sampler_ui::unplayed_dim(&crate::fonts::context().global_style().visuals);
     let dimmed = fills(&shapes, dim);
     assert_eq!(ends, [dimmed[0].right(), dimmed[1].left()]);
+
+    // Untrimmed and scrolled to its end, where the scroll's rounding puts the end past the plot.
+    let clip = &mut app.tracks[1].sample_instances[0];
+    (clip.trim_start, clip.length) = (0.0, PlacementLength::Pinned(2.0));
+    let display = &mut app.dialogs.sample_editor.as_mut().unwrap().display;
+    (display.visible_secs, display.scroll_secs) = (0.22, 1.0 - 0.22);
+    let mut lines = flat_shapes(&window_shapes(&mut app));
+    let edge = theme::palette().selection_stroke;
+    lines.retain(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == edge));
+    assert_eq!(lines.len(), 1);
 }
 
 #[test]
@@ -326,11 +336,9 @@ fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_w
     let gains = |app: &SlimphonicApp| [0, 1].map(|k| app.tracks[1].sample_instances[k].gain_db);
     let ctx = crate::fonts::context();
     let shapes = window_frame(&mut app, &ctx, Vec::new());
-    // Each row's last label, its pill's padding (`pill_width_for`'s) and the window's margin.
-    for last in ["Remove DC", "Keep onsets"] {
-        let last = find_text(&shapes, last).unwrap();
-        assert!(last.right() + 24.0 < MIN_WINDOW_SIZE.x, "{last:?}");
-    }
+    // The rightmost label, its pill's padding (`pill_width_for`'s) and the window's margin.
+    let last = find_text(&shapes, "Keep onsets").unwrap();
+    assert!(last.right() + 24.0 < MIN_WINDOW_SIZE.x, "{last:?}");
     drag_knob(&mut app, "Gain", &[8.0, 16.0, 24.0]);
     let [dragged, neighbour] = gains(&app);
     // 24 px at the slice Gain knob's pace.
