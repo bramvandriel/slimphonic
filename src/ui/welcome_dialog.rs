@@ -839,7 +839,6 @@ impl SlimphonicApp {
                 if fed.key == egui::Key::Space && !asking {
                     let playing = &mut dialog.practice.playing;
                     *playing = playing.is_none().then_some((feed.time, 0.0));
-                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, fed.key));
                 }
                 let note = note_for_physical_key(fed.key, layout);
                 if let KeyPress::Start(note) = dialog.keys.press(fed.key, note) {

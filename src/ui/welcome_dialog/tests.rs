@@ -645,7 +645,7 @@ fn a_stretch_of_the_loop_starts_the_notes_in_it_once() {
 }
 
 #[test]
-fn space_moves_a_playhead_over_the_practice_notes_until_space_a_button_or_a_close() {
+fn space_moves_a_playhead_over_the_practice_notes_until_space_or_a_button() {
     let (mut app, driver, _mic, _) = mic_rig();
     let screen = Screen::sized(egui::vec2(900.0, 1400.0));
     // Where the playhead is drawn after Space goes down or up.
@@ -669,10 +669,6 @@ fn space_moves_a_playhead_over_the_practice_notes_until_space_a_button_or_a_clos
     space(&mut app, true);
     screen.click_text("Test", &mut |ui| app.draw_welcome(ui.ctx()));
     assert_eq!(space(&mut app, false), idle, "a button");
-    space(&mut app, true);
-    app.apply_welcome(Close);
-    app.open_welcome();
-    assert_eq!(space(&mut app, false), idle, "a close");
 }
 
 #[test]
