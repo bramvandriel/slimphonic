@@ -93,9 +93,24 @@ impl CycleValues {
     }
 }
 
-/// A pill cycling the stepped `ctrl` through `values` (off, once, twice):
-/// unlit while it holds neither, lit like any selected pill at `once`,
-/// bright at `twice`, showing that state's word from `labels`.
+/// A pill cycling `current` through `values` (off, once, twice): unlit while it holds
+/// neither, lit like any selected pill at `once`, bright at `twice`, showing that state's
+/// word from `labels`; with it the value a click sets.
+pub(crate) fn cycle_pill(
+    ui: &mut egui::Ui,
+    current: i32,
+    labels: [&str; 3],
+    values: CycleValues,
+    size: egui::Vec2,
+) -> (egui::Response, Option<usize>) {
+    let state = values.state(current);
+    let lit = [PillLit::Off, PillLit::Selected, PillLit::Bright][state];
+    let response = pill_button_lit_sized(ui, labels[state], lit, size);
+    let next = response.clicked().then(|| values.next(current));
+    (response, next)
+}
+
+/// [`cycle_pill`] over the stepped `ctrl`.
 pub(crate) fn control_cycle_pill(
     ui: &mut egui::Ui,
     ctrl: &EffectControl,
@@ -104,11 +119,9 @@ pub(crate) fn control_cycle_pill(
     size: egui::Vec2,
 ) -> egui::Response {
     let current = ctrl.value.get().round() as i32;
-    let state = values.state(current);
-    let lit = [PillLit::Off, PillLit::Selected, PillLit::Bright][state];
-    let response = pill_button_lit_sized(ui, labels[state], lit, size);
-    if response.clicked() {
-        parameters::apply_user_edit(ctrl, values.next(current) as f32);
+    let (response, next) = cycle_pill(ui, current, labels, values, size);
+    if let Some(next) = next {
+        parameters::apply_user_edit(ctrl, next as f32);
     }
     response
 }

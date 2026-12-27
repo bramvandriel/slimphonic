@@ -1164,11 +1164,13 @@ waveform alone: the plot, its info strip and scrollbar take the extra width, the
 height (the panes keep their measured sizes, left-aligned; the lower rows and the piano strip
 move down with the plot). A wider plot reveals more of the sample at the same seconds per point
 (`follow_width`, the one place a resize touches the view, clamped to the sample), it does not
-stretch the picture; peaks are bucketed one per drawn point (256..=4096).
+stretch the picture; peaks are bucketed one per drawn point (256..=4096), zoomed out from an
+overview of each trace, zoomed in from the frames, by the lanes' rule
+(`waveform_overview::too_coarse`; `ui/widgets/sample_display.rs`).
 
 - **Browse for Sample**, a pill above the panes.
-- **The top row, the sample's own panes:** Sample (Normalize, Swap L/R, Remove DC) | Tune
-  (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its
+- **The top row, the sample's own panes:** Sample (Normalize, one pill cycling Off, Peak and
+  RMS and reading the mode while on; Swap L/R, Remove DC) | Tune (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its
   switch; Length, the bars the play region fills at the Sample Tempo: text and a knob flush
   right (`ValueKnob` over `LogRaw`; a drag or wheel snaps to the ladder 1/4 .. 32 bars, those
   within the tempo range, and with the fine key to whole beats; a double-click puts back

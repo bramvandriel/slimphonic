@@ -29,19 +29,18 @@ pub(crate) use slice_pane::{SliceAction, SliceEdit};
 
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
-    adsr_indices, button_pill, compute_waveform_peaks_rms_with, compute_waveform_peaks_with,
-    control_choice_pill, control_pills, db_format, drag_gesture_edge, draw_adsr_knob_cluster,
-    dropdown, envelope_curve_overlay_ui, envelope_curve_points, fine_scale, inactive_look,
-    label_knob_row_width, label_knob_row_with, labeled_knob_control_sized, percent_of_control,
-    piano_strip, pill_width_for, push_to_floor, split_hold, stretch_last, text_width, titled_pane,
-    titled_pane_with_switch, toggle_pill, top_row_gap, waveform_peaks_ui, waveform_playhead_ui,
-    waveform_region_ui, waveform_rms_ui, waveform_scrollbar, widget_state_scope,
-    widget_state_scope_why, AdsrLabels, AdsrLayout, BrowseDialog, DragField, DropdownOpts, IntKnob,
-    KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView, WidgetState,
-    ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
-    WAVEFORM_EDITOR_HEIGHT,
+    adsr_indices, bucket_count, button_pill, control_choice_pill, control_pills, db_format,
+    drag_gesture_edge, draw_adsr_knob_cluster, dropdown, envelope_curve_overlay_ui,
+    envelope_curve_points, fine_scale, inactive_look, label_knob_row_width, label_knob_row_with,
+    labeled_knob_control_sized, normalize_index, percent_of_control, piano_strip, pill_width_for,
+    push_to_floor, sample_edit_controls, split_hold, stretch_last, text_width, titled_pane,
+    titled_pane_with_switch, toggle_pill, top_row_gap, waveform_playhead_ui, waveform_region_ui,
+    widget_state_scope, widget_state_scope_why, AdsrLabels, AdsrLayout, BrowseDialog, DisplaySound,
+    DragField, DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, SampleDisplay,
+    ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT, PANEL_ROW_GAP,
+    PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
 };
-use crate::{effects, name_color, theme, InstrumentHandle};
+use crate::{effects, theme, InstrumentHandle};
 use sample_asset::{NormalizeMode, SampleEdits};
 
 /// GUI-side decoded copy of `handle.sample_path`, for drawing only;
@@ -53,28 +52,11 @@ pub(crate) struct WaveformCache {
     asset: Option<sample_asset::SampleAsset>,
     /// The tempo the file states itself, read with the asset whenever the path changes.
     file_tempo: Option<f32>,
-    /// The untouched file's peaks, drawn as a dim background trace.
-    /// Bucketed over the visible window only, so zooming reveals detail.
-    raw_peaks: Vec<(f32, f32)>,
-    edited_peaks: Vec<(f32, f32)>,
-    /// The edited trace's per-bucket RMS, the brighter core.
-    edited_rms: Vec<f32>,
-    applied_edits: Option<SampleEdits>,
-    /// The zoom/pan window in seconds, not beats: scrolling through audio
-    /// shouldn't jump when the tempo changes.
-    visible_secs: f32,
-    scroll_secs: f32,
-    /// `(scroll_secs, visible_secs, buckets)` the peaks were last computed for.
-    applied_view: Option<(f32, f32, usize)>,
-    /// The waveform's drawn width last frame (`None` on a sample's first), so a resize can
-    /// reveal or hide sample at the same seconds per point.
-    drawn_width: Option<f32>,
+    /// The zoom, scroll and peaks of the waveform.
+    display: SampleDisplay,
     /// What the window gives the waveform beyond the measured panel size (`set_extra_room`;
     /// zero in a measuring pass).
     extra: egui::Vec2,
-    /// How many times the peaks were recomputed, for the tests.
-    #[cfg(test)]
-    peak_passes: u32,
     /// Whether a dragged loop marker snaps to the tempo grid; independent
     /// of the transport's `snap_enabled`. Off by default, since most
     /// samples aren't tempo-locked.
@@ -119,27 +101,6 @@ impl WaveformCache {
     }
 }
 
-/// The fewest and most peak buckets a view takes; one per point of drawn width between.
-const WAVEFORM_BUCKETS: std::ops::RangeInclusive<usize> = 256..=4096;
-
-/// The peak buckets for a waveform `width` points wide.
-fn bucket_count(width: f32) -> usize {
-    (width.round() as usize).clamp(*WAVEFORM_BUCKETS.start(), *WAVEFORM_BUCKETS.end())
-}
-
-/// Keeps the seconds per point when the waveform's width changes, so a wider plot reveals more
-/// of the sample and a narrower one hides some; the view stays inside the sample. The one
-/// place a resize touches the view.
-fn follow_width(cache: &mut WaveformCache, width: f32) {
-    let total = cache_total_secs(cache);
-    if let Some(before) = cache.drawn_width.filter(|&w| w > 0.0 && w != width) {
-        if total > 0.0 {
-            cache.visible_secs = (cache.visible_secs * width / before).clamp(0.0, total);
-            cache.scroll_secs = cache.scroll_secs.clamp(0.0, total - cache.visible_secs);
-        }
-    }
-    cache.drawn_width = Some(width);
-}
 /// How far (in frames, both directions) zero-crossing snap searches;
 /// about 40ms at typical rates.
 const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
@@ -191,12 +152,6 @@ fn loop_mode_pills() -> [PillSpec<'static>; 3] {
 }
 /// The space between a pane's columns (Loop's), on top of the item spacing.
 const COLUMN_GAP: f32 = 12.0;
-/// The Sample pane's toggles: (param, pill label, hover key), one column.
-const SAMPLE_TOGGLES: [(&str, &str, &str); 3] = [
-    ("Normalize", "Normalize", "sampler.normalize"),
-    ("Swap Stereo", "Swap L/R", "sampler.swap_stereo"),
-    ("Remove DC Offset", "Remove DC", "sampler.remove_dc"),
-];
 const GRID_LABEL: &str = "Grid";
 const START_ZERO_LABEL: &str = "Start\u{2192}0";
 const END_ZERO_LABEL: &str = "End\u{2192}0";
@@ -267,57 +222,7 @@ fn ensure_waveform_cache(cache: &mut WaveformCache, sample_path: &Option<PathBuf
             }
         });
         // A (re)loaded sample opens fully zoomed out.
-        cache.visible_secs = cache_total_secs(cache).max(0.001);
-        cache.scroll_secs = 0.0;
-        cache.raw_peaks.clear();
-        cache.edited_peaks.clear();
-        cache.edited_rms.clear();
-        cache.applied_edits = None;
-        cache.applied_view = None;
-        cache.drawn_width = None;
-    }
-}
-
-/// Recomputes the peaks over the visible range, `buckets` of them, when the edits, the view or
-/// the bucket count changed. Costs one scan of the visible frames per trace, as before.
-fn refresh_peaks(cache: &mut WaveformCache, handle: &InstrumentHandle, buckets: usize) {
-    let Some(asset) = cache.asset.as_mut() else {
-        return;
-    };
-    let edits = current_edits(handle);
-    let view = (cache.scroll_secs, cache.visible_secs, buckets);
-    if cache.applied_edits == Some(edits) && cache.applied_view == Some(view) {
-        return;
-    }
-    asset.set_edits(edits);
-
-    // Bucket both traces over the visible range, clamped to the asset's
-    // bounds so a stale view can't panic.
-    let sr = asset.sample_rate as f32;
-    let frame_count = asset.frame_count() as i64;
-    let start_frame = ((cache.scroll_secs * sr).round() as i64).clamp(0, frame_count);
-    let end_frame = (((cache.scroll_secs + cache.visible_secs) * sr).round() as i64)
-        .clamp(start_frame, frame_count);
-    let visible_frame_count = (end_frame - start_frame).max(0) as usize;
-
-    let raw_channels = asset.channels.max(1) as usize;
-    let raw_data = asset.raw_data();
-    cache.raw_peaks =
-        compute_waveform_peaks_with(visible_frame_count, asset.channels, buckets, |ch, frame| {
-            let idx = (frame + start_frame) as usize * raw_channels + ch;
-            raw_data.get(idx).copied().unwrap_or(0.0)
-        });
-    (cache.edited_peaks, cache.edited_rms) = compute_waveform_peaks_rms_with(
-        visible_frame_count,
-        asset.channels,
-        buckets,
-        |ch, frame| asset.read_edited(ch, frame + start_frame),
-    );
-    cache.applied_edits = Some(edits);
-    cache.applied_view = Some(view);
-    #[cfg(test)]
-    {
-        cache.peak_passes += 1;
+        cache.display = SampleDisplay::zoomed_out(cache_total_secs(cache));
     }
 }
 
@@ -593,8 +498,11 @@ fn draw_panel(
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, BLOCK_GAP);
         let sizes = RowSizes::measure(ui, salt);
         let wave_width = sizes.width + cache.extra.x;
-        follow_width(cache, wave_width);
-        refresh_peaks(cache, handle, bucket_count(wave_width));
+        let edits = current_edits(handle);
+        if let Some(asset) = cache.asset.as_mut().filter(|a| a.edits() != edits) {
+            asset.set_edits(edits);
+            cache.display.sound_changed();
+        }
         let picked = browse_for_sample(ui, handle, picker);
         top_row_gap(ui);
         let p = Panes {
@@ -968,11 +876,19 @@ fn knob(
 /// Normalize, Swap L/R and Remove DC: one column.
 fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Sample", height, width, |ui| {
-        let labels = SAMPLE_TOGGLES.map(|(_, label, _)| label);
-        let w = pill_width_for(ui, &labels);
-        for (name, label, hover) in SAMPLE_TOGGLES {
-            if let Some(c) = p.control(name) {
-                toggle_pill(ui, c, label, w).on_hover_text(texts::text(hover));
+        let values = |e: SampleEdits| {
+            [
+                ("Normalize", normalize_index(e.normalize) as f32),
+                ("Swap Stereo", f32::from(u8::from(e.swap_stereo))),
+                ("Remove DC Offset", f32::from(u8::from(e.remove_dc_offset))),
+            ]
+        };
+        let edits = current_edits(p.handle);
+        if let Some(next) = sample_edit_controls(ui, edits) {
+            for (was, (name, value)) in values(edits).into_iter().zip(values(next)) {
+                if let Some(c) = p.control(name).filter(|_| was.1 != value) {
+                    crate::parameters::apply_user_edit(c, value);
+                }
             }
         }
     })
@@ -1647,53 +1563,25 @@ fn draw_display(
         repitch,
         total_secs,
     };
-    let view = WaveView::begin(
-        ui,
-        width,
-        WAVEFORM_EDITOR_HEIGHT + cache.extra.y,
-        total_secs,
-        &mut cache.scroll_secs,
-        &mut cache.visible_secs,
-    );
+    let asset = cache.asset.as_ref();
+    let (raw_data, channels) = asset.map_or((&[][..], 1), |a| (a.raw_data(), a.channels.max(1)));
+    let raw = |ch, frame| {
+        let idx = frame as usize * usize::from(channels) + ch;
+        raw_data.get(idx).copied().unwrap_or(0.0)
+    };
+    let edited = |ch, frame| asset.map_or(0.0, |a| a.read_edited(ch, frame));
+    let sound = asset.map(|asset| DisplaySound {
+        frames: asset.frame_count(),
+        rate: asset.sample_rate as f32,
+        channels,
+        read: [&raw, &edited],
+    });
+    let size = egui::vec2(width, WAVEFORM_EDITOR_HEIGHT + cache.extra.y);
+    let map = crate::tempo_map::TempoMap::flat(f64::from(grid_bpm));
+    let salt = (Arc::as_ptr(p.handle), "waveform_scrollbar");
+    let view = (cache.display).draw(ui, size, sound.as_ref(), (&map, meter), EMPTY_TEXT, salt);
     let plot_rect = view.rect;
-
-    if cache.raw_peaks.is_empty() {
-        view.empty_text(ui, EMPTY_TEXT);
-    } else {
-        view.tempo_grid(
-            ui,
-            &crate::tempo_map::TempoMap::flat(f64::from(grid_bpm)),
-            meter,
-        );
-        // Plain light grey, not the plugin's accent: `inactive.fg_stroke`
-        // is what the accent takeover repurposes for knob rings and pill
-        // borders; `noninteractive.fg_stroke` is never touched by it.
-        let trace = ui.visuals().widgets.noninteractive.fg_stroke.color;
-        waveform_peaks_ui(
-            ui,
-            plot_rect,
-            &cache.raw_peaks,
-            name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2),
-        );
-        waveform_peaks_ui(ui, plot_rect, &cache.edited_peaks, trace);
-        waveform_rms_ui(
-            ui,
-            plot_rect,
-            &cache.edited_peaks,
-            &cache.edited_rms,
-            name_color::lighten_toward_white(trace, 0.35),
-        );
-    }
-
-    // Always reserved, so loading a sample never changes the panel's size.
-    waveform_scrollbar(
-        ui,
-        width,
-        (Arc::as_ptr(p.handle), "waveform_scrollbar"),
-        total_secs,
-        cache.visible_secs,
-        &mut cache.scroll_secs,
-    );
+    let drawn_wave = !cache.display.raw_peaks.is_empty();
 
     let colors = theme::palette();
     let (Some(loop_start), Some(loop_end), Some(crossfade), Some(play_start), Some(play_end)) = (
@@ -1755,12 +1643,12 @@ fn draw_display(
     };
 
     // Under the dimming, which then covers the strength marks outside the play region too.
-    if let Some((slices, sounding)) = slices.filter(|_| !cache.raw_peaks.is_empty()) {
+    if let Some((slices, sounding)) = slices.filter(|_| drawn_wave) {
         let onsets = cache.onsets.as_deref().unwrap_or_default();
         slice_pane::draw_on_waveform(ui, &view, slices, onsets, sounding);
     }
     // What lies outside the play region never sounds: dimmed over the peaks.
-    if !cache.raw_peaks.is_empty() {
+    if drawn_wave {
         let dim = unplayed_dim(ui.visuals());
         waveform_region_ui(
             ui,
@@ -1855,7 +1743,7 @@ fn draw_display(
     // reachable.
     let mut markers = ui.new_child(egui::UiBuilder::new().max_rect(plot_rect));
     // Before the play markers, which are then over the slice lines' zones and win there.
-    let edits = match slices.filter(|_| !cache.raw_peaks.is_empty()) {
+    let edits = match slices.filter(|_| drawn_wave) {
         Some((slices, _)) => slice_pane::edit_on_waveform(
             &mut markers,
             &view,

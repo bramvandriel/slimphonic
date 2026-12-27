@@ -76,7 +76,7 @@ impl Harness {
             .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5)
             .collect();
         h.cache.asset = Some(sample_asset::SampleAsset::new(2, 48_000, samples));
-        h.cache.visible_secs = 1.0;
+        h.cache.display.visible_secs = 1.0;
         h
     }
 
@@ -1556,6 +1556,15 @@ fn stretch_switch_pos(h: &mut Harness) -> egui::Pos2 {
     let heading = text(&shapes, "STRETCH");
     let plate = plates(&shapes)[STRETCH];
     egui::pos2(plate.right() - 12.0, heading.center().y)
+}
+
+#[test]
+fn a_click_on_the_normalize_pill_steps_off_peak_rms() {
+    let mut h = Harness::loaded();
+    for (reads, sets) in [("Normalize", 1.0), ("Peak", 2.0), ("RMS", 0.0)] {
+        click_text(&mut h, reads);
+        assert_eq!(h.get("Normalize"), sets, "{reads}");
+    }
 }
 
 #[test]

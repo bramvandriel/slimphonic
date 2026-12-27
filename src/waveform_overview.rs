@@ -37,6 +37,16 @@ pub(crate) const OVERVIEW_PAIRS_PER_SECOND: u32 = 256;
 /// minutes) gets a coarser rate, not a bigger array.
 pub(crate) const OVERVIEW_MAX_BUCKETS: usize = 1 << 20;
 
+/// The overview resolves a column while it has at least this many buckets in it; closer,
+/// a picture with the sound's frames in hand is drawn from those.
+const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
+
+/// Whether `columns` pixel columns over `secs` seconds are closer than an overview of
+/// `buckets_per_second` resolves.
+pub(crate) fn too_coarse(secs: f32, buckets_per_second: f32, columns: usize) -> bool {
+    secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN
+}
+
 /// Min/max per channel at a fixed rate, for the whole file.
 #[derive(Clone)]
 pub(crate) struct WaveformOverview {
@@ -279,19 +289,25 @@ pub(crate) fn columns_for(
     if buckets.is_empty() || buckets_per_second <= 0.0 {
         return Vec::new();
     }
-    let bucket_count = buckets.len();
-    let rate = f64::from(buckets_per_second);
-    edges
-        .windows(2)
-        .map(|pair| {
-            // Half-open on both sides: the bucket straddling the right edge belongs to
-            // the next column, so adjacent columns never share a bucket and a
-            // one-bucket spike lands in exactly one column.
-            let b0 = ((pair[0] * rate).floor().max(0.0) as usize).min(bucket_count - 1);
-            let b1 = ((pair[1] * rate).floor().max(0.0) as usize).clamp(b0 + 1, bucket_count);
-            merge_range(&buckets[b0..b1])
-        })
+    column_ranges(buckets.len(), f64::from(buckets_per_second), edges)
+        .map(|range| merge_range(&buckets[range]))
         .collect()
+}
+
+/// Which of `bucket_count` buckets (at least one), `rate` per unit of `edges`, each column shows.
+pub(crate) fn column_ranges(
+    bucket_count: usize,
+    rate: f64,
+    edges: &[f64],
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    edges.windows(2).map(move |pair| {
+        // Half-open on both sides: the bucket straddling the right edge belongs to
+        // the next column, so adjacent columns never share a bucket and a
+        // one-bucket spike lands in exactly one column.
+        let b0 = ((pair[0] * rate).floor().max(0.0) as usize).min(bucket_count - 1);
+        let b1 = ((pair[1] * rate).floor().max(0.0) as usize).clamp(b0 + 1, bucket_count);
+        b0..b1
+    })
 }
 
 /// One column per pixel straight from interleaved stereo `samples`, column `i` spanning the

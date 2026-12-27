@@ -892,10 +892,6 @@ pub(crate) struct ClipFrames<'a> {
     pub song_secs_per_beat: f32,
 }
 
-/// The overview resolves a column while it has at least this many buckets in it; closer,
-/// a clip with its render in hand is drawn from its frames.
-const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
-
 /// Draws a placed sample clip's waveform (a library overview, or a
 /// growing take's own live buckets -- both share this) into `clip_rect`,
 /// clipped to `lane_rect`'s own visible columns
@@ -975,7 +971,7 @@ pub(super) fn draw_clip_waveform(
     let columns = wave_rect.width().round().max(1.0) as usize;
     let source_secs = (last_beat - first_beat) * source_secs_per_beat;
     let overview_too_coarse =
-        source_secs * buckets_per_second / (columns as f32) < OVERVIEW_BUCKETS_PER_COLUMN;
+        crate::waveform_overview::too_coarse(source_secs, buckets_per_second, columns);
     // Zoomed in past the overview: the frames the clip plays, exact at any zoom (Bram,
     // 2026-10-30: edits at the 20 ms scale need the real waveform, not 4 ms blocks).
     // The columns' edges in clip beats, once, in f64: under a tempo change a pixel is not a

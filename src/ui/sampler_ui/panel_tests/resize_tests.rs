@@ -8,7 +8,7 @@ use crate::ui::panel_probe::walk;
 /// A loaded one-second sample zoomed to `visible` seconds, drawn twice at the measured size.
 fn zoomed(visible: f32) -> (Harness, egui::Rect) {
     let mut h = Harness::loaded();
-    h.cache.visible_secs = visible;
+    h.cache.display.visible_secs = visible;
     h.run(Vec::new());
     let plot = waveform_frame(&h.shapes());
     (h, plot)
@@ -30,14 +30,14 @@ fn frame_of_height(shapes: &[egui::epaint::ClippedShape], height: f32) -> egui::
 }
 
 fn secs_per_point(h: &Harness, plot: egui::Rect) -> f32 {
-    h.cache.visible_secs / plot.width()
+    h.cache.display.visible_secs / plot.width()
 }
 
 #[test]
 fn extra_width_widens_the_plot_not_the_panes_and_keeps_the_seconds_per_point() {
     let (mut h, before) = zoomed(0.5);
     let plates_before = plates(&h.shapes());
-    let (visible_before, rate_before) = (h.cache.visible_secs, secs_per_point(&h, before));
+    let (visible_before, rate_before) = (h.cache.display.visible_secs, secs_per_point(&h, before));
 
     h.cache.extra = egui::vec2(300.0, 0.0);
     let shapes = h.shapes();
@@ -45,7 +45,7 @@ fn extra_width_widens_the_plot_not_the_panes_and_keeps_the_seconds_per_point() {
     assert_eq!(after.width(), before.width() + 300.0);
     assert_eq!(after.height(), before.height());
     assert_eq!(plates(&shapes), plates_before, "the panes keep their sizes");
-    assert!(h.cache.visible_secs > visible_before);
+    assert!(h.cache.display.visible_secs > visible_before);
     assert!((secs_per_point(&h, after) - rate_before).abs() < 1e-6);
 }
 
@@ -54,8 +54,8 @@ fn a_whole_sample_in_view_stays_whole_when_the_plot_widens() {
     let (mut h, _) = zoomed(1.0);
     h.cache.extra = egui::vec2(300.0, 0.0);
     h.run(Vec::new());
-    assert_eq!(h.cache.visible_secs, 1.0);
-    assert_eq!(h.cache.scroll_secs, 0.0);
+    assert_eq!(h.cache.display.visible_secs, 1.0);
+    assert_eq!(h.cache.display.scroll_secs, 0.0);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn narrowing_back_restores_the_view() {
     h.run(Vec::new());
     h.cache.extra = egui::Vec2::ZERO;
     h.run(Vec::new());
-    assert!((h.cache.visible_secs - 0.4).abs() < 1e-4);
+    assert!((h.cache.display.visible_secs - 0.4).abs() < 1e-4);
 }
 
 #[test]
@@ -91,21 +91,25 @@ fn extra_height_makes_the_plot_taller_and_the_lower_panes_keep_their_distance_fr
 #[test]
 fn the_peak_buckets_follow_the_drawn_width_and_a_steady_size_recomputes_nothing() {
     let (mut h, plot) = zoomed(1.0);
-    assert_eq!(h.cache.raw_peaks.len(), bucket_count(plot.width()));
-    assert_eq!(h.cache.edited_peaks.len(), h.cache.raw_peaks.len());
+    assert_eq!(h.cache.display.raw_peaks.len(), bucket_count(plot.width()));
+    let edited = h.cache.display.edited_peaks.len();
+    assert_eq!(edited, h.cache.display.raw_peaks.len());
     for _ in 0..5 {
         h.run(Vec::new());
     }
-    assert_eq!(h.cache.peak_passes, 1);
+    assert_eq!(h.cache.display.peak_passes, 1);
 
     h.cache.extra = egui::vec2(300.0, 0.0);
     let wide = waveform_frame(&h.shapes());
-    assert_eq!(h.cache.raw_peaks.len(), bucket_count(wide.width()));
-    assert!(h.cache.raw_peaks.len() > bucket_count(plot.width()));
+    assert_eq!(h.cache.display.raw_peaks.len(), bucket_count(wide.width()));
+    assert!(h.cache.display.raw_peaks.len() > bucket_count(plot.width()));
     for _ in 0..5 {
         h.run(Vec::new());
     }
-    assert_eq!(h.cache.peak_passes, 2, "one recompute for the resize");
+    assert_eq!(
+        h.cache.display.peak_passes, 2,
+        "one recompute for the resize"
+    );
 }
 
 #[test]

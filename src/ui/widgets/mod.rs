@@ -78,6 +78,9 @@ mod rate_control;
 mod response_graph;
 #[cfg(test)]
 mod response_graph_tests;
+mod sample_display;
+#[cfg(test)]
+mod sample_display_tests;
 mod select_box;
 mod shortcuts;
 #[cfg(test)]
@@ -122,6 +125,7 @@ pub(crate) use rate_control::*;
 #[cfg(test)]
 pub(crate) use response_graph::response_columns;
 pub(crate) use response_graph::{blend, response_graph, sampled, GraphEdit, Spread};
+pub(crate) use sample_display::*;
 pub(crate) use select_box::*;
 pub(crate) use shortcuts::*;
 pub(crate) use smooth_curve::smooth_through;
