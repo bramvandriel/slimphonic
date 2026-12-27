@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsChild,
@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SetWindowsHookExW, ShowWindow, CW_USEDEFAULT, GA_PARENT, GA_ROOT,
     GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NULL,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NULL,
     WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     WS_THICKFRAME,
@@ -140,7 +140,7 @@ pub(super) struct CompanionKeys {
     held: Vec<Key>,
     /// Taken presses and releases since the last `route_keys`.
     events: Vec<GrabbedKey>,
-    /// The window that had the focus when the one around the companion was deactivated.
+    /// The window that had the focus when the wrapper was pressed or deactivated.
     focus_left: isize,
 }
 
@@ -253,6 +253,9 @@ fn focus_pressed(clicked: HWND) {
         // A wrapper has no child windows but the companion.
         let on_wrapper = clicked != window && clicked == unsafe { GetAncestor(window, GA_ROOT) };
         moves |= in_plugin && !focus_in_plugin || on_wrapper && focus_in_plugin;
+        if on_wrapper && focus_in_plugin {
+            c.focus_left = focus as isize;
+        }
     });
     if moves {
         gui_debug!("press: focus {focus:?} -> {clicked:?}");
@@ -260,9 +263,9 @@ fn focus_pressed(clicked: HWND) {
     }
 }
 
-/// Added to the window procedure of the window around a companion. When that window is active
-/// again Windows focuses it, not the plugin's window inside that had the focus: that one is noted
-/// when it goes and gets the focus back.
+/// Gives the plugin's window its focus back when the window around the companion is active again:
+/// Windows focuses that one itself. A subclass, as `WM_ACTIVATE` is sent, not posted: `key_hook`
+/// never sees it.
 unsafe extern "system" fn focus_keeper(
     root: HWND,
     message: u32,
@@ -271,6 +274,9 @@ unsafe extern "system" fn focus_keeper(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(root, Some(focus_keeper), 0) };
+    }
     let result = unsafe { DefSubclassProc(root, message, wparam, lparam) };
     if message == WM_ACTIVATE {
         let (active, focus) = (wparam & 0xffff != 0, unsafe { GetFocus() });
@@ -346,14 +352,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         each_companion(|c| {
             let window = c.window as HWND;
             let inside = msg.hwnd == window || unsafe { IsChild(window, msg.hwnd) } != 0;
-            let taken = c.take(msg, removed, inside, modifiers);
-            if removed && matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-                let (to, focus, grab) = (msg.hwnd, unsafe { GetFocus() }, c.grab);
-                let taken = taken.is_some();
-                // Never which key: a password may be typed.
-                gui_debug!("key for {to:?}: in {window:?} {inside}, {focus:?}, {grab:?}, {taken}");
-            }
-            if let Some(event) = taken {
+            if let Some(event) = c.take(msg, removed, inside, modifiers) {
                 c.queue(event);
                 msg.message = WM_NULL;
             }
@@ -623,13 +622,23 @@ impl EmbeddedPluginGui {
 
     /// Which keys the hook takes from the plugin from now on.
     pub fn set_key_grab(&mut self, grab: KeyGrab) {
-        self.with_keys(|keys| {
+        let window = self.window as HWND;
+        let back = self.with_keys(|keys| {
+            let pill_lit = keys.grab.space && !grab.space;
             if grab != keys.grab {
                 // What was taken under a grab now gone is no longer the DAW's.
                 keys.events.retain(|event| grab.takes(event));
                 keys.grab = grab;
             }
+            let left = keys.focus_left as HWND;
+            let on_wrapper = unsafe { GetFocus() == GetAncestor(window, GA_ROOT) };
+            (pill_lit && on_wrapper && unsafe { IsChild(window, left) } != 0).then_some(left)
         });
+        // The press that lit the keyboard pill took the keyboard out of the plugin.
+        if let Some(back) = back.flatten() {
+            gui_debug!("keyboard pill lit: focus -> {back:?}");
+            unsafe { SetFocus(back) };
+        }
     }
 
     /// The taken keys since the last call, each offered to the plugin first, with what the DAW

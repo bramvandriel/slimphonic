@@ -53,7 +53,8 @@ pub(crate) use chain_pane::{
     dynamics_face, effects_pane_height, face_with_knobs, instrument_editor_view,
 };
 pub(crate) use control_layout::{control_layout, effect_knob_formats};
-pub(crate) use effect_window::feed_wrapper_keys;
+#[cfg(test)]
+pub(crate) use effect_window::feed_effect_wrapper_keys;
 #[cfg(test)]
 pub(crate) use instrument_panels::assert_drawn_tapers_match_panel_formats;
 pub(crate) use instrument_panels::{

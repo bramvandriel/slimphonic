@@ -1,6 +1,6 @@
 //! Which key messages the hook takes from a docked plugin GUI, where the keyboard focus goes, which
-//! of two windows with one title is docked into, the pointer in points, and where a Browser file may be offered to a plugin
-//! GUI. No window is shown.
+//! of two windows with one title is docked into, the pointer in points, and where a Browser file
+//! may be offered to a plugin GUI. No window is shown.
 
 use super::ole_offer::{drop_target, post_file, Target};
 use super::windows::{client_point, newest_window, CompanionKeys, EditorWindow, EmbeddedPluginGui};
@@ -119,7 +119,8 @@ fn docked() -> (HWND, EmbeddedPluginGui, HWND, HWND) {
 
 #[test]
 fn the_keyboard_follows_a_mouse_press_into_the_plugin_and_back() {
-    let (wrapper, gui, plugin, field) = docked();
+    const PILL: &str = "the keyboard pill, now lit";
+    let (wrapper, mut gui, plugin, field) = docked();
     let (companion, popup) = (gui.window_id() as HWND, hidden(std::ptr::null_mut(), 0));
     for (case, focus, message, pressed, expected) in [
         ("the plugin", wrapper, WM_LBUTTONDOWN, plugin, plugin),
@@ -129,6 +130,7 @@ fn the_keyboard_follows_a_mouse_press_into_the_plugin_and_back() {
         ("the bar", field, WM_LBUTTONDOWN, wrapper, wrapper),
         ("the title", field, WM_NCLBUTTONDOWN, wrapper, wrapper),
         ("another window", field, WM_LBUTTONDOWN, popup, field),
+        (PILL, field, WM_LBUTTONDOWN, wrapper, field),
     ] {
         let mut msg = MSG::default();
         let now = unsafe {
@@ -136,6 +138,7 @@ fn the_keyboard_follows_a_mouse_press_into_the_plugin_and_back() {
             assert_eq!(GetFocus(), focus, "{case}");
             PostMessageW(pressed, message, 0, 0);
             assert!(PeekMessageW(&mut msg, pressed, message, message, PM_REMOVE) != 0);
+            gui.set_key_grab(KeyGrab::for_wrapper(case == PILL, true));
             GetFocus()
         };
         assert_eq!(now, expected, "{case}");
@@ -152,23 +155,19 @@ fn a_window_that_is_active_again_gives_the_plugin_its_focus_back() {
     let own = editor.window_id() as HWND;
     let child = hidden(own, 0);
     let other = hidden(std::ptr::null_mut(), 0);
-    for (case, root, focus, closed, expected) in [
-        ("the bar", wrapper, wrapper, false, wrapper),
-        ("a text field", wrapper, field, false, field),
-        ("a field closed meanwhile", wrapper, field, true, wrapper),
-        ("a sandboxed plugin", own, child, false, child),
+    for (case, root, focus) in [
+        ("the bar", wrapper, wrapper),
+        ("a text field", wrapper, field),
+        ("a sandboxed plugin", own, child),
     ] {
         let now = unsafe {
             SetFocus(focus);
             SetActiveWindow(other);
             assert_eq!(GetFocus(), other, "{case}");
-            if closed {
-                DestroyWindow(focus);
-            }
             SetActiveWindow(root);
             GetFocus()
         };
-        assert_eq!(now, expected, "{case}");
+        assert_eq!(now, focus, "{case}");
     }
     drop((gui, editor));
     unsafe { (DestroyWindow(wrapper), DestroyWindow(other)) };

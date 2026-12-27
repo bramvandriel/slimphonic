@@ -433,14 +433,8 @@ fn draw_instrument_window(
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
         let this_focused = ctx.input(|i| i.focused);
-        feed_wrapper_keys(
-            &mut bar.keys,
-            ctx,
-            keyboard_as_midi_enabled,
-            this_focused,
-            keys_to_plugin,
-            false,
-        );
+        let plays_keys = keyboard_as_midi_enabled && !keys_to_plugin;
+        bar.keys.feed(ctx, plays_keys, this_focused);
         if let InstrumentSlot::Plugin(handle) = slot {
             let target = super::super::preset_ui::PresetTarget {
                 plugin_id: handle.plugin_id(),
