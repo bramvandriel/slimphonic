@@ -16,6 +16,7 @@ fn frame_of(display: &mut SampleDisplay, ui: &mut egui::Ui) -> (egui::Rect, [usi
         rate: 48_000.0,
         channels: 2,
         read: [&|_, frame| read(0, frame), &|_, frame| read(1, frame)],
+        picture: None,
     };
     let grid = (&crate::tempo_map::TempoMap::flat(120.0), Default::default());
     let view = display.draw(ui, [600.0, 100.0].into(), Some(&sound), grid, "", "bar");

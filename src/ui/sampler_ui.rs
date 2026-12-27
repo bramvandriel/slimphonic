@@ -1509,8 +1509,8 @@ fn marker_snap(frac: f32, sources: &SnapSources, mods_free: bool) -> f32 {
 }
 
 /// The veil over the waveform where no key plays: outside the play region, and a slice
-/// switched off.
-fn unplayed_dim(visuals: &egui::Visuals) -> egui::Color32 {
+/// switched off; the Sample editor's over what a clip trims away.
+pub(super) fn unplayed_dim(visuals: &egui::Visuals) -> egui::Color32 {
     visuals.panel_fill.gamma_multiply(0.55)
 }
 
@@ -1575,6 +1575,7 @@ fn draw_display(
         rate: asset.sample_rate as f32,
         channels,
         read: [&raw, &edited],
+        picture: None,
     });
     let size = egui::vec2(width, WAVEFORM_EDITOR_HEIGHT + cache.extra.y);
     let map = crate::tempo_map::TempoMap::flat(f64::from(grid_bpm));

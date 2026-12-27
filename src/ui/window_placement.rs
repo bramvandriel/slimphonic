@@ -279,6 +279,29 @@ impl WindowPlacements {
         }
     }
 
+    /// Draws a clip editor's window this frame, placed and its place remembered, `draw` its
+    /// contents; true when its own close button was pressed.
+    pub(crate) fn show_editor(
+        &mut self,
+        ctx: &egui::Context,
+        key: EditorWindow,
+        viewport: egui::ViewportId,
+        (builder, size): (egui::ViewportBuilder, egui::Vec2),
+        mut draw: impl FnMut(&mut egui::Ui),
+    ) -> bool {
+        let builder = self.place(builder, key, viewport, size);
+        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+            let ctx = &ui.ctx().clone();
+            super::widgets::note_misdrop(ctx);
+            let outer = ctx.input(|i| i.viewport().outer_rect);
+            self.observe(key, outer.map(|r| r.min));
+            draw(ui);
+            // Last, so a widget that wants Escape (a note-name field) took it first.
+            crate::app_tracks::EditorEscape::report_if_pressed(ctx);
+            ctx.input(|i| i.viewport().close_requested())
+        })
+    }
+
     /// `builder` with `position_for`'s position, if it has one: how an
     /// editor window's viewport builder gets placed.
     pub(crate) fn place(

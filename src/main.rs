@@ -2767,6 +2767,7 @@ impl eframe::App for SlimphonicApp {
         self.apply_keyboard_events(ctx);
         self.perf.frame_trace.lap();
         self.draw_automation_editor_windows(ctx);
+        self.draw_sample_editor_window(ctx);
         self.perf.frame_trace.mark("automation editors");
         self.draw_bus_window(ctx);
         self.perf.frame_trace.mark("bus window");

@@ -1,0 +1,295 @@
+//! The Sample editor window: one placed sample clip's whole source as it sounds, the part the
+//! clip plays lit. A read-only view in (`sample_editor_view`), an action out
+//! (`draw_sample_editor`), applied by `apply_sample_editor_action`.
+
+use super::*;
+use crate::clip_mix::{ClipStretch, ResolvedClip, FALLBACK_RATE};
+use crate::tempo_map::TempoMap;
+use crate::ui::widgets::{
+    waveform_playhead_ui, DisplaySound, SampleDisplay, WaveView, WAVEFORM_SCROLLBAR_HEIGHT,
+};
+use crate::ui::window_placement::WindowPlacements;
+
+const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 260.0);
+
+/// The open Sample editor: its clip, by instance id, and the window's own state. Here and not on
+/// the clip, whose copies and undo steps would carry it along.
+pub(crate) struct SampleEditor {
+    pub(crate) instance: u64,
+    /// The sample's file was not there when the window opened.
+    missing: bool,
+    display: SampleDisplay,
+    /// The length `display`'s zoom was last set for.
+    total_secs: f32,
+}
+
+/// What the window shows this frame. Its time is seconds of the source as the clip plays it
+/// (stretched, reversed), from the source's start.
+pub(super) struct SampleEditorView<'a> {
+    sample: &'a SampleLibraryClip,
+    pub(super) total_secs: f32,
+    /// The clip's audible part and its fades, a second as a beat; `None` when nothing of it sounds.
+    pub(super) clip: Option<ResolvedClip>,
+    pub(super) playhead_secs: Option<f64>,
+    pub(super) readout: String,
+    /// The clip's prepared sound, once there is one.
+    frames: Option<ClipFrames<'a>>,
+    rate: f32,
+    ratio: f64,
+    reversed: bool,
+    swapped: bool,
+    gain: f32,
+    fade_color: egui::Color32,
+    /// The song's tempo where the clip starts and its meter, for the grid.
+    grid: (TempoMap, TimeSignature),
+}
+
+/// What the user did in the window this frame.
+pub(super) enum SampleEditorAction {
+    /// The window's own close button.
+    Close,
+}
+
+pub(crate) fn sample_editor_viewport(instance: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("sample_editor", instance))
+}
+
+/// What was done to the clip's time.
+pub(super) fn stretch_readout(stretch: ClipStretch, sample: Option<f32>, song: f32) -> String {
+    let bpm = |v: f32| (v * 10.0).round() / 10.0;
+    let ratio = stretch.ratio(sample, song);
+    let percent = (ratio * 100.0).round();
+    match (stretch, sample) {
+        (ClipStretch::ToTempo, Some(sample)) => texts::fill(
+            "sample_editor.stretched_to_tempo",
+            &[("sample", &bpm(sample)), ("song", &bpm(song))],
+        ),
+        _ if ratio == 1.0 => texts::text("sample_editor.not_stretched").to_string(),
+        _ => texts::fill("sample_editor.stretched", &[("percent", &percent)]),
+    }
+}
+
+impl SlimphonicApp {
+    /// The placed sample clip `id` with its track and sample, while its editor may be open: a
+    /// removed clip, one an undo took back and one on a frozen track have none.
+    pub(crate) fn editable_sample(
+        &self,
+        id: u64,
+    ) -> Option<(&Track, &SampleClipInstance, &SampleLibraryClip)> {
+        let placed = |t: &&Track| t.sample_instances.iter().any(|c| c.id == id);
+        let track = self.tracks.iter().find(placed)?;
+        let inst = track.sample_instances.iter().find(|c| c.id == id)?;
+        let sample = (self.sample_library.iter()).find(|c| c.id == inst.sample_id)?;
+        (!track.is_frozen()).then_some((track, inst, sample))
+    }
+
+    /// A newly opened editor of the placed sample clip `id`, zoomed out.
+    pub(crate) fn sample_editor_for(&self, id: u64) -> Option<SampleEditor> {
+        let (_, _, sample) = self.editable_sample(id)?;
+        let mut editor = SampleEditor {
+            instance: id,
+            missing: !sample.path.is_file(),
+            display: SampleDisplay::default(),
+            total_secs: 0.0,
+        };
+        editor.total_secs = self.sample_editor_view(&editor)?.total_secs;
+        editor.display = SampleDisplay::zoomed_out(editor.total_secs);
+        Some(editor)
+    }
+
+    pub(super) fn sample_editor_view(&self, editor: &SampleEditor) -> Option<SampleEditorView<'_>> {
+        let (track, inst, sample) = self.editable_sample(editor.instance)?;
+        let map = self.played_map();
+        let start_beat = f64::from(inst.start_beat);
+        let bpm = map.bpm_at(start_beat);
+        let ratio = inst.stretch_ratio(sample.tempo_bpm, &map);
+        let rate = (self.audio.as_ref()).map_or(FALLBACK_RATE, |a| a.sample_rate);
+        let resolve = |clips: &[SampleClipInstance]| {
+            let (library, declick) = (&self.sample_library, self.declick_clip_edges);
+            crate::clip_mix::resolve_track(clips, library, &map, rate, declick)
+        };
+        // A clip the lane leaves out (silent, or covered whole) is shown as it is alone.
+        let mut alone = inst.clone();
+        alone.plays = true;
+        let secs = |frames: i64| frames as f64 / f64::from(rate);
+        let clip = (resolve(&track.sample_instances).into_iter())
+            .find(|r| r.id == inst.id)
+            .or_else(|| resolve(&[alone]).pop())
+            .map(|r| ResolvedClip {
+                start_beat: secs(r.source_offset_frames),
+                end_beat: secs(r.source_offset_frames + r.len_frames),
+                fade_in_beats: secs(r.fade_in_frames),
+                fade_out_beats: secs(r.fade_out_frames),
+                above: Vec::new(),
+                ..r
+            });
+        let playhead_secs = clip.as_ref().filter(|_| self.playing).and_then(|clip| {
+            let at = clip.start_beat + map.secs_between(start_beat, self.playhead_beats.into());
+            (clip.start_beat..clip.end_beat).contains(&at).then_some(at)
+        });
+        let key = crate::decoded_audio::ClipAudioKey::of(inst, ratio);
+        let frames = self.clip_audio.cache.get(&key, rate);
+        Some(SampleEditorView {
+            sample,
+            total_secs: (sample.source_secs(ratio) as f32).max(0.001),
+            playhead_secs,
+            readout: stretch_readout(inst.stretch, sample.tempo_bpm, bpm as f32),
+            frames: frames.map(|buffer| ClipFrames {
+                buffer,
+                rate: rate as f32,
+                song_secs_per_beat: 1.0,
+            }),
+            rate: rate as f32,
+            ratio,
+            reversed: inst.reversed && sample.reversible(),
+            swapped: inst.edits.swap_stereo,
+            gain: clip.as_ref().map_or(1.0, |c| c.gain) * self.clip_audio.normalize_gain(inst),
+            fade_color: track_color(track),
+            grid: (TempoMap::flat(bpm), self.time_sig()),
+            clip,
+        })
+    }
+
+    pub(crate) fn draw_sample_editor_window(&mut self, ctx: &egui::Context) {
+        // Taken out while the view borrows the app; an editor whose clip is gone stays out.
+        let Some(mut editor) = self.dialogs.sample_editor.take() else {
+            return;
+        };
+        let mut placements = std::mem::take(&mut self.window_placements);
+        let view = self.sample_editor_view(&editor);
+        let open = view.is_some();
+        let action =
+            view.and_then(|view| draw_sample_editor(ctx, &mut placements, &mut editor, &view));
+        self.window_placements = placements;
+        self.dialogs.sample_editor = open.then_some(editor);
+        if let Some(action) = action {
+            self.apply_sample_editor_action(action);
+        }
+    }
+
+    fn apply_sample_editor_action(&mut self, action: SampleEditorAction) {
+        match action {
+            SampleEditorAction::Close => self.dialogs.sample_editor = None,
+        }
+    }
+}
+
+/// The window this frame; at most one action.
+fn draw_sample_editor(
+    ctx: &egui::Context,
+    placements: &mut WindowPlacements,
+    editor: &mut SampleEditor,
+    view: &SampleEditorView,
+) -> Option<SampleEditorAction> {
+    // A changed length (a tempo change, a corrected sample length) keeps the same part in view.
+    let scale = view.total_secs / editor.total_secs;
+    editor.display.visible_secs *= scale;
+    editor.display.scroll_secs *= scale;
+    editor.total_secs = view.total_secs;
+
+    let (id, name) = (editor.instance, &view.sample.name);
+    let builder = egui::ViewportBuilder::default()
+        .with_title(texts::fill("sample_editor.title", &[("name", name)]))
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size([400.0, 160.0])
+        .with_active(true);
+    let (key, viewport) = (EditorWindow::Sample(id), sample_editor_viewport(id));
+    let closed = placements.show_editor(ctx, key, viewport, (builder, WINDOW_SIZE), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            draw_picture(ui, editor, view);
+            ui.label(&view.readout);
+        });
+    });
+    closed.then_some(SampleEditorAction::Close)
+}
+
+/// The waveform over the room above the readout, the trimmed-away parts dimmed, the clip's fades
+/// and the playhead.
+fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEditorView) {
+    let below = WAVEFORM_SCROLLBAR_HEIGHT
+        + ui.text_style_height(&egui::TextStyle::Body)
+        + 2.0 * ui.spacing().item_spacing.y;
+    let size = ui.available_size() - egui::vec2(0.0, below);
+    let total = view.total_secs;
+    // The lane's own painters, with a second for a beat.
+    let seconds = |plot: &WaveView| {
+        let time = TimelineView::new(plot.visible_secs, plot.scroll_secs, 1.0);
+        let x = |secs| time.beat_to_x(plot.rect, secs);
+        let whole = egui::Rect::from_x_y_ranges(x(0.0)..=x(total), plot.rect.y_range());
+        (time, whole)
+    };
+    let picture = |painter: &egui::Painter, plot: &WaveView| {
+        let Some(overview) = &view.sample.overview else {
+            return;
+        };
+        let (time, whole) = seconds(plot);
+        draw_clip_waveform(
+            painter,
+            time,
+            &TempoMap::flat(60.0),
+            plot.rect,
+            whole,
+            0.0,
+            0.0,
+            0.0,
+            total,
+            view.reversed.then_some(total),
+            view.swapped,
+            (1.0 / view.ratio) as f32,
+            &overview.buckets,
+            overview.buckets_per_second,
+            overview.channels,
+            clip_content_color(),
+            view.gain,
+            view.frames,
+            None,
+        );
+    };
+    let sound = DisplaySound {
+        frames: (total * view.rate).round() as usize,
+        rate: view.rate,
+        channels: 2,
+        read: [&|_, _| 0.0; 2],
+        picture: Some(&picture),
+    };
+    let missing = editor.missing.then(|| {
+        let path = &view.sample.path;
+        let name = (path.file_name().unwrap_or(path.as_os_str())).to_string_lossy();
+        texts::fill("sample_editor.missing", &[("name", &name)])
+    });
+    let plot = editor.display.draw(
+        ui,
+        size,
+        missing.is_none().then_some(&sound),
+        (&view.grid.0, view.grid.1),
+        missing.as_deref().unwrap_or_default(),
+        "sample_editor_scrollbar",
+    );
+    if missing.is_some() {
+        return;
+    }
+    let dim = crate::ui::sampler_ui::unplayed_dim(ui.visuals());
+    let frac = |secs: f64| secs as f32 / total;
+    let (from, to) = (view.clip.as_ref()).map_or((0.0, 0.0), |c| (c.start_beat, c.end_beat));
+    plot.region(ui, 0.0, frac(from), dim);
+    plot.region(ui, frac(to), 1.0, dim);
+    if let Some(clip) = &view.clip {
+        let (time, whole) = seconds(&plot);
+        draw_fade_curves(
+            &ui.painter().with_clip_rect(plot.rect),
+            time,
+            plot.rect,
+            whole,
+            (std::slice::from_ref(clip), 0),
+            None,
+            ([view.fade_color; 2], &[], false),
+        );
+    }
+    if let Some(at) = view.playhead_secs {
+        let at = plot.visible_frac_of(frac(at));
+        if (0.0..=1.0).contains(&at) {
+            waveform_playhead_ui(ui, plot.rect, at, theme::palette().playhead);
+        }
+        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
+    }
+}

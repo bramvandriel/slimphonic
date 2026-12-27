@@ -120,6 +120,8 @@ pub(super) struct TracksPaneActions {
     /// The clip to open and the placement (track id, instance id) it was
     /// opened from, if any.
     pub open_piano_roll_for: Option<(u64, Option<(u64, u64)>)>,
+    /// The placed sample clip whose editor to open.
+    pub open_sample_editor_for: Option<u64>,
     pub place_new_midi_at: Option<(usize, f32)>,
     /// A click on empty lane space with a clip loaded into the cursor, or a frame of a Paint
     /// drag, stamps copies of it.
@@ -392,6 +394,7 @@ impl SlimphonicApp {
             cut,
             right_click_idx,
             mut open_piano_roll_for,
+            open_sample_editor_for,
             place_new_midi_at,
             stamp,
             browser_tab,
@@ -674,6 +677,9 @@ impl SlimphonicApp {
         if let Some((midi_id, from)) = open_piano_roll_for {
             self.open_midi_clip_piano_roll(midi_id, from);
         }
+        if let Some(id) = open_sample_editor_for {
+            self.open_editor(crate::editor_window::EditorWindow::Sample(id));
+        }
         if let Some((track_idx, kind, instance_id)) = remove_instance {
             self.remove_clip_instance(&LaneOwner::Track(track_idx), kind, instance_id);
         }
@@ -770,11 +776,6 @@ impl SlimphonicApp {
             self.start_clip_rename(clip_ref, name, Some(anchor));
         }
     }
-}
-
-/// A sample clip has no editor, so its menu offers no Open.
-fn clip_menu_has_open(kind: ClipKind) -> bool {
-    kind != ClipKind::Sample
 }
 
 /// What the placed clip's menu was asked.
@@ -896,7 +897,7 @@ impl SlimphonicApp {
             110.0,
             |ui| {
                 // not a pill: menu entry
-                if clip_menu_has_open(menu.kind) && ui.button("Open").clicked() {
+                if ui.button("Open").clicked() {
                     pick = Some(ClipMenuPick::Open);
                 }
                 // not a pill: menu entry
@@ -968,8 +969,10 @@ impl SlimphonicApp {
                         .map(|t| (t.id, menu.instance_id));
                     self.open_midi_clip_piano_roll(id, from)
                 }
-                // The menu never offers Open on a sample clip.
-                ClipRef::Sample(_) => {}
+                ClipRef::Sample(_) => {
+                    let window = crate::editor_window::EditorWindow::Sample(menu.instance_id);
+                    self.open_editor(window);
+                }
                 ClipRef::Automation(id) if self.clip_is_there(menu.clip) => {
                     self.open_editor(crate::editor_window::EditorWindow::Automation(id));
                 }
@@ -1426,18 +1429,6 @@ impl SlimphonicApp {
         if !placed {
             self.retract_to(mark);
         }
-    }
-}
-
-#[cfg(test)]
-mod clip_menu_tests {
-    use super::*;
-
-    #[test]
-    fn the_clip_menu_has_no_open_for_a_sample_clip() {
-        assert!(!clip_menu_has_open(ClipKind::Sample));
-        assert!(clip_menu_has_open(ClipKind::Midi));
-        assert!(clip_menu_has_open(ClipKind::Automation));
     }
 }
 

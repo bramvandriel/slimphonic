@@ -642,6 +642,13 @@
     "slices_left_out": "Slicer: {count} slices past the {max} it plays were left out",
     "slices_without_key": "Slicer: {count} slices lie above key 127 and have no key: lower the base key"
   },
+  "sample_editor": {
+    "title": "Sample: {name}",
+    "not_stretched": "Not stretched",
+    "stretched": "Stretched to {percent} %",
+    "stretched_to_tempo": "{sample} bpm played at {song} bpm",
+    "missing": "The file is missing: {name}"
+  },
   "slicer": {
     "method": {
       "divisions": "Divisions: the play region cut into equal parts",

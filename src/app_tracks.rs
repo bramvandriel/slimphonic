@@ -987,11 +987,15 @@ impl SlimphonicApp {
             .iter()
             .filter(|t| t.view.show_bus_window)
             .map(|t| EditorWindow::Bus(t.id));
+        let sample = (self.dialogs.sample_editor.as_ref())
+            .filter(|editor| self.editable_sample(editor.instance).is_some())
+            .map(|editor| EditorWindow::Sample(editor.instance));
         instruments
             .chain(buses)
             .chain(effects)
             .chain(piano_rolls)
             .chain(automation)
+            .chain(sample)
             .chain(online)
             .collect()
     }
@@ -1041,6 +1045,10 @@ impl SlimphonicApp {
                     c.open_editor();
                 }
             }
+            EditorWindow::Sample(id) => {
+                self.loaded_clip = None;
+                self.dialogs.sample_editor = self.sample_editor_for(id);
+            }
             EditorWindow::Bus(id) => {
                 if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
                     track.view.show_bus_window = true;
@@ -1057,8 +1065,8 @@ impl SlimphonicApp {
     }
 
     /// The piece whose holder decides whether `which` may be open: a Sound (an instrument's or
-    /// a track effect's window), the Master, or a piano roll's or automation editor's clip. A
-    /// tempo clip is Song data and its editor opens, greyed.
+    /// a track effect's window), the Master, a placed sample's Lane, or a piano roll's or
+    /// automation editor's clip. A tempo clip is Song data and its editor opens, greyed.
     pub(crate) fn editor_piece(&self, which: EditorWindow) -> Option<PieceName> {
         let clip = match which {
             EditorWindow::Instrument(id) => return Some(PieceName::Sound(id)),
@@ -1068,6 +1076,11 @@ impl SlimphonicApp {
             }
             EditorWindow::PianoRoll(id) => crate::ClipRef::Midi(id),
             EditorWindow::Automation(id) => crate::ClipRef::Automation(id),
+            EditorWindow::Sample(id) => {
+                return self
+                    .editable_sample(id)
+                    .map(|(t, ..)| PieceName::Lane(t.id));
+            }
             _ => return None,
         };
         Some(self.clip_piece(clip)).filter(|piece| *piece != PieceName::Song)
@@ -1124,6 +1137,10 @@ impl SlimphonicApp {
                     .iter()
                     .any(|t| t.id == id && t.view.show_bus_window);
                 open.then(|| crate::ui::bus_window::bus_viewport(id))
+            }
+            EditorWindow::Sample(id) => {
+                let open = self.open_editor_windows().contains(&which);
+                open.then(|| crate::ui::tracks::sample_editor_viewport(id))
             }
             EditorWindow::OnlineLibraries => self
                 .online()
@@ -1229,6 +1246,7 @@ impl SlimphonicApp {
             }
             EditorWindow::PianoRoll(id) => self.close_piano_roll(id),
             EditorWindow::Automation(id) => self.close_automation_editor(id),
+            EditorWindow::Sample(_) => self.dialogs.sample_editor = None,
             EditorWindow::OnlineLibraries => self.online().hide(now),
             EditorWindow::WebInspector(_) => {}
         }

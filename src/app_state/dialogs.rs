@@ -28,6 +28,8 @@ pub(crate) struct Dialogs {
     pub(crate) delete_for_good: Option<std::path::PathBuf>,
     /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
     pub(crate) clip_menu: Option<ui::tracks::ClipMenu>,
+    /// The open Sample editor window (`ui/tracks/sample_editor_window.rs`).
+    pub(crate) sample_editor: Option<ui::tracks::SampleEditor>,
     /// The menu of a right-click on an Automation lane's empty space.
     pub(crate) lane_menu: Option<ui::tracks::LaneMenu>,
     /// The "unsaved changes, quit anyway?" dialog is showing.
@@ -114,6 +116,7 @@ impl Dialogs {
             pending_delete: None,
             delete_for_good: None,
             clip_menu: None,
+            sample_editor: None,
             lane_menu: None,
         }
     }

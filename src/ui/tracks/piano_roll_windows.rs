@@ -243,11 +243,8 @@ impl SlimphonicApp {
             let midi_id = clip.id;
             drawn_ids.push(midi_id);
             let viewport_id = piano_roll_viewport_id(clip.id);
-            let (builder, size) = clip_editor_builder(clip);
-            let placement_key = EditorWindow::PianoRoll(midi_id);
-            let builder = window_placements.place(builder, placement_key, viewport_id, size);
-
-            let mut close_requested = false;
+            let window = clip_editor_builder(clip);
+            let key = EditorWindow::PianoRoll(midi_id);
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
             let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
             let resolved_id = resolved_map.get(&midi_id).copied().flatten();
@@ -267,13 +264,8 @@ impl SlimphonicApp {
 
             // A generator's editor keeps its keys to itself.
             let plays_keys = clip.generator.is_none();
-            ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+            let closed = window_placements.show_editor(ctx, key, viewport_id, window, |ui| {
                 let ctx = &ui.ctx().clone();
-                crate::ui::widgets::note_misdrop(ctx);
-                window_placements.observe(
-                    placement_key,
-                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
-                );
                 // Redraw while notes can change under the editor (playback, a held pointer,
                 // live input lighting the keys); a stopped, quiet editor sleeps.
                 if transport_playing
@@ -386,9 +378,6 @@ impl SlimphonicApp {
                 // Ctrl or Alt chord stays the piano roll's shortcut (`FedKey::chord`).
                 let focused = ctx.input(|i| i.focused);
                 keys.feed(ctx, keyboard_as_midi_enabled && plays_keys, focused);
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    close_requested = true;
-                }
                 // Its own OS window, so the main window's Space check never
                 // sees this. Space stops the song, or plays it from the loop
                 // range's start, else from this clip's placement
@@ -406,11 +395,9 @@ impl SlimphonicApp {
                         }
                     });
                 }
-                // Last, so a widget that wants Escape (a note-name field) took it first.
-                crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             });
 
-            if close_requested {
+            if closed {
                 closed_ids.push(midi_id);
             }
         }

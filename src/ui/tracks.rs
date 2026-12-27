@@ -23,6 +23,9 @@ mod reorder;
 mod row;
 #[cfg(test)]
 mod ruler_tests;
+mod sample_editor_window;
+#[cfg(test)]
+mod sample_editor_window_tests;
 pub(crate) mod sections_lane;
 mod segment_rows;
 pub(crate) mod stretch_grips;
@@ -91,6 +94,7 @@ pub(crate) use hit_test::{
     track_holds_clip_kind, EdgeGrab, InstanceHit, PressAction, SelectOpen,
 };
 use row::RowCtx;
+pub(crate) use sample_editor_window::{sample_editor_viewport, SampleEditor};
 pub(crate) use sections_lane::SectionAction;
 use sections_lane::{draw_sections_lane, SectionsView};
 pub(crate) use tempo_row::{draw_tempo_row, StartTempoDrag, TempoRowOutput, TempoRowView};

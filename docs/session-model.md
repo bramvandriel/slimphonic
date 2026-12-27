@@ -38,7 +38,7 @@ Paths are relative to `src/`.
 | `app_state/routing_tests.rs` | Test-only: the published graph equals the stored routes of a healthy song, one resolve per change of inputs, an in-memory loop is cut before publishing, undo brings the view back. |
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |
 | `app_state/busy.rs` | `Busy`, `BusyJob`, `AfterSave`: the busy job slot, one queue of the operations that block the GUI thread, plus the end-of-pass hook that puts the busy cursor on every viewport while one waits; `app_busy.rs` runs them. |
-| `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Control scheme, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
+| `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Control scheme, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations, the Tracks pane's clip and lane menus and the open Sample editor. |
 | `app_state/editor_focus.rs` | `EditorFocus`: the editor window `open_editor` last opened and until when `send_editor_focus` keeps asking for its focus (one retry for every editor kind). |
 | `app_state/editor_pins.rs` | `EditorPins`: the instrument and effect windows the user pinned open (runtime only); `SlimphonicApp::editor_may_close` reads it. |
 | `app_state/status_line.rs` | `StatusLine`, `Notice`, `Severity`: the Status bar's one notice (`SlimphonicApp::status`); `info`/`warn`/`error` post it stamped with the frame's `ui_time` (`tick`), an Info goes after `INFO_SECS` (fading over its last `FADE_SECS`), a Warn or Error stays until replaced or clicked away. |
@@ -286,8 +286,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   reopens as it was, and its GUI destroyed after 60 s hidden,
   `destroy_long_hidden_editors`; latency-cache refresh).
   One policy for every editor window: an instrument's or effect's plugin
-  editor, a piano roll, an automation editor (`editor_window.rs`'s
-  `EditorWindow { Instrument, Effect, PianoRoll, Automation, Bus }`, which the
+  editor, a piano roll, an automation editor, a Sample editor (`editor_window.rs`'s
+  `EditorWindow { Instrument, Effect, PianoRoll, Automation, Sample, Bus }`, which the
   window placement also keys by, plus a `WebInspector` placement key the
   policy never opens). At most one is open, and it stays open until a second
   one opens (`open_editor(which)` is the one opener, for every kind: it

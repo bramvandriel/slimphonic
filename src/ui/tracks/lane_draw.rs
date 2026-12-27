@@ -811,7 +811,7 @@ const FADE_STEPS: usize = 48;
 /// up to full level: in the track's colour, or white when its clip is selected. Over a clip
 /// below it is two lines, one for each, with clear lane between. A clip seen only in a `region`
 /// strokes only what no clip above covers.
-fn draw_fade_curves(
+pub(super) fn draw_fade_curves(
     painter: &egui::Painter,
     view: TimelineView,
     lane_rect: egui::Rect,

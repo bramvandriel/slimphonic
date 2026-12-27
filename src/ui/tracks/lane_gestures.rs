@@ -678,8 +678,12 @@ pub(super) fn lane_clicks(
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
             match lane_kind {
-                // A sample clip has no editor to open.
-                ClipKind::Sample => {}
+                ClipKind::Sample => {
+                    if let Some((id, _)) = lane_hit(track, row, lane_rect, pos) {
+                        row.actions.open_sample_editor_for = Some(id);
+                        row.actions.focus_track_idx = Some(i);
+                    }
+                }
                 // The shared automation gestures took it (`automation_lane`).
                 ClipKind::Automation => {}
                 ClipKind::Midi => match row.libs.hit(track, lane_kind, beat) {

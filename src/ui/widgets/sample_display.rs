@@ -8,6 +8,8 @@ use crate::time_signature::TimeSignature;
 use crate::waveform_overview::{column_ranges, too_coarse, OVERVIEW_PAIRS_PER_SECOND};
 use sample_asset::{NormalizeMode, SampleEdits};
 
+type PaintPicture<'a> = dyn Fn(&egui::Painter, &WaveView) + 'a;
+
 /// The sound a display shows, its frames read as `(channel, frame)`: the untouched file, a dim
 /// trace, and the edited one drawn over it.
 pub(crate) struct DisplaySound<'a> {
@@ -15,6 +17,8 @@ pub(crate) struct DisplaySound<'a> {
     pub(crate) rate: f32,
     pub(crate) channels: u16,
     pub(crate) read: [&'a dyn Fn(usize, i64) -> f32; 2],
+    /// A picture the caller has ready, instead of the two traces: no frame is read.
+    pub(crate) picture: Option<&'a PaintPicture<'a>>,
 }
 
 /// A trace's peaks and RMS per bucket, of the channel average.
@@ -82,12 +86,16 @@ impl SampleDisplay {
     ) -> WaveView {
         let total_secs = sound.map_or(0.0, |s| s.frames as f32 / s.rate);
         self.follow_width(size.x, total_secs);
-        if let Some(sound) = sound {
+        let picture = sound.and_then(|s| s.picture);
+        if let Some(sound) = sound.filter(|_| picture.is_none()) {
             self.refresh_peaks(sound, bucket_count(size.x));
         }
         let (scroll, visible) = (&mut self.scroll_secs, &mut self.visible_secs);
         let view = WaveView::begin(ui, size.x, size.y, total_secs, scroll, visible);
-        if self.raw_peaks.is_empty() {
+        if let Some(picture) = picture {
+            view.tempo_grid(ui, tempo_map, meter);
+            picture(ui.painter(), &view);
+        } else if self.raw_peaks.is_empty() {
             view.empty_text(ui, empty_text);
         } else {
             view.tempo_grid(ui, tempo_map, meter);
