@@ -2,16 +2,17 @@
 //! clip plays lit. A read-only view in (`sample_editor_view`), an action out
 //! (`draw_sample_editor`), applied by `apply_sample_editor_action`.
 
+use super::fade_handles::{lane_cursor, FadeDrag, FadeHandles, HandlePlace};
 use super::*;
-use crate::clip_mix::{ratio_q, ClipEdits, ClipStretch, ResolvedClip, FALLBACK_RATE};
+use crate::clip_mix::{ratio_q, ClipEdits, ClipFade, ClipStretch, ResolvedClip, FALLBACK_RATE};
 use crate::edit_history::{GestureEdge, UndoStep};
 use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
     button_pill, l_knob_column_width, label_knob_row_of, label_knob_row_width, normalize_pill,
     pill_width_for, remove_dc_pill, sample_edit_pill_width, swap_stereo_pill, undo_redo_keys,
     waveform_playhead_ui, widget_state_scope, widget_state_scope_why, DisplaySound, IntKnob,
-    KnobFormat, KnobSize, SampleDisplay, ValueKnob, WaveView, WidgetState, PILL_HEIGHT,
-    WAVEFORM_SCROLLBAR_HEIGHT,
+    KnobFormat, KnobSize, SampleDisplay, ValueKnob, WaveView, WidgetState, HANDLE_RADIUS_NEAR,
+    PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
 use sample_asset::{NormalizeMode, SampleEdits, SLICE_GAIN_DB_RANGE};
@@ -38,6 +39,8 @@ pub(crate) struct SampleEditor {
     total_secs: f32,
     /// Where the Step and Fine knobs were last put (`tune_knobs`).
     tune: (i32, i32),
+    /// What the last press on the picture grabbed.
+    fade: Option<FadeDrag>,
 }
 
 /// What the window shows this frame. Its time is seconds of the source as the clip plays it
@@ -59,6 +62,8 @@ pub(super) struct SampleEditorView<'a> {
     /// The clip's own, what the four pills show.
     pub(super) edits: SampleEdits,
     clip_edits: ClipEdits,
+    /// The clip's stored fades, in then out.
+    fades: [ClipFade; 2],
     to_tempo: bool,
     /// `ClipEdits::onsets_matter`.
     onsets_matter: bool,
@@ -81,6 +86,10 @@ pub(super) enum SampleEditorAction {
     Step(UndoStep),
     /// The Gain knob, in dB.
     Gain(f32, GestureEdge),
+    /// A drag of a fade's handle: both fades, in then out.
+    Fades([ClipFade; 2], GestureEdge),
+    /// A right-click on a fade's handle.
+    ResetFade(FadeEdit),
     Reverse,
     /// Any other control: the clip's edits and Normalize with that one changed.
     Sound(ClipEdits, Option<NormalizeMode>, GestureEdge),
@@ -138,6 +147,7 @@ impl SlimphonicApp {
             display: SampleDisplay::default(),
             total_secs: 0.0,
             tune: (0, 0),
+            fade: None,
         };
         editor.total_secs = self.sample_editor_view(&editor)?.total_secs;
         editor.display = SampleDisplay::zoomed_out(editor.total_secs);
@@ -198,6 +208,7 @@ impl SlimphonicApp {
             mirrored_in: edits.reverse.then_some(total_secs),
             edits,
             clip_edits: inst.edits,
+            fades: [inst.fade_in, inst.fade_out],
             to_tempo: inst.stretch == ClipStretch::ToTempo,
             onsets_matter: inst.edits.onsets_matter(ratio_q(ratio)),
             gain_db: inst.gain_db,
@@ -240,6 +251,10 @@ impl SlimphonicApp {
             SampleEditorAction::Step(UndoStep::Undo) => self.undo(),
             SampleEditorAction::Step(UndoStep::Redo) => self.redo(),
             SampleEditorAction::Gain(db, edge) => self.set_sample_gain(idx, id, db, edge),
+            SampleEditorAction::Fades(fades, edge) => self.set_sample_fades(idx, id, fades, edge),
+            SampleEditorAction::ResetFade(edit) => {
+                self.apply_sample_fade_edit(self.tracks[idx].id, edit)
+            }
             SampleEditorAction::Reverse => self.toggle_sample_reversed(idx, id),
             SampleEditorAction::Sound(edits, normalize, edge) => {
                 self.set_sample_sound(idx, id, edits, normalize, edge)
@@ -271,7 +286,7 @@ fn draw_sample_editor(
     let mut action = None;
     let closed = placements.show_editor(ctx, key, viewport, (builder, WINDOW_SIZE), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            draw_picture(ui, editor, view);
+            let fades = draw_picture(ui, editor, view);
             let row = egui::vec2(ui.available_width(), controls_height(ui));
             let centred = egui::Layout::left_to_right(egui::Align::Center);
             ui.allocate_ui_with_layout(row, centred, |ui| {
@@ -279,7 +294,8 @@ fn draw_sample_editor(
                 ui.separator();
                 let pills = draw_pills(ui, view);
                 ui.separator();
-                action = gain.or(pills).or(draw_tune(ui, editor, view));
+                let tune = draw_tune(ui, editor, view);
+                action = fades.or(gain).or(pills).or(tune);
             });
             ui.label(&view.readout);
         });
@@ -425,7 +441,11 @@ fn draw_tune(
 
 /// The waveform over the room above the controls and the readout, the trimmed-away parts dimmed,
 /// lines at full scale and at the played part's two ends, the clip's fades and the playhead.
-fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEditorView) {
+fn draw_picture(
+    ui: &mut egui::Ui,
+    editor: &mut SampleEditor,
+    view: &SampleEditorView,
+) -> Option<SampleEditorAction> {
     let below = WAVEFORM_SCROLLBAR_HEIGHT
         + controls_height(ui)
         + ui.text_style_height(&egui::TextStyle::Body)
@@ -488,8 +508,9 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         "sample_editor_scrollbar",
     );
     if missing.is_some() {
-        return;
+        return None;
     }
+    let mut action = None;
     let dim = crate::ui::sampler_ui::unplayed_dim(ui.visuals());
     let frac = |secs: f64| (secs as f32 / total).min(1.0);
     let (from, to) = (view.clip.as_ref()).map_or((0.0, 0.0), |c| (c.start_beat, c.end_beat));
@@ -515,11 +536,12 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
             &ui.painter().with_clip_rect(plot.rect),
             time,
             plot.rect,
-            whole,
+            clip_box(plot.rect, whole.left(), whole.right()), // as the handles' box
             (std::slice::from_ref(clip), 0),
             None,
             ([view.fade_color; 2], &[], false),
         );
+        action = draw_fade_handles(ui, editor, view.fades, clip, (time, plot.rect));
     }
     if let Some(at) = view.playhead_secs {
         let at = plot.visible_frac_of(frac(at));
@@ -528,4 +550,43 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         }
         crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
+    action
+}
+
+/// The lane's handles of the clip's `fades`, always shown and larger, with the lane's gestures:
+/// a drag sets a length or bends a curve, a right-click makes it automatic again.
+fn draw_fade_handles(
+    ui: &egui::Ui,
+    editor: &mut SampleEditor,
+    mut fades: [ClipFade; 2],
+    clip: &ResolvedClip,
+    (time, rect): (TimelineView, egui::Rect),
+) -> Option<SampleEditorAction> {
+    let (place, shown) = (HandlePlace::Editor, [(ClipKind::Sample, clip.id)]);
+    let clips = std::slice::from_ref(clip);
+    let handles = FadeHandles::build(time, rect, clips, &shown, None, true, place);
+    let response = ui.interact(rect, ui.id().with("fades"), egui::Sense::click_and_drag());
+    let hovered = response.hover_pos().and_then(|at| handles.hit(at));
+    if let Some(icon) = lane_cursor(false, hovered.as_ref()) {
+        ui.ctx().set_cursor_icon(icon);
+    }
+    // A dot on the plot's edge shows whole.
+    let room = rect.expand(HANDLE_RADIUS_NEAR * place.scale());
+    for handles in &handles.clips {
+        handles.paint(&ui.painter().with_clip_rect(room), hovered.as_ref(), false);
+    }
+    if response.secondary_clicked() {
+        return FadeEdit::reset(&hovered?).map(SampleEditorAction::ResetFade);
+    }
+    let map = TempoMap::flat(60.0); // not song time: as the picture's
+    let primary = egui::PointerButton::Primary;
+    if response.drag_started_by(primary) {
+        let press = ui.input(|i| i.pointer.press_origin());
+        let hit = press.and_then(|at| handles.hit(at));
+        editor.fade = hit.and_then(|hit| FadeDrag::begin(&hit, clip, fades, &map));
+        return (editor.fade).map(|_| SampleEditorAction::Fades(fades, GestureEdge::Begin));
+    }
+    let drag = editor.fade.filter(|_| response.dragged_by(primary))?;
+    drag.frame(ui, fades.each_mut(), &map, (time, rect));
+    Some(SampleEditorAction::Fades(fades, GestureEdge::Continue))
 }

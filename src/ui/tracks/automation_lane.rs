@@ -463,6 +463,7 @@ pub(crate) fn draw_automation_instances(
                     &clipped,
                     center,
                     hovered_point_id == Some(point.id),
+                    1.0,
                     preview_color,
                 );
             }

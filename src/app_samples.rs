@@ -651,6 +651,25 @@ impl SlimphonicApp {
         });
     }
 
+    /// Sets a clip's fades, in then out; a drag is one undo step.
+    pub(crate) fn set_sample_fades(
+        &mut self,
+        track_idx: usize,
+        instance_id: u64,
+        fades: [crate::clip_mix::ClipFade; 2],
+        edge: GestureEdge,
+    ) {
+        if self.refuse_lane_edit(track_idx) {
+            return;
+        }
+        self.gesture_step(edge, Self::push_app_undo, |app| {
+            let mut clips = app.tracks[track_idx].sample_instances.iter_mut();
+            if let Some(clip) = clips.find(|c| c.id == instance_id) {
+                [clip.fade_in, clip.fade_out] = fades;
+            }
+        });
+    }
+
     /// Sets one clip's gain, whatever else is selected; a drag is one undo step.
     pub(crate) fn set_sample_gain(
         &mut self,

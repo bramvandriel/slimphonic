@@ -825,7 +825,7 @@ fn draw_lane_contents(
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen()
             && !row.lane_held(track.id),
-        !on_row,
+        super::fade_handles::HandlePlace::Lane { borders: !on_row },
     );
     fade_handles.active = active;
     // A running Groovebox Play silences the placed clips of every lane whose whole MIDI

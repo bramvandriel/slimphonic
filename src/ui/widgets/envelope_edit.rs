@@ -22,14 +22,16 @@ pub(crate) fn handle_dot_radius(near: bool) -> f32 {
     }
 }
 
-/// A small filled handle dot that grows while the pointer is `near` it.
+/// A small filled handle dot that grows while the pointer is `near` it, `scale` times the
+/// lanes' size.
 pub(crate) fn paint_handle_dot(
     painter: &egui::Painter,
     center: egui::Pos2,
     near: bool,
+    scale: f32,
     color: egui::Color32,
 ) {
-    painter.circle_filled(center, handle_dot_radius(near), color);
+    painter.circle_filled(center, handle_dot_radius(near) * scale, color);
 }
 
 /// The half-disc form of the handle dot, flat side down on `base`, for a handle that sits

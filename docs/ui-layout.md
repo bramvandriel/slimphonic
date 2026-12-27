@@ -326,8 +326,9 @@ conversation, not ad hoc descriptions like "the left panel":
   (`ui/tracks/sample_editor_window.rs`), one at a time: the clip's whole source as it
   sounds, with 6 dB of room above full scale and a quiet line at plus and minus 100 %, what the clip
   trims away dimmed, a line in the selected clip's border colour at each end of the played part (drawn
-  only, not dragged), its fades, the playhead; under it the controls in three groups between vertical
-  separators. Gain: its label over a large knob (the clip's gain over the Sampler's slice Gain range, -24
+  only, not dragged), its fades with their handles, always shown and larger than on the lane (a drag sets
+  the length or bends the curve, a right-click makes it automatic again), the playhead; under it the
+  controls in three groups between vertical separators. Gain: its label over a large knob (the clip's gain over the Sampler's slice Gain range, -24
   to +12 dB; the lane's gain handle sets values beyond it). Pills, two by two: Normalize (Off, Peak, RMS)
   and Reverse (greyed, saying why, on a sample of a minute or longer), over Remove DC and Swap L/R. Tune,
   two lines of a label, a small knob and a pill: Step (semitones) with Keep length (off by default: a tune changes the length; greyed, saying why, on

@@ -1255,7 +1255,7 @@ fn a_fade_line_runs_corner_to_corner_in_the_track_colour_or_white() {
 
 #[test]
 fn a_border_side_has_the_dots_of_a_free_side_but_no_grip() {
-    use super::super::fade_handles::FadeHandles;
+    use super::super::fade_handles::{FadeHandles, HandlePlace};
     crate::settings::with_temp_config_home(|| {
         // (case, where the second clip sits, side: 0 fade-in / 1 fade-out, is it a border)
         let cases = [
@@ -1269,7 +1269,8 @@ fn a_border_side_has_the_dots_of_a_free_side_but_no_grip() {
             let (view, up) = (view_of(&app), &resolved[1]);
             let rect = super::super::clip_box(lane, 0.0, 1.0);
             let selected = [(crate::ClipKind::Sample, up.id)];
-            let handles = FadeHandles::build(view, lane, &resolved, &selected, None, true, true);
+            let place = HandlePlace::Lane { borders: true };
+            let handles = FadeHandles::build(view, lane, &resolved, &selected, None, true, place);
             let clip = handles.clips.iter().find(|c| c.id == up.id).expect("built");
             let s = &clip.sides[side];
             assert!(s.length_handle().is_some(), "{case}");
@@ -1281,7 +1282,7 @@ fn a_border_side_has_the_dots_of_a_free_side_but_no_grip() {
                 let x = view.beat_to_x(lane, (up.start_beat + up.fade_in_beats / 4.0) as f32);
                 let pos = egui::pos2(x, rect.bottom() - level * rect.height() - 3.0);
                 let hit =
-                    FadeHandles::build(view, lane, &resolved, &[], Some(pos), true, true).hit(pos);
+                    FadeHandles::build(view, lane, &resolved, &[], Some(pos), true, place).hit(pos);
                 assert!(
                     matches!(hit, Some(InstanceHit::FadeInTension(id)) if id == up.id),
                     "{case}: {hit:?}"

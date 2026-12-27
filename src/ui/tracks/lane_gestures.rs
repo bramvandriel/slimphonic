@@ -2,9 +2,8 @@
 
 use super::actions::StampAction;
 use super::fade_handles::{
-    bend_tension, drag_status, dragged_fade_secs_on_map, gain_delta_db, hit_fade, hit_gain,
-    hit_stretch, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab, FadeHandles,
-    FadeSide, GainEdit, GainEditKind,
+    gain_delta_db, hit_gain, hit_stretch, FadeDrag, FadeEdit, FadeHandles, GainEdit, GainEditKind,
+    HandlePlace,
 };
 use super::row::{selection_click, RowCtx};
 use super::stretch_grips::{self, StretchDrag};
@@ -209,7 +208,9 @@ fn track_fade_handles(
         pointer,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
             && !track.is_frozen(),
-        !row.lane_clips.on_row(),
+        HandlePlace::Lane {
+            borders: !row.lane_clips.on_row(),
+        },
     );
     (handles, resolved)
 }
@@ -223,19 +224,7 @@ fn fade_click_edit(
     pos: egui::Pos2,
 ) -> Option<(u64, FadeEdit)> {
     let (handles, _) = track_fade_handles(track, lane_rect, row, Some(pos));
-    let (instance_id, side, grab) = hit_fade(&handles.hit(pos)?)?;
-    let kind = match grab {
-        FadeGrab::Tension => FadeEditKind::ResetCurve,
-        FadeGrab::Length => FadeEditKind::ResetToAuto,
-    };
-    Some((
-        track.id,
-        FadeEdit {
-            instance_id,
-            side,
-            kind,
-        },
-    ))
+    Some((track.id, FadeEdit::reset(&handles.hit(pos)?)?))
 }
 
 /// On a layer row, the clip at `pos` when something of it is heard: the resolver kept it and
@@ -1012,35 +1001,9 @@ pub(super) fn lane_drag_start(
             });
         let gain_grab = handle_hit.as_ref().and_then(|(hit, _)| hit_gain(hit));
         let fade_grab = handle_hit.as_ref().and_then(|(hit, resolved)| {
-            let (id, side, grab) = hit_fade(hit)?;
-            let r = resolved.iter().find(|r| r.id == id)?;
-            let inst = track.sample_instances.iter().find(|c| c.id == id)?;
-            Some(FadeDrag {
-                instance_id: id,
-                side,
-                grab,
-                start_len_beats: match side {
-                    FadeSide::In => r.fade_in_beats,
-                    FadeSide::Out => r.fade_out_beats,
-                },
-                other_secs: {
-                    let (from, to) = match side {
-                        FadeSide::In => (r.end_beat - r.fade_out_beats, r.end_beat),
-                        FadeSide::Out => (r.start_beat, r.start_beat + r.fade_in_beats),
-                    };
-                    row.libs.map.secs_between(from, to) as f32
-                },
-                other_stored: match side {
-                    FadeSide::In => inst.fade_out.manual_secs,
-                    FadeSide::Out => inst.fade_in.manual_secs,
-                },
-                clip_start_beat: r.start_beat,
-                clip_end_beat: r.end_beat,
-                start_tension: match side {
-                    FadeSide::In => r.fade_in_tension,
-                    FadeSide::Out => r.fade_out_tension,
-                },
-            })
+            let r = resolved.iter().find(|r| r.id == hit.id())?;
+            let inst = track.sample_instances.iter().find(|c| c.id == r.id)?;
+            FadeDrag::begin(hit, r, [inst.fade_in, inst.fade_out], &row.libs.map)
         });
         let stretch_grab = handle_hit.as_ref().and_then(|(hit, _)| {
             let (id, side) = hit_stretch(hit)?;
@@ -1248,78 +1211,6 @@ pub(super) fn automation_lane(
     click
 }
 
-/// One frame of a fade handle drag: the length follows the pointer's sideways travel
-/// since the press, the tension its vertical travel since the last frame.
-fn fade_drag_continue(
-    ui: &egui::Ui,
-    track: &mut Track,
-    lane_rect: egui::Rect,
-    drag: FadeDrag,
-    row: &mut RowCtx<'_>,
-) {
-    let Some(inst) = track
-        .sample_instances
-        .iter_mut()
-        .find(|c| c.id == drag.instance_id)
-    else {
-        return;
-    };
-    let (fade, other) = match drag.side {
-        FadeSide::In => (&mut inst.fade_in, &mut inst.fade_out),
-        FadeSide::Out => (&mut inst.fade_out, &mut inst.fade_in),
-    };
-    match drag.grab {
-        FadeGrab::Length => {
-            let (Some(press), Some(cur)) = (
-                ui.input(|inp| inp.pointer.press_origin()),
-                ui.input(|inp| inp.pointer.interact_pos()),
-            ) else {
-                return;
-            };
-            let delta_beats =
-                f64::from((cur.x - press.x) / lane_rect.width() * row.view.visible_beats());
-            let map = &row.libs.map;
-            let secs = dragged_fade_secs_on_map(
-                map,
-                drag.side,
-                drag.clip_start_beat,
-                drag.clip_end_beat,
-                drag.start_len_beats,
-                delta_beats,
-            );
-            let len = map.secs_between(drag.clip_start_beat, drag.clip_end_beat) as f32;
-            set_manual_secs(fade, secs);
-            // A manual fade whose stored length no longer fits beside it is pushed shorter,
-            // never past its length at the press. An automatic one gives way by itself.
-            other.manual_secs = drag.other_stored;
-            if drag.other_stored.is_some_and(|stored| secs + stored > len) {
-                set_manual_secs(other, drag.other_secs.min(len - secs));
-            }
-            row.actions.fade_status = Some(drag_status(
-                drag.side,
-                drag.grab,
-                fade,
-                drag.start_tension,
-                secs,
-            ));
-        }
-        FadeGrab::Tension => {
-            bend_tension(
-                fade,
-                drag.start_tension,
-                ui.input(|inp| inp.pointer.delta().y),
-            );
-            row.actions.fade_status = Some(drag_status(
-                drag.side,
-                drag.grab,
-                fade,
-                drag.start_tension,
-                0.0,
-            ));
-        }
-    }
-}
-
 /// One frame of a stretch drag: the grabbed corner follows the pointer's sideways travel
 /// since the press, the clip is rewritten from the press state, and the readout rides
 /// beside the pointer.
@@ -1460,7 +1351,12 @@ pub(super) fn lane_drag_continue(
         {
             // The press chose the gesture and opened its undo step; this frame's change.
             if !lane_response.drag_started_by(egui::PointerButton::Primary) {
-                fade_drag_continue(ui, track, lane_rect, drag, row);
+                let mut clips = track.sample_instances.iter_mut();
+                if let Some(inst) = clips.find(|c| c.id == drag.instance_id) {
+                    let fades = [&mut inst.fade_in, &mut inst.fade_out];
+                    let drawn = (row.view, lane_rect);
+                    row.actions.fade_status = drag.frame(ui, fades, &row.libs.map, drawn);
+                }
             }
         } else if let Some(state) = ui
             .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))

@@ -9,6 +9,7 @@ use super::clip_shape;
 use super::stretch_grips::{self, GripSide};
 use super::InstanceHit;
 use crate::clip_mix::{ClipFade, ResolvedClip};
+use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
     envelope_polyline, nearest_envelope, paint_handle_dot, paint_handle_half_dot,
     tension_after_drag, ENVELOPE_GRAB, HANDLE_RADIUS_NEAR,
@@ -69,6 +70,75 @@ pub(crate) struct FadeDrag {
     pub start_tension: f32,
 }
 
+impl FadeDrag {
+    /// The drag a press on `hit` begins on its clip `r`, whose stored fades are `fades`, in
+    /// then out; none on a handle that is not a fade's.
+    pub(crate) fn begin(
+        hit: &InstanceHit,
+        r: &ResolvedClip,
+        fades: [ClipFade; 2],
+        map: &TempoMap,
+    ) -> Option<Self> {
+        let (instance_id, side, grab) = hit_fade(hit)?;
+        let (this, other) = if side == FadeSide::In { (0, 1) } else { (1, 0) };
+        let fade_in = (r.start_beat, r.start_beat + r.fade_in_beats);
+        let fade_out = (r.end_beat - r.fade_out_beats, r.end_beat);
+        let (from, to) = [fade_in, fade_out][other];
+        Some(Self {
+            instance_id,
+            side,
+            grab,
+            start_len_beats: [r.fade_in_beats, r.fade_out_beats][this],
+            other_secs: map.secs_between(from, to) as f32,
+            other_stored: fades[other].manual_secs,
+            clip_start_beat: r.start_beat,
+            clip_end_beat: r.end_beat,
+            start_tension: [r.fade_in_tension, r.fade_out_tension][this],
+        })
+    }
+
+    /// One frame of the drag on the clip's fades, in then out, drawn through `view` over
+    /// `rect`: the length follows the pointer's sideways travel since the press, the tension
+    /// its vertical travel since the last frame. The status line.
+    pub(crate) fn frame(
+        &self,
+        ui: &egui::Ui,
+        [fade_in, fade_out]: [&mut ClipFade; 2],
+        map: &TempoMap,
+        (view, rect): (TimelineView, egui::Rect),
+    ) -> Option<String> {
+        let (side, tension) = (self.side, self.start_tension);
+        let (fade, other) = match side {
+            FadeSide::In => (fade_in, fade_out),
+            FadeSide::Out => (fade_out, fade_in),
+        };
+        let mut secs = 0.0;
+        match self.grab {
+            FadeGrab::Length => {
+                let press = ui.input(|inp| inp.pointer.press_origin())?;
+                let cur = ui.input(|inp| inp.pointer.interact_pos())?;
+                let (start, end, was) = (
+                    self.clip_start_beat,
+                    self.clip_end_beat,
+                    self.start_len_beats,
+                );
+                let delta = f64::from((cur.x - press.x) / rect.width() * view.visible_beats());
+                secs = dragged_fade_secs_on_map(map, side, start, end, was, delta);
+                let len = map.secs_between(start, end) as f32;
+                set_manual_secs(fade, secs);
+                // A manual fade whose stored length no longer fits beside it is pushed shorter,
+                // never past its length at the press. An automatic one gives way by itself.
+                other.manual_secs = self.other_stored;
+                if self.other_stored.is_some_and(|stored| secs + stored > len) {
+                    set_manual_secs(other, self.other_secs.min(len - secs));
+                }
+            }
+            FadeGrab::Tension => bend_tension(fade, tension, ui.input(|i| i.pointer.delta().y)),
+        }
+        Some(drag_status(side, self.grab, fade, tension, secs))
+    }
+}
+
 /// A click-type gesture, applied to the data after the pass (it needs an undo step
 /// pushed before it changes anything).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +157,21 @@ pub(crate) struct FadeEdit {
 }
 
 impl FadeEdit {
+    /// What a right-click on `hit` makes automatic again: the curve or its circle the curve,
+    /// a triangle the length.
+    pub(crate) fn reset(hit: &InstanceHit) -> Option<Self> {
+        let (instance_id, side, grab) = hit_fade(hit)?;
+        let kind = match grab {
+            FadeGrab::Tension => FadeEditKind::ResetCurve,
+            FadeGrab::Length => FadeEditKind::ResetToAuto,
+        };
+        Some(Self {
+            instance_id,
+            side,
+            kind,
+        })
+    }
+
     /// Whether applying it changes `fade`.
     pub(crate) fn changes(&self, fade: &ClipFade) -> bool {
         let mut after = *fade;
@@ -294,10 +379,33 @@ pub(crate) fn handles_visible(
         && (selected || pointer.is_some_and(|p| clip_rect.contains(p)))
 }
 
+/// Where a clip is drawn, which decides the handles it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HandlePlace {
+    /// On a lane; `borders` is false on a layer row, where a clip is drawn whole: no region,
+    /// no border sides.
+    Lane { borders: bool },
+    /// In the Sample editor, whole: only its fades' handles, larger.
+    Editor,
+}
+
+impl HandlePlace {
+    /// The size of the fades' dots and of their grab areas, the lane's 1.
+    pub(crate) fn scale(self) -> f32 {
+        if self == Self::Editor {
+            1.5
+        } else {
+            1.0
+        }
+    }
+}
+
 /// One fade's handle geometry on screen.
 #[derive(Clone, Debug)]
 pub(crate) struct SideGeometry {
     pub side: FadeSide,
+    /// `HandlePlace::scale`.
+    scale: f32,
     /// The clip's edge this fade starts at, and where it ends (the triangle's corner).
     edge_x: f32,
     foot_x: f32,
@@ -356,8 +464,8 @@ impl SideGeometry {
     }
 
     pub(super) fn circle(&self) -> Option<egui::Pos2> {
-        (self.tension_dot && (self.foot_x - self.edge_x).abs() >= MIN_CIRCLE_FADE_PX)
-            .then(|| self.point_at(0.5))
+        let wide = (self.foot_x - self.edge_x).abs() >= MIN_CIRCLE_FADE_PX * self.scale;
+        (self.tension_dot && wide).then(|| self.point_at(0.5))
     }
 
     /// The fade-length dot, where the fade meets the clip's top edge.
@@ -372,7 +480,7 @@ impl SideGeometry {
     fn near_length_dot(&self, pos: egui::Pos2) -> bool {
         self.length_on
             && pos.y >= self.top - 1.0
-            && (self.length_dot() - pos).length() <= LENGTH_GRAB
+            && (self.length_dot() - pos).length() <= LENGTH_GRAB * self.scale
     }
 }
 
@@ -416,9 +524,9 @@ impl FadeHandles {
         selected: &[(crate::ClipKind, u64)],
         pointer: Option<egui::Pos2>,
         show_content: bool,
-        // False on a layer row, where a clip is drawn whole: no region, no border sides.
-        borders: bool,
+        place: HandlePlace,
     ) -> Self {
+        let (borders, scale) = (place == HandlePlace::Lane { borders: true }, place.scale());
         let clips = resolved
             .iter()
             .enumerate()
@@ -446,6 +554,7 @@ impl FadeHandles {
                 let side = |side, edge_x, foot_x, tension, border| {
                     let mut s = SideGeometry {
                         side,
+                        scale,
                         edge_x,
                         foot_x,
                         top: clip_rect.top(),
@@ -493,9 +602,11 @@ impl FadeHandles {
                         clip_rect.right().min(lane_rect.right()),
                     )),
                 };
+                let fades_only = place == HandlePlace::Editor;
                 let gain = seen_bottom
                     .filter(|&(left, right)| {
                         shown
+                            && !fades_only
                             && right - left >= MIN_GAIN_CLIP_PX
                             && clip_rect.width() >= MIN_GAIN_CLIP_PX
                     })
@@ -505,7 +616,8 @@ impl FadeHandles {
                     });
                 let mut grips = stretch_grips::grip_rects(clip_rect, lane_rect, MIN_GAIN_CLIP_PX);
                 for (k, grip) in grips.iter_mut().enumerate() {
-                    *grip = grip.filter(|g| shown && !border[k] && seen(g.center()));
+                    let free = shown && !fades_only && !border[k];
+                    *grip = grip.filter(|g| free && seen(g.center()));
                 }
                 let mut handles = ClipHandles {
                     id: r.id,
@@ -555,7 +667,7 @@ impl FadeHandles {
         }
         if let Some((id, s)) = sides().find(|(_, s)| {
             s.circle()
-                .is_some_and(|c| (c - pos).length() <= CIRCLE_GRAB)
+                .is_some_and(|c| (c - pos).length() <= CIRCLE_GRAB * s.scale)
         }) {
             return Some(tension(id, s));
         }
@@ -610,14 +722,12 @@ impl ClipHandles {
         let lengths = [self.sides[0].length_handle(), self.sides[1].length_handle()];
         let gain = self.gain.map(|g| g.center);
         let tensions = [self.sides[0].circle(), self.sides[1].circle()];
+        let [circle, length] = [CIRCLE_GRAB, LENGTH_GRAB].map(|r| r * self.sides[0].scale);
         for k in 0..2 {
             let Some(t) = tensions[k] else { continue };
-            let clashes = lengths
-                .iter()
-                .flatten()
-                .any(|&l| clash(t, CIRCLE_GRAB, l, LENGTH_GRAB))
-                || gain.is_some_and(|g| clash(t, CIRCLE_GRAB, g, GAIN_GRAB))
-                || tensions[1 - k].is_some_and(|o| clash(t, CIRCLE_GRAB, o, CIRCLE_GRAB));
+            let clashes = (lengths.iter().flatten()).any(|&l| clash(t, circle, l, length))
+                || gain.is_some_and(|g| clash(t, circle, g, GAIN_GRAB))
+                || tensions[1 - k].is_some_and(|o| clash(t, circle, o, circle));
             if clashes {
                 self.sides[k].tension_dot = false;
             }
@@ -653,10 +763,10 @@ impl ClipHandles {
         for s in &self.sides {
             let near = |grab| hovered_fade.is_some_and(|(_, side, g)| side == s.side && g == grab);
             if let Some(l) = s.length_handle() {
-                paint_handle_dot(painter, l, near(FadeGrab::Length), color);
+                paint_handle_dot(painter, l, near(FadeGrab::Length), s.scale, color);
             }
             if let Some(c) = s.circle() {
-                paint_handle_dot(painter, c, near(FadeGrab::Tension), color);
+                paint_handle_dot(painter, c, near(FadeGrab::Tension), s.scale, color);
             }
         }
         let stretch = hovered.and_then(hit_stretch);
@@ -746,6 +856,8 @@ mod tests {
     use super::*;
     use crate::clip_mix::{resolve_clips, ClipInput, MixSettings};
 
+    const LANE: HandlePlace = HandlePlace::Lane { borders: true };
+
     /// 10 points per beat, a 60 point lane from x = 0.
     fn view_and_lane() -> (TimelineView, egui::Rect) {
         (
@@ -786,7 +898,7 @@ mod tests {
         } else {
             Vec::new()
         };
-        FadeHandles::build(view, lane, resolved, &selected, None, show_content, true)
+        FadeHandles::build(view, lane, resolved, &selected, None, show_content, LANE)
     }
 
     #[test]
@@ -922,7 +1034,7 @@ mod tests {
             &[],
             Some(egui::pos2(5.0, 30.0)),
             true,
-            true,
+            LANE,
         );
         assert!(handles.clips[0].gain.is_none());
     }
@@ -976,7 +1088,7 @@ mod tests {
             &[],
             Some(egui::pos2(50.0, 30.0)),
             true,
-            true,
+            LANE,
         );
         assert_eq!(hovered.clips.len(), 1);
     }
@@ -1049,10 +1161,11 @@ mod tests {
             resolved[0].end_beat = end_beat;
             resolved[0].fade_in_beats = fade_beats;
             resolved[0].fade_out_beats = fade_beats;
-            FadeHandles::build(view, lane, &resolved, &[], pointer, true, true)
+            FadeHandles::build(view, lane, &resolved, &[], pointer, true, LANE)
         };
         // The thresholds come from the grab radii: two grab diameters.
         assert_eq!(MIN_GAIN_CLIP_PX, 2.0 * GAIN_GRAB);
+        assert_eq!(LANE.scale(), 1.0);
         assert_eq!(MIN_CIRCLE_FADE_PX, 2.0 * CIRCLE_GRAB);
         // The gain dot shows from 16 points of clip (10 points per beat), not 48.
         assert!(built(1.6, 0.0).clips[0].gain.is_some());
@@ -1074,7 +1187,7 @@ mod tests {
         resolved[0].end_beat = 3.0;
         resolved[0].fade_in_beats = 1.5;
         resolved[0].fade_out_beats = 1.5;
-        let tall = FadeHandles::build(view, lane, &resolved, &[], pointer, true, true);
+        let tall = FadeHandles::build(view, lane, &resolved, &[], pointer, true, LANE);
         assert!(tall.clips[0].sides.iter().all(|s| s.circle().is_some()));
         let tight = FadeHandles::build(
             view,
@@ -1083,7 +1196,7 @@ mod tests {
             &[],
             Some(egui::pos2(5.0, 12.0)),
             true,
-            true,
+            LANE,
         );
         let c = &tight.clips[0];
         assert!(c.sides.iter().all(|s| s.circle().is_none()));

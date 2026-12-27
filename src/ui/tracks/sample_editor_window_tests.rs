@@ -1,6 +1,7 @@
 use super::central_panel_smoke_tests::{
     click, flat_shapes, place_closed_clip, placement_centres, placement_spans,
 };
+use super::fade_handles::{bend_tension, dragged_fade_secs, set_manual_secs, FadeSide};
 use super::sample_editor_window::{stretch_readout, tune_knobs, MIN_WINDOW_SIZE};
 use super::*;
 use crate::app_clips::SelectedClipInstance;
@@ -71,15 +72,19 @@ fn knob_of(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Rect {
 
 /// Presses the knob of `label` and drags it to each of `ups`, in points above the press.
 fn drag_knob(app: &mut SlimphonicApp, label: &str, ups: &[f32]) {
+    let knob = knob_of(&window_shapes(app), label).center();
+    let to: Vec<_> = ups.iter().map(|&up| knob - egui::vec2(0.0, up)).collect();
+    drag(app, knob, &to);
+}
+
+/// Presses at `from`, drags through `to` and lets go.
+fn drag(app: &mut SlimphonicApp, from: egui::Pos2, to: &[egui::Pos2]) {
     let ctx = crate::fonts::context();
-    let shapes = window_frame(app, &ctx, Vec::new());
-    let knob = knob_of(&shapes, label);
-    let at = |up: f32| knob.center() - egui::vec2(0.0, up);
-    let button = |up, down| button_event(at(up), egui::PointerButton::Primary, down);
-    let moved = |up: &f32| egui::Event::PointerMoved(at(*up));
-    let mut events = vec![moved(&0.0), button(0.0, true)];
-    events.extend(ups.iter().map(moved));
-    events.push(button(*ups.last().unwrap(), false));
+    window_frame(app, &ctx, Vec::new());
+    let button = |at, down| button_event(at, egui::PointerButton::Primary, down);
+    let mut events = vec![egui::Event::PointerMoved(from), button(from, true)];
+    events.extend(to.iter().map(|&at| egui::Event::PointerMoved(at)));
+    events.push(button(*to.last().unwrap(), false));
     for event in events {
         window_frame(app, &ctx, vec![event]);
     }
@@ -236,6 +241,57 @@ fn lines_mark_full_scale_and_the_played_parts_ends() {
     let edge = theme::palette().selection_stroke;
     lines.retain(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == edge));
     assert_eq!(lines.len(), 1);
+}
+
+#[test]
+fn the_fades_handles_stand_on_their_curves_and_a_drag_of_one_is_one_undo_step() {
+    let fades = |app: &SlimphonicApp| {
+        let clip = &app.tracks[1].sample_instances[0];
+        [clip.fade_in, clip.fade_out]
+    };
+    // Of the handles, each fade's length and curve, the one dragged by `x`, `y`.
+    for (reversed, ratio, handle, x, y) in [
+        (false, 1.0, 0, 600.0, 0.0),
+        (true, 1.0, 2, -600.0, 0.0),
+        (false, 2.0, 1, 0.0, -40.0),
+    ] {
+        let (_dir, mut app, id) = app_with_clip();
+        let clip = &mut app.tracks[1].sample_instances[0];
+        (clip.reversed, clip.stretch) = (reversed, ClipStretch::Ratio(ratio));
+        set_manual_secs(&mut clip.fade_in, 0.2);
+        set_manual_secs(&mut clip.fade_out, 0.3);
+        app.open_editor(EditorWindow::Sample(id));
+        let (mut dots, mut curves) = (Vec::new(), Vec::new());
+        for shape in flat_shapes(&window_shapes(&mut app)) {
+            match shape {
+                egui::Shape::Circle(c) if c.fill == clip_content_color() => dots.push(c),
+                egui::Shape::Path(path) => curves.push(path.points),
+                _ => {}
+            }
+        }
+        let on = [curves[0][48], curves[0][24], curves[1][0], curves[1][24]];
+        for (dot, on) in dots.iter().zip(on) {
+            assert!(dot.center.distance(on) < 0.1 && dot.radius == 1.5 * 1.5); // the lane's: 1.5
+        }
+        assert_eq!(dots.len(), 4);
+
+        let before = fades(&app);
+        // The fades leave half of a second between their ends.
+        let secs = f64::from(x / (dots[2].center.x - dots[0].center.x) * 0.5);
+        let dragged = |side, was| dragged_fade_secs(side, 0.0, 1.0, was, secs, 60.0);
+        let mut want = before;
+        match handle {
+            0 => set_manual_secs(&mut want[0], dragged(FadeSide::In, 0.2)),
+            2 => set_manual_secs(&mut want[1], dragged(FadeSide::Out, 0.3)),
+            // The frame that starts the drag, half way, bends nothing.
+            _ => bend_tension(&mut want[0], 0.0, y / 2.0),
+        }
+        let (from, by) = (dots[handle].center, egui::vec2(x, y));
+        drag(&mut app, from, &[0.5, 0.75, 1.0].map(|k| from + by * k));
+        assert_eq!(format!("{:.3?}", fades(&app)), format!("{want:.3?}"));
+        app.undo();
+        assert_eq!(fades(&app), before, "one undo step");
+    }
 }
 
 #[test]
