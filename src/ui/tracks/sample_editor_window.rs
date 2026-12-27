@@ -122,7 +122,7 @@ impl SlimphonicApp {
         let map = self.played_map();
         let start_beat = f64::from(inst.start_beat);
         let bpm = map.bpm_at(start_beat);
-        let ratio = inst.stretch_ratio(sample.tempo_bpm, &map);
+        let ratio = inst.played_ratio(sample.tempo_bpm, &map);
         let rate = (self.audio.as_ref()).map_or(FALLBACK_RATE, |a| a.sample_rate);
         let resolve = |clips: &[SampleClipInstance]| {
             let (library, declick) = (&self.sample_library, self.declick_clip_edges);
@@ -212,9 +212,13 @@ impl SlimphonicApp {
             SampleEditorAction::Gain(db, edge) => self.set_sample_gain(idx, id, db, edge),
             SampleEditorAction::Reverse => self.toggle_sample_reversed(idx, id),
             SampleEditorAction::Sound(next) => {
+                let mut clips = self.tracks[idx].sample_instances.iter();
                 let edits = crate::clip_mix::ClipEdits {
                     swap_stereo: next.swap_stereo,
                     remove_dc: next.remove_dc_offset,
+                    ..clips
+                        .find(|c| c.id == id)
+                        .map_or_else(Default::default, |c| c.edits)
                 };
                 self.set_sample_sound(idx, id, edits, next.normalize);
             }

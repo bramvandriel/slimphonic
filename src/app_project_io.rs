@@ -167,26 +167,40 @@ fn sample_clip_fields_from_data(
 }
 
 /// A clip's sound settings from its file record, the default for each that cannot be read; the
-/// flag says whether any could not.
+/// flags say whether any could not, and whether the tune or one of its two switches had to be
+/// repaired.
 fn clip_sound_from_data(
     sd: &project::SampleInstanceData,
 ) -> (
     crate::clip_mix::ClipEdits,
     Option<sample_asset::NormalizeMode>,
     bool,
+    bool,
 ) {
+    use crate::clip_mix::ClipEdits;
     let (swap, dc) = (sd.swap_stereo.clone().valid(), sd.remove_dc.clone().valid());
     let normalize = sd.normalize.clone().valid();
     let invalid = swap.is_none() || dc.is_none() || normalize.is_none();
-    let edits = crate::clip_mix::ClipEdits {
+    let tune = sd.tune_cents.clone().valid();
+    let (min, max) = (*ClipEdits::TUNE_RANGE.start(), *ClipEdits::TUNE_RANGE.end());
+    let tune_cents = tune.unwrap_or_default().clamp(min.into(), max.into());
+    // A clip stretched to the song tempo keeps its length.
+    let keep_length = (sd.keep_length.clone().valid())
+        .filter(|&keep| keep || sd.stretch != project::StretchData::ToTempo);
+    let keep_onsets = sd.keep_onsets.clone().valid();
+    let bad_tune = tune != Some(tune_cents) || keep_length.is_none() || keep_onsets.is_none();
+    let edits = ClipEdits {
         swap_stereo: swap.unwrap_or_default(),
         remove_dc: dc.unwrap_or_default(),
+        tune_cents: tune_cents as i32,
+        keep_length: keep_length.unwrap_or(true),
+        keep_onsets: keep_onsets.unwrap_or(true),
     };
     let normalize = normalize.flatten().map(|mode| match mode {
         project::NormalizeData::Peak => sample_asset::NormalizeMode::Peak,
         project::NormalizeData::Rms => sample_asset::NormalizeMode::Rms,
     });
-    (edits, normalize, invalid)
+    (edits, normalize, invalid, bad_tune)
 }
 
 fn normalize_to_data(mode: sample_asset::NormalizeMode) -> project::NormalizeData {

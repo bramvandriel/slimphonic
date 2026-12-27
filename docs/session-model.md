@@ -339,9 +339,10 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`start_from_remembered_slicing`, B16), in Playback mode.
 - **Sample and Recording tracks have no Sampler.** Their instrument slot is
   `Empty`: the engine plays their clips itself (`audio/clip_player.rs`,
-  `src/audio/CLAUDE.md`), so tune and loop live on the
-  Sampler on an Instrument track. A clip's `edits` (`clip_mix::ClipEdits`: Swap L/R, Remove DC) are
-  part of its render key, the old sound playing until the new one lands; its `normalize` renders
+  `src/audio/CLAUDE.md`), so looping lives on the
+  Sampler on an Instrument track. A clip's `edits` (`clip_mix::ClipEdits`: Swap L/R, Remove DC, the
+  tune in cents, Keep length, Keep onsets) are part of its render key, the old sound playing until
+  the new one lands unless the tune changed; its `normalize` renders
   nothing: it is a gain (`ClipAudio::normalize_gain`) from the whole sample's measures, which the
   worker sends with every render. A clip's `reversed` reads the mirrored half of its buffer
   (`AudioBuffer::played`; only a sample under a minute has one, `sample_asset::reversible`), its
@@ -370,7 +371,10 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   always from the file; a clip whose length changed is silent until its new render lands. The clip menu
   has "Stretch to song tempo", tempo halve/double and "Tempo from song"; a grip in the
   clip's lower corner stretches by drag (`ui/tracks/stretch_grips.rs`, one undo step).
-  Keep onsets is always on for clips.
+  A tune with Keep length off works as on tape: `SampleClipInstance::played_ratio` (stretch times
+  tape factor) is the one ratio every length is read through, and `set_edits` scales trim and
+  pinned length with it, the start fixed, the tune stopping where the played ratio would leave
+  `STRETCH_RATIO_RANGE`. A clip stretched to the song tempo always keeps its length.
 - **Freeze and Bake** (`app_freeze.rs`, `app_bake.rs`). Freeze renders a
   track's dry or wet signal (`audio::track_render`) to
   `<machine folder>/frozen/<track id>-<render>.wav` (this machine's folder of the song, never the song folder: `pieces::machine_folder`) and the track plays that file

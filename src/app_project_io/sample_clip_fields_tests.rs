@@ -281,14 +281,31 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
 #[test]
 fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_warning() {
     use serde_json::json;
-    let keys = ["swap_stereo", "remove_dc", "normalize"];
-    let good = [json!(true), json!(true), json!("rms")];
-    // Which of the three is bad in the file (3: none), and how; the others are kept.
-    let bad_values = [json!(0), json!("yes"), json!(1), json!("loud"), json!(3)];
+    let mut keys = vec!["swap_stereo", "remove_dc", "normalize"];
+    keys.extend(["tune_cents", "keep_length", "keep_onsets"]);
+    let on = json!(true);
+    let off = json!(false);
+    let good = [&on, &on, &json!("rms"), &json!(-730), &off, &off].map(Clone::clone);
+    // Which is bad in the file (6: none), and how; the others are kept.
+    let cases = [
+        (6, json!(0)),
+        (0, json!("yes")),
+        (1, json!(1)),
+        (2, json!("loud")),
+        (2, json!(3)),
+        (3, json!(9999)),
+        (3, json!("high")),
+        // In a clip stretched to the song tempo.
+        (4, off.clone()),
+        (5, json!("no")),
+    ];
     crate::settings::with_temp_config_home(|| {
-        for (bad, value) in [3, 0, 1, 2, 2].into_iter().zip(bad_values) {
+        for (bad, value) in cases {
             let (dir, wav) = saved_project("sound");
             edit_sample_instance(&dir, |inst| {
+                if bad == 4 {
+                    inst["stretch"] = json!("to_tempo");
+                }
                 for (i, (key, saved)) in keys.iter().zip(&good).enumerate() {
                     assert!(inst.get(key).is_none(), "{key}: a default is not written");
                     inst[key] = if i == bad { &value } else { saved }.clone();
@@ -299,10 +316,18 @@ fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_
             let msg = app.status.text().unwrap_or_default().to_string();
             let said = msg.matches("Normalize, Swap L/R or Remove DC").count();
             assert_eq!(said, usize::from(bad < 3), "{value}: {msg:?}");
+            let said = msg.matches("1 sample clip(s) had an invalid Tune").count();
+            assert_eq!(said, usize::from((3..6).contains(&bad)), "{value}: {msg:?}");
             app.save_project_as(dir.clone()).expect("save");
+            let limited = (value == json!(9999)).then(|| json!(2500));
             edit_sample_instance(&dir, |inst| {
                 for (i, (key, saved)) in keys.iter().zip(&good).enumerate() {
-                    assert_eq!(inst.get(key), (i != bad).then_some(saved), "{value}");
+                    let kept = if i == bad {
+                        &limited
+                    } else {
+                        &Some(saved.clone())
+                    };
+                    assert_eq!(inst.get(key), kept.as_ref(), "{value}");
                 }
             });
             std::fs::remove_dir_all(&dir).ok();

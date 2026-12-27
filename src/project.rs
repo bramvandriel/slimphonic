@@ -543,6 +543,14 @@ pub struct SampleInstanceData {
     pub swap_stereo: Checked<bool>,
     #[serde(default, skip_serializing_if = "Checked::is_default")]
     pub remove_dc: Checked<bool>,
+    /// Clamped on load to `clip_mix::ClipEdits::TUNE_RANGE`.
+    #[serde(default, skip_serializing_if = "Checked::is_default")]
+    pub tune_cents: Checked<i64>,
+    /// Written, as `keep_onsets`, only when off.
+    #[serde(default = "checked_true", skip_serializing_if = "is_checked_true")]
+    pub keep_length: Checked<bool>,
+    #[serde(default = "checked_true", skip_serializing_if = "is_checked_true")]
+    pub keep_onsets: Checked<bool>,
     /// Absent means Off.
     #[serde(default, skip_serializing_if = "Checked::is_default")]
     pub normalize: Checked<Option<NormalizeData>>,
@@ -582,6 +590,14 @@ impl<T: Default + PartialEq> Checked<T> {
             Self::Invalid(_) => None,
         }
     }
+}
+
+fn checked_true() -> Checked<bool> {
+    Checked::Valid(true)
+}
+
+fn is_checked_true(value: &Checked<bool>) -> bool {
+    *value == checked_true()
 }
 
 /// Mirrors `clip_mix::ClipStretch`: `"off"`, `"to_tempo"` or `{"ratio": 1.2}`

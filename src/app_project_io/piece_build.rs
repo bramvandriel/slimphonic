@@ -406,6 +406,9 @@ impl SlimphonicApp {
                 reversed: inst.reversed,
                 swap_stereo: project::Checked::Valid(inst.edits.swap_stereo),
                 remove_dc: project::Checked::Valid(inst.edits.remove_dc),
+                tune_cents: project::Checked::Valid(inst.edits.tune_cents.into()),
+                keep_length: project::Checked::Valid(inst.edits.keep_length),
+                keep_onsets: project::Checked::Valid(inst.edits.keep_onsets),
                 normalize: project::Checked::Valid(inst.normalize.map(normalize_to_data)),
             })
             .collect();

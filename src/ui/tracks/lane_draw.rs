@@ -692,10 +692,8 @@ fn draw_sample_pass(
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
                     // Clip beats are beats at the tempo of the clip's start; the map bends them.
                     let tempo_bpm = map.bpm_at(f64::from(inst.start_beat)) as f32;
-                    let natural_beats = lib_clip.natural_length_beats(
-                        inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
-                        tempo_bpm,
-                    );
+                    let ratio = inst.played_ratio(lib_clip.tempo_bpm, map);
+                    let natural_beats = lib_clip.natural_length_beats(ratio, tempo_bpm);
                     let content_end_beats = natural_beats
                         .min(inst.trim_start + inst.local_length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
@@ -709,7 +707,6 @@ fn draw_sample_pass(
                         let wave_color = tone(dim(clip_content_color()));
                         // The overview is the original audio; a beat of the stretched clip
                         // shows less (or more) of it, so the drawn length is the resolved one.
-                        let ratio = inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm);
                         let source_secs_per_beat =
                             stretch_grips::source_secs_per_beat(tempo_bpm, ratio);
                         let render = crate::decoded_audio::ClipAudioKey::of(inst, ratio);

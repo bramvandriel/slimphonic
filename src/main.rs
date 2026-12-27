@@ -501,11 +501,39 @@ impl SampleClipInstance {
         }
     }
 
-    /// The stretch ratio at the song tempo where the clip starts: a `ToTempo` clip stretches by
-    /// the ratio there, then plays position-only (`TempoMap::drawn_len_beats`).
-    fn stretch_ratio(&self, sample_bpm: Option<f32>, map: &tempo_map::TempoMap) -> f64 {
+    /// Played length over the sample's: the stretch times what a tape-like tune makes of it. Every
+    /// length of the clip is read through it. At the song tempo where the clip starts: a
+    /// `ToTempo` clip stretches by the ratio there, then plays position-only
+    /// (`TempoMap::drawn_len_beats`).
+    fn played_ratio(&self, sample_bpm: Option<f32>, map: &tempo_map::TempoMap) -> f64 {
         let local_bpm = map.bpm_at(f64::from(self.placement.start_beat)) as f32;
-        self.stretch.ratio(sample_bpm, local_bpm)
+        let stretch = self.stretch.ratio(sample_bpm, local_bpm);
+        clip_mix::playable_ratio(stretch * self.edits.tape_factor())
+    }
+
+    /// Gives the clip `edits`, the tune within its range and, as on tape, no further than the
+    /// length can follow. The start stays; trim and length scale, so the same part plays.
+    fn set_edits(&mut self, mut edits: clip_mix::ClipEdits, map: &tempo_map::TempoMap) {
+        let range = clip_mix::ClipEdits::TUNE_RANGE;
+        edits.tune_cents = edits.tune_cents.clamp(*range.start(), *range.end());
+        edits.keep_length |= self.stretch == clip_mix::ClipStretch::ToTempo;
+        if !edits.keep_length {
+            // Not to tempo, so the ratio needs none.
+            let stretch = self.stretch.ratio(None, 0.0);
+            let reaching = |ratio: f64| 1200.0 * (stretch / ratio).log2();
+            let limits = clip_mix::STRETCH_RATIO_RANGE;
+            let lowest = reaching(*limits.end()).ceil() as i32;
+            let highest = reaching(*limits.start()).floor() as i32;
+            edits.tune_cents = edits.tune_cents.clamp(lowest, highest);
+        }
+        // A clip stretched to tempo is never as on tape: its scale is 1 at any sample tempo.
+        let before = self.played_ratio(None, map);
+        self.edits = edits;
+        let scale = (self.played_ratio(None, map) / before) as f32;
+        self.placement.trim_start *= scale;
+        if let clip_placement::PlacementLength::Pinned(length) = &mut self.placement.length {
+            *length *= scale;
+        }
     }
 
     /// The length the lane draws, in map beats: the stored (or natural) length is beats at the
@@ -547,7 +575,7 @@ impl SampleClipInstance {
     ) -> Option<f32> {
         let local_bpm = map.bpm_at(f64::from(self.placement.start_beat)) as f32;
         let c = sample_library.iter().find(|c| c.id == self.sample_id)?;
-        let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
+        let ratio = self.played_ratio(c.tempo_bpm, map);
         Some(c.natural_length_beats(ratio, local_bpm))
     }
 

@@ -78,10 +78,52 @@ pub(crate) enum ClipStretch {
 }
 
 /// The settings of a placed clip that its sound is prepared again for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ClipEdits {
     pub swap_stereo: bool,
     pub remove_dc: bool,
+    /// Within `TUNE_RANGE`.
+    pub tune_cents: i32,
+    /// The tune moves the pitch alone; off, the length follows it as on tape. Always on in a
+    /// clip stretched to the song tempo.
+    pub keep_length: bool,
+    /// Each onset's attack stays unstretched.
+    pub keep_onsets: bool,
+}
+
+impl Default for ClipEdits {
+    fn default() -> Self {
+        Self::PLAIN
+    }
+}
+
+impl ClipEdits {
+    /// The sample as it is.
+    pub(crate) const PLAIN: Self = Self {
+        swap_stereo: false,
+        remove_dc: false,
+        tune_cents: 0,
+        keep_length: true,
+        keep_onsets: true,
+    };
+    /// In cents: two octaves and a semitone's worth of fine tune either way.
+    pub(crate) const TUNE_RANGE: std::ops::RangeInclusive<i32> = -2500..=2500;
+
+    /// What the tune multiplies the played length by: 1 unless it works as on tape.
+    pub(crate) fn tape_factor(&self) -> f64 {
+        if self.keep_length {
+            1.0
+        } else {
+            (f64::from(-self.tune_cents) / 1200.0).exp2()
+        }
+    }
+
+    /// The stretch ratios with which the played one stays in `STRETCH_RATIO_RANGE` too.
+    pub(crate) fn stretch_limits(&self) -> (f64, f64) {
+        let (min, max) = (*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+        let tape = self.tape_factor();
+        (min.max(min / tape), max.min(max / tape))
+    }
 }
 
 /// The bounds of any stretch ratio: the stretch crate's, the one place they are written.
@@ -103,13 +145,18 @@ impl ClipStretch {
             },
             Self::Ratio(r) => f64::from(r),
         };
-        let ratio = if raw.is_finite() {
-            raw.clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end())
-        } else {
-            1.0
-        };
-        f64::from(ratio_q(ratio)) / f64::from(RATIO_Q_ONE)
+        playable_ratio(raw)
     }
+}
+
+/// `raw` within `STRETCH_RATIO_RANGE` (1 when it is no number) and quantised.
+pub(crate) fn playable_ratio(raw: f64) -> f64 {
+    let ratio = if raw.is_finite() {
+        raw.clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end())
+    } else {
+        1.0
+    };
+    f64::from(ratio_q(ratio)) / f64::from(RATIO_Q_ONE)
 }
 
 /// `stretch` restretched for a song tempo change from `old_bpm` to `new_bpm` so the clip
@@ -631,7 +678,7 @@ pub(crate) fn resolve_track_with(
             // A `ToTempo` clip stretches by the tempo at its start, and its lengths are beats
             // at that tempo (`TempoMap::drawn_len_beats`).
             let local_bpm = map.bpm_at(f64::from(inst.placement.start_beat)) as f32;
-            let ratio = lib.map_or(1.0, |c| inst.stretch.ratio(c.tempo_bpm, local_bpm));
+            let ratio = lib.map_or(1.0, |c| inst.played_ratio(c.tempo_bpm, map));
             let secs = lib.and_then(|c| source_secs(c, ratio));
             // As `SampleLibraryClip::natural_length_beats` does, in `f32`.
             let natural_beats = secs.map_or(0.0, |s| beats_of_secs(s, local_bpm));
@@ -1162,7 +1209,7 @@ mod tests {
         assert!((r[0].len_frames as f64 - secs * f64::from(RATE)).abs() <= 2.0);
         // Not by the song's start tempo.
         assert!((r[0].len_frames as f64 - 2.0 * 100.0 / 120.0 * f64::from(RATE)).abs() > 100.0);
-        let ratio = at4[0].stretch_ratio(Some(100.0), &map);
+        let ratio = at4[0].played_ratio(Some(100.0), &map);
         assert!((ratio - 100.0 / 150.0).abs() < 1e-4);
     }
 

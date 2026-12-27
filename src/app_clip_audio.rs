@@ -189,7 +189,7 @@ impl ClipAudio {
                 let ratio = library
                     .iter()
                     .find(|c| c.id == inst.sample_id)
-                    .map_or(1.0, |c| inst.stretch_ratio(c.tempo_bpm, map));
+                    .map_or(1.0, |c| inst.played_ratio(c.tempo_bpm, map));
                 let key = ClipAudioKey::of(inst, ratio);
                 let buffer = self.cache.get(&key, rate).cloned();
                 let full = buffer.is_some() && !self.pending.contains(&(key, rate));
@@ -352,7 +352,7 @@ fn clip_schedule_key(
             lib.original_frames,
         )
             .hash(&mut h);
-        let clip_key = ClipAudioKey::of(inst, inst.stretch_ratio(lib.tempo_bpm, map));
+        let clip_key = ClipAudioKey::of(inst, inst.played_ratio(lib.tempo_bpm, map));
         let buffer = audio.cache.get(&clip_key, rate);
         (
             buffer.map(|b| Arc::as_ptr(b) as usize),
@@ -377,7 +377,7 @@ impl SlimphonicApp {
             for inst in &track.sample_instances {
                 let lib = self.sample_library.iter().find(|c| c.id == inst.sample_id);
                 if let Some(lib) = lib {
-                    let ratio = inst.stretch_ratio(lib.tempo_bpm, &map);
+                    let ratio = inst.played_ratio(lib.tempo_bpm, &map);
                     let key = ClipAudioKey::of(inst, ratio);
                     if !keys.contains(&key) {
                         keys.push(key);
@@ -975,12 +975,21 @@ mod tests {
 
     const SWAP: ClipEdits = ClipEdits {
         swap_stereo: true,
-        remove_dc: false,
+        ..ClipEdits::PLAIN
     };
     const NO_DC: ClipEdits = ClipEdits {
-        swap_stereo: false,
         remove_dc: true,
+        ..ClipEdits::PLAIN
     };
+
+    fn tuned(tune_cents: i32, keep_length: bool, keep_onsets: bool) -> ClipEdits {
+        ClipEdits {
+            tune_cents,
+            keep_length,
+            keep_onsets,
+            ..ClipEdits::PLAIN
+        }
+    }
 
     /// The gain that brings `samples` to Normalize's peak target.
     fn to_peak(samples: &[f32]) -> f32 {
@@ -1001,12 +1010,24 @@ mod tests {
         };
         let plain = keys(&mut app);
         let (off, peak) = (ClipEdits::default(), Some(NormalizeMode::Peak));
-        for (edits, mode, renders) in [(SWAP, None, true), (NO_DC, None, true), (off, peak, false)]
-        {
+        let mut seen = vec![plain.clone()];
+        for (edits, mode, renders) in [
+            (SWAP, None, true),
+            (NO_DC, None, true),
+            (tuned(700, true, true), None, true),
+            (tuned(700, true, false), None, true),
+            (tuned(700, false, true), None, true),
+            // Nothing is stretched or tuned: the switches have no effect.
+            (tuned(0, false, true), None, false),
+            (tuned(0, true, false), None, false),
+            (off, peak, false),
+        ] {
             set_sound(&mut app, edits, mode);
             let set = keys(&mut app);
-            assert_eq!(set.0 != plain.0, renders, "{edits:?} {mode:?}");
-            assert_ne!(set.1, plain.1, "{edits:?} {mode:?}");
+            let new_sound = seen.iter().all(|s| s.0 != set.0);
+            assert_eq!(new_sound, renders, "{edits:?} {mode:?}");
+            assert!(seen.iter().all(|s| s.1 != set.1), "{edits:?} {mode:?}");
+            seen.push(set);
             app.undo();
             assert!(keys(&mut app) == plain, "undo of {edits:?} {mode:?}");
         }
@@ -1074,6 +1095,74 @@ mod tests {
             assert_fades(&app, old, |f| new_gain * new[12_000 + f]);
             std::fs::remove_file(path).ok();
         }
+    }
+
+    #[test]
+    fn keep_onsets_off_renders_anew_at_the_same_length_while_the_old_sound_plays() {
+        let hit = |i: usize| test_signal::frame(i) * (-((i % 12_000) as f32) / 1_500.0).exp();
+        let wav: Vec<f32> = (0..2 * RATE as usize).flat_map(|i| [hit(i); 2]).collect();
+        let (mut app, path) = app_with_clip_of("keep_onsets", &wav);
+        stretch_to(&mut app, 1.5);
+        settled_at_beat_half(&mut app);
+        let before = schedule_of(&app).clips[0].clone();
+        set_sound(&mut app, tuned(0, true, false), None);
+        app.publish_clip_schedules();
+        assert!(schedule_of(&app).clips[0] == before);
+        app.settle_clip_audio();
+        let (old, new) = (before.buffer, schedule_of(&app).clips[0].buffer.clone());
+        let (old, new) = (old.unwrap(), new.unwrap());
+        assert_eq!(old.frames, new.frames);
+        assert!(old.samples != new.samples);
+        // A tune is never heard at the old pitch.
+        set_sound(&mut app, tuned(100, true, false), None);
+        app.publish_clip_schedules();
+        assert!(schedule_of(&app).clips[0].buffer.is_none());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_tuned_clip_plays_the_same_part_at_the_new_pitch_and_as_on_tape_at_the_new_length() {
+        // An A3, only in the part of the sample the clip plays.
+        let tone = |i: usize| 0.5 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin();
+        let part = 12_000..60_000;
+        let wav = (0..96_000).flat_map(|i| [if part.contains(&i) { tone(i) } else { 0.0 }; 2]);
+        let (mut app, path) = app_with_clip_of("tuned", &wav.collect::<Vec<f32>>());
+        // Stretch, cents, Keep length; then the clip's trim and length in beats, and its note.
+        for (stretch, cents, keep_length, trim, length, note) in [
+            (1.0, 1200, true, 0.5, 2.0, 69),
+            (1.0, 1200, false, 0.25, 1.0, 69),
+            (1.0, -1200, false, 1.0, 4.0, 45),
+            (2.0, 1200, false, 0.5, 2.0, 69),
+        ] {
+            let case = format!("{stretch} {cents} {keep_length}");
+            stretch_to(&mut app, stretch);
+            placed(&mut app, 0.5 * stretch, 2.0 * stretch);
+            let before = instance(&mut app).placement;
+            set_sound(&mut app, tuned(cents, keep_length, true), None);
+            app.settle_clip_audio();
+            let clips = vec![instance(&mut app).clone()];
+            assert_eq!(clips[0].placement.trim_start, trim, "{case}");
+            assert_lane_and_engine_agree(&app, &clips);
+            let mut schedule = schedule_of(&app);
+            schedule.clips[0].swap = None;
+            let clip = &schedule.clips[0].clip;
+            let frames = (length * 24_000.0) as i64;
+            assert_eq!((clip.start_frame, clip.len_frames), (96_000, frames));
+            let (map, steady) = (app.played_map(), crate::audio::Start::Steady);
+            let got =
+                crate::audio::render_clips(&schedule, &map, RATE, 96_000, frames as usize, steady);
+            let got: Vec<f32> = got.into_iter().step_by(2).collect();
+            for (at, piece) in got.chunks(2_400).enumerate() {
+                let peak = piece.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+                assert!(peak > 0.3, "{case}: {peak} at piece {at}");
+            }
+            let heard = pitch_detect::detect_root(&got, RATE).expect("a pitch");
+            assert_eq!(heard.note, note, "{case}");
+            assert!(heard.cents.abs() < 5.0, "{case}: {} cents", heard.cents);
+            app.undo();
+            assert!(instance(&mut app).placement == before, "{case}: undone");
+        }
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -1563,11 +1652,13 @@ mod tests {
     fn the_rendered_length_is_the_promised_length() {
         let (mut app, path) = app_with_clip("promised");
         app.settle_clip_audio();
-        for ratio in [0.25_f32, 0.3337, 1.2345, 2.0, 3.9] {
+        let stretches = [0.25_f32, 0.3337, 1.2345, 2.0, 3.9].map(|ratio| (ratio, 0));
+        for (ratio, cents) in stretches.into_iter().chain([(1.0, 333), (1.2345, -333)]) {
             stretch_to(&mut app, ratio);
+            set_sound(&mut app, tuned(cents, false, true), None);
             app.settle_clip_audio();
             let inst = app.tracks.iter().find_map(|t| t.sample_instances.first());
-            let ratio = inst.unwrap().stretch.ratio(None, app.tempo_bpm);
+            let ratio = inst.unwrap().played_ratio(None, &app.played_map());
             let lib = &app.sample_library[0];
             let promised = (lib.source_secs(ratio) * f64::from(RATE)).round() as usize;
             let key = ClipAudioKey::of(inst.unwrap(), ratio);

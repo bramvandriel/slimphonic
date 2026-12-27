@@ -5,7 +5,7 @@
 
 use eframe::egui;
 
-use crate::clip_mix::{ClipStretch, STRETCH_RATIO_RANGE};
+use crate::clip_mix::ClipStretch;
 use crate::clip_placement::PlacementLength;
 use crate::span_edit::{resize_left, resize_right, SnapGrid};
 use crate::{SampleClipInstance, SampleLibraryClip};
@@ -82,8 +82,10 @@ pub(crate) struct StretchDrag {
     /// The clip's length in beats at the press.
     pub length: f32,
     pub trim_start: f32,
-    /// Played length / original length at the press.
+    /// The stretch at the press; a tape-like tune's share of the length is not in it.
     pub ratio: f64,
+    /// `ClipEdits::stretch_limits`.
+    pub limits: (f64, f64),
     /// Whether the length was pinned (else it follows the clip, and still does).
     pub pinned: bool,
     /// The library tempo, for the readout.
@@ -103,10 +105,11 @@ impl StretchDrag {
             side,
             start_beat: inst.placement.start_beat,
             length: inst.placement.effective_length(
-                lib.natural_length_beats(inst.stretch.ratio(lib.tempo_bpm, song_bpm), song_bpm),
+                lib.natural_length_beats(inst.played_ratio(lib.tempo_bpm, map), song_bpm),
             ),
             trim_start: inst.placement.trim_start,
             ratio: inst.stretch.ratio(lib.tempo_bpm, song_bpm),
+            limits: inst.edits.stretch_limits(),
             pinned: matches!(inst.placement.length, PlacementLength::Pinned(_)),
             sample_bpm: lib.tempo_bpm,
         }
@@ -145,8 +148,7 @@ pub(crate) fn stretched(
         GripSide::Right => resize_right(d.start_beat, d.length, delta_beats, grid, snap, f32::MAX),
         GripSide::Left => end - resize_left(d.start_beat, d.length, delta_beats, grid, snap).0,
     };
-    let ratio = (d.ratio * f64::from(wanted) / f64::from(d.length))
-        .clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+    let ratio = (d.ratio * f64::from(wanted) / f64::from(d.length)).clamp(d.limits.0, d.limits.1);
     let k = ratio / d.ratio;
     let length = (f64::from(d.length) * k) as f32;
     Stretched {
@@ -190,8 +192,7 @@ pub(crate) fn stretched_on_map(
             map.secs_between(f64::from(new_start), f64::from(end))
         }
     };
-    let ratio = (d.ratio * wanted_secs / len_secs)
-        .clamp(*STRETCH_RATIO_RANGE.start(), *STRETCH_RATIO_RANGE.end());
+    let ratio = (d.ratio * wanted_secs / len_secs).clamp(d.limits.0, d.limits.1);
     let k = ratio / d.ratio;
     let new_start = match d.side {
         GripSide::Right => start,
@@ -267,6 +268,7 @@ mod tests {
             length: 8.0,
             trim_start: 2.0,
             ratio: 1.0,
+            limits: crate::clip_mix::ClipEdits::PLAIN.stretch_limits(),
             pinned: true,
             sample_bpm: Some(100.0),
         }
@@ -335,6 +337,14 @@ mod tests {
         let s = stretched(&drag(GripSide::Right), -7.5, grid(), false);
         assert_eq!(s.ratio, 0.125);
         assert!((s.length - 1.0).abs() < 1e-5);
+        // Tuned an octave up as on tape: 10 of its 20 beats, an eighth of the sample at least.
+        let mut inst = instance();
+        (inst.edits.tune_cents, inst.edits.keep_length) = (1200, false);
+        let map = crate::tempo_map::TempoMap::flat(120.0);
+        let d = StretchDrag::begin(&inst, &library(10.0), &map, GripSide::Right);
+        assert_eq!(d.length, 10.0);
+        let s = stretched(&d, -9.9, grid(), false);
+        assert_eq!((s.ratio, s.length), (0.25, 2.5));
     }
 
     #[test]

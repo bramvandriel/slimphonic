@@ -591,7 +591,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// Sets a clip's Swap L/R, Remove DC and Normalize, one undo step; nothing when it has them.
+    /// Sets a clip's edits (`SampleClipInstance::set_edits`) and Normalize, one undo step; nothing
+    /// when it has them.
     pub(crate) fn set_sample_sound(
         &mut self,
         track_idx: usize,
@@ -602,14 +603,18 @@ impl SlimphonicApp {
         if self.refuse_lane_edit(track_idx) {
             return;
         }
-        let changes = |c: &crate::SampleClipInstance| {
-            c.id == instance_id && (c.edits, c.normalize) != (edits, normalize)
-        };
         let clips = self.tracks.get(track_idx).map(|t| &t.sample_instances);
-        if let Some(at) = clips.and_then(|clips| clips.iter().position(changes)) {
+        let Some(at) = clips.and_then(|clips| clips.iter().position(|c| c.id == instance_id))
+        else {
+            return;
+        };
+        let clip = &self.tracks[track_idx].sample_instances[at];
+        let mut next = clip.clone();
+        next.set_edits(edits, &self.played_map());
+        next.normalize = normalize;
+        if (next.edits, next.normalize) != (clip.edits, clip.normalize) {
             self.push_app_undo();
-            let clip = &mut self.tracks[track_idx].sample_instances[at];
-            (clip.edits, clip.normalize) = (edits, normalize);
+            self.tracks[track_idx].sample_instances[at] = next;
         }
     }
 
@@ -633,7 +638,7 @@ impl SlimphonicApp {
     }
 
     /// The clip menu's "Stretch to song tempo": one undo step. Without a sample tempo
-    /// there is nothing to follow, so nothing happens.
+    /// there is nothing to follow, so nothing happens. Turning it on turns Keep length on.
     pub(crate) fn toggle_stretch_to_tempo(&mut self, track_idx: usize, instance_id: u64) {
         use crate::clip_mix::ClipStretch;
         if self.refuse_lane_edit(track_idx) {
@@ -656,11 +661,17 @@ impl SlimphonicApp {
             _ => return,
         };
         self.push_app_undo();
+        let map = self.played_map();
         if let Some(inst) = self
             .tracks
             .get_mut(track_idx)
             .and_then(|t| t.sample_instances.iter_mut().find(|i| i.id == instance_id))
         {
+            if next == ClipStretch::ToTempo {
+                let mut edits = inst.edits;
+                edits.keep_length = true;
+                inst.set_edits(edits, &map);
+            }
             inst.stretch = next;
         }
     }
@@ -2413,6 +2424,50 @@ pub(crate) mod wav_meta_tests {
         assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-5);
         app.undo();
         assert_eq!(ratios(&app)[0], 1.0);
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn a_tune_stops_at_its_range_and_as_on_tape_at_the_stretch_range() {
+        use crate::clip_mix::{ClipEdits, ClipStretch};
+        let (mut app, wav) = app_with_two_stretched_clips("tune_limits");
+        let id = app.tracks[0].sample_instances[0].id;
+        let edits = |tune_cents, keep_length| ClipEdits {
+            tune_cents,
+            keep_length,
+            ..ClipEdits::PLAIN
+        };
+        for (stretch, asked, got) in [
+            (ClipStretch::Off, edits(9999, true), edits(2500, true)),
+            (ClipStretch::Off, edits(-9999, false), edits(-2500, false)),
+            (
+                ClipStretch::Ratio(8.0),
+                edits(-900, true),
+                edits(-900, true),
+            ),
+            (ClipStretch::Ratio(8.0), edits(-900, false), edits(0, false)),
+            (
+                ClipStretch::Ratio(0.25),
+                edits(2400, false),
+                edits(1200, false),
+            ),
+            (ClipStretch::ToTempo, edits(700, false), edits(700, true)),
+        ] {
+            app.tracks[0].sample_instances[0].stretch = stretch;
+            app.set_sample_sound(0, id, asked, None);
+            let clip = &app.tracks[0].sample_instances[0];
+            assert_eq!(clip.edits, got, "{stretch:?} {asked:?}");
+        }
+        // The menu's "Stretch to song tempo" on a clip tuned as on tape.
+        app.toggle_stretch_to_tempo(0, id);
+        let placement = app.tracks[0].sample_instances[0].placement;
+        app.set_sample_sound(0, id, edits(1200, false), None);
+        let steps = app.undo.undo_stack.len();
+        app.toggle_stretch_to_tempo(0, id);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+        let clip = &app.tracks[0].sample_instances[0];
+        assert_eq!(clip.edits, edits(1200, true));
+        assert!(clip.placement == placement, "its untuned trim and length");
         std::fs::remove_file(&wav).ok();
     }
 

@@ -246,6 +246,7 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
     }
     let mut invalid_clip_fields = 0;
     let mut invalid_sounds = 0;
+    let mut invalid_tunes = 0;
     let mut invalid_stretches = 0;
     let mut samples_placed = Vec::new();
     for sd in sample_instances {
@@ -257,8 +258,9 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
         };
         let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
         invalid_clip_fields += usize::from(invalid);
-        let (edits, normalize, invalid) = clip_sound_from_data(&sd);
+        let (edits, normalize, invalid, bad_tune) = clip_sound_from_data(&sd);
         invalid_sounds += usize::from(invalid);
+        invalid_tunes += usize::from(bad_tune);
         let (stretch, repaired) = stretch_from_data(sd.stretch);
         invalid_stretches += usize::from(repaired);
         samples_placed.push(SampleClipInstance {
@@ -293,6 +295,12 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
         cx.warnings.push(format!(
             "track {at}: {invalid_sounds} sample clip(s) had an invalid Normalize, Swap L/R or \
              Remove DC, which was replaced by the default"
+        ));
+    }
+    if invalid_tunes > 0 {
+        cx.warnings.push(format!(
+            "track {at}: {invalid_tunes} sample clip(s) had an invalid Tune, which was limited \
+             to its range"
         ));
     }
     let mut automation_placed = Vec::new();

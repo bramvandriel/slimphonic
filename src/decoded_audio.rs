@@ -66,9 +66,9 @@ impl<K: Hash + Eq + Copy> DecodedAudioCache<K> {
     }
 }
 
-/// What a clip's prepared sound depends on, and all of it: a library sample, its stretch
-/// (`clip_mix::ratio_q`) and its edits. Reverse and Normalize are not in it: the one reads the
-/// buffer's mirror, the other is a gain.
+/// What a clip's prepared sound depends on, and all of it: a library sample, its played ratio
+/// (`clip_mix::ratio_q`) and its edits, those without effect at their default. Reverse and
+/// Normalize are not in it: the one reads the buffer's mirror, the other is a gain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ClipAudioKey {
     pub sample_id: u64,
@@ -77,12 +77,18 @@ pub(crate) struct ClipAudioKey {
 }
 
 impl ClipAudioKey {
-    /// What `inst` plays at the stretch `ratio`.
+    /// What `inst` plays at `ratio`, its `played_ratio`.
     pub(crate) fn of(inst: &crate::SampleClipInstance, ratio: f64) -> Self {
+        let mut edits = inst.edits;
+        let ratio_q = crate::clip_mix::ratio_q(ratio);
+        // As on tape alone, nothing is stretched.
+        let stretched = ratio_q != crate::clip_mix::ratio_q(edits.tape_factor());
+        edits.keep_onsets |= !stretched && (edits.tune_cents == 0 || !edits.keep_length);
+        edits.keep_length |= edits.tune_cents == 0;
         Self {
             sample_id: inst.sample_id,
-            ratio_q: crate::clip_mix::ratio_q(ratio),
-            edits: inst.edits,
+            ratio_q,
+            edits,
         }
     }
 
@@ -99,14 +105,16 @@ impl ClipAudioKey {
         *self == Self::plain(self.sample_id)
     }
 
-    /// Not stretched, so a quick render would be the full one. S7 adds "and no tune".
+    /// Neither stretched nor tuned, so a quick render would be the full one.
     fn renders_once(&self) -> bool {
-        self.ratio_q == RATIO_Q_ONE
+        self.ratio_q == RATIO_Q_ONE && self.edits.tune_cents == 0
     }
 
-    /// Whether both sounds are equally long, frame for frame the same moment of the sample.
+    /// Whether both sounds are equally long, frame for frame the same moment of the sample, and
+    /// at one pitch: a clip never plays on out of tune.
     pub(crate) fn same_length(&self, other: &Self) -> bool {
-        (self.sample_id, self.ratio_q) == (other.sample_id, other.ratio_q)
+        let of = |key: &Self| (key.sample_id, key.ratio_q, key.edits.tune_cents);
+        of(self) == of(other)
     }
 }
 
@@ -261,8 +269,9 @@ fn prepared(
             ..SampleEdits::default()
         },
         ratio: f64::from(key.ratio_q) / f64::from(RATIO_Q_ONE),
-        tune_cents: 0,
-        keep_onsets: true,
+        // The ratio holds a tape-like tune's length already.
+        tune_cents: key.edits.tune_cents,
+        keep_onsets: key.edits.keep_onsets,
         quick: quality == Quality::Quick,
     };
     let mut source = SampleAsset::new(2, rate, source.to_vec());
@@ -837,11 +846,10 @@ mod tests {
         // Not stretched: one full job, edited or not.
         let mut edited = wanted(2, crate::clip_mix::RATIO_Q_ONE, &wav);
         edited.key.edits.swap_stereo = true;
-        worker.want(vec![
-            wanted(1, crate::clip_mix::ratio_q(1.5), &wav),
-            wanted(1, crate::clip_mix::ratio_q(0.75), &wav),
-            edited,
-        ]);
+        let mut tuned = wanted(1, crate::clip_mix::RATIO_Q_ONE, &wav);
+        tuned.key.edits.tune_cents = 700;
+        let stretched = wanted(1, crate::clip_mix::ratio_q(1.5), &wav);
+        worker.want(vec![stretched, tuned, edited]);
         hook.before_job.open();
         let got = replies(&mut worker, 5);
         let order: Vec<(u32, Quality)> = got.iter().map(|d| (d.key.ratio_q, d.quality)).collect();
@@ -850,10 +858,10 @@ mod tests {
             order,
             [
                 (crate::clip_mix::ratio_q(1.5), Quality::Quick),
-                (crate::clip_mix::ratio_q(0.75), Quality::Quick),
+                (one, Quality::Quick),
                 (one, Quality::Full),
                 (crate::clip_mix::ratio_q(1.5), Quality::Full),
-                (crate::clip_mix::ratio_q(0.75), Quality::Full),
+                (one, Quality::Full),
             ]
         );
     }
