@@ -128,7 +128,7 @@ fn analyse_file(path: &Path, stop: &AtomicBool) -> Reply {
     let rate = audio.sample_rate;
     // A long file's stereo copy is not held through the analysis.
     drop(audio);
-    pitch_detect::analyse_while(&mono, rate, &|| !stop.load(Ordering::Relaxed))
+    pitch_detect::analyse(&mono, rate, &|| !stop.load(Ordering::Relaxed))
         .map(Arc::from)
         .ok_or_else(|| audio_decode::DECODE_CANCELLED.to_string())
 }

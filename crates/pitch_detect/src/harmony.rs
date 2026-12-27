@@ -150,18 +150,10 @@ const KINDS: [(Kind, chords::Mask); 4] = [
     (Kind::Dominant7, chords::Kind::Dominant7.shape().tones),
 ];
 
-/// The areas of `mono` that hold one note, one chord or an unclear pitch, in order. Offline and
-/// allocation-happy: never call it from the audio thread.
-pub fn analyse(mono: &[f32], sample_rate: u32) -> Vec<Area> {
-    analyse_while(mono, sample_rate, &|| true).unwrap_or_default()
-}
-
-/// [`analyse`], asking `keep_going` before each piece: `None` once it says stop.
-pub fn analyse_while(
-    mono: &[f32],
-    sample_rate: u32,
-    keep_going: &dyn Fn() -> bool,
-) -> Option<Vec<Area>> {
+/// The areas of `mono` that hold one note, one chord or an unclear pitch, in order; `None` once
+/// `keep_going`, asked before each piece, says stop. Offline and allocation-happy: never call it
+/// from the audio thread.
+pub fn analyse(mono: &[f32], sample_rate: u32, keep_going: &dyn Fn() -> bool) -> Option<Vec<Area>> {
     let peak = mono.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     if peak <= 0.0 {
         return Some(Vec::new());

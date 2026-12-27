@@ -423,7 +423,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   included), cents_from_note, note_changed, voicing_ended }`; the sets are 12-bit pitch
   classes, a `keep`-only note stays current but is never chosen fresh, Hold (0..1) is a
   hysteresis of up to 45 cents (`hysteresis_cents`); an accepted octave jump is simply a
-  note change an octave away. `analyse(mono, sample_rate)` (`harmony.rs`) cuts a sample at its
+  note change an octave away. `analyse(mono, sample_rate, keep_going)` (`harmony.rs`; `None` once `keep_going`, asked before each piece, says stop) cuts a sample at its
   `onsets` and long cuts in pieces of 0.4 s or more, reads each as a note by `detect_root` (its
   fundamental must sound, or a chord would read as the low note its period suggests) or as a chord
   by `fft::BandAnalysis` per semitone from D3 to B6 folded onto the pitch classes, off-pitch

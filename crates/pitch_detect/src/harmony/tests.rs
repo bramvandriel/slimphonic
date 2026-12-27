@@ -31,6 +31,10 @@ fn strikes((partials, decay): Timbre, rate: u32, strikes: &[(f32, f32, &[f32])])
     out
 }
 
+fn analyse(mono: &[f32], rate: u32) -> Vec<Area> {
+    super::analyse(mono, rate, &|| true).unwrap()
+}
+
 fn readings(mono: &[f32], rate: u32) -> Vec<Reading> {
     let areas = analyse(mono, rate);
     areas.into_iter().map(|area| area.reading).collect()
@@ -288,11 +292,10 @@ fn noise_and_clicks_give_no_areas() {
 }
 
 #[test]
-fn an_analysis_told_to_stop_gives_nothing_and_one_let_run_gives_every_area() {
+fn an_analysis_told_to_stop_gives_nothing() {
     let mono = strikes(PLUCK, SR, &[(0.0, 1.0, &[57.0]), (1.0, 1.0, &[64.0])]);
     let asked = std::cell::Cell::new(0);
     let one_piece = || asked.replace(asked.get() + 1) == 0;
-    assert_eq!(analyse_while(&mono, SR, &one_piece), None);
+    assert_eq!(super::analyse(&mono, SR, &one_piece), None);
     assert_eq!(asked.get(), 2, "it stops at the first no");
-    assert_eq!(analyse_while(&mono, SR, &|| true), Some(analyse(&mono, SR)));
 }
