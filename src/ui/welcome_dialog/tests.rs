@@ -144,8 +144,9 @@ fn the_practice_texts_start_level_over_their_controls_and_all_fits_at_900() {
     // The first note's own name.
     let note = texts.iter().find(|t| t.0 == "D").unwrap().1;
     let foot = at(texts::text("welcome.close")).top();
-    assert!(knob_text.bottom() < knob.top() && knob.bottom() < foot);
-    assert!(notes_text.bottom() < note.top() && note.bottom() < foot);
+    let space = at(texts::text("welcome.practice_space"));
+    assert!(knob_text.bottom() < knob.top() && knob.bottom().max(space.bottom()) < foot);
+    assert!(notes_text.bottom() < note.top() && note.bottom() < space.top());
 }
 
 #[test]
@@ -593,6 +594,16 @@ fn turns(driver: &FakeDriver) -> usize {
         .count()
 }
 
+fn physical(key: egui::Key, pressed: bool) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 #[test]
 fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing() {
     crate::settings::with_temp_config_home(|| {
@@ -604,14 +615,8 @@ fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing()
             assert!(turns(&driver).abs_diff(expected) <= 1, "{note}");
         };
         let press = |app: &mut SlimphonicApp, key| {
-            let down = egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            };
-            screen.frame(vec![down], &mut |ui| app.draw_welcome(ui.ctx()));
+            let down = vec![physical(key, true)];
+            screen.frame(down, &mut |ui| app.draw_welcome(ui.ctx()));
         };
         press(&mut app, egui::Key::A);
         plays(50);
@@ -628,6 +633,46 @@ fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing()
         press(&mut app, egui::Key::S);
         assert_eq!(turns(&driver), 0, "recording");
     });
+}
+
+#[test]
+fn a_stretch_of_the_loop_starts_the_notes_in_it_once() {
+    // D at 0 and E at 4, of 8 beats.
+    let started = |from, to| notes_started(&Practice::default().clip.notes, from, to);
+    assert_eq!((started(3.9, 4.1), started(7.9, 8.1)), (vec![64], vec![62]));
+    assert_eq!(started(1.0, 30.0), [62, 64], "longer than the loop");
+    assert!(started(12.0, 12.0).is_empty() && started(0.1, 4.0).is_empty());
+}
+
+#[test]
+fn space_moves_a_playhead_over_the_practice_notes_until_space_a_button_or_a_close() {
+    let (mut app, driver, _mic, _) = mic_rig();
+    let screen = Screen::sized(egui::vec2(900.0, 1400.0));
+    // Where the playhead is drawn after Space goes down or up.
+    let space = |app: &mut SlimphonicApp, down| {
+        let event = vec![physical(egui::Key::Space, down)];
+        let out = screen.frame(event, &mut |ui| app.draw_welcome(ui.ctx()));
+        let mut lines = out.shapes.iter().filter_map(|s| match s.shape {
+            egui::Shape::LineSegment { points, stroke } => Some((points[0].x, stroke.color)),
+            _ => None,
+        });
+        lines.rfind(|l| l.1 == palette().playhead).unwrap().0
+    };
+    // Past the window's fade-in, which dims every colour.
+    (0..2).for_each(|_| screen.settle(&mut |ui| app.draw_welcome(ui.ctx())));
+    let idle = space(&mut app, false);
+    space(&mut app, true);
+    assert!(space(&mut app, false) > idle);
+    assert!(turns(&driver).abs_diff(147) <= 1, "D4 for half a second");
+    space(&mut app, true);
+    assert_eq!(space(&mut app, false), idle, "Space");
+    space(&mut app, true);
+    screen.click_text("Test", &mut |ui| app.draw_welcome(ui.ctx()));
+    assert_eq!(space(&mut app, false), idle, "a button");
+    space(&mut app, true);
+    app.apply_welcome(Close);
+    app.open_welcome();
+    assert_eq!(space(&mut app, false), idle, "a close");
 }
 
 #[test]

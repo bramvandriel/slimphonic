@@ -26,9 +26,10 @@ use crate::computer_keyboard::{
 };
 use crate::controls::{capitalized, Intention};
 use crate::midi_clip::{pitch_class_name_in_key, MidiClip, MidiNote, DEFAULT_RELEASE_VELOCITY};
-use crate::piano_roll::draw_practice_grid;
+use crate::piano_roll::{draw_practice_grid, PRACTICE_BEATS};
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
 use crate::theme::palette;
+use crate::time::beat_at_seconds;
 use crate::{settings, texts, SlimphonicApp};
 
 /// The content's width, and the window map's.
@@ -92,6 +93,19 @@ pub(crate) struct WelcomeDialog {
 pub(crate) struct Practice {
     knob: f32,
     clip: MidiClip,
+    /// While the notes loop: when that began (egui's clock), and the last frame's beat, counted
+    /// on past the loop's end.
+    playing: Option<(f64, f64)>,
+}
+
+/// The pitches of the notes that start from beat `from` up to `to` of the loop, each once.
+fn notes_started(notes: &[MidiNote], from: f64, to: f64) -> Vec<u8> {
+    let length = f64::from(PRACTICE_BEATS);
+    let starts = |n: &&MidiNote| {
+        let start = f64::from(n.start_beat);
+        start + ((from - start) / length).ceil() * length < to
+    };
+    notes.iter().filter(starts).map(|n| n.note).collect()
 }
 
 impl Default for Practice {
@@ -109,7 +123,11 @@ impl Default for Practice {
             });
             clip.next_note_id += 1;
         }
-        Self { knob: 50.0, clip }
+        Self {
+            knob: 50.0,
+            clip,
+            playing: None,
+        }
     }
 }
 
@@ -662,7 +680,7 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
     .inner
 }
 
-/// A knob and a few notes to try the mouse on, silent, each with how it works.
+/// A knob and a few notes to try the mouse on, each with how it works.
 fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
     let scheme = crate::controls::current();
     let delete = capitalized(&scheme.describe(Intention::DeleteItem));
@@ -705,7 +723,11 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
                 ],
             ));
             ui.add_space(8.0);
-            draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size);
+            let playhead = practice
+                .playing
+                .map(|(_, beat)| beat as f32 % PRACTICE_BEATS);
+            draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size, playhead);
+            ui.label(texts::text("welcome.practice_space"));
         });
     });
 }
@@ -796,9 +818,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// Once a frame while the screen is open: the letter keys play the piano. The main window's
-    /// own keys rest under a modal, so no track hears them.
-    fn play_welcome_keys(&mut self, ctx: &egui::Context) {
+    /// Once a frame while the screen is open: the letter keys play the piano, Space starts and
+    /// stops the practice notes. The main window's own keys rest under a modal, so no track
+    /// hears them.
+    fn play_welcome_keys(&mut self, ctx: &egui::Context, asking: bool) {
         let layout = self.keyboard_layout();
         let Some(dialog) = &mut self.dialogs.welcome else {
             return;
@@ -813,6 +836,11 @@ impl SlimphonicApp {
             if !fed.pressed {
                 dialog.keys.release(fed.key, feed.time);
             } else if !fed.repeat && !fed.chord {
+                if fed.key == egui::Key::Space && !asking {
+                    let playing = &mut dialog.practice.playing;
+                    *playing = playing.is_none().then_some((feed.time, 0.0));
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, fed.key));
+                }
                 let note = note_for_physical_key(fed.key, layout);
                 if let KeyPress::Start(note) = dialog.keys.press(fed.key, note) {
                     play = Some(note);
@@ -821,6 +849,21 @@ impl SlimphonicApp {
         }
         dialog.keys.due_offs(feed.time);
         play.into_iter().for_each(|note| self.play_test_tone(note));
+    }
+
+    /// Once a frame: the practice notes the playhead reached, at the song's tempo, sound.
+    fn play_practice(&mut self, ctx: &egui::Context) {
+        let practice = self.dialogs.welcome.as_mut().map(|d| &mut d.practice);
+        let Some((practice, (since, from))) = practice.and_then(|p| p.playing.map(|at| (p, at)))
+        else {
+            return;
+        };
+        let passed = ctx.input(|i| i.time) - since;
+        let beat = beat_at_seconds(passed, f64::from(self.tempo_bpm));
+        practice.playing = Some((since, beat));
+        let started = notes_started(&practice.clip.notes, from, beat);
+        keep_moving(ctx, Pace::Motion);
+        started.into_iter().for_each(|n| self.play_test_tone(n));
     }
 
     /// Either Test: it ends a running recording, or else starts its own test. The open blocks
@@ -888,7 +931,6 @@ impl SlimphonicApp {
     /// Once a frame, before the install question: that one reads Escape without taking it.
     pub(crate) fn draw_welcome(&mut self, ctx: &egui::Context) {
         self.poll_input_test(ctx);
-        self.play_welcome_keys(ctx);
         let now = Now {
             pack: self.starter_pack_view(),
             ended: self.starter_pack.ended.clone(),
@@ -897,10 +939,17 @@ impl SlimphonicApp {
                 || self.dialogs.audio_settings_popup_open,
             layout: self.keyboard_layout(),
         };
+        self.play_welcome_keys(ctx, now.asking);
+        self.play_practice(ctx);
         let Some(dialog) = &mut self.dialogs.welcome else {
             return;
         };
         let action = draw(ctx, dialog, &now);
+        // The piano plays along; any other button ends the loop.
+        use WelcomeAction::{Play, ShowAtStart};
+        if !matches!(action, None | Some(ShowAtStart(_) | Play(_))) {
+            dialog.practice.playing = None;
+        }
         // Before the action, so a click outside the settings closes them whatever it does.
         self.draw_audio_over_welcome(ctx);
         if let Some(action) = action {

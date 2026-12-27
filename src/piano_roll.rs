@@ -3477,13 +3477,22 @@ fn initial_bottom_note(notes_empty: bool, named: &[u8], root_octave: u8) -> Opti
     Some(c.max(LOW_NOTE))
 }
 
+/// The practice grid's length: two bars of 4/4.
+pub const PRACTICE_BEATS: f32 = 8.0;
+
 /// The bare note grid over two bars of `clip`, silent and without the panel around it: the
 /// welcome screen's practice area. `size` holds the key column and the rows from `top_pitch`
 /// down. The notes stay inside: the panel scrolls after one that leaves, this does not.
-pub fn draw_practice_grid(ui: &mut egui::Ui, clip: &mut MidiClip, top_pitch: u8, size: egui::Vec2) {
+pub fn draw_practice_grid(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    top_pitch: u8,
+    size: egui::Vec2,
+    playhead_beat: Option<f32>,
+) {
     const BARS: u32 = 2;
     let meter = TimeSignature::COMMON;
-    let beats = BARS as f32 * meter.bar_beats();
+    let beats = PRACTICE_BEATS;
     let project_key = crate::computer_keyboard::DEFAULT_KEY;
     let axis = PitchAxis::for_view(PitchView::Piano, project_key);
     let top = axis.span(top_pitch).0;
@@ -3524,7 +3533,7 @@ pub fn draw_practice_grid(ui: &mut egui::Ui, clip: &mut MidiClip, top_pitch: u8,
                     meter,
                     loop_color: crate::theme::palette().loop_point,
                     ghost_clips: &[],
-                    playhead_beat: None,
+                    playhead_beat,
                     editor_playhead: 0.0,
                     audible: None,
                     note_name_overrides: &[],

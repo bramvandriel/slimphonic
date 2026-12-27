@@ -31,8 +31,9 @@ conversation, not ad hoc descriptions like "the left panel":
   plays notes" (names the song's key; a piano without labels over the notes the letter keys play in the song's scale; a letter
   or a click sounds the Test tone, the Triadic Synth's Saw at full Chaos, at that pitch, silent while the input's Test records), a
   line, "Try it here" (two texts side by side, under them a knob bound to nothing and two bars, three rows
-  high, of the piano roll's own note grid, `piano_roll::draw_practice_grid`, silent, never marking the song changed; the texts name the
-  control scheme's keys), and a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
+  high, of the piano roll's own note grid, `piano_roll::draw_practice_grid`, never marking the song changed; Space starts and stops a loop over them at the
+  song's tempo, each note sounding the Test tone at its pitch, and any button but the piano's keys and the
+  foot's checkbox stops it; the texts name the control scheme's keys), and a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
   (Escape), which also shows the starter pack in the Browser when it finished downloading while
   the screen was open. The middle scrolls
   when the window is too low. It opens at start unless that box is off, a crashed session is

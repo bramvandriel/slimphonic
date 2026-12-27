@@ -2033,7 +2033,7 @@ fn a_practice_note_moves_copies_with_ctrl_and_stays_inside() {
                 ..Default::default()
             };
             crate::headless_frame::run_frame(&ctx, input, |ui| {
-                draw_practice_grid(ui, &mut clip, 71, egui::vec2(500.0, 168.0));
+                draw_practice_grid(ui, &mut clip, 71, egui::vec2(500.0, 168.0), None);
             });
         };
         frame(Vec::new());
