@@ -1019,6 +1019,7 @@ impl SlimphonicApp {
             return;
         }
         self.close_editors_except(Some(which));
+        self.window_placements.open_beside(which, None);
         match which {
             EditorWindow::Instrument(id) => {
                 if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {

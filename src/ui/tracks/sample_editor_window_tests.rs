@@ -1,4 +1,6 @@
-use super::central_panel_smoke_tests::{click, flat_shapes, place_closed_clip, placement_centres};
+use super::central_panel_smoke_tests::{
+    click, flat_shapes, place_closed_clip, placement_centres, placement_spans,
+};
 use super::sample_editor_window::{stretch_readout, tune_knobs, MIN_WINDOW_SIZE};
 use super::*;
 use crate::app_clips::SelectedClipInstance;
@@ -133,7 +135,11 @@ fn pick_open_in_its_menu(app: &mut SlimphonicApp) {
 fn a_double_click_and_open_in_the_menu_open_the_sample_editor_and_close_the_piano_roll() {
     let (click, menu): (fn(&mut _), fn(&mut _)) = (double_click_the_sample, pick_open_in_its_menu);
     // A lane another installation holds refuses, and leaves the piano roll open.
-    for (open, held) in [(click, false), (menu, false), (menu, true)] {
+    for (open, held, by_its_clip) in [
+        (click, false, true),
+        (menu, false, false),
+        (menu, true, false),
+    ] {
         let (_dir, mut app, id) = app_with_clip();
         let roll = EditorWindow::PianoRoll(app.midi_library[0].id);
         app.open_editor(roll);
@@ -145,6 +151,14 @@ fn a_double_click_and_open_in_the_menu_open_the_sample_editor_and_close_the_pian
         open(&mut app);
         let expected = if held { roll } else { EditorWindow::Sample(id) };
         assert_eq!(app.open_editor_windows(), [expected]);
+        // Only the double-click hands on where the clip is.
+        let (left, right, y) = placement_spans(&mut app, &crate::fonts::context())[1];
+        let beside = app.window_placements.beside.filter(|(of, clip)| {
+            *of == expected
+                && clip.x_range() == egui::Rangef::new(left, right)
+                && clip.y_range().contains(y)
+        });
+        assert_eq!(beside.is_some(), by_its_clip);
     }
 }
 

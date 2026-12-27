@@ -1556,7 +1556,8 @@ double-click for list rows and lanes, and the rename click),
 and `timeline.rs` (the shared waveform/timeline-view widget the
 Sampler waveform editor and the track lanes are all built
 from), and `window_placement.rs` (where every editor window opens:
-halfway between the opening click and the Tracks pane's lane area, on
+a clip's editor opened by a double-click on the clip just below its visible part, above it
+where only that fits (`beside_clip`); any other, or one that fits neither way, halfway between the opening click and the Tracks pane's lane area, on
 screen, or where the user last moved it this session; one
 `WindowPlacements` on `SlimphonicApp`, keyed per track instrument,
 effect slot, piano roll and automation clip; a plugin wrapper is made

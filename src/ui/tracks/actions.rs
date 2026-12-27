@@ -18,6 +18,9 @@ use crate::{
     SlimphonicApp,
 };
 
+/// The id of a double-clicked clip and the visible part of its placement, main-window local.
+type SeenClip = (u64, Option<egui::Rect>);
+
 /// A placed clip's right-click menu (where right-click means the menu):
 /// which placement, where it opened, and the placement's rect for the
 /// rename popup.
@@ -117,11 +120,11 @@ pub(super) struct TracksPaneActions {
     pub box_select: Option<BoxSelection>,
     /// A right-click on a track's name button (`Selection::right_click`).
     pub right_click_idx: Option<usize>,
-    /// The clip to open and the placement (track id, instance id) it was
+    /// The clip to open and the placement (track id, instance) it was
     /// opened from, if any.
-    pub open_piano_roll_for: Option<(u64, Option<(u64, u64)>)>,
+    pub open_piano_roll_for: Option<(u64, Option<(u64, SeenClip)>)>,
     /// The placed sample clip whose editor to open.
-    pub open_sample_editor_for: Option<u64>,
+    pub open_sample_editor_for: Option<SeenClip>,
     pub place_new_midi_at: Option<(usize, f32)>,
     /// A click on empty lane space with a clip loaded into the cursor, or a frame of a Paint
     /// drag, stamps copies of it.
@@ -136,7 +139,7 @@ pub(super) struct TracksPaneActions {
     pub remove_instance: Option<(usize, ClipKind, u64)>,
     /// "Change color" on a track's name button (the menu's targets).
     pub set_track_color: Option<(usize, ColorPick)>,
-    pub open_automation_editor_for: Option<u64>,
+    pub open_automation_editor_for: Option<SeenClip>,
     /// A lane edit to a library automation clip's points; applying it
     /// needs `push_app_undo`.
     pub automation_point_edit: Option<AutomationPointEdit>,
@@ -675,10 +678,15 @@ impl SlimphonicApp {
         }
         self.apply_tempo_row_output(tempo, effective_snap);
         if let Some((midi_id, from)) = open_piano_roll_for {
-            self.open_midi_clip_piano_roll(midi_id, from);
+            let window = crate::editor_window::EditorWindow::PianoRoll(midi_id);
+            self.open_midi_clip_piano_roll(midi_id, from.map(|(track, (id, _))| (track, id)));
+            let rect = from.and_then(|(_, (_, rect))| rect);
+            self.window_placements.open_beside(window, rect);
         }
-        if let Some(id) = open_sample_editor_for {
-            self.open_editor(crate::editor_window::EditorWindow::Sample(id));
+        if let Some((id, rect)) = open_sample_editor_for {
+            let window = crate::editor_window::EditorWindow::Sample(id);
+            self.open_editor(window);
+            self.window_placements.open_beside(window, rect);
         }
         if let Some((track_idx, kind, instance_id)) = remove_instance {
             self.remove_clip_instance(&LaneOwner::Track(track_idx), kind, instance_id);
@@ -764,11 +772,13 @@ impl SlimphonicApp {
                 *instance_id = carried;
             }
         }
-        if let Some(clip_id) = open_automation_editor_for {
+        if let Some((clip_id, rect)) = open_automation_editor_for {
             // Only one auto-focused editor at a time; other editors are left
             // as they were.
             if self.clip_is_there(ClipRef::Automation(clip_id)) {
-                self.open_editor(crate::editor_window::EditorWindow::Automation(clip_id));
+                let window = crate::editor_window::EditorWindow::Automation(clip_id);
+                self.open_editor(window);
+                self.window_placements.open_beside(window, rect);
             }
         }
         self.tracks_view.selected_clip_rect = selected_clip_rect;

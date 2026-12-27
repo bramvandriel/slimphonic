@@ -1,11 +1,13 @@
 //! Where an editor window (plugin wrapper, piano roll, automation editor)
 //! opens: the one placement rule every such window shares.
 //!
-//! A first open centres the window halfway between the cursor (where the
-//! user clicked to open it) and the centre of the Tracks pane's visible lane
-//! area, so it lands near the user's attention without covering the click
-//! spot. A window the user moved reopens where they left it, for this
-//! session only. Either way the whole window is kept on the monitor.
+//! A first open from a double-click on a placed clip puts the window just below
+//! that clip, or above it where only that fits (`beside_clip`). Any other centres
+//! it halfway between the cursor (where the user clicked to open it) and the
+//! centre of the Tracks pane's visible lane area, so it lands near the user's
+//! attention without covering the click spot. A window the user moved reopens
+//! where they left it, for this session only. Every way the whole window is kept
+//! on the monitor.
 //!
 //! A dialog that is no editor (`place_dialog_in_main_window`) opens inside the main window,
 //! vertically centred and horizontally centred on a fraction of its width, once per opening.
@@ -18,18 +20,31 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) use crate::editor_window::EditorWindow;
 
-/// The top-left at which to open a window of `outer_size`: `remembered` if
-/// the user placed it before, else centred halfway between `cursor` and
-/// `lane_centre` (or on whichever one is known), then kept on `monitor`.
-/// `None` when there is nothing to place it by.
+/// Between a clip and the editor opened beside it, in points.
+const CLIP_GAP: f32 = 4.0;
+
+/// The top-left of a window of `outer_size` just below `clip` (on screen), else just above it,
+/// left edges aligned (`window_top_left` moves it sideways onto `monitor`); `None` where its
+/// height fits neither way.
+fn beside_clip(clip: egui::Rect, size: egui::Vec2, monitor: egui::Rect) -> Option<egui::Pos2> {
+    let (below, above) = (clip.bottom() + CLIP_GAP, clip.top() - CLIP_GAP - size.y);
+    let fits = |y: &f32| *y >= monitor.top() && y + size.y <= monitor.bottom();
+    let y = [below, above].into_iter().find(fits)?;
+    Some(egui::pos2(clip.left(), y))
+}
+
+/// The top-left at which to open a window of `outer_size`: `chosen` if it has
+/// a place (where the user left it, or beside its clip), else centred halfway
+/// between `cursor` and `lane_centre` (or on whichever one is known), then kept
+/// on `monitor`. `None` when there is nothing to place it by.
 pub(crate) fn window_top_left(
     cursor: Option<egui::Pos2>,
     lane_centre: Option<egui::Pos2>,
     outer_size: egui::Vec2,
     monitor: Option<egui::Rect>,
-    remembered: Option<egui::Pos2>,
+    chosen: Option<egui::Pos2>,
 ) -> Option<egui::Pos2> {
-    let top_left = match (remembered, cursor, lane_centre) {
+    let top_left = match (chosen, cursor, lane_centre) {
         (Some(pos), _, _) => pos,
         (None, Some(c), Some(l)) => c.lerp(l, 0.5) - outer_size / 2.0,
         (None, Some(p), None) | (None, None, Some(p)) => p - outer_size / 2.0,
@@ -192,6 +207,8 @@ pub(crate) struct WindowPlacements {
     last_click: Option<egui::Pos2>,
     /// The Tracks pane's visible lane area, main-window local.
     lane_area: Option<egui::Rect>,
+    /// The editor last opened from a placed clip, and the clip's visible part, main-window local.
+    pub(crate) beside: Option<(EditorWindow, egui::Rect)>,
     remembered: HashMap<EditorWindow, egui::Pos2>,
     open: HashMap<EditorWindow, OpenWindow>,
     seen: HashSet<EditorWindow>,
@@ -224,6 +241,12 @@ impl WindowPlacements {
     /// separator), main-window local, as drawn this frame.
     pub(crate) fn set_lane_area(&mut self, rect: egui::Rect) {
         self.lane_area = Some(rect);
+    }
+
+    /// `key`'s window is opened from the placed clip seen at `clip`, main-window local; `None`
+    /// for one opened any other way.
+    pub(crate) fn open_beside(&mut self, key: EditorWindow, clip: Option<egui::Rect>) {
+        self.beside = clip.map(|rect| (key, rect));
     }
 
     /// Call every frame `key`'s window is drawn and shown. `Some` on the
@@ -268,13 +291,13 @@ impl WindowPlacements {
                     .last_click
                     .or_else(|| self.frame.pointer.map(|p| origin + p.to_vec2()));
                 let lane_centre = self.lane_area.map(|r| origin + r.center().to_vec2());
-                window_top_left(
-                    cursor,
-                    lane_centre,
-                    outer_size,
-                    self.frame.monitor,
-                    self.remembered.get(&key).copied(),
-                )
+                let monitor = self.frame.monitor;
+                let beside = || {
+                    let (_, clip) = self.beside.filter(|(of, _)| *of == key)?;
+                    beside_clip(clip.translate(origin.to_vec2()), outer_size, monitor?)
+                };
+                let chosen = self.remembered.get(&key).copied().or_else(beside);
+                window_top_left(cursor, lane_centre, outer_size, monitor, chosen)
             }
         }
     }
@@ -636,6 +659,36 @@ mod tests {
         // Placed once per open, not every frame.
         p.begin_frame(frame(1.1));
         assert_eq!(p.position_for(key, vp, vec2(400.0, 270.0)), None);
+    }
+
+    #[test]
+    fn an_editor_opens_below_its_clip_else_above_it_else_by_the_click_and_a_remembered_place_wins()
+    {
+        let key = EditorWindow::Sample(1);
+        let clip = |x, y, height| Some(Rect::from_min_size(pos2(x, y), vec2(200.0, height)));
+        let (high, left_at) = (clip(500.0, 100.0, 50.0), Some(pos2(50.0, 60.0)));
+        // The outer window is 400 x 300, the main window's content 30 below the screen's top.
+        let by_the_click = (300.0, 80.0);
+        for (case, clip, remembered, expected) in [
+            ("room below", high, None, (500.0, 184.0)),
+            ("right", clip(1700.0, 100.0, 50.0), None, (1520.0, 184.0)),
+            ("low", clip(500.0, 800.0, 50.0), None, (500.0, 526.0)),
+            ("tall", clip(500.0, 200.0, 700.0), None, by_the_click),
+            ("no clip", None, None, by_the_click),
+            ("remembered", high, left_at, (50.0, 60.0)),
+        ] {
+            let mut p = WindowPlacements::default();
+            p.set_lane_area(Rect::from_min_max(pos2(400.0, 0.0), pos2(1200.0, 600.0)));
+            p.begin_frame(RootFrame {
+                click: Some(pos2(200.0, 100.0)),
+                ..frame(1.0)
+            });
+            p.remembered.extend(remembered.map(|at| (key, at)));
+            p.open_beside(key, clip);
+            let vp = egui::ViewportId::from_hash_of("a");
+            let pos = p.position_for(key, vp, vec2(400.0, 270.0));
+            assert_eq!(pos, Some(expected.into()), "{case}");
+        }
     }
 
     #[test]

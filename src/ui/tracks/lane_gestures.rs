@@ -677,10 +677,14 @@ pub(super) fn lane_clicks(
     if click.is_double() {
         if let Some(pos) = lane_response.interact_pointer_pos() {
             let beat = row.view.x_to_beat(lane_rect, pos.x);
+            let seen = |row: &RowCtx<'_>, id| {
+                let rect = placement_screen_rect(row, track, lane_kind, id, lane_rect);
+                (id, rect.map(|rect| rect.intersect(ui.clip_rect())))
+            };
             match lane_kind {
                 ClipKind::Sample => {
                     if let Some((id, _)) = lane_hit(track, row, lane_rect, pos) {
-                        row.actions.open_sample_editor_for = Some(id);
+                        row.actions.open_sample_editor_for = Some(seen(row, id));
                         row.actions.focus_track_idx = Some(i);
                     }
                 }
@@ -690,7 +694,7 @@ pub(super) fn lane_clicks(
                     Some((instance_id, clip)) => {
                         if let ClipRef::Midi(midi_id) = clip {
                             row.actions.open_piano_roll_for =
-                                Some((midi_id, Some((track.id, instance_id))));
+                                Some((midi_id, Some((track.id, seen(row, instance_id)))));
                         }
                         row.actions.focus_track_idx = Some(i);
                     }
@@ -1187,8 +1191,8 @@ pub(super) fn automation_lane(
         }
         match action {
             LaneAction::Click { click: c, .. } => click = c,
-            LaneAction::OpenEditor { clip_id } => {
-                row.actions.open_automation_editor_for = Some(clip_id);
+            LaneAction::OpenEditor { clip_id, rect, .. } => {
+                row.actions.open_automation_editor_for = Some((clip_id, rect));
                 row.actions.focus_track_idx = Some(i);
             }
             LaneAction::PlaceNew { beat, .. } => start_new_clip_at(i, track, beat, row),
