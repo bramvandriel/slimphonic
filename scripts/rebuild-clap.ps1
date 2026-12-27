@@ -35,10 +35,17 @@ function Rebuild([string]$name) {
     $started = Get-Date
     Write-Host "== rebuild-clap: $crate -> plugins/$name/$triple/$clap"
     Push-Location $dir
+    # An implementer's shell sets this to 1, which compiles the render loops differently (the
+    # Sampler's a few percent slower): a committed .clap never depends on the caller's shell.
+    $incremental = $env:CARGO_INCREMENTAL
     try {
+        $env:CARGO_INCREMENTAL = '0'
         & cargo build --release --quiet
         if ($LASTEXITCODE -ne 0) { throw "rebuild-clap: $crate FAILED (build)" }
-    } finally { Pop-Location }
+    } finally {
+        $env:CARGO_INCREMENTAL = $incremental
+        Pop-Location
+    }
     if (-not (Test-Path $dll)) { throw "rebuild-clap: built, but $dll is missing" }
     Copy-Item $dll "$out\$clap.tmp" -Force
     try {
