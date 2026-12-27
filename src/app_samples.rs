@@ -187,8 +187,7 @@ impl SlimphonicApp {
             self.time_sig(),
         );
         let id = self.push_new_sample_library_entry(path, natural_length_secs, tempo_bpm);
-        self.waveform_overview_worker
-            .request(id, path.to_path_buf());
+        self.sample_files.overviews.request(id, path.to_path_buf());
         Ok(id)
     }
 
@@ -216,7 +215,7 @@ impl SlimphonicApp {
             entry.natural_length_secs = natural_length_secs;
             entry.overview = Some(overview);
         }
-        self.waveform_overview_worker.cancel(id);
+        self.sample_files.overviews.cancel(id);
         id
     }
 
@@ -328,7 +327,7 @@ impl SlimphonicApp {
     /// frame from `update()`.
     pub(crate) fn poll_waveform_overviews(&mut self) {
         let (song_bpm, meter) = (f64::from(self.tempo_bpm), self.time_sig());
-        for (sample_id, result) in self.waveform_overview_worker.poll() {
+        for (sample_id, result) in self.sample_files.overviews.poll() {
             match result {
                 Ok(overview) => {
                     if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == sample_id)
@@ -357,15 +356,18 @@ impl SlimphonicApp {
     }
 
     /// Takes in a finished note and chord analysis and states which files are wanted: every
-    /// library sample whose waveform is there, so none waits behind an analysis, and nothing
-    /// while a take records. Called once per frame, after the overviews.
+    /// library sample whose waveform is there, so none waits behind an analysis. While a take
+    /// records no job runs and the table stays as it is. Called once per frame, after the
+    /// overviews.
     pub(crate) fn poll_sample_analyses(&mut self) {
-        let analyses = &mut self.tracks_view.sample_analyses;
+        let analyses = &mut self.sample_files.analyses;
         analyses.poll();
-        let recording = self.takes.take_running() || self.takes.midi_take_running();
+        if self.takes.take_running() || self.takes.midi_take_running() {
+            analyses.stop_running();
+            return;
+        }
         let ready = self.sample_library.iter().filter(|c| c.overview.is_some());
-        let files = ready.filter(|_| !recording).map(|c| c.path.as_path());
-        analyses.want(&files.collect(), None);
+        analyses.want(&ready.map(|c| c.path.as_path()).collect(), None);
     }
 
     /// Called once a sample's real length is known: when that is too long to reverse, its clips

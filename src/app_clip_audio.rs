@@ -1175,7 +1175,7 @@ mod tests {
             instance(&mut app).reversed = true;
             if by_overview {
                 let id = app.sample_library[0].id;
-                app.waveform_overview_worker.request(id, path.clone());
+                app.sample_files.overviews.request(id, path.clone());
                 let start = std::time::Instant::now();
                 while instance(&mut app).reversed && start.elapsed().as_secs() < 60 {
                     std::thread::sleep(std::time::Duration::from_millis(1));

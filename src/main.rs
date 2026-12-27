@@ -1892,8 +1892,7 @@ struct SlimphonicApp {
     sample_dir_cache: ui::SampleDirCache,
     /// The Samples tab's off-thread preview decoder; see `sample_preview.rs`.
     preview_decoder: sample_preview::PreviewDecoder,
-    /// The off-thread waveform-overview worker; see `waveform_overview.rs`.
-    waveform_overview_worker: waveform_overview::WaveformOverviewWorker,
+    sample_files: app_state::SampleFiles,
     /// A directory browser for importing `.mid` files.
     midi_browser: ui::FileBrowser,
     /// External sync (MIDI clock in or out), from the BPM field's
@@ -2100,7 +2099,7 @@ impl SlimphonicApp {
             preview_decoder: sample_preview::PreviewDecoder::with_gain_db(
                 settings::load_preview_gain_db(),
             ),
-            waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),
+            sample_files: Default::default(),
             midi_browser: ui::FileBrowser::new(),
             // Tests stay off the user's real MIDI ports.
             midi_sync: midi_sync::MidiSync::new(if cfg!(test) {
@@ -2546,7 +2545,7 @@ impl eframe::App for SlimphonicApp {
         self.step_groovebox_play();
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();
-        self.waveform_overview_worker.set_context(ctx);
+        self.sample_files.overviews.set_context(ctx);
         self.poll_waveform_overviews();
         self.poll_sample_analyses();
         self.clip_audio.set_context(ctx);

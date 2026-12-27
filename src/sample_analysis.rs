@@ -22,6 +22,7 @@ pub(crate) enum Analysis {
     Unknown,
 }
 
+#[derive(Clone)]
 struct Request {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -34,7 +35,7 @@ pub(crate) struct SampleAnalyses {
     /// Every wanted file; a failed one stays, as `Unknown`, so it is not asked again.
     files: HashMap<PathBuf, Analysis>,
     /// The one job in flight, a stopped one included until its reply is in.
-    running: Option<(PathBuf, Arc<AtomicBool>)>,
+    running: Option<Request>,
     worker: Option<WorkerThread<Request, Reply>>,
 }
 
@@ -48,9 +49,9 @@ impl SampleAnalyses {
                 self.files.insert(path.to_path_buf(), Analysis::Waiting);
             }
         }
-        if let Some((path, stop)) = &self.running {
-            if !files.contains(path.as_path()) {
-                stop.store(true, Ordering::Relaxed);
+        if let Some(job) = &self.running {
+            if !files.contains(job.path.as_path()) {
+                self.stop_running();
             }
             return;
         }
@@ -59,36 +60,40 @@ impl SampleAnalyses {
         else {
             return;
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        self.running = Some((next.to_path_buf(), stop.clone()));
-        // A dead worker takes no request: `poll` finds it and answers for it.
-        self.worker.get_or_insert_with(spawn_worker).send(Request {
+        let job = Request {
             path: next.to_path_buf(),
-            stop,
-        });
+            stop: Arc::default(),
+        };
+        self.running = Some(job.clone());
+        // A dead worker takes no request: `poll` finds it and answers for it.
+        self.worker.get_or_insert_with(spawn_worker).send(job);
     }
 
-    /// Takes in the running job's reply. `true` when a file's analysis landed or failed; the
-    /// worker has woken the GUI for it.
-    pub(crate) fn poll(&mut self) -> bool {
-        let (Some(worker), Some(_)) = (&self.worker, &self.running) else {
-            return false;
-        };
+    /// Stops the running job; its file, while wanted, waits for the next one.
+    pub(crate) fn stop_running(&self) {
+        if let Some(job) = &self.running {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes in the running job's reply; the worker has woken the GUI for it.
+    pub(crate) fn poll(&mut self) {
+        let Some(worker) = &self.worker else { return };
         let dead = worker.is_dead();
         let result = match worker.replies().pop() {
             Some(result) => result,
             None if dead => Err(WORKER_DIED.to_string()),
-            None => return false,
+            None => return,
         };
         if dead {
             self.worker = None;
         }
-        let Some((path, stop)) = self.running.take() else {
-            return false;
+        let Some(Request { path, stop }) = self.running.take() else {
+            return;
         };
-        // Stopped: if the file is wanted again by now, it still waits and gets a new job.
+        // Stopped: a file that is still wanted, or again, waits and gets a new job.
         if stop.load(Ordering::Relaxed) {
-            return false;
+            return;
         }
         let analysis = result.map_or_else(
             |e| {
@@ -98,7 +103,6 @@ impl SampleAnalyses {
             Analysis::Areas,
         );
         self.files.insert(path, analysis);
-        true
     }
 
     #[cfg_attr(not(test), allow(dead_code))] // read by the strips that draw the names

@@ -1571,7 +1571,7 @@ impl SlimphonicApp {
                 overview: None,
                 original_frames: None,
             });
-            self.waveform_overview_worker.request(sld.id, abs_path);
+            self.sample_files.overviews.request(sld.id, abs_path);
         }
 
         for ald in automation_library {

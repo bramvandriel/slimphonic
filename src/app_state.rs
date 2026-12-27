@@ -24,6 +24,7 @@ mod renames;
 mod routing;
 #[cfg(test)]
 mod routing_tests;
+mod sample_files;
 mod save_state;
 mod sections;
 pub(crate) mod session_marker;
@@ -65,6 +66,7 @@ pub(crate) use renames::Renames;
 #[cfg(test)]
 pub(crate) use routing::resolves;
 pub(crate) use routing::RoutingView;
+pub(crate) use sample_files::SampleFiles;
 pub(crate) use save_state::{ProjectHome, SaveFormat, SaveState};
 pub(crate) use sections::{SectionName, Sections};
 pub(crate) use session_marker::{SessionMarker, SessionMarkerState, Stage, TakeEntry};
