@@ -85,7 +85,7 @@ impl ClipAudioKey {
         // whole octaves; the onsets are kept there whatever the switch says.
         edits.keep_onsets |= !edits.onsets_matter(ratio_q);
         // The ratio holds what it does to the sound.
-        edits.keep_length = true;
+        edits.keep_length = ClipEdits::PLAIN.keep_length;
         Self {
             sample_id: inst.sample_id,
             ratio_q,
@@ -98,11 +98,7 @@ impl ClipAudioKey {
         Self {
             sample_id,
             ratio_q: RATIO_Q_ONE,
-            // On in every key, as `of` has it.
-            edits: ClipEdits {
-                keep_length: true,
-                ..ClipEdits::PLAIN
-            },
+            edits: ClipEdits::default(),
         }
     }
 

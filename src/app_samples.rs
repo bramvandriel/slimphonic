@@ -706,6 +706,8 @@ impl SlimphonicApp {
                 inst.set_edits(edits, &map);
             }
             inst.stretch = next;
+            // Untuned, it is as a fresh clip again; a tuned one keeps its length.
+            inst.edits.keep_length &= next != ClipStretch::Off || inst.edits.tune_cents != 0;
         }
     }
 
@@ -2453,6 +2455,8 @@ pub(crate) mod wav_meta_tests {
         assert_eq!(ratios(&app)[1], 1.0, "only the picked clip");
         app.toggle_stretch_to_tempo(track, id);
         assert_eq!(ratios(&app)[0], 1.0, "a second pick turns it off");
+        let edits = app.tracks[0].sample_instances[0].edits;
+        assert_eq!(edits, Default::default(), "Keep length is off again");
         app.undo();
         assert!((ratios(&app)[0] - 100.0 / 120.0).abs() < 1e-5);
         app.undo();
