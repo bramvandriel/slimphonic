@@ -30,8 +30,9 @@ fn every_text_is_one_short_line() {
     for (key, text) in texts() {
         assert!(!text.trim().is_empty(), "{key} is empty");
         assert!(!text.contains('\n'), "{key} has a line break");
+        // The welcome screen's texts wrap in its columns; its own tests check that they fit.
         assert!(
-            width(text) <= 130,
+            key.starts_with("welcome.") || width(text) <= 130,
             "{key} is {} wide, at most 130",
             width(text)
         );

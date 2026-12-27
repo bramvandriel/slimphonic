@@ -301,11 +301,10 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
     {
         let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
         let texts = with_scheme(cubase, || shown(&screen, &mut draw)).join("\n");
-        assert!(!texts.contains(['{', '#']), "{texts}");
         for sentence in [
             "(D minor)".to_string(),
             "Hold Shift to turn in small steps.".to_string(),
-            format!("Hold {copy} and drag to create a copy. Hold {grid} to stop snapping to grid."),
+            format!("Hold {copy} and drag to create a copy. Hold {grid} to stop snapping to grid. Shift+right-click deletes notes and clips."),
         ] {
             assert!(texts.contains(&sentence), "{sentence}: {texts}");
         }

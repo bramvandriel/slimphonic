@@ -24,6 +24,7 @@ use crate::audio_input::{AudioInputBackend, InputCapture, InputChannels, InputPi
 use crate::computer_keyboard::{
     note_for_physical_key, played_keys, HeldKeys, KeyPress, KeyboardFeed, KeyboardLayout,
 };
+use crate::controls::{capitalized, Intention};
 use crate::midi_clip::{pitch_class_name_in_key, MidiClip, MidiNote, DEFAULT_RELEASE_VELOCITY};
 use crate::piano_roll::draw_practice_grid;
 use crate::starter_pack::{megabytes, Ended, StarterPackView};
@@ -664,6 +665,7 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
 /// A knob and a few notes to try the mouse on, silent, each with how it works.
 fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
     let scheme = crate::controls::current();
+    let delete = capitalized(&scheme.describe(Intention::DeleteItem));
     let title = texts::text("welcome.practice");
     ui.label(heading(ui, title, crate::UI_FONT_SIZE));
     ui.horizontal_top(|ui| {
@@ -699,6 +701,7 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
                 &[
                     ("copy", &scheme.copy().label()),
                     ("grid", &scheme.grid().label()),
+                    ("delete", &delete),
                 ],
             ));
             ui.add_space(8.0);
