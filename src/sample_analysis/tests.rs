@@ -104,6 +104,16 @@ fn the_app_wants_a_sample_once_it_has_its_overview_and_a_take_only_pauses_the_ta
     app.sample_library[0].overview = Some(overview.clone());
     assert_eq!(frame(&mut app), [Waiting, Unknown]);
     settle(&mut app.sample_files.analyses);
+    // Answers only once stopped, so the take always finds the job running.
+    let held = WorkerThread::spawn("held", |requests, replies| {
+        while let Ok(Request { stop, .. }) = requests.recv() {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = replies.send(Err(audio_decode::DECODE_CANCELLED.to_string()));
+        }
+    });
+    app.sample_files.analyses.worker = Some(held);
     app.sample_library[1].overview = Some(overview);
     let before = frame(&mut app);
     assert!(matches!(before, [Areas(_), Waiting]), "{before:?}");
@@ -113,6 +123,7 @@ fn the_app_wants_a_sample_once_it_has_its_overview_and_a_take_only_pauses_the_ta
     assert_eq!(frame(&mut app), before, "a take records");
     assert!(app.sample_files.analyses.running.is_none(), "paused");
     app.takes.midi_takes.clear();
+    app.sample_files.analyses.worker = None;
     frame(&mut app);
     settle(&mut app.sample_files.analyses);
     assert!(matches!(frame(&mut app), [Areas(_), Areas(_)]));
