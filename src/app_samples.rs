@@ -651,13 +651,13 @@ impl SlimphonicApp {
         });
     }
 
-    /// Sets a clip's fades, in then out; a drag is one undo step.
-    pub(crate) fn set_sample_fades(
+    /// Edits one placed clip, whatever else is selected; a drag is one undo step.
+    pub(crate) fn edit_sample_clip(
         &mut self,
         track_idx: usize,
         instance_id: u64,
-        fades: [crate::clip_mix::ClipFade; 2],
         edge: GestureEdge,
+        edit: impl FnOnce(&mut SampleClipInstance),
     ) {
         if self.refuse_lane_edit(track_idx) {
             return;
@@ -665,26 +665,7 @@ impl SlimphonicApp {
         self.gesture_step(edge, Self::push_app_undo, |app| {
             let mut clips = app.tracks[track_idx].sample_instances.iter_mut();
             if let Some(clip) = clips.find(|c| c.id == instance_id) {
-                [clip.fade_in, clip.fade_out] = fades;
-            }
-        });
-    }
-
-    /// Sets one clip's gain, whatever else is selected; a drag is one undo step.
-    pub(crate) fn set_sample_gain(
-        &mut self,
-        track_idx: usize,
-        instance_id: u64,
-        db: f32,
-        edge: GestureEdge,
-    ) {
-        if self.refuse_lane_edit(track_idx) {
-            return;
-        }
-        self.gesture_step(edge, Self::push_app_undo, |app| {
-            let mut clips = app.tracks[track_idx].sample_instances.iter_mut();
-            if let Some(clip) = clips.find(|c| c.id == instance_id) {
-                clip.gain_db = crate::ui::tracks::fade_handles::shifted_gain_db(db, 0.0);
+                edit(clip);
             }
         });
     }
@@ -852,7 +833,9 @@ impl SlimphonicApp {
                 if before == 0.0 || self.refuse_lane_edit(idx) {
                     return;
                 }
-                self.set_sample_gain(idx, edit.instance_id, 0.0, GestureEdge::Instant);
+                self.edit_sample_clip(idx, edit.instance_id, GestureEdge::Instant, |c| {
+                    c.gain_db = 0.0
+                });
                 self.status.info(gain_text(0.0));
             }
             GainEditKind::Shift(delta) => {

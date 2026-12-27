@@ -5,7 +5,7 @@ use super::fade_handles::{bend_tension, dragged_fade_secs, set_manual_secs, Fade
 use super::sample_editor_window::{stretch_readout, tune_knobs, MIN_WINDOW_SIZE};
 use super::*;
 use crate::app_clips::SelectedClipInstance;
-use crate::clip_mix::{tuned, ClipEdits, ClipStretch};
+use crate::clip_mix::{tuned, ClipEdits, ClipFade, ClipStretch};
 use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
 use crate::ui::panel_probe::{accent_frame, button_event, find_text, hover_and_click};
@@ -252,7 +252,7 @@ fn the_fades_handles_stand_on_their_curves_and_a_drag_of_one_is_one_undo_step() 
     // Of the handles, each fade's length and curve, the one dragged by `x`, `y`.
     for (reversed, ratio, handle, x, y) in [
         (false, 1.0, 0, 600.0, 0.0),
-        (true, 1.0, 2, -600.0, 0.0),
+        (true, 2.0, 2, -600.0, 0.0),
         (false, 2.0, 1, 0.0, -40.0),
     ] {
         let (_dir, mut app, id) = app_with_clip();
@@ -260,6 +260,7 @@ fn the_fades_handles_stand_on_their_curves_and_a_drag_of_one_is_one_undo_step() 
         (clip.reversed, clip.stretch) = (reversed, ClipStretch::Ratio(ratio));
         set_manual_secs(&mut clip.fade_in, 0.2);
         set_manual_secs(&mut clip.fade_out, 0.3);
+        clip.fade_in.tension = Some(0.2);
         app.open_editor(EditorWindow::Sample(id));
         let (mut dots, mut curves) = (Vec::new(), Vec::new());
         for shape in flat_shapes(&window_shapes(&mut app)) {
@@ -275,11 +276,11 @@ fn the_fades_handles_stand_on_their_curves_and_a_drag_of_one_is_one_undo_step() 
         }
         assert_eq!(dots.len(), 4);
 
-        let before = fades(&app);
-        // The fades leave half of a second between their ends.
-        let secs = f64::from(x / (dots[2].center.x - dots[0].center.x) * 0.5);
-        let dragged = |side, was| dragged_fade_secs(side, 0.0, 1.0, was, secs, 60.0);
-        let mut want = before;
+        let (before, mut want) = (fades(&app), fades(&app));
+        // The untrimmed clip lasts `ratio` seconds, its fades half of one together.
+        let gap = f64::from(dots[2].center.x - dots[0].center.x);
+        let (len, secs) = (f64::from(ratio), f64::from(x * (ratio - 0.5)) / gap);
+        let dragged = |side, was| dragged_fade_secs(side, 0.0, len, was, secs, 60.0);
         match handle {
             0 => set_manual_secs(&mut want[0], dragged(FadeSide::In, 0.2)),
             2 => set_manual_secs(&mut want[1], dragged(FadeSide::Out, 0.3)),
@@ -289,8 +290,18 @@ fn the_fades_handles_stand_on_their_curves_and_a_drag_of_one_is_one_undo_step() 
         let (from, by) = (dots[handle].center, egui::vec2(x, y));
         drag(&mut app, from, &[0.5, 0.75, 1.0].map(|k| from + by * k));
         assert_eq!(format!("{:.3?}", fades(&app)), format!("{want:.3?}"));
+        assert!(app.status.text().unwrap().starts_with("Fade-"));
         app.undo();
         assert_eq!(fades(&app), before, "one undo step");
+        let press = |down| button_event(from, egui::PointerButton::Secondary, down);
+        let ctx = crate::fonts::context();
+        for event in [egui::Event::PointerMoved(from), press(true), press(false)] {
+            window_frame(&mut app, &ctx, vec![event]);
+        }
+        let values = |[a, b]: [_; 2]| [a, b].map(|f: ClipFade| [f.manual_secs, f.tension]);
+        let mut reset = values(before);
+        reset[handle / 2][handle % 2] = None;
+        assert_eq!(values(fades(&app)), reset);
     }
 }
 
@@ -428,7 +439,7 @@ fn a_tune_frame_keeps_a_gain_set_since_its_press_and_after_a_refused_one_opens_i
         app.set_sample_sound(1, id, tuned(cents, true, true), None, edge)
     };
     tune(&mut app, 100, Begin);
-    app.set_sample_gain(1, id, -6.0, Begin);
+    app.edit_sample_clip(1, id, Begin, |c| c.gain_db = -6.0);
     tune(&mut app, 200, Continue);
     assert_eq!(app.tracks[1].sample_instances[0].gain_db, -6.0);
     let steps = app.undo.undo_stack.len();

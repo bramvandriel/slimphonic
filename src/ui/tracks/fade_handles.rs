@@ -982,17 +982,6 @@ mod tests {
     }
 
     #[test]
-    fn right_click_on_the_curve_returns_it_to_auto() {
-        let mut fade = ClipFade {
-            manual_secs: Some(0.2),
-            tension: Some(0.7),
-        };
-        apply_edit(&mut fade, FadeEditKind::ResetCurve);
-        assert_eq!(fade.tension, None);
-        assert_eq!(fade.manual_secs, Some(0.2), "the length is left alone");
-    }
-
-    #[test]
     fn right_click_on_a_triangle_returns_the_fade_to_auto() {
         let mut fade = ClipFade {
             manual_secs: Some(0.2),

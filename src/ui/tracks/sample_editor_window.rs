@@ -2,7 +2,7 @@
 //! clip plays lit. A read-only view in (`sample_editor_view`), an action out
 //! (`draw_sample_editor`), applied by `apply_sample_editor_action`.
 
-use super::fade_handles::{lane_cursor, FadeDrag, FadeHandles, HandlePlace};
+use super::fade_handles::{lane_cursor, shifted_gain_db, FadeDrag, FadeHandles, HandlePlace};
 use super::*;
 use crate::clip_mix::{ratio_q, ClipEdits, ClipFade, ClipStretch, ResolvedClip, FALLBACK_RATE};
 use crate::edit_history::{GestureEdge, UndoStep};
@@ -86,8 +86,8 @@ pub(super) enum SampleEditorAction {
     Step(UndoStep),
     /// The Gain knob, in dB.
     Gain(f32, GestureEdge),
-    /// A drag of a fade's handle: both fades, in then out.
-    Fades([ClipFade; 2], GestureEdge),
+    /// A drag of a fade's handle: both fades, in then out, and the Status bar's text.
+    Fades([ClipFade; 2], GestureEdge, Option<String>),
     /// A right-click on a fade's handle.
     ResetFade(FadeEdit),
     Reverse,
@@ -250,8 +250,15 @@ impl SlimphonicApp {
             SampleEditorAction::PlayStop(from) => self.toggle_song_from(from),
             SampleEditorAction::Step(UndoStep::Undo) => self.undo(),
             SampleEditorAction::Step(UndoStep::Redo) => self.redo(),
-            SampleEditorAction::Gain(db, edge) => self.set_sample_gain(idx, id, db, edge),
-            SampleEditorAction::Fades(fades, edge) => self.set_sample_fades(idx, id, fades, edge),
+            SampleEditorAction::Gain(db, edge) => {
+                self.edit_sample_clip(idx, id, edge, |c| c.gain_db = shifted_gain_db(db, 0.0))
+            }
+            SampleEditorAction::Fades(fades, edge, status) => {
+                if let Some(status) = status {
+                    self.status.info(status);
+                }
+                self.edit_sample_clip(idx, id, edge, |c| [c.fade_in, c.fade_out] = fades)
+            }
             SampleEditorAction::ResetFade(edit) => {
                 self.apply_sample_fade_edit(self.tracks[idx].id, edit)
             }
@@ -584,9 +591,13 @@ fn draw_fade_handles(
         let press = ui.input(|i| i.pointer.press_origin());
         let hit = press.and_then(|at| handles.hit(at));
         editor.fade = hit.and_then(|hit| FadeDrag::begin(&hit, clip, fades, &map));
-        return (editor.fade).map(|_| SampleEditorAction::Fades(fades, GestureEdge::Begin));
+        return (editor.fade).map(|_| SampleEditorAction::Fades(fades, GestureEdge::Begin, None));
     }
     let drag = editor.fade.filter(|_| response.dragged_by(primary))?;
-    drag.frame(ui, fades.each_mut(), &map, (time, rect));
-    Some(SampleEditorAction::Fades(fades, GestureEdge::Continue))
+    let status = drag.frame(ui, fades.each_mut(), &map, (time, rect));
+    Some(SampleEditorAction::Fades(
+        fades,
+        GestureEdge::Continue,
+        status,
+    ))
 }
