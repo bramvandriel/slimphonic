@@ -168,9 +168,9 @@ impl CompanionKeys {
             WM_KEYUP | WM_SYSKEYUP => false,
             _ => return None,
         };
-        // A letter's or digit's virtual key is its ASCII code, and Space's too.
+        // A letter's virtual key is its ASCII code, and Space's too.
         let key = match char::from(msg.wParam as u8) {
-            c @ (' ' | '0'..='9' | 'A'..='Z') if removed => Key::from_name(&c.to_string())?,
+            c @ (' ' | 'A'..='Z') if removed => Key::from_name(&c.to_string())?,
             _ => return None,
         };
         let event = GrabbedKey {

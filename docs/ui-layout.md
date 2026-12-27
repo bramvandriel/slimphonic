@@ -45,7 +45,7 @@ conversation, not ad hoc descriptions like "the left panel":
   address with title and body filled in; nothing is sent by the app) and Copy these details;
   Close or Escape. A start that reports a crash pins its Status line, with "Report…" opening this dialog. File > Save Version… (Ctrl+Alt+S) names and keeps a version; File > Versions… opens the Versions modal (`ui/versions_ui.rs`, state in `app_versions.rs`; disabled with "No versions yet"): kept versions, a separator, the automatic ones; pick a row, then Revert or Cancel; F2 / the row menu renames, Delete removes. Global transport (Play/Pause, Stop, Record), tempo, time
   signature with the unlabelled swing knob beside it (`swing.rs`) and the computer keyboard's key
-  selector (root, scale, octave) and on/off toggle after it, before Grid, project name, the CPU popup (its
+  selector (root, scale, octave) after it, before Grid, project name, the CPU popup (its
   Threads rows read "using k of N cores" and "n of M workers real-time", M being
   the workers the mixer can use, in the warning colour while RealtimeKit refused
   some (`workers_text`), and end in an "Increase DAW priority" pill while fewer workers are
@@ -508,7 +508,7 @@ conversation, not ad hoc descriptions like "the left panel":
   ready to play: the field takes the keyboard only on a click. Ctrl+Z in the field is the field's own, never the window's.
   **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, first on the second row,
   each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
-  through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the
+  through `widgets::pill_painted`, as wide as a pill around `icons::TOOL_PILL_SLOT`; the hover names the
   mode and its key) (`widgets::EditTool`; keys **1**, **2** and **3**, not while the Clip name
   field has the keyboard). The mode is per open window
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
@@ -784,8 +784,8 @@ conversation, not ad hoc descriptions like "the left panel":
   alone and not us). An egui wrapper, instrument or effect (panel or Generic tab), feeds its own viewport's key
   events to the app's one computer-keyboard driver (`KeyboardFeed`, applied once per frame in
   `apply_keyboard_events`), so notes keep playing while it has the OS focus, unless its keyboard pill (below) is selected. What the wrapper grabs from a docked GUI (`embedded_gui::KeyGrab`):
-  Ctrl+Space always, as the transport; bare Space, and the letters and digits while the
-  computer keyboard plays notes, unless the bar's keyboard pill is selected ("typing here":
+  Ctrl+Space always, as the transport; bare Space, and the letters, which play
+  notes (a digit is the plugin's), unless the bar's keyboard pill is selected ("typing here":
   `keyboard_pill`, a `button_pill` showing only the ⌨ glyph, lit in the owner's accent,
   shown on every tab for a plugin with a native GUI, remembered per plugin,
   `PluginPrefs::keys_to_plugin`; selected, they go to the plugin, to type a preset name).
@@ -1155,10 +1155,11 @@ back over a sixteenth of a bar of playhead travel (`note_flash`; a looped clip f
 pass). A sounding pitch tints its grid row and its key with a muted shade of the note colour, a
 white key a little more of it, a key held with the mouse the strongest shade (`SoundingTint`).
 
-**The computer keyboard** plays from a focused piano roll as it does from an instrument window
-(fed into the frame's `KeyboardFeed`, applied once by `apply_keyboard_events`), while
-keyboard-as-MIDI is on; a Ctrl or Alt chord stays the piano roll's shortcut, a focused Name field
-keeps its letters, and a generator's editor keeps its keys to itself.
+**The computer keyboard** always plays notes; a plugin window's own keyboard pill hands the letters
+to that plugin. It plays from a focused piano roll as it does from an instrument window
+(fed into the frame's `KeyboardFeed`, applied once by `apply_keyboard_events`); a Ctrl or Alt
+chord stays the piano roll's shortcut, a focused Name field keeps its letters, a modal dialog
+(Quantize) pauses it as in the main window, and a generator's editor keeps its keys to itself.
 
 **The Tracks lane** marks a clip whose panel changes its notes with a small **P** at its top
 right, on the name's line in the name's font (`fonts::small_font`) and colour (`clip_text`)

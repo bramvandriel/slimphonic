@@ -65,8 +65,8 @@ impl EditTool {
 }
 
 /// One glyph pill per tool, the current one lit, side by side as one group. Each is as wide
-/// as the Top menu's keyboard toggle, the other glyph pill of the chrome. `hovers` follow
-/// `EditTool::ALL`. Returns the pills' rects in that order.
+/// as a pill around `icons::TOOL_PILL_SLOT`. `hovers` follow `EditTool::ALL`. Returns the
+/// pills' rects in that order.
 pub(crate) fn tool_pills(
     ui: &mut egui::Ui,
     tool: &mut EditTool,
@@ -75,7 +75,7 @@ pub(crate) fn tool_pills(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let height = ui.spacing().interact_size.y;
-        let size = egui::vec2(pill_width(ui, icons::KEYBOARD_SLOT), height);
+        let size = egui::vec2(pill_width(ui, icons::TOOL_PILL_SLOT), height);
         let accent = crate::theme::palette().daw_accent;
         let mut rects = [egui::Rect::NOTHING; EditTool::ALL.len()];
         for (t, (rect, hover)) in EditTool::ALL.into_iter().zip(rects.iter_mut().zip(hovers)) {

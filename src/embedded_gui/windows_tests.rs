@@ -190,7 +190,7 @@ fn the_hook_takes_the_grabbed_keys_of_the_docked_window_and_nothing_else() {
         ("its repeat", WM_KEYDOWN, 0x20, REPEAT, true, true, NONE, Some((Key::Space, true))),
         ("Space up", WM_KEYUP, 0x20, REPEAT, true, true, NONE, Some((Key::Space, false))),
         ("Ctrl+Space", WM_KEYDOWN, 0x20, 0, true, true, Modifiers::CTRL, Some((Key::Space, true))),
-        ("a digit", WM_KEYDOWN, 0x39, 0, true, true, NONE, Some((Key::Num9, true))),
+        ("a digit is left to the plugin", WM_KEYDOWN, 0x39, 0, true, true, NONE, None),
         ("a letter", WM_KEYDOWN, 0x5a, 0, true, true, NONE, Some((Key::Z, true))),
         ("its release elsewhere", WM_KEYUP, 0x5a, REPEAT, true, false, NONE, Some((Key::Z, false))),
         ("another window", WM_KEYDOWN, 0x41, 0, true, false, NONE, None),

@@ -33,7 +33,7 @@ Paths are relative to `src/`.
 | `sections/tests.rs` | Test-only: the rules tables. |
 | `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
 | `app_state/takes.rs` | `Takes`: the recording-take state (audio, MIDI and automation takes, offsets, held-off tracks) and the queries over it (`take_running`, `midi_take_running`, `running_take_notes`, `finish_takes_for_exit`). |
-| `app_state/computer_keys.rs` | `ComputerKeys`: the computer keyboard played as MIDI (switch, layout, held keys, target tracks) and the effect wrapper's held keys. |
+| `app_state/computer_keys.rs` | `ComputerKeys`: the computer keyboard, which always plays notes (layout, held keys, target tracks) and the effect wrapper's held keys. |
 | `app_state/routing.rs` | `RoutingView` (`SlimphonicApp::routing`, in a `RefCell` because `stage_routes` has `&self`): the `collab::resolve` result for the song as it is now, refilled from the tracks' routes, parents, slot picks, names and the computed edges (take feeds; hardware ropes are decided in the resolver itself) and re-resolved only when their hash changes; `stage_routes` publishes from it. Memory only. |
 | `app_state/routing_tests.rs` | Test-only: the published graph equals the stored routes of a healthy song, one resolve per change of inputs, an in-memory loop is cut before publishing, undo brings the view back. |
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |

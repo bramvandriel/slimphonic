@@ -21,7 +21,6 @@ impl Rig {
         app.midi.plug_for_test(&[]);
         let idx = app.add_empty_instrument_track();
         app.selection = Selection::single(app.tracks[idx].id);
-        app.computer_keys.keyboard_as_midi_enabled = true;
         app.midi.set_routes(app.live_routes());
         Rig {
             app,
@@ -71,7 +70,6 @@ impl Rig {
         let wrapper_focused = wrapper.0;
         let (main_raw, wrapper_raw) = (raw(main), raw(wrapper));
         let app = &mut self.app;
-        let enabled = app.computer_keys.keyboard_as_midi_enabled;
         let _ = crate::headless_frame::run_frame(&self.ctx, main_raw, |ui| {
             let ctx = &ui.ctx().clone();
             app.feed_main_window_keys(ctx, !crate::ui::window_placement::modal_dialog_showing(ctx));
@@ -89,7 +87,7 @@ impl Rig {
             crate::ui::effects_ui::feed_effect_wrapper_keys(
                 &mut wrapper_feed,
                 ctx,
-                enabled,
+                true,
                 wrapper_focused,
                 docked,
             );
@@ -128,7 +126,6 @@ impl Rig {
     ) {
         self.time += dt;
         let app = &mut self.app;
-        let enabled = app.computer_keys.keyboard_as_midi_enabled;
         let main_input = egui::RawInput {
             time: Some(self.time),
             focused: main.0,
@@ -140,7 +137,7 @@ impl Rig {
             let ctx = &ui.ctx().clone();
             app.computer_keys
                 .keyboard_feed
-                .feed(ctx, enabled, main_focused);
+                .feed(ctx, true, main_focused);
         });
         let roll_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -506,6 +503,20 @@ fn a_new_clips_piano_roll_plays_at_once_and_its_focused_name_field_plays_no_note
         let name = rig.piano_clip(clip_id).name.clone();
         let typed = crate::ui::widgets::TypedNames::new(&piano).take(window);
         assert_eq!(typed, Some(name + "a"), "the field took only the second");
+    });
+}
+
+#[test]
+fn a_letter_typed_over_a_dialog_of_the_piano_roll_plays_no_note() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut rig, piano, _) = Rig::with_piano_roll();
+        let none = egui::Modifiers::NONE;
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, vec![], none));
+        // What Quantize's `modal_window` notes in every pass it draws.
+        crate::ui::window_placement::note_modal_dialog(&piano);
+        let events = vec![key(Key::A, true, false)];
+        rig.with_piano(&piano, 0.016, (false, vec![]), (true, events, none));
+        assert!(ons(&rig.drain()).is_empty());
     });
 }
 

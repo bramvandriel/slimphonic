@@ -2269,11 +2269,9 @@ impl SlimphonicApp {
     /// MIDI devices are not gated by it.
     fn feed_main_window_keys(&mut self, ctx: &egui::Context, keys_free: bool) {
         let focused = keys_free && ctx.input(|i| i.focused);
-        self.computer_keys.keyboard_feed.feed(
-            ctx,
-            self.computer_keys.keyboard_as_midi_enabled,
-            focused,
-        );
+        let feed = &mut self.computer_keys.keyboard_feed;
+        // Always on: only a dialog or a lost focus pauses it.
+        feed.feed(ctx, true, focused);
     }
 
     fn apply_keyboard_events(&mut self, ctx: &egui::Context) {
@@ -2294,16 +2292,13 @@ impl SlimphonicApp {
         self.computer_keys.keyboard_target_tracks = keyboard_target.clone();
         if !feed.eligible {
             if !self.computer_keys.keyboard_held_notes.is_empty() {
-                crate::keys_trace!(
-                    "not eligible: enabled={} no window can play",
-                    self.computer_keys.keyboard_as_midi_enabled
-                );
+                crate::keys_trace!("not eligible: no window can play");
             }
-            // Covers the toggle switching off, a text field gaining
-            // focus, or no window of the app having OS focus (another
-            // application, or a hosted plugin's own native GUI window,
-            // taking it) -- any of which could otherwise strand a note
-            // whose key-release event this handler will never see.
+            // Covers a text field gaining focus, a dialog opening, or no
+            // window of the app having OS focus (another application, or a
+            // hosted plugin's own native GUI window, taking it) -- any of
+            // which could otherwise strand a note whose key-release event
+            // this handler will never see.
             self.release_all_held_keyboard_notes();
         } else if !keyboard_target.is_empty() {
             let now = feed.time;

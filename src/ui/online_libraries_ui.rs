@@ -966,7 +966,7 @@ fn draw_window_frame(
             gui.set_key_grab(crate::embedded_gui::KeyGrab {
                 space: false,
                 ctrl_space: true,
-                alphanumerics: false,
+                letters: false,
             });
             // A grabbed key wakes this viewport, not only the root.
             gui.set_wake_viewport(window_viewport());

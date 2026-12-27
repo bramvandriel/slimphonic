@@ -589,8 +589,8 @@ impl KeyboardFeed {
         self.time = self.time.max(other.time);
     }
 
-    /// Collects `ctx`'s key events if this window may play: the toggle is
-    /// on, `window_focused` (the OS focus of the window `ctx` belongs to),
+    /// Collects `ctx`'s key events if this window may play: `enabled`,
+    /// `window_focused` (the OS focus of the window `ctx` belongs to),
     /// and no text field wants the keys. A docked native GUI's X11 grab
     /// only runs while its companion window has the focus, when the
     /// wrapper's viewport reports `focused == false`, so a key never

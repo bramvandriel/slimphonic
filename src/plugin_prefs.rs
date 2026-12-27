@@ -70,7 +70,7 @@ pub(crate) struct PluginPrefs {
     curated_kinds: HashMap<PluginKey, HostedKind>,
     /// The user's native-GUI scale per plugin, in percent.
     gui_scales: HashMap<PluginKey, u16>,
-    /// Plugins whose wrapper's keyboard pill is selected: letters, digits and Space go to the
+    /// Plugins whose wrapper's keyboard pill is selected: letters and Space go to the
     /// plugin's own GUI.
     keys_to_plugin: HashSet<PluginKey>,
     /// Plugins that must not be put to sleep when silent (`plugin_sleep.rs`); the default,
@@ -332,7 +332,7 @@ impl PluginPrefs {
         self.save()
     }
 
-    /// Whether the plugin's wrapper hands letters, digits and Space to the plugin's own GUI
+    /// Whether the plugin's wrapper hands letters and Space to the plugin's own GUI
     /// (its keyboard pill selected: "typing here"); off, the DAW takes them.
     pub(crate) fn keys_to_plugin(&self, key: &PluginKey) -> bool {
         self.contains(&self.keys_to_plugin, key)

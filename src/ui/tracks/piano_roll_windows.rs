@@ -234,7 +234,6 @@ impl SlimphonicApp {
         let mut drawn_ids: Vec<u64> = Vec::new();
         // The computer keyboard plays from a focused piano roll as from an instrument window;
         // applied with the other windows' keys (`apply_keyboard_events`).
-        let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
         let mut keys = crate::computer_keyboard::KeyboardFeed::default();
         for clip in self.midi_library.iter_mut() {
             if !clip.show_piano_roll {
@@ -375,9 +374,11 @@ impl SlimphonicApp {
                     }
                 });
                 // After the panel, so a Name field focused this frame keeps its letters. A
-                // Ctrl or Alt chord stays the piano roll's shortcut (`FedKey::chord`).
-                let focused = ctx.input(|i| i.focused);
-                keys.feed(ctx, keyboard_as_midi_enabled && plays_keys, focused);
+                // Ctrl or Alt chord stays the piano roll's shortcut (`FedKey::chord`). A modal
+                // dialog pauses the feed, as the main window's.
+                let keys_free = !crate::ui::window_placement::modal_dialog_showing(ctx);
+                let focused = keys_free && ctx.input(|i| i.focused);
+                keys.feed(ctx, plays_keys, focused);
                 // Its own OS window, so the main window's Space check never
                 // sees this. Space stops the song, or plays it from the loop
                 // range's start, else from this clip's placement

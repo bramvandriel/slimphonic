@@ -36,6 +36,7 @@ use egui::emath::GuiRounding as _;
 use crate::ui::tracks::{edge_grab_inside, EdgeGrab};
 use crate::ui::widgets::undo_redo_request;
 use crate::ui::widgets::{pick_drag_axis, DragAxis, PIXELS_PER_PAN_STEP};
+use crate::ui::window_placement::modal_dialog_showing;
 use crate::ui::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     draw_playhead, grid_snap_controls, key_zoom_factor, middle_drag, preserve_zoom_across_resize,
@@ -741,7 +742,7 @@ fn handle_edit_shortcuts(
 ) {
     // Typing in the name field must not edit notes: Backspace there would
     // otherwise delete the selection, the arrows would nudge it.
-    if ui.ctx().egui_wants_keyboard_input() || quantize_dialog::is_open(ui.ctx()) {
+    if ui.ctx().egui_wants_keyboard_input() || modal_dialog_showing(ui.ctx()) {
         return;
     }
     if let Some(tool) = pressed_tool(ui) {
@@ -3432,7 +3433,7 @@ fn step_editor_start(
     playing_at: Option<f32>,
     editor_playhead: &mut f32,
 ) -> Option<f32> {
-    if ctx.egui_wants_keyboard_input() || quantize_dialog::is_open(ctx) {
+    if ctx.egui_wants_keyboard_input() || modal_dialog_showing(ctx) {
         return None;
     }
     let step = crate::actions::start_step(ctx, playing_at.is_none(), bar_beats, grid_division)?;

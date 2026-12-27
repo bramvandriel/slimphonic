@@ -100,7 +100,7 @@ struct SettingsFile {
     recent_projects: Vec<String>,
     /// The computer keyboard's octave and spelling, this machine's half of the layout
     /// (`plans/20260923.ComputerKeyboardAsMidi.md`); the root and scale are the project's
-    /// key. The on/off toggle is never persisted (`ComputerKeys::keyboard_as_midi_enabled`).
+    /// key.
     /// The octave the Z row starts in; missing means 4.
     #[serde(default)]
     keyboard_low_octave: Option<u8>,

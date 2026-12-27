@@ -6,9 +6,8 @@
 pub(crate) const SAMPLE: &str = "∿";
 /// An instrument: Browser rows, the preset picker, drag ghosts (Bram's pick, 2026-10-10).
 pub(crate) const INSTRUMENT: &str = "⊞";
-/// Room for the top bar's keyboard-as-MIDI toggle, an em space: the flat keyboard is painted
-/// over it ([`paint_keyboard`]), since the fonts' only 🎹 is a shaded, perspective drawing.
-pub(crate) const KEYBOARD_SLOT: &str = "\u{2003}";
+/// The room a tool pill leaves for its painted glyph, an em space: it sets the pill's width.
+pub(crate) const TOOL_PILL_SLOT: &str = "\u{2003}";
 /// An effect: Browser rows and drag ghosts.
 pub(crate) const EFFECT: &str = "⚙";
 /// Undo: the top bar and the editors' toolbars.
@@ -485,37 +484,6 @@ fn metronome_shapes(
     shapes
 }
 
-/// A flat, two-tone keyboard of five white keys and three black ones, centred in `rect` (the
-/// width of an em, two thirds of it high): the outline and key lines in `color`, the black keys
-/// filled with it.
-pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let width = rect.width().min(rect.height() * 1.2) * 0.9;
-    let height = width * 0.62;
-    let body = egui::Rect::from_center_size(rect.center(), egui::vec2(width, height));
-    let stroke = egui::Stroke::new((height / 9.0).clamp(1.0, 1.5), color);
-    let key = body.width() / 5.0;
-    for i in 1..5 {
-        let x = body.left() + key * i as f32;
-        painter.line_segment(
-            [egui::pos2(x, body.top()), egui::pos2(x, body.bottom())],
-            stroke,
-        );
-    }
-    // C D E F G: black keys between C-D, D-E and F-G.
-    for boundary in [1.0, 2.0, 4.0] {
-        let x = body.left() + key * boundary;
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x - key * 0.32, body.top()),
-                egui::pos2(x + key * 0.32, body.top() + height * 0.6),
-            ),
-            0.0,
-            color,
-        );
-    }
-    painter.rect_stroke(body, 1.0, stroke, egui::StrokeKind::Middle);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,29 +591,6 @@ mod tests {
                 "{size}: {bounds:?} outside {rect:?}"
             );
         }
-    }
-
-    /// The flat keyboard stays inside the rect it is given.
-    #[test]
-    fn the_flat_keyboard_stays_in_its_rect() {
-        let ctx = crate::fonts::context();
-        let cell = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(14.0, 16.0));
-        let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                paint_keyboard(ui.painter(), cell, egui::Color32::WHITE);
-            });
-        });
-        let mut rects = 0;
-        for clipped in &output.shapes {
-            if let egui::Shape::Rect(r) = &clipped.shape {
-                if r.rect.width() > 100.0 {
-                    continue; // the panel's own background
-                }
-                assert!(cell.contains_rect(r.rect), "{:?} outside {cell:?}", r.rect);
-                rects += 1;
-            }
-        }
-        assert_eq!(rects, 4, "three black keys and the outline");
     }
 
     #[test]

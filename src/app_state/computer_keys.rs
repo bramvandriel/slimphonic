@@ -1,4 +1,4 @@
-//! The computer keyboard played as a MIDI keyboard: its on/off switch, layout, the
+//! The computer keyboard, which always plays as a MIDI keyboard: its layout, the
 //! held keys and the tracks they sounded on, plus the same for an effect wrapper's
 //! grab, and the text field that had the keyboard when the frame began. Written by the
 //! per-frame keyboard pass in `main.rs` and the wrapper paths.
@@ -8,14 +8,6 @@ use eframe::egui;
 use std::sync::Arc;
 
 pub(crate) struct ComputerKeys {
-    /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
-    /// keyboard play the selected track like a scale-locked MIDI
-    /// keyboard. Defaults on at every launch (reversed from an earlier,
-    /// more cautious default after live testing: "the default should be
-    /// that the keyboard is used as MIDI... up to the user to turn it
-    /// off") -- never persisted, so this is the value every session
-    /// actually starts at, not just the first one.
-    pub(crate) keyboard_as_midi_enabled: bool,
     /// The octave the `Z` row starts in and how notes are spelt: this machine's half of
     /// the layout, kept in `settings.json`. The root and scale are the project's key
     /// (`SlimphonicApp::keyboard_layout` joins the two).
@@ -46,7 +38,6 @@ pub(crate) struct ComputerKeys {
 impl ComputerKeys {
     pub(crate) fn new((low_octave, spelling): (u8, computer_keyboard::NoteSpelling)) -> Self {
         Self {
-            keyboard_as_midi_enabled: true,
             low_octave,
             spelling,
             keyboard_held_notes: Default::default(),

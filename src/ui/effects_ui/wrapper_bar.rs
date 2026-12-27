@@ -333,7 +333,7 @@ pub(super) fn gui_scale_pill(
 const GLYPH_PILL_PAD: f32 = 6.0;
 
 /// The wrapper bar's keyboard pill, just the keyboard glyph: selected
-/// ("typing here"), letters, digits and Space go to the plugin's own GUI;
+/// ("typing here"), letters and Space go to the plugin's own GUI;
 /// unselected, the DAW grabs them (`embedded_gui::KeyGrab::for_wrapper`).
 /// On every tab, for a plugin that has a native GUI at all (`gui_supported`);
 /// selected, the wrapper's own keys play no notes either.
@@ -380,7 +380,7 @@ pub(super) fn pin_toggle(ui: &mut egui::Ui, layer: BarLayer, pinned: bool) -> Op
     response.clicked().then_some(!pinned)
 }
 
-/// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
+/// Plays a frame's grabbed letters (`RoutedKeys::notes`) where the
 /// computer keyboard goes (`held_table` routes them as device 1), through its
 /// mapping (`keyboard`: root, scale and octave). They are raw X11 events from the plugin GUI's own connection,
 /// where auto-repeat arrives as release+press pairs (`HeldKeys` absorbs them).

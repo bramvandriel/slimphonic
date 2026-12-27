@@ -191,30 +191,31 @@ pub struct KeyGrab {
     /// Ctrl+Space: the transport too, and always grabbed, so play/stop
     /// works whatever the plugin GUI is doing.
     pub ctrl_space: bool,
-    /// The 36 letters and digits: the computer-keyboard MIDI.
-    pub alphanumerics: bool,
+    /// The bare letters: the computer keyboard's notes. A digit plays none, so it is always
+    /// the plugin's.
+    pub letters: bool,
 }
 
 impl KeyGrab {
     /// `typing_here`: the wrapper's keyboard pill is selected (per plugin,
-    /// `PluginPrefs::keys_to_plugin`), so letters, digits and Space go to the
+    /// `PluginPrefs::keys_to_plugin`), so letters and Space go to the
     /// plugin and a name can be typed into it. `playing_keys`: the computer
-    /// keyboard plays notes right now (the feature is on and this app has
-    /// the focus); letters are only taken from the plugin for that.
+    /// keyboard plays notes here right now (this app has the focus);
+    /// letters are only taken from the plugin for that.
     pub fn for_wrapper(typing_here: bool, playing_keys: bool) -> Self {
         Self {
             space: !typing_here,
             ctrl_space: true,
-            alphanumerics: !typing_here && playing_keys,
+            letters: !typing_here && playing_keys,
         }
     }
 
-    /// Whether `event` (Space, a letter or a digit) is in this set.
+    /// Whether `event` (Space or a letter) is in this set.
     fn takes(&self, event: &GrabbedKey) -> bool {
         match event.key {
             eframe::egui::Key::Space if event.modifiers.ctrl => self.ctrl_space,
             eframe::egui::Key::Space => self.space,
-            _ => self.alphanumerics,
+            _ => self.letters,
         }
     }
 }
@@ -232,7 +233,7 @@ pub struct GrabbedKey {
 pub struct RoutedKeys {
     /// Space or Ctrl+Space was pressed: toggle the transport.
     pub transport: bool,
-    /// Letter and digit (key, pressed) events for the computer-keyboard MIDI.
+    /// Letter (key, pressed) events for the computer-keyboard MIDI.
     pub notes: Vec<(eframe::egui::Key, bool)>,
 }
 
@@ -464,13 +465,13 @@ mod linux {
     /// connection's mapping.
     const XK_SPACE: u32 = 0x0020;
 
-    /// Alphanumeric keysyms paired with the `egui::Key` this module
+    /// The letters' keysyms paired with the `egui::Key` this module
     /// reports them as, for the computer-keyboard-as-MIDI wrapper
     /// passthrough (`plans/` computer-keyboard work). X11's Latin-1
     /// keysyms mirror ASCII exactly in this range (same fact `XK_SPACE`
     /// above relies on), so the keysym is just the byte itself -- no
-    /// separate `XK_a`..`XK_z`/`XK_0`..`XK_9` constants needed.
-    const ALPHANUMERIC: [(u32, egui::Key); 36] = [
+    /// separate `XK_a`..`XK_z` constants needed.
+    const LETTERS: [(u32, egui::Key); 26] = [
         (b'a' as u32, egui::Key::A),
         (b'b' as u32, egui::Key::B),
         (b'c' as u32, egui::Key::C),
@@ -497,16 +498,6 @@ mod linux {
         (b'x' as u32, egui::Key::X),
         (b'y' as u32, egui::Key::Y),
         (b'z' as u32, egui::Key::Z),
-        (b'0' as u32, egui::Key::Num0),
-        (b'1' as u32, egui::Key::Num1),
-        (b'2' as u32, egui::Key::Num2),
-        (b'3' as u32, egui::Key::Num3),
-        (b'4' as u32, egui::Key::Num4),
-        (b'5' as u32, egui::Key::Num5),
-        (b'6' as u32, egui::Key::Num6),
-        (b'7' as u32, egui::Key::Num7),
-        (b'8' as u32, egui::Key::Num8),
-        (b'9' as u32, egui::Key::Num9),
     ];
 
     pub struct EmbeddedPluginGui {
@@ -531,9 +522,9 @@ mod linux {
         /// This connection's keycode for Space, if found (else the grab is
         /// skipped).
         space_keycode: Option<u8>,
-        /// This connection's (keycode, key) pairs for `ALPHANUMERIC`,
+        /// This connection's (keycode, key) pairs for `LETTERS`,
         /// resolved once in `new()`.
-        alphanumeric_keycodes: Vec<(u8, egui::Key)>,
+        letter_keycodes: Vec<(u8, egui::Key)>,
         /// The grabs in force, so `set_key_grab` called every frame with
         /// an unchanged choice costs no X11 round trip.
         grab: super::KeyGrab,
@@ -656,7 +647,7 @@ mod linux {
             gui_debug!("companion {win_id:#x}: created");
 
             let space_keycode = space_keycode(&conn).ok().flatten();
-            let alphanumeric_keycodes = alphanumeric_keycodes(&conn);
+            let letter_keycodes = letter_keycodes(&conn);
             let mut gui = Self {
                 conn,
                 win_id,
@@ -668,11 +659,11 @@ mod linux {
                 dock_since: None,
                 gave_up: false,
                 space_keycode,
-                alphanumeric_keycodes,
+                letter_keycodes,
                 grab: super::KeyGrab {
                     space: false,
                     ctrl_space: false,
-                    alphanumerics: false,
+                    letters: false,
                 },
                 key_events: Vec::new(),
                 router: super::KeyRouter::default(),
@@ -719,18 +710,14 @@ mod linux {
                     );
                 }
             }
-            if grab.alphanumerics != self.grab.alphanumerics {
-                let keycodes: Vec<u8> = self
-                    .alphanumeric_keycodes
-                    .iter()
-                    .map(|&(kc, _)| kc)
-                    .collect();
+            if grab.letters != self.grab.letters {
+                let keycodes: Vec<u8> = self.letter_keycodes.iter().map(|&(kc, _)| kc).collect();
                 grab_keys(
                     &self.conn,
                     self.win_id,
                     &keycodes,
                     ModMask::from(0u16),
-                    grab.alphanumerics,
+                    grab.letters,
                 );
             }
             let _ = self.conn.flush();
@@ -1100,7 +1087,7 @@ mod linux {
                 let key = if Some(ev.detail) == self.space_keycode {
                     Some(egui::Key::Space)
                 } else {
-                    self.alphanumeric_keycodes
+                    self.letter_keycodes
                         .iter()
                         .find(|(kc, _)| *kc == ev.detail)
                         .map(|&(_, key)| key)
@@ -1192,9 +1179,9 @@ mod linux {
     }
 
     /// This connection's (keycode, key) pairs for every entry in
-    /// `ALPHANUMERIC` -- one keyboard-mapping round trip, the same
+    /// `LETTERS` -- one keyboard-mapping round trip, the same
     /// technique `space_keycode` uses for just one keysym.
-    fn alphanumeric_keycodes(conn: &RustConnection) -> Vec<(u8, egui::Key)> {
+    fn letter_keycodes(conn: &RustConnection) -> Vec<(u8, egui::Key)> {
         let (min_keycode, count) = {
             let setup = conn.setup();
             (
@@ -1217,7 +1204,7 @@ mod linux {
         }
         let mut found = Vec::new();
         for (i, keysyms_for_this_keycode) in reply.keysyms.chunks(per_keycode).enumerate() {
-            for &(keysym, key) in &ALPHANUMERIC {
+            for &(keysym, key) in &LETTERS {
                 if keysyms_for_this_keycode.contains(&keysym) {
                     found.push((min_keycode + i as u8, key));
                     break;
@@ -1379,7 +1366,7 @@ mod tests {
         for playing_keys in [false, true] {
             let grab = KeyGrab::for_wrapper(true, playing_keys);
             assert!(!grab.space, "Space types into the plugin");
-            assert!(!grab.alphanumerics, "so do letters and digits");
+            assert!(!grab.letters, "so do letters");
             assert!(grab.ctrl_space, "Ctrl+Space stays the transport");
         }
     }
@@ -1391,13 +1378,13 @@ mod tests {
             KeyGrab {
                 space: true,
                 ctrl_space: true,
-                alphanumerics: true,
+                letters: true,
             }
         );
         let idle = KeyGrab::for_wrapper(false, false);
         assert!(idle.space && idle.ctrl_space);
         assert!(
-            !idle.alphanumerics,
+            !idle.letters,
             "letters stay the plugin's while they play nothing"
         );
     }

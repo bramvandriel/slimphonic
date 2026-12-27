@@ -199,7 +199,7 @@ pub(super) fn draw_effect_editor_window(
         feed_effect_wrapper_keys(
             &mut bar.keys,
             ctx,
-            keys.keyboard_as_midi && !keys.to_plugin,
+            !keys.to_plugin,
             this_focused,
             native_shown && gui_embedded,
         );
@@ -472,7 +472,7 @@ pub(super) fn draw_effect_editor_window(
                     // focus a held note's release never reaches the grab.
                     let own_app_focused =
                         keys.main_window_focused || ctx.input(|i| i.focused) || gui_focused;
-                    playing_keys = keys.keyboard_as_midi && own_app_focused && !keys.to_plugin;
+                    playing_keys = own_app_focused && !keys.to_plugin;
                     crate::embedded_gui::KeyGrab::for_wrapper(keys.to_plugin, playing_keys)
                 });
                 if let Some(routed) = routed {
@@ -533,8 +533,6 @@ pub(crate) fn feed_effect_wrapper_keys(
 pub(super) struct EffectWindowKeys {
     /// The plugin's keyboard pill is selected (`PluginPrefs::keys_to_plugin`).
     to_plugin: bool,
-    /// The computer keyboard plays notes (the app's toggle).
-    keyboard_as_midi: bool,
     main_window_focused: bool,
 }
 
@@ -550,7 +548,7 @@ pub(super) struct EffectWindowOutcome {
     effect_steps: Vec<EffectStep>,
     /// The window's grab takes the playing letters this frame.
     playing_keys: bool,
-    /// The letter and digit (key, pressed) events it grabbed for notes.
+    /// The letter (key, pressed) events it grabbed for notes.
     notes: Vec<(egui::Key, bool)>,
 }
 
@@ -576,13 +574,9 @@ impl SlimphonicApp {
         let one_core = |source: &crate::plugin_source::PluginSource| {
             crate::app_tracks::one_core_of(source, crate::app_tracks::KEEP_ON_ONE_CORE, prefs)
         };
-        let (keyboard_as_midi, main_window_focused) = (
-            self.computer_keys.keyboard_as_midi_enabled,
-            self.main_window_focused,
-        );
+        let main_window_focused = self.main_window_focused;
         let keys_for = |slot: &effects::EffectSlot| EffectWindowKeys {
             to_plugin: slot.source.key().is_some_and(|k| prefs.keys_to_plugin(&k)),
-            keyboard_as_midi,
             main_window_focused,
         };
         // The sidechain dropdowns' source list, built once.

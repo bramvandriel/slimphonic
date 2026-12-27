@@ -33,11 +33,6 @@ pub(super) fn saved(ctx: &egui::Context) -> QuantizeSettings {
     settings
 }
 
-/// An open dialog takes the keys: the grid's shortcuts and the computer keyboard stand down.
-pub(super) fn is_open(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<Open>(dialog_id())).is_some()
-}
-
 pub(super) fn open(ctx: &egui::Context) {
     let open = Open {
         draft: saved(ctx),

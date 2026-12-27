@@ -14,7 +14,6 @@ struct InstrumentWindowFrame<'a> {
     any_gui_destroyed_at: Option<f64>,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
-    keyboard_as_midi_enabled: bool,
     keyboard_layout: crate::computer_keyboard::KeyboardLayout,
     main_window_focused: bool,
     /// The file of a sample drag from the Browser in flight.
@@ -101,7 +100,6 @@ fn draw_instrument_window(
         any_gui_destroyed_at,
         tempo_bpm,
         meter,
-        keyboard_as_midi_enabled,
         keyboard_layout,
         main_window_focused,
         ref dragging_wav_path,
@@ -433,8 +431,7 @@ fn draw_instrument_window(
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
         let this_focused = ctx.input(|i| i.focused);
-        let plays_keys = keyboard_as_midi_enabled && !keys_to_plugin;
-        bar.keys.feed(ctx, plays_keys, this_focused);
+        bar.keys.feed(ctx, !keys_to_plugin, this_focused);
         if let InstrumentSlot::Plugin(handle) = slot {
             let target = super::super::preset_ui::PresetTarget {
                 plugin_id: handle.plugin_id(),
@@ -735,10 +732,7 @@ fn draw_instrument_window(
         }
         // Computer-keyboard-as-MIDI wrapper passthrough. An egui wrapper's
         // own key events feed the app's one driver (the `feed` above); the
-        // grab below exists only while the plugin's native GUI shows,
-        // and also requires the global feature to be on -- otherwise keys
-        // would be grabbed away from the plugin for a feature that isn't
-        // even active.
+        // grab below exists only while the plugin's native GUI shows.
         let mut playing_keys = false;
         let routed = route_editor_keys(&**track_handle, embedded_gui.as_mut(), |gui_focused| {
             // Has this app's own OS focus genuinely left to another
@@ -753,7 +747,7 @@ fn draw_instrument_window(
                 .targets()
                 .iter()
                 .any(|h| Arc::ptr_eq(h, track_handle));
-            playing_keys = keyboard_as_midi_enabled && own_app_focused && reached;
+            playing_keys = own_app_focused && reached;
             crate::embedded_gui::KeyGrab::for_wrapper(keys_to_plugin, playing_keys)
         });
         match routed {
@@ -853,8 +847,6 @@ impl SlimphonicApp {
         // For the Sampler's tempo/bar grid.
         let tempo_bpm = self.played_bpm();
         let meter = self.time_sig();
-        // For the wrapper's alphanumeric-keys-to-DAW passthrough.
-        let keyboard_as_midi_enabled = self.computer_keys.keyboard_as_midi_enabled;
         let keyboard_layout = self.keyboard_layout();
         // `inner_rect`, not `outer_rect`, for the drag-position math below:
         // `outer_rect` includes the window manager's decorations (egui's
@@ -894,7 +886,6 @@ impl SlimphonicApp {
             any_gui_destroyed_at,
             tempo_bpm,
             meter,
-            keyboard_as_midi_enabled,
             keyboard_layout,
             main_window_focused: self.main_window_focused,
             dragging_wav_path,
