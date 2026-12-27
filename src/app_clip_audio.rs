@@ -1010,7 +1010,7 @@ mod tests {
             (tuned(700, true, false), None, true),
             (tuned(700, false, true), None, true),
             // Nothing is stretched or tuned: the switches have no effect.
-            (tuned(0, false, true), None, false),
+            (tuned(0, true, true), None, false),
             (tuned(0, true, false), None, false),
             (off, peak, false),
         ] {

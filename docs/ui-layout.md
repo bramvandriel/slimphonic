@@ -330,7 +330,7 @@ conversation, not ad hoc descriptions like "the left panel":
   separators. Gain: its label over a large knob (the clip's gain over the Sampler's slice Gain range, -24
   to +12 dB; the lane's gain handle sets values beyond it). Pills, two by two: Normalize (Off, Peak, RMS)
   and Reverse (greyed, saying why, on a sample of a minute or longer), over Remove DC and Swap L/R. Tune,
-  two lines of a label, a small knob and a pill: Step (semitones) with Keep length (greyed, saying why, on
+  two lines of a label, a small knob and a pill: Step (semitones) with Keep length (off by default: a tune changes the length; greyed, saying why, on
   a clip stretched to the song's tempo), over Fine (cents) with Keep onsets (greyed where it has no
   effect); both knobs set the clip's one tune. Each control changes this placed clip alone as one undo
   step; then a line saying what was done to its time. Space plays or stops the song, and the undo keys

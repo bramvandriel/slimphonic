@@ -2461,6 +2461,20 @@ pub(crate) mod wav_meta_tests {
     }
 
     #[test]
+    fn a_freshly_placed_clip_tuned_an_octave_up_is_half_as_long() {
+        let (mut app, wav) = app_with_two_stretched_clips("tape_default");
+        let clip = app.tracks[0].sample_instances[0].clone();
+        let beats = |app: &SlimphonicApp| {
+            app.tracks[0].sample_instances[0].length_beats(&app.sample_library, &app.played_map())
+        };
+        let (before, mut edits) = (beats(&app), clip.edits);
+        edits.tune_cents = 1200;
+        app.set_sample_sound(0, clip.id, edits, None, GestureEdge::Instant);
+        assert!((beats(&app) - before / 2.0).abs() < 1e-3);
+        std::fs::remove_file(&wav).ok();
+    }
+
+    #[test]
     fn a_tune_stops_at_its_range_and_as_on_tape_at_the_stretch_range() {
         use crate::clip_mix::{ClipEdits, ClipStretch};
         let (mut app, wav) = app_with_two_stretched_clips("tune_limits");

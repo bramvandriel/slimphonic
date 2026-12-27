@@ -373,7 +373,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   always from the file; a clip whose length changed is silent until its new render lands. The clip menu
   has "Stretch to song tempo", tempo halve/double and "Tempo from song"; a grip in the
   clip's lower corner stretches by drag (`ui/tracks/stretch_grips.rs`, one undo step).
-  A tune with Keep length off works as on tape: `SampleClipInstance::played_ratio` (stretch times
+  A tune with Keep length off (the default) works as on tape: `SampleClipInstance::played_ratio` (stretch times
   tape factor) is the one ratio every length is read through, and `set_edits` scales trim and
   pinned length with it, the start fixed, the tune stopping where the played ratio would leave
   `STRETCH_RATIO_RANGE`. A clip stretched to the song tempo always keeps its length.

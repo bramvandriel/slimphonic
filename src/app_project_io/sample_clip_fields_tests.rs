@@ -189,6 +189,8 @@ fn tempo_and_stretch_round_trip() {
             again.tracks[idx].sample_instances[0].stretch,
             crate::clip_mix::ClipStretch::ToTempo
         );
+        // Kept to the song's tempo, whatever the file says or leaves out.
+        assert!(again.tracks[idx].sample_instances[0].edits.keep_length);
         assert_eq!(again.sample_library[0].tempo_bpm, Some(100.0));
         std::fs::remove_dir_all(&dir).ok();
         let _ = std::fs::remove_file(wav);
@@ -285,8 +287,8 @@ fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_
     keys.extend(["tune_cents", "keep_length", "keep_onsets"]);
     let on = json!(true);
     let off = json!(false);
-    let good = [&on, &on, &json!("rms"), &json!(-730), &off, &off].map(Clone::clone);
-    // Which is bad in the file (6: none), and how; the others are kept.
+    let good = [&on, &on, &json!("rms"), &json!(-730), &on, &off].map(Clone::clone);
+    // Which is bad or at its default in the file (6: none), and how; the others are kept.
     let cases = [
         (6, json!(0)),
         (0, json!("yes")),
@@ -295,7 +297,8 @@ fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_
         (2, json!(3)),
         (3, json!(9999)),
         (3, json!("high")),
-        // In a clip stretched to the song tempo.
+        (4, json!("no")),
+        // Keep length's default: no warning, and not written again.
         (4, off.clone()),
         (5, json!("no")),
     ];
@@ -303,9 +306,6 @@ fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_
         for (bad, value) in cases {
             let (dir, wav) = saved_project("sound");
             edit_sample_instance(&dir, |inst| {
-                if bad == 4 {
-                    inst["stretch"] = json!("to_tempo");
-                }
                 for (i, (key, saved)) in keys.iter().zip(&good).enumerate() {
                     assert!(inst.get(key).is_none(), "{key}: a default is not written");
                     inst[key] = if i == bad { &value } else { saved }.clone();
@@ -320,7 +320,8 @@ fn a_clips_sound_settings_are_saved_and_a_bad_one_loads_as_its_default_with_one_
                         or reset";
             let said = [sound, tune].map(|line| msg.matches(line).count());
             let of_tune = usize::from(bad == 3);
-            assert_eq!(said, [usize::from(bad < 6) - of_tune, of_tune], "{value}");
+            let warned = usize::from(bad < 6 && value != off);
+            assert_eq!(said, [warned - of_tune, of_tune], "{value}");
             app.save_project_as(dir.clone()).expect("save");
             let limited = (value == json!(9999)).then(|| json!(2500));
             edit_sample_instance(&dir, |inst| {

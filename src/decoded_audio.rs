@@ -98,7 +98,11 @@ impl ClipAudioKey {
         Self {
             sample_id,
             ratio_q: RATIO_Q_ONE,
-            edits: ClipEdits::default(),
+            // On in every key, as `of` has it.
+            edits: ClipEdits {
+                keep_length: true,
+                ..ClipEdits::PLAIN
+            },
         }
     }
 

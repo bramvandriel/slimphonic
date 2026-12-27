@@ -546,9 +546,10 @@ pub struct SampleInstanceData {
     /// Clamped on load to `clip_mix::ClipEdits::TUNE_RANGE`.
     #[serde(default, skip_serializing_if = "Checked::is_default")]
     pub tune_cents: Checked<i64>,
-    /// Written, as `keep_onsets`, only when off.
-    #[serde(default = "checked_true", skip_serializing_if = "is_checked_true")]
+    /// Written only when on.
+    #[serde(default, skip_serializing_if = "Checked::is_default")]
     pub keep_length: Checked<bool>,
+    /// Written only when off.
     #[serde(default = "checked_true", skip_serializing_if = "is_checked_true")]
     pub keep_onsets: Checked<bool>,
     /// Absent means Off.

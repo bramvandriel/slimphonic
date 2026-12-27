@@ -384,9 +384,9 @@ fn a_tune_frame_keeps_a_gain_set_since_its_press_and_after_a_refused_one_opens_i
 #[test]
 fn tune_fine_and_the_two_switches_are_each_one_undo_step() {
     for (label, before, after) in [
-        ("Step", ClipEdits::PLAIN, tuned(700, true, true)),
+        ("Step", ClipEdits::PLAIN, tuned(700, false, true)),
         ("Fine", tuned(700, true, true), tuned(729, true, true)),
-        ("Keep length", ClipEdits::PLAIN, tuned(0, false, true)),
+        ("Keep length", ClipEdits::PLAIN, tuned(0, true, true)),
         (
             "Keep onsets",
             tuned(700, true, true),

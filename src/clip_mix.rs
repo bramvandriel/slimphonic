@@ -114,7 +114,7 @@ impl ClipEdits {
         swap_stereo: false,
         remove_dc: false,
         tune_cents: 0,
-        keep_length: true,
+        keep_length: false,
         keep_onsets: true,
     };
     /// In cents: two octaves and a semitone's worth of fine tune either way.

@@ -182,9 +182,7 @@ fn clip_sound_from_data(
     let tune = sd.tune_cents.clone().valid();
     let (min, max) = (*ClipEdits::TUNE_RANGE.start(), *ClipEdits::TUNE_RANGE.end());
     let tune_cents = tune.unwrap_or_default().clamp(min.into(), max.into());
-    // A clip stretched to the song tempo keeps its length.
-    let keep_length = (sd.keep_length.clone().valid())
-        .filter(|&keep| keep || sd.stretch != project::StretchData::ToTempo);
+    let keep_length = sd.keep_length.clone().valid();
     let keep_onsets = sd.keep_onsets.clone().valid();
     let switches = [&swap, &dc, &keep_length, &keep_onsets];
     let invalid = normalize.is_none() || switches.iter().any(|s| s.is_none());
@@ -193,7 +191,8 @@ fn clip_sound_from_data(
         swap_stereo: swap.unwrap_or_default(),
         remove_dc: dc.unwrap_or_default(),
         tune_cents: tune_cents as i32,
-        keep_length: keep_length.unwrap_or(true),
+        // A clip stretched to the song tempo keeps its length.
+        keep_length: keep_length.unwrap_or_default() || sd.stretch == project::StretchData::ToTempo,
         keep_onsets: keep_onsets.unwrap_or(true),
     };
     let normalize = normalize.flatten().map(|mode| match mode {
