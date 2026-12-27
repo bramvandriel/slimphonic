@@ -245,15 +245,18 @@ fn knob_frame(
 
 const UP: egui::Vec2 = egui::vec2(0.0, -5.0);
 
-/// Drags a knob eight times `step` with `held` down; returns how far the value moved.
-fn knob_drag_with(held: egui::Modifiers, step: egui::Vec2) -> f32 {
+const LEFT: egui::PointerButton = egui::PointerButton::Primary;
+
+/// Drags a knob eight times `step` by button `by` with `held` down; returns how far the value
+/// moved.
+fn knob_drag_with(by: egui::PointerButton, held: egui::Modifiers, step: egui::Vec2) -> f32 {
     let ctx = crate::fonts::context();
     let mut value = 0.5_f32;
     let rect = knob_frame(&ctx, vec![], held, &mut value);
     let start = rect.center();
     let button = |pressed| egui::Event::PointerButton {
         pos: start,
-        button: egui::PointerButton::Primary,
+        button: by,
         pressed,
         modifiers: held,
     };
@@ -337,8 +340,8 @@ fn a_knob_dragged_with_the_fine_key_moves_a_tenth_as_far() {
         let scheme = scheme_with_fine(key);
         let (plain, fine) = controls::with_scheme(scheme, || {
             (
-                knob_drag_with(egui::Modifiers::NONE, UP),
-                knob_drag_with(mods_of(key), UP),
+                knob_drag_with(LEFT, egui::Modifiers::NONE, UP),
+                knob_drag_with(LEFT, mods_of(key), UP),
             )
         });
         assert!(plain > 0.05, "{key:?}: the plain drag moved the knob");
@@ -353,13 +356,19 @@ fn a_knob_dragged_with_the_fine_key_moves_a_tenth_as_far() {
 fn a_knob_drag_adds_its_two_directions_with_and_without_the_fine_key() {
     controls::with_scheme(scheme_with_fine(Modifier::Shift), || {
         for held in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
-            let up = knob_drag_with(held, UP);
+            let up = knob_drag_with(LEFT, held, UP);
             for (x, y, times) in [(5.0, 0.0, 1.0), (-5.0, 0.0, -1.0), (5.0, 5.0, 0.0)] {
-                let moved = knob_drag_with(held, egui::vec2(x, y));
+                let moved = knob_drag_with(LEFT, held, egui::vec2(x, y));
                 assert!((moved - times * up).abs() < 1e-5, "{x}, {y}: {moved}");
             }
         }
     });
+}
+
+#[test]
+fn a_middle_drag_across_a_knob_leaves_its_value() {
+    let by = egui::PointerButton::Middle;
+    assert_eq!(knob_drag_with(by, egui::Modifiers::NONE, UP), 0.0);
 }
 
 #[test]

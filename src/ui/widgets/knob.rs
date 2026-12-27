@@ -2085,7 +2085,8 @@ fn knob_at_rect(
     let mut show_value_popup = false;
 
     let fine = fine_scale(ui);
-    if response.dragged() {
+    // The primary button only: a middle drag over a knob pans the row under it.
+    if response.dragged_by(egui::PointerButton::Primary) {
         let travel = drag_amount(&response) * KNOB_TRAVEL_PER_PIXEL * fine;
         *value = step_knob_value(*value, min, max, travel, format);
         response.mark_changed();

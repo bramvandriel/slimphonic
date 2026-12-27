@@ -1,6 +1,6 @@
 //! A note picker made of two tight boxes, pitch class ("C#") and octave ("3"), for a
 //! MIDI note within a range. Each box takes typed text (committed on Enter or focus loss;
-//! invalid or out-of-range text is ignored), a vertical drag that steps through its valid
+//! invalid or out-of-range text is ignored), a drag that steps through its valid
 //! values at the knob's pace, and one step per wheel notch. The pitch class steps by
 //! semitone, so B wraps into the next octave's C; the octave steps by twelve.
 
@@ -9,8 +9,6 @@ use std::ops::RangeInclusive;
 use super::*;
 use crate::edit_history::GestureEdge;
 use crate::midi_clip::{note_name_in_key, pitch_class_name_in_key, NoteKey, NOTE_NAMES};
-
-/// The knob's drag pace: this share of the range per pixel.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Part {
@@ -233,7 +231,7 @@ fn part_box(
     let acc_id = id.with("acc");
     let open_id = id.with("open");
     let mut event = None;
-    if response.dragged() {
+    if response.dragged_by(egui::PointerButton::Primary) {
         // The knob's pace: a full travel is `1 / KNOB_TRAVEL_PER_PIXEL` pixels, shared
         // by this box's values.
         let pixels_per_step = 1.0 / knob::KNOB_TRAVEL_PER_PIXEL / part.values(range) as f32;

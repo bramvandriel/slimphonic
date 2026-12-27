@@ -45,7 +45,7 @@ pub(crate) const STEP_SHORTCUTS: (&str, &[(&str, &str)]) = (
             "Light a step (off, the row's velocity, accent, off); sounds it while stopped",
         ),
         ("Right-click", "Clear a step"),
-        ("Drag up / down", "A step's velocity"),
+        ("Drag", "A step's velocity"),
         (
             "{velocity_wheel}",
             "A lit step's velocity, 5 per notch (1 with Shift too, with Alt as the key)",
