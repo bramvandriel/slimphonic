@@ -102,7 +102,7 @@ pub(crate) use control_widgets::*;
 pub(crate) use correlation::*;
 pub(crate) use crop_edge::paint_crop_edge;
 pub(crate) use cut_line::CutLine;
-pub(crate) use drag_field::{fine_scale, DragField};
+pub(crate) use drag_field::{drag_amount, fine_scale, DragField};
 pub(crate) use dynamics::*;
 pub(crate) use edit_tool::*;
 pub(crate) use envelope_edit::*;

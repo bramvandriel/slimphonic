@@ -2086,14 +2086,8 @@ fn knob_at_rect(
 
     let fine = fine_scale(ui);
     if response.dragged() {
-        let delta = -response.drag_delta().y;
-        *value = step_knob_value(
-            *value,
-            min,
-            max,
-            delta * KNOB_TRAVEL_PER_PIXEL * fine,
-            format,
-        );
+        let travel = drag_amount(&response) * KNOB_TRAVEL_PER_PIXEL * fine;
+        *value = step_knob_value(*value, min, max, travel, format);
         response.mark_changed();
         show_value_popup = true;
     }

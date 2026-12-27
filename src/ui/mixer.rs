@@ -42,8 +42,8 @@ pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
 #[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
 use super::widgets::{
-    held_scope, loudness_chart, vu_knob_ui, ExtraSeries, KnobSize, LoudnessChartState,
-    LoudnessMode, LoudnessReadings,
+    drag_amount, fine_scale, held_scope, loudness_chart, vu_knob_ui, ExtraSeries, KnobSize,
+    LoudnessChartState, LoudnessMode, LoudnessReadings, KNOB_TRAVEL_PER_PIXEL,
 };
 use crate::project::pieces::PieceName;
 
@@ -264,8 +264,9 @@ fn connector_pair_ui(
     if response.dragged_by(egui::PointerButton::Primary) {
         if on_needle {
             if held.is_none() {
-                *value = (*value - response.drag_delta().y * 0.6 * super::widgets::fine_scale(ui))
-                    .clamp(0.0, crate::VOLUME_MAX);
+                // The gain is in percent.
+                let travel = drag_amount(&response) * KNOB_TRAVEL_PER_PIXEL * fine_scale(ui);
+                *value = (*value + travel * 100.0).clamp(0.0, crate::VOLUME_MAX);
             }
         } else if has_out && !pulling_cable {
             if let (Some(press), Some(cur)) = (press, cur) {

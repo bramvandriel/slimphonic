@@ -243,8 +243,10 @@ fn knob_frame(
     rect
 }
 
-/// Drags a knob 40 points up with `held` down; returns how far the value moved.
-fn knob_drag_with(held: egui::Modifiers) -> f32 {
+const UP: egui::Vec2 = egui::vec2(0.0, -5.0);
+
+/// Drags a knob eight times `step` with `held` down; returns how far the value moved.
+fn knob_drag_with(held: egui::Modifiers, step: egui::Vec2) -> f32 {
     let ctx = crate::fonts::context();
     let mut value = 0.5_f32;
     let rect = knob_frame(&ctx, vec![], held, &mut value);
@@ -264,7 +266,7 @@ fn knob_drag_with(held: egui::Modifiers) -> f32 {
     knob_frame(&ctx, vec![button(true)], held, &mut value);
     let mut at = start;
     for _ in 0..8 {
-        at.y -= 5.0;
+        at += step;
         knob_frame(&ctx, vec![egui::Event::PointerMoved(at)], held, &mut value);
     }
     knob_frame(&ctx, vec![button(false)], held, &mut value);
@@ -335,8 +337,8 @@ fn a_knob_dragged_with_the_fine_key_moves_a_tenth_as_far() {
         let scheme = scheme_with_fine(key);
         let (plain, fine) = controls::with_scheme(scheme, || {
             (
-                knob_drag_with(egui::Modifiers::NONE),
-                knob_drag_with(mods_of(key)),
+                knob_drag_with(egui::Modifiers::NONE, UP),
+                knob_drag_with(mods_of(key), UP),
             )
         });
         assert!(plain > 0.05, "{key:?}: the plain drag moved the knob");
@@ -345,6 +347,19 @@ fn a_knob_dragged_with_the_fine_key_moves_a_tenth_as_far() {
             "{key:?}: {fine} vs {plain}"
         );
     }
+}
+
+#[test]
+fn a_knob_drag_adds_its_two_directions_with_and_without_the_fine_key() {
+    controls::with_scheme(scheme_with_fine(Modifier::Shift), || {
+        for held in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let up = knob_drag_with(held, UP);
+            for (x, y, times) in [(5.0, 0.0, 1.0), (-5.0, 0.0, -1.0), (5.0, 5.0, 0.0)] {
+                let moved = knob_drag_with(held, egui::vec2(x, y));
+                assert!((moved - times * up).abs() < 1e-5, "{x}, {y}: {moved}");
+            }
+        }
+    });
 }
 
 #[test]

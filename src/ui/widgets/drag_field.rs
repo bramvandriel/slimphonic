@@ -22,6 +22,13 @@ pub(crate) fn fine_scale(ui: &egui::Ui) -> f32 {
     }
 }
 
+/// Points a knob-like drag turned the value this frame: right and up raise it, added, as
+/// egui's own number fields do, so a control at the screen's edge has room one way.
+pub(crate) fn drag_amount(response: &egui::Response) -> f32 {
+    let delta = response.drag_delta();
+    delta.x - delta.y
+}
+
 type Formatter<'a> = Box<dyn Fn(f64, RangeInclusive<usize>) -> String + 'a>;
 type Parser<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
 

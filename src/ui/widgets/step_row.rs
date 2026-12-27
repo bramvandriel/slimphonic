@@ -3,7 +3,7 @@
 //! scaled by the row's velocity (`steps::played_velocity`), and its colour follows the level
 //! alone, so the same colour is a proportionally quieter hit in a quieter row. The DAW's
 //! mouse conventions: a left click cycles a cell off, normal, accent, off; a right click
-//! clears it (no menu); a vertical left-drag sets that one cell's level like turning a knob,
+//! clears it (no menu); a left-drag sets that one cell's level like turning a knob,
 //! the readouts showing the velocity it plays; the velocity wheel over a lit cell does the same, five
 //! levels a notch (one with Shift too). With pitch and pan lanes
 //! (`StepLanes`), Shift
@@ -402,7 +402,7 @@ pub(crate) fn step_row(
                 DragKind::Velocity { raw } => {
                     let range = f32::from(MAX_VELOCITY);
                     let raw = (raw
-                        - response.drag_delta().y
+                        + drag_amount(&response)
                             * knob::KNOB_TRAVEL_PER_PIXEL
                             * fine_scale(ui)
                             * range)

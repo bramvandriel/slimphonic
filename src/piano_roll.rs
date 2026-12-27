@@ -1998,6 +1998,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                             let travel = if axis.is_none() { delta } else { pointer_delta };
                             let fine = crate::controls::current().value_drag_fine(&mods);
                             let rate = if fine { 1.0 / FINE_DIVISOR } else { 1.0 };
+                            // One axis each, not a knob's drag: left / right is the pan.
                             let raw = raw
                                 + match picked {
                                     DragAxis::Vertical => -travel.y / PIXELS_PER_VELOCITY * rate,

@@ -470,6 +470,10 @@ fn a_drag_on_an_in_with_a_needle_turns_the_gain_and_pulls_no_cable() {
     assert!(!app.routes_between(b, RouteTarget::Track(c)), "no cable");
     let gain = app.tracks[0].route_targets[0].gain;
     assert!(gain < 50.0, "dragging down lowered the gain: {gain}");
+    let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+    drag_between(&mut app, &ctx, from, from + egui::vec2(40.0, 0.0));
+    let gain = app.tracks[0].route_targets[0].gain;
+    assert!(gain > 50.0, "dragging right raised the gain: {gain}");
 }
 
 #[test]

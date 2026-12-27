@@ -877,7 +877,8 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
     ui.memory_mut(|m| m.data.insert_temp(grab_id, grabbed));
     let tension_id = ed.id("view_tension");
     if let (Some(fade), true) = (grabbed, dragging) {
-        // Up raises the curve: a positive tension swells early.
+        // Up raises the curve: a positive tension swells early. Vertical only, not a knob's
+        // drag: the hand bends the curve it holds, and x is time here.
         let current = match fade {
             Fade::In => ed.working.fade_in_tension,
             Fade::Out => ed.working.fade_out_tension,
