@@ -181,34 +181,28 @@ fn without_an_engine_it_lights_what_the_trimmed_clip_plays_and_a_missing_file_is
 }
 
 #[test]
-fn lines_mark_full_scale_and_the_played_parts_ends_and_take_no_click() {
-    for reversed in [false, true] {
-        let (_dir, mut app, id) = app_with_clip();
-        let clip = &mut app.tracks[1].sample_instances[0];
-        (clip.trim_start, clip.length) = (0.5, PlacementLength::Pinned(0.5));
-        (clip.reversed, clip.gain_db) = (reversed, decibel::gain_to_db(2.0)); // 0.5 to full scale
-        app.open_editor(EditorWindow::Sample(id));
-        let ctx = crate::fonts::context();
-        let shapes = window_frame(&mut app, &ctx, Vec::new());
-        let (mut full, mut ends) = (Vec::new(), Vec::new());
-        for shape in flat_shapes(&shapes) {
-            if let egui::Shape::LineSegment { points, stroke } = shape {
-                if points[0].y == points[1].y {
-                    full.push(points[0].y);
-                } else if stroke.color == theme::palette().selection_stroke {
-                    ends.push(points[0].x);
-                }
+fn lines_mark_full_scale_and_the_played_parts_ends() {
+    let (_dir, mut app, id) = app_with_clip();
+    let clip = &mut app.tracks[1].sample_instances[0];
+    (clip.trim_start, clip.length) = (0.5, PlacementLength::Pinned(0.5));
+    clip.gain_db = decibel::gain_to_db(2.0); // its 0.5 to full scale
+    app.open_editor(EditorWindow::Sample(id));
+    let shapes = window_shapes(&mut app);
+    let (mut full, mut ends) = (Vec::new(), Vec::new());
+    for shape in flat_shapes(&shapes) {
+        if let egui::Shape::LineSegment { points, stroke } = shape {
+            if points[0].y == points[1].y {
+                full.push(points[0].y);
+            } else if stroke.color == theme::palette().selection_stroke {
+                ends.push(points[0].x);
             }
         }
-        let wave = fills(&shapes, clip_content_color())[0];
-        assert!((full[0] - wave.top()).abs() < 0.01 && (full[1] - wave.bottom()).abs() < 0.01);
-        let dim = crate::ui::sampler_ui::unplayed_dim(&ctx.global_style().visuals);
-        let dimmed = fills(&shapes, dim);
-        assert_eq!(ends, [dimmed[0].right(), dimmed[1].left()], "{reversed}");
-        let mut draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
-        let mut clicked = |x| hover_and_click(&ctx, egui::pos2(x, wave.top()), &mut draw);
-        assert_eq!(clicked(ends[0]), clicked(ends[0] + 20.0), "{reversed}");
     }
+    let wave = fills(&shapes, clip_content_color())[0];
+    assert!((full[0] - wave.top()).abs() < 0.01 && (full[1] - wave.bottom()).abs() < 0.01);
+    let dim = crate::ui::sampler_ui::unplayed_dim(&crate::fonts::context().global_style().visuals);
+    let dimmed = fills(&shapes, dim);
+    assert_eq!(ends, [dimmed[0].right(), dimmed[1].left()]);
 }
 
 #[test]

@@ -434,7 +434,7 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         );
     };
     let sound = DisplaySound {
-        frames: (total * view.rate).round() as usize,
+        frames: (total * view.rate) as usize,
         rate: view.rate,
         channels: 2,
         read: [&|_, _| 0.0; 2],
@@ -457,7 +457,8 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
         return;
     }
     let dim = crate::ui::sampler_ui::unplayed_dim(ui.visuals());
-    let frac = |secs: f64| secs as f32 / total;
+    // An end, or a length, rounded up to a frame would put the end line a hair out of view.
+    let frac = |secs: f64| (secs as f32 / total).min(1.0);
     let (from, to) = (view.clip.as_ref()).map_or((0.0, 0.0), |c| (c.start_beat, c.end_beat));
     plot.region(ui, 0.0, frac(from), dim);
     plot.region(ui, frac(to), 1.0, dim);
