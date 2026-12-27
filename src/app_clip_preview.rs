@@ -324,19 +324,19 @@ impl SlimphonicApp {
         }
     }
 
-    /// Space in an automation clip editor: stop the song if it plays, else
-    /// play it from the loop range's start when there is one, else from the
-    /// clip's earliest placement on any track, or from the song's start
-    /// when it isn't placed.
+    /// Space in an automation clip editor: `toggle_song_from` the clip's earliest placement on
+    /// any track, or the song's start when it isn't placed.
     pub(crate) fn toggle_song_from_automation_clip(&mut self, clip_id: u64) {
-        if self.stop_song_if_playing() {
-            return;
+        self.toggle_song_from(first_automation_placement(self, clip_id).unwrap_or(0.0));
+    }
+
+    /// Space in a clip's editor: stop the song if it plays, else play it from the loop range's
+    /// start when there is one, else from `clip_start`.
+    pub(crate) fn toggle_song_from(&mut self, clip_start: f32) {
+        if !self.stop_song_if_playing() {
+            let range = self.song_loop.active();
+            self.play_song_from(range.map_or(clip_start, |range| range.start()));
         }
-        let start_beat = match self.song_loop.active() {
-            Some(range) => range.start(),
-            None => first_automation_placement(self, clip_id).unwrap_or(0.0),
-        };
-        self.play_song_from(start_beat);
     }
 
     /// The Space-in-an-editor stop half: the Stop button if the song plays or
@@ -911,6 +911,26 @@ mod editor_space_tests {
             "today's seek"
         );
         space_stops(app, driver, space);
+    }
+
+    /// The Sample editor: the same rule, through a key press in its window.
+    #[test]
+    fn sample_editor_space() {
+        let (mut app, driver) = app_on_fake();
+        let track = app.add_track(crate::InstrumentKind::Sample);
+        let dir = test_tmp::TestDir::new("sample_editor_space");
+        wav_writer::write_wav_f32(&dir.join("a.wav"), 1, 48_000, &[0.5; 48_000]).unwrap();
+        app.create_sample_instance(track, &dir.join("a.wav"), 6.0);
+        let id = app.tracks[track].sample_instances[0].id;
+        app.open_editor(crate::editor_window::EditorWindow::Sample(id));
+        check_placed(&mut app, &driver, 6.0, |app| {
+            let ctx = crate::fonts::context();
+            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+            let mut input = egui::RawInput::default();
+            (input.events).push(crate::ui::panel_probe::key_press(egui::Key::Space));
+            let draw = |ui: &mut egui::Ui| app.draw_sample_editor_window(ui.ctx());
+            crate::headless_frame::run_frame(&ctx, input, draw);
+        });
     }
 
     /// The automation clip editor: the same rule; unplaced and without a

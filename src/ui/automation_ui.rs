@@ -133,9 +133,7 @@ impl SlimphonicApp {
                 .with_title(title)
                 .with_inner_size(size)
                 .with_active(true);
-            let placement_key = EditorWindow::Automation(clip.id);
-            let builder = window_placements.place(builder, placement_key, viewport_id, size);
-            let mut close_requested = false;
+            let (window, key) = ((builder, size), EditorWindow::Automation(clip.id));
             let held = held_song
                 .as_deref()
                 .filter(|_| clip.domain == ClipDomain::Tempo);
@@ -143,13 +141,8 @@ impl SlimphonicApp {
                 .iter()
                 .find(|(id, _)| *id == clip.id)
                 .map(|(_, name)| name.as_str());
-            ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+            let closed = window_placements.show_editor(ctx, key, viewport_id, window, |ui| {
                 let ctx = &ui.ctx().clone();
-                crate::ui::widgets::note_misdrop(ctx);
-                window_placements.observe(
-                    placement_key,
-                    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
-                );
                 // A stopped, untouched editor sleeps; egui repaints it on any input itself.
                 if playing || ctx.input(|i| i.pointer.any_down()) {
                     crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
@@ -194,9 +187,6 @@ impl SlimphonicApp {
                         }
                     });
                 });
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    close_requested = true;
-                }
                 // Its own OS window, so the main window's Space check never
                 // sees this; Space stops or plays the song as in the piano
                 // roll (`toggle_song_from_automation_clip`).
@@ -205,10 +195,8 @@ impl SlimphonicApp {
                 {
                     space_pressed_for = Some(clip.id);
                 }
-                // Last, so a widget that wants Escape (the name field) took it first.
-                crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             });
-            if close_requested {
+            if closed {
                 closed_ids.push(clip.id);
             }
         }

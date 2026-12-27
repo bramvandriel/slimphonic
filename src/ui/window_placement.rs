@@ -279,8 +279,8 @@ impl WindowPlacements {
         }
     }
 
-    /// Draws a clip editor's window this frame, placed and its place remembered, `draw` its
-    /// contents; true when its own close button was pressed.
+    /// Draws the window of an editor of ours (a clip's or a Bus's) this frame, placed and its
+    /// place remembered, `draw` its contents; true when its own close button was pressed.
     pub(crate) fn show_editor(
         &mut self,
         ctx: &egui::Context,

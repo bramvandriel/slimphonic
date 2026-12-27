@@ -70,13 +70,20 @@ fn pick_open_in_its_menu(app: &mut SlimphonicApp) {
 
 #[test]
 fn a_double_click_and_open_in_the_menu_open_the_sample_editor_and_close_the_piano_roll() {
-    for open in [double_click_the_sample, pick_open_in_its_menu] {
+    let (click, menu): (fn(&mut _), fn(&mut _)) = (double_click_the_sample, pick_open_in_its_menu);
+    // A lane another installation holds refuses, and leaves the piano roll open.
+    for (open, held) in [(click, false), (menu, false), (menu, true)] {
         let (_dir, mut app, id) = app_with_clip();
         let roll = EditorWindow::PianoRoll(app.midi_library[0].id);
         app.open_editor(roll);
         assert_eq!(app.open_editor_windows(), [roll]);
+        if held {
+            let lane = crate::project::pieces::PieceName::Lane(app.tracks[1].id);
+            app.save.locks.others.insert(lane, "studio-pc".into());
+        }
         open(&mut app);
-        assert_eq!(app.open_editor_windows(), [EditorWindow::Sample(id)]);
+        let expected = if held { roll } else { EditorWindow::Sample(id) };
+        assert_eq!(app.open_editor_windows(), [expected]);
     }
 }
 
@@ -122,9 +129,38 @@ fn without_an_engine_it_lights_what_the_trimmed_clip_plays_and_a_missing_file_is
 }
 
 #[test]
+fn the_view_places_the_clip_in_its_source_as_it_plays() {
+    type Set = fn(&mut SlimphonicApp);
+    let trimmed: Set = |_| {};
+    let reversed: Set = |app| app.tracks[1].sample_instances[0].reversed = true;
+    let stretched: Set = |app| app.tracks[1].sample_instances[0].stretch = ClipStretch::Ratio(2.0);
+    let playing: Set = |app| (app.playing, app.playhead_beats) = (true, 1.25);
+    // The length, the playhead, the mirrored length, the file's seconds in one of the window's.
+    for (set, total, playhead, mirrored, file_secs) in [
+        (trimmed, 1.0, None, None, 1.0),
+        (reversed, 1.0, None, Some(1.0), 1.0),
+        (stretched, 2.0, None, None, 0.5),
+        (playing, 1.0, Some(0.375), None, 1.0),
+    ] {
+        let (_dir, mut app, id) = app_with_clip();
+        let clip = &mut app.tracks[1].sample_instances[0];
+        (clip.trim_start, clip.length) = (0.5, PlacementLength::Pinned(0.5));
+        set(&mut app);
+        let editor = app.sample_editor_for(id).unwrap();
+        let view = app.sample_editor_view(&editor).unwrap();
+        let clip = view.clip.unwrap();
+        let place = (view.total_secs, clip.start_beat, clip.end_beat);
+        assert_eq!(place, (total, 0.25, 0.5));
+        let drawn = (view.playhead_secs, view.mirrored_in, view.file_secs_per_sec);
+        assert_eq!(drawn, (playhead, mirrored, file_secs));
+    }
+}
+
+#[test]
 fn the_readout_says_what_was_done_to_the_clips_time() {
     for (stretch, sample, text) in [
         (ClipStretch::Off, Some(92.0), "Not stretched"),
+        (ClipStretch::Ratio(1.003), None, "Not stretched"),
         (ClipStretch::Ratio(1.12), None, "Stretched to 112 %"),
         (ClipStretch::ToTempo, Some(92.0), "92 bpm played at 120 bpm"),
     ] {

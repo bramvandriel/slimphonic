@@ -706,12 +706,9 @@ pub(crate) fn draw_bus_window(
         .with_title(format!("Bus — {}", view.name))
         .with_inner_size(size)
         .with_active(true);
-    let builder = placements.place(builder, key, viewport, size);
     let mut action = None;
-    ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+    let closed = placements.show_editor(ctx, key, viewport, (builder, size), |ui| {
         let ctx = &ui.ctx().clone();
-        crate::ui::widgets::note_misdrop(ctx);
-        placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let content = ui.scope(|ui| bus_window_body(ui, view, level));
             action = content.inner;
@@ -725,13 +722,8 @@ pub(crate) fn draw_bus_window(
             }
             ctx.data_mut(|d| d.insert_temp(height_memory(view.track_id), wanted));
         });
-        if ctx.input(|i| i.viewport().close_requested()) {
-            action = Some(BusAction::Close);
-        }
-        // Last, so a widget that wants Escape took it first.
-        crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     });
-    action
+    closed.then_some(BusAction::Close).or(action)
 }
 
 impl SlimphonicApp {

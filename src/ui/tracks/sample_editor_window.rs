@@ -35,19 +35,24 @@ pub(super) struct SampleEditorView<'a> {
     /// The clip's prepared sound, once there is one.
     frames: Option<ClipFrames<'a>>,
     rate: f32,
-    ratio: f64,
-    reversed: bool,
+    /// Seconds of the unstretched file in a second of the window.
+    pub(super) file_secs_per_sec: f32,
+    /// The length the file is mirrored in, when the clip plays it reversed.
+    pub(super) mirrored_in: Option<f32>,
     swapped: bool,
     gain: f32,
     fade_color: egui::Color32,
     /// The song's tempo where the clip starts and its meter, for the grid.
     grid: (TempoMap, TimeSignature),
+    start_beat: f32,
 }
 
 /// What the user did in the window this frame.
 pub(super) enum SampleEditorAction {
     /// The window's own close button.
     Close,
+    /// Space: stop the song, or play it from this clip's start beat.
+    PlayStop(f32),
 }
 
 pub(crate) fn sample_editor_viewport(instance: u64) -> egui::ViewportId {
@@ -57,14 +62,13 @@ pub(crate) fn sample_editor_viewport(instance: u64) -> egui::ViewportId {
 /// What was done to the clip's time.
 pub(super) fn stretch_readout(stretch: ClipStretch, sample: Option<f32>, song: f32) -> String {
     let bpm = |v: f32| (v * 10.0).round() / 10.0;
-    let ratio = stretch.ratio(sample, song);
-    let percent = (ratio * 100.0).round();
+    let percent = (stretch.ratio(sample, song) * 100.0).round();
     match (stretch, sample) {
         (ClipStretch::ToTempo, Some(sample)) => texts::fill(
             "sample_editor.stretched_to_tempo",
             &[("sample", &bpm(sample)), ("song", &bpm(song))],
         ),
-        _ if ratio == 1.0 => texts::text("sample_editor.not_stretched").to_string(),
+        _ if percent == 100.0 => texts::text("sample_editor.not_stretched").to_string(),
         _ => texts::fill("sample_editor.stretched", &[("percent", &percent)]),
     }
 }
@@ -129,9 +133,10 @@ impl SlimphonicApp {
         });
         let key = crate::decoded_audio::ClipAudioKey::of(inst, ratio);
         let frames = self.clip_audio.cache.get(&key, rate);
+        let total_secs = (sample.source_secs(ratio) as f32).max(0.001);
         Some(SampleEditorView {
             sample,
-            total_secs: (sample.source_secs(ratio) as f32).max(0.001),
+            total_secs,
             playhead_secs,
             readout: stretch_readout(inst.stretch, sample.tempo_bpm, bpm as f32),
             frames: frames.map(|buffer| ClipFrames {
@@ -140,12 +145,13 @@ impl SlimphonicApp {
                 song_secs_per_beat: 1.0,
             }),
             rate: rate as f32,
-            ratio,
-            reversed: inst.reversed && sample.reversible(),
+            file_secs_per_sec: (1.0 / ratio) as f32,
+            mirrored_in: (inst.reversed && sample.reversible()).then_some(total_secs),
             swapped: inst.edits.swap_stereo,
             gain: clip.as_ref().map_or(1.0, |c| c.gain) * self.clip_audio.normalize_gain(inst),
             fade_color: track_color(track),
             grid: (TempoMap::flat(bpm), self.time_sig()),
+            start_beat: inst.start_beat,
             clip,
         })
     }
@@ -170,6 +176,7 @@ impl SlimphonicApp {
     fn apply_sample_editor_action(&mut self, action: SampleEditorAction) {
         match action {
             SampleEditorAction::Close => self.dialogs.sample_editor = None,
+            SampleEditorAction::PlayStop(from) => self.toggle_song_from(from),
         }
     }
 }
@@ -194,13 +201,18 @@ fn draw_sample_editor(
         .with_min_inner_size([400.0, 160.0])
         .with_active(true);
     let (key, viewport) = (EditorWindow::Sample(id), sample_editor_viewport(id));
+    let mut space = false;
     let closed = placements.show_editor(ctx, key, viewport, (builder, WINDOW_SIZE), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             draw_picture(ui, editor, view);
             ui.label(&view.readout);
         });
+        // Its own OS window, so the main window's Space check never sees this.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        space = !typing && ui.input(|i| i.key_pressed(egui::Key::Space));
     });
-    closed.then_some(SampleEditorAction::Close)
+    let play_stop = space.then_some(SampleEditorAction::PlayStop(view.start_beat));
+    closed.then_some(SampleEditorAction::Close).or(play_stop)
 }
 
 /// The waveform over the room above the readout, the trimmed-away parts dimmed, the clip's fades
@@ -233,9 +245,9 @@ fn draw_picture(ui: &mut egui::Ui, editor: &mut SampleEditor, view: &SampleEdito
             0.0,
             0.0,
             total,
-            view.reversed.then_some(total),
+            view.mirrored_in,
             view.swapped,
-            (1.0 / view.ratio) as f32,
+            view.file_secs_per_sec,
             &overview.buckets,
             overview.buckets_per_second,
             overview.channels,
