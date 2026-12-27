@@ -99,8 +99,9 @@ impl<O: NativeGuiOwner> NativeGuiAccess<'_, O> {
 /// the docked companion (its own event queue, never `ctx.input`) or from a window of a host
 /// child. `grab_for` picks what is taken from the plugin, told whether that window has the
 /// focus. `None` with no such window.
-// LINUX-CHECK: with a native editor open, Space plays and stops, letters play notes with the
-// computer keyboard on, and a held letter's note ends when another program gets the focus.
+// LINUX-CHECK: with a native editor focused and its keyboard pill off, Space plays and stops,
+// letters play notes, a digit reaches the plugin, and a held letter's note ends when another
+// program gets the focus.
 pub(super) fn route_editor_keys(
     owner: &impl NativeGuiOwner,
     embedded_gui: Option<&mut crate::embedded_gui::EmbeddedPluginGui>,

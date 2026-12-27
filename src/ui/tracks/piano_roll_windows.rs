@@ -375,7 +375,7 @@ impl SlimphonicApp {
                 });
                 // After the panel, so a Name field focused this frame keeps its letters. A
                 // Ctrl or Alt chord stays the piano roll's shortcut (`FedKey::chord`). A modal
-                // dialog pauses the feed, as the main window's.
+                // dialog pauses the feed, as the main window's, and Space below.
                 let keys_free = !crate::ui::window_placement::modal_dialog_showing(ctx);
                 let focused = keys_free && ctx.input(|i| i.focused);
                 keys.feed(ctx, plays_keys, focused);
@@ -383,7 +383,7 @@ impl SlimphonicApp {
                 // sees this. Space stops the song, or plays it from the loop
                 // range's start, else from this clip's placement
                 // (`toggle_clip_play`); Ctrl+Space previews the clip alone.
-                if !ctx.egui_wants_keyboard_input() {
+                if keys_free && !ctx.egui_wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {
                             // MAC-CHECK: in the piano roll, Ctrl+Space (not Cmd) plays the

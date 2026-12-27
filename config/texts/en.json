@@ -407,7 +407,7 @@
   "wrapper": {
     "gui_scale": "Size of this plugin's window, remembered per plugin. Auto follows the display ({display} %).",
     "gui_scale_size_fallback": "(scaled by size: this plugin ignores the host scale)",
-    "keys": "On: your typing goes to the plugin. Off: keys play notes and Space plays. Ctrl+Space always plays.",
+    "keys": "On: your typing goes to the plugin. Off: letters play notes and Space plays. Ctrl+Space always plays.",
     "pin": "Keep this window open",
     "plugin_window_close": "Close the plugin's own window",
     "plugin_window_open": "Open the plugin's own window: it can't be shown inside this one",

@@ -598,7 +598,8 @@ pub fn draw_name_row(
             ui.scope(|ui| undo_redo_request(ui, clip.history.can_undo(), clip.history.can_redo()));
         #[cfg(test)]
         performance_pane::GEOMETRY.note(ui.ctx(), "undo_redo", undo_redo.response.rect);
-        history_step = undo_redo.inner;
+        // A modal dialog takes the undo keys too.
+        history_step = undo_redo.inner.filter(|_| !modal_dialog_showing(ui.ctx()));
     });
     ui.separator();
     if let Some(step) = history_step {

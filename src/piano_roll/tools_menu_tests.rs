@@ -364,6 +364,10 @@ fn quantize_dialog_takes_the_keys_while_it_is_open() {
         press(&mut h, &mut clip, egui::Key::Enter);
         assert_eq!(starts(&clip), vec![2.0, 3.0, 5.0], "Enter applies");
         assert!(!dialog_shown(&h));
+        open_dialog(&mut h, &mut clip);
+        chord(&mut h, &mut clip, egui::Modifiers::COMMAND, egui::Key::Z);
+        assert!(dialog_shown(&h));
+        assert_eq!(starts(&clip), vec![2.0, 3.0, 5.0], "Ctrl+Z undoes nothing");
     });
 }
 

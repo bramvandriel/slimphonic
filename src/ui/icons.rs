@@ -14,7 +14,7 @@ pub(crate) const EFFECT: &str = "⚙";
 pub(crate) const UNDO: &str = "⟲";
 /// Redo: the top bar and the editors' toolbars.
 pub(crate) const REDO: &str = "⟳";
-/// The piano roll's computer-keyboard button and the plugin wrapper's "keys to DAW" toggle.
+/// The plugin wrapper's keyboard pill: lit, the typing goes to the plugin.
 pub(crate) const KEYBOARD: &str = "⌨";
 /// The "recording" labels (the Record button itself is painted: [`PaintedIcon::Record`]).
 pub(crate) const RECORD: &str = "●";
