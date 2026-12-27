@@ -150,6 +150,11 @@ pub(crate) trait NativeGui: Send {
     fn external_window_visible(&mut self) -> bool {
         false
     }
+    /// The user opened the wrapper: a host child's own window comes with it, closed before or
+    /// not, in front of it. Whether there is such a window.
+    fn bring_external_window(&mut self) -> bool {
+        false
+    }
     /// The keys pressed in the plugin's own window that are the DAW's, the plugin asked first,
     /// under the grab `grab_for` picks once it is told whether that window has the focus. `None`
     /// with no such window shown, or one whose keys the DAW never sees (CLAP floating).

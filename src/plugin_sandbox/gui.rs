@@ -119,7 +119,7 @@ struct ChildWindow {
     focused: Option<bool>,
     /// A `destroy` the full socket refused: sent before anything else.
     destroy_owed: bool,
-    /// The user closed the child's own window; until then it comes with the wrapper.
+    /// The user closed the child's own window and has not opened the wrapper since.
     closed: bool,
     /// The child was asked for its own window and has not answered: it may still show one.
     unanswered: bool,
@@ -312,6 +312,16 @@ impl NativeGui for SandboxedGui {
             self.hide();
         }
         self.external_window() && !self.window.closed
+    }
+
+    /// One not shown yet comes with the wrapper bar's next frame.
+    fn bring_external_window(&mut self) -> bool {
+        self.window.closed = false;
+        if self.own_window && self.window.shown {
+            gui_thread::let_in_front(self.host.id());
+            self.tell_gui(GuiCall::Show(true));
+        }
+        self.external_window()
     }
 
     fn external_window_keys(

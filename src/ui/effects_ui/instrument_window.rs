@@ -785,6 +785,8 @@ fn draw_instrument_window(
     if close_requested {
         // The window's [X]: a hide, see `Track::hide_editor`.
         track.hide_editor(ctx.input(|i| i.time));
+        // Windows would else activate whatever is next, another program's window too.
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
     }
     outcome.sampler_strip_key = sampler_out.held_strip_key.or(bar.head_actions.held_key);
     let status = one_status_line(status, sampler_out.status.take());

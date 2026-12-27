@@ -1065,6 +1065,17 @@ impl SlimphonicApp {
         }
     }
 
+    /// `NativeGui::bring_external_window` of the plugin whose wrapper `which` is; `None` if none.
+    fn bring_external_window(&self, which: EditorWindow) -> Option<bool> {
+        match which {
+            EditorWindow::Instrument(id) => (self.tracks.iter().find(|t| t.id == id)?.track)
+                .with_native_gui_mut(|gui| gui.bring_external_window()),
+            EditorWindow::Effect(id) => (self.all_effect_slots().iter().find(|s| s.id == id)?)
+                .with_native_gui_mut(|gui| gui.bring_external_window()),
+            _ => None,
+        }
+    }
+
     /// The piece whose holder decides whether `which` may be open: a Sound (an instrument's or
     /// a track effect's window), the Master, a placed sample's Lane, or a piano roll's or
     /// automation editor's clip. A tempo clip is Song data and its editor opens, greyed.
@@ -1154,12 +1165,22 @@ impl SlimphonicApp {
     /// Re-sends Focus to the window `open_editor` last opened until its retry window ends
     /// (one request can lose the race against the window manager mapping the window).
     /// Runs after every editor window has been drawn, so its viewport exists this frame.
+    /// For a plugin whose window is its host child's own the wrapper's focus ends it: that
+    /// window then goes in front, once, and another Focus would put it behind again.
     pub(crate) fn send_editor_focus(&mut self, ctx: &egui::Context) {
         let Some(focus) = self.editor_focus else {
             return;
         };
-        match self.editor_viewport(focus.window) {
-            Some(viewport) if self.ui_time < focus.until => {
+        let viewport = self.editor_viewport(focus.window);
+        let focused = ctx.input(|i| i.raw.viewports.get(&viewport?)?.focused) == Some(true);
+        let brought = (focused || self.ui_time >= focus.until)
+            && self.bring_external_window(focus.window) == Some(true);
+        if brought {
+            // The wrapper's next frame shows a window that was closed.
+            ctx.request_repaint();
+        }
+        match viewport {
+            Some(viewport) if self.ui_time < focus.until && !brought => {
                 ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
             }
             _ => self.editor_focus = None,

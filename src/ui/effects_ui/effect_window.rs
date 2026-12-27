@@ -495,6 +495,8 @@ pub(super) fn draw_effect_editor_window(
         crate::embedded_gui::gui_debug!("{placement_key:?}: close requested by its window");
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor(ctx.input(|i| i.time));
+        // As the instrument wrapper's [X]: not another program's window.
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
     }
     EffectWindowOutcome {
         bar,

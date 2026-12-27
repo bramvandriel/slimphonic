@@ -208,6 +208,39 @@ fn the_childs_own_window_holds_the_plugin_gives_the_daw_its_keys_and_closes() {
     assert_eq!(seen.calls, ["hide", "show"], "the same window");
 }
 
+/// Opening the wrapper brings the child's own window back after the user closed it, and one
+/// still open to the front, each time once the wrapper has the focus and once per open.
+#[cfg(windows)]
+#[test]
+fn opening_the_wrapper_shows_the_childs_window_again_once_the_wrapper_has_the_focus() {
+    let mut app = crate::SlimphonicApp::for_test();
+    let slot = fake_slot_on_bus(&mut app);
+    let (ctx, mut sent) = (egui::Context::default(), 0);
+    // The app's focus pass, then the wrapper button's frame: is it open, was the child told.
+    let mut frame = |app: &mut crate::SlimphonicApp, focused: bool| {
+        let mut input = egui::RawInput::default();
+        let wrapper = crate::ui::effects_ui::effect_viewport_id(slot.id);
+        input.viewports.entry(wrapper).or_default().focused = Some(focused);
+        crate::headless_frame::run_frame(&ctx, input, |ui| app.send_editor_focus(ui.ctx()));
+        let seen = slot.with_native_gui_mut(|gui| {
+            let open = gui.external_window_visible();
+            gui.set_external_window_visible(open, "Fake", 1.0);
+            (open, sandboxed(gui).host().messages_sent())
+        });
+        let (open, now) = seen.unwrap();
+        (open, std::mem::replace(&mut sent, now) != now)
+    };
+    frame(&mut app, false);
+    slot.with_native_gui_mut(|gui| gui.set_external_window_visible(false, "Fake", 1.0));
+    frame(&mut app, true);
+    for open in [false, true] {
+        app.open_editor(crate::editor_window::EditorWindow::Effect(slot.id));
+        assert_eq!(frame(&mut app, false), (open, false), "the wrapper first");
+        assert_eq!(frame(&mut app, true), (true, true), "shown in front");
+        assert_eq!(frame(&mut app, true), (true, false), "once");
+    }
+}
+
 fn fake_source() -> PluginSource {
     PluginSource::clap(Path::new(FAKE_GUI_PATH), "com.slimphonic.fake")
 }

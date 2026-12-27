@@ -472,13 +472,13 @@ fn a_pinned_window_survives_escape() {
     assert!(app.editor_pins.is_pinned(EditorWindow::Instrument(id)));
 }
 
+/// The main window gets the focus when the user closes a wrapper, not when the app does.
 #[test]
-fn the_close_button_unpins_first_and_closes_second() {
+fn the_close_button_unpins_first_and_closes_second_focusing_the_main_window() {
     let (mut app, ctx) = app_with_layout();
     crate::headless_frame::draw_viewports_in_the_frame(&ctx);
     let a = app.add_track(InstrumentKind::TriadicSynth);
-    let window = EditorWindow::Instrument(app.tracks[a].id);
-    pin(&mut app, window);
+    let slot = add_effect(&mut app, a);
     let mut time = 0.0;
     let mut frame = |app: &mut SlimphonicApp, close: bool| {
         time += 0.05;
@@ -494,18 +494,29 @@ fn the_close_button_unpins_first_and_closes_second() {
             let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
             root.events.push(egui::ViewportEvent::Close);
         }
-        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             app.draw_instrument_windows(ctx);
+            let _ = app.draw_effect_windows(ctx);
             app.apply_editor_close_policy(ctx, false);
         });
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Focus)
     };
-    frame(&mut app, false);
-    frame(&mut app, true);
-    assert_eq!(app.open_editor_window(), Some(window), "the window stays");
-    assert!(!app.editor_pins.is_pinned(window), "the toggle went dark");
-    frame(&mut app, true);
-    assert!(app.open_editor_window().is_none());
+    let instrument = EditorWindow::Instrument(app.tracks[a].id);
+    for window in [instrument, EditorWindow::Effect(slot.id)] {
+        pin(&mut app, window);
+        frame(&mut app, false);
+        assert!(!frame(&mut app, true), "{window:?}: only unpinned");
+        assert_eq!(app.open_editor_window(), Some(window), "the window stays");
+        assert!(!app.editor_pins.is_pinned(window), "the toggle went dark");
+        assert!(frame(&mut app, true), "{window:?}: the main window's focus");
+        assert!(app.open_editor_window().is_none());
+        app.open_editor(window);
+        app.close_editor();
+        assert!(!frame(&mut app, false), "{window:?}: closed by the app");
+    }
 }
 
 #[test]
