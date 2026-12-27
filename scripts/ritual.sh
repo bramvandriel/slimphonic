@@ -161,7 +161,9 @@ rebuild_clap() {
         awk -F= '{print length($1), $0}' | sort -n | cut -d' ' -f2- |
         sed 's/^/--remap-path-prefix=/' | tr '\n' ' ')"
     flags_var="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$triple")_RUSTFLAGS"
-    (cd "$dir" && env "$flags_var=${!flags_var:+${!flags_var} }$flags" \
+    # Never incremental, whatever the caller's shell says: that compiles slower render loops.
+    # LINUX-CHECK: CARGO_INCREMENTAL=1 scripts/ritual.sh rebuild-clap sampler gives the same bytes as with 0
+    (cd "$dir" && env CARGO_INCREMENTAL=0 "$flags_var=${!flags_var:+${!flags_var} }$flags" \
         cargo build --release --quiet) || {
         echo "ritual: rebuild-clap $crate FAILED (build)"
         exit 1

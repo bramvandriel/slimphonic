@@ -327,7 +327,7 @@ themselves (WASAPI, an event waker).
 The Windows work changed code Linux runs too, and nobody has run it there yet. A
 `// LINUX-CHECK: <what to do, and what must be true>` line sits above each such change whose
 behaviour only a run on Linux can prove; what merely has to compile gets none, the Linux build
-finds that. `grep -rn "LINUX-CHECK" src crates plugins` lists them. Delete a marker once its check
+finds that. `grep -rn "LINUX-CHECK" src crates plugins scripts` lists them. Delete a marker once its check
 passed on Linux.
 
 ## macOS: `// MACOS:` and `// MACOS-CHECK:` markers
