@@ -177,13 +177,9 @@ impl<T: Clone> PerLibrary<T> {
         Ok(value)
     }
 
-    /// Takes out what `wanted` picks, for the caller to end; the rest stays.
-    pub(crate) fn take_where(&self, wanted: impl Fn(&std::path::Path, &T) -> bool) -> Vec<T> {
-        self.opened
-            .lock_ignore_poison()
-            .extract_if(.., |(path, value)| wanted(path, value))
-            .map(|(_, value)| value)
-            .collect()
+    /// Everything opened, taken out for the caller to end.
+    pub(crate) fn take(&self) -> Vec<(std::path::PathBuf, T)> {
+        std::mem::take(&mut self.opened.lock_ignore_poison())
     }
 }
 

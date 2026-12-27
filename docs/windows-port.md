@@ -335,7 +335,7 @@ first day:
 | `platform/gui_thread.rs` | the child's main thread before and between a plugin's windows; nothing on Linux | done: per-monitor-v2 DPI awareness and `OleInitialize` before the load, the message queue drained on every pass of the child's loop |
 | `platform/dylib.rs` | `open` | done: `LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH` (the plugin's own folder, then the standard order with PATH); lazy binding does not exist on Windows |
 | `platform/dylib.rs` | `this` (the `cfg(all(test, windows))` arm) | verified on Windows (the LADSPA and fake-plugin tests use it) |
-| `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` and `ExitDll` when exported, the second as the process ends (`exit_modules`), so nothing is left for the DLL's static destructors; no unload |
+| `vst3_host/module.rs` | `open_and_enter` | done: `InitDll` and `ExitDll` when exported, the second as the process ends (`exit_modules`); no unload |
 | `plugin_format.rs` | `formats` | LADSPA stays absent (decision 3); nothing to fill in |
 | `web_catalog/mod.rs` | `catalogue_on` | the signed `windows.json` in the catalogue repo (decision 5) |
 

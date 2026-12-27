@@ -3455,7 +3455,6 @@ fn main() -> eframe::Result<()> {
     // The plugin host child of the sandbox: one hosted plugin per process, no window of its own
     // (`plugin_sandbox/`).
     if let Some(code) = plugin_sandbox::child_mode_entry() {
-        vst3_host::exit_modules();
         std::process::exit(code);
     }
     // Read once; `--version` and `--self-test` answer on the terminal, so before the log redirect.
@@ -3535,11 +3534,11 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     );
-    // The app is dropped, the Master's plugins with it.
-    vst3_host::exit_modules();
-    // The window closed on purpose: the next start has nothing to recover, and the coming
-    // `exit` is the app's own.
-    platform::signals::mark_run_ended();
+    // The window closed on purpose: the next start has nothing to recover, whatever a plugin's
+    // exit does (the app is dropped, the Master's plugins with it), and the coming `exit` is
+    // the app's own.
     app_session_marker::remove_own_marker();
+    vst3_host::exit_modules();
+    platform::signals::mark_run_ended();
     result
 }

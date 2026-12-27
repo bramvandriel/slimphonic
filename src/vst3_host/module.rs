@@ -46,14 +46,11 @@ pub(crate) fn exit_modules() {
 
 fn exit_idle(modules: &crate::plugin_library::PerLibrary<Vst3Module>) {
     let _entry = crate::plugin_library::lock_module_entry();
-    let idle = modules.take_where(|path, module| {
-        let idle = Arc::strong_count(&module.lib) == 1;
-        if !idle {
+    for (path, module) in modules.take() {
+        if Arc::strong_count(&module.lib) > 1 {
             eprintln!("VST3: {} still has an instance, not exited", path.display());
+            continue;
         }
-        idle
-    });
-    for module in idle {
         // SAFETY: entered once, no instance left, and out of the table: nothing calls it again.
         unsafe {
             release(module.factory);
@@ -197,31 +194,24 @@ mod tests {
 
     #[test]
     fn each_module_without_an_instance_is_exited_once_after_its_factory_is_gone() {
-        unsafe extern "system" fn exit<const N: usize>() -> bool {
-            test_factory::EVENTS.with_borrow_mut(|events| events.push(["exit 0", "exit 1"][N]));
+        unsafe extern "system" fn exit() -> bool {
+            test_factory::EVENTS.with_borrow_mut(|events| events.push("exit"));
             true
         }
         let modules = crate::plugin_library::PerLibrary::<Vst3Module>::new();
-        let enter = |name: &str, exit: ExitDllFn| {
+        let [_instance, ..] = ["busy.vst3", "a.vst3", "b.vst3"].map(|name| {
             let module = modules.get_or_open(name.as_ref(), |path| {
                 let lib = Arc::new(LeakedLibrary::new(crate::platform::dylib::this()));
-                let (factory, exit) = (test_factory::new(), Some(exit));
+                let (factory, exit) = (test_factory::new(), Some(exit as ExitDllFn));
                 unsafe { set_host_context(factory, path) };
                 Ok::<_, String>(Vst3Module { lib, factory, exit })
             });
             module.unwrap().lib
-        };
-        let (first, second) = (enter("0.vst3", exit::<0>), enter("1.vst3", exit::<1>));
-        let pass = || {
-            exit_idle(&modules);
-            test_factory::EVENTS.take()
-        };
-        assert!(pass().is_empty(), "both have an instance");
-        drop(first);
-        assert_eq!(pass(), ["factory gone", "exit 0"]);
-        drop(second);
-        assert_eq!(pass(), ["factory gone", "exit 1"], "it had stayed entered");
-        assert!(pass().is_empty(), "exited once");
+        });
+        exit_idle(&modules);
+        exit_idle(&modules);
+        let events = test_factory::EVENTS.take();
+        assert_eq!(events, ["factory gone", "exit", "factory gone", "exit"]);
     }
 }
 

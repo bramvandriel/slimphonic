@@ -1037,7 +1037,6 @@ pub struct IInfoListener {
 // calls `ModuleEntry` once per module and `ModuleExit` as the process ends.)
 
 pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void) -> bool;
-pub type ModuleExitFn = unsafe extern "C" fn() -> bool;
 pub type GetPluginFactoryFn = unsafe extern "C" fn() -> *mut IPluginFactory;
 
 // Module entry points (Windows): optional; the host calls `InitDll` right after
