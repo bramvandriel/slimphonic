@@ -97,7 +97,7 @@ fn the_flag_is_saved_only_when_silent_and_a_file_without_it_plays() {
 #[test]
 fn a_reversed_clip_is_kept_and_one_of_a_long_sample_loads_forward_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
-        for (secs, stays) in [(59.0, true), (60.0, false)] {
+        for (secs, stays) in [(59.0, true), (61.0, false)] {
             let (dir, wav) = saved_project("reversed");
             let mut unset = None;
             edit_sample_instance(&dir, |inst| {
@@ -117,8 +117,8 @@ fn a_reversed_clip_is_kept_and_one_of_a_long_sample_loads_forward_with_one_warni
                 let mut app = SlimphonicApp::for_test();
                 app.open_project(dir.clone()).expect("open");
                 let inst = &app.tracks[0].sample_instances[0];
-                // 60 s is 120 beats: forward, the same part starts at 120 - 10 - 20.
-                let trim = if stays { 10.0 } else { 90.0 };
+                // 61 s is 122 beats: forward, the same part starts at 122 - 10 - 20.
+                let trim = if stays { 10.0 } else { 92.0 };
                 assert_eq!((inst.reversed, inst.trim_start), (stays, trim), "{secs} s");
                 let msg = app.status.text().unwrap_or_default().to_string();
                 let said = msg.matches("Reverse works on samples shorter than one minute.");
@@ -128,6 +128,30 @@ fn a_reversed_clip_is_kept_and_one_of_a_long_sample_loads_forward_with_one_warni
             std::fs::remove_dir_all(&dir).ok();
             let _ = std::fs::remove_file(wav);
         }
+    });
+}
+
+#[test]
+fn a_sample_just_under_a_minute_keeps_its_reverse_through_the_overview_and_a_reopen() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("just_under_a_minute");
+        let wav = temp_wav("just_under_a_minute", 8_000, 479_984); // 59.998 s
+        let mut app = SlimphonicApp::for_test();
+        let track = app.add_track(crate::InstrumentKind::Sample);
+        app.create_sample_instance(track, &wav, 0.0);
+        app.tracks[track].sample_instances[0].reversed = true;
+        let start = std::time::Instant::now();
+        while app.sample_library[0].overview.is_none() && start.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.poll_waveform_overviews();
+        }
+        let secs = app.sample_library[0].natural_length_secs;
+        assert_eq!(secs, 60.0, "the overview rounds the length up");
+        assert!(app.tracks[track].sample_instances[0].reversed, "overview");
+        app.save_project_as(dir.path().to_path_buf()).expect("save");
+        app.open_project(dir.path().to_path_buf()).expect("open");
+        assert!(app.tracks[0].sample_instances[0].reversed, "reopen");
+        let _ = std::fs::remove_file(wav);
     });
 }
 

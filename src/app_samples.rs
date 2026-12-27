@@ -1627,8 +1627,8 @@ pub(crate) mod sample_clip_instance_tests {
             path_b
         );
 
-        // Reverse stays on a sample that can be reversed, not on one of a minute.
-        let long = temp_wav("replace_long", 8_000, 480_000);
+        // Reverse stays on a sample that can be reversed, not on one over a minute.
+        let long = temp_wav("replace_long", 8_000, 488_000);
         app.tracks[idx].sample_instances[0].reversed = true;
         for (path, stays) in [(&path_a, true), (&long, false)] {
             app.replace_sample_instance_content(idx, id, path);

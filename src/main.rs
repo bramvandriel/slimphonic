@@ -472,7 +472,9 @@ impl SampleLibraryClip {
     fn reversible(&self) -> bool {
         match self.original_frames {
             Some((rate, frames)) => sample_asset::reversible(frames, rate),
-            None => f64::from(self.natural_length_secs) < sample_asset::REVERSIBLE_MAX_SECS,
+            // The overview's length, rounded up to whole buckets: just under the limit reads as
+            // the limit. An exact minute is settled by its decode.
+            None => f64::from(self.natural_length_secs) <= sample_asset::REVERSIBLE_MAX_SECS,
         }
     }
 }
