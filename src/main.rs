@@ -186,6 +186,7 @@ mod project;
 mod published;
 mod routing_graph;
 mod rt_priority;
+mod sample_analysis;
 mod sample_preview;
 mod sections;
 mod selection;
@@ -2547,6 +2548,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_preview_decodes();
         self.waveform_overview_worker.set_context(ctx);
         self.poll_waveform_overviews();
+        self.poll_sample_analyses();
         self.clip_audio.set_context(ctx);
         self.perf.frame_trace.lap();
         self.midi.poll_hotplug(

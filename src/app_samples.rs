@@ -356,6 +356,18 @@ impl SlimphonicApp {
         }
     }
 
+    /// Takes in a finished note and chord analysis and states which files are wanted: every
+    /// library sample whose waveform is there, so none waits behind an analysis, and nothing
+    /// while a take records. Called once per frame, after the overviews.
+    pub(crate) fn poll_sample_analyses(&mut self) {
+        let analyses = &mut self.tracks_view.sample_analyses;
+        analyses.poll();
+        let recording = self.takes.take_running() || self.takes.midi_take_running();
+        let ready = self.sample_library.iter().filter(|c| c.overview.is_some());
+        let files = ready.filter(|_| !recording).map(|c| c.path.as_path());
+        analyses.want(&files.collect(), None);
+    }
+
     /// Called once a sample's real length is known: when that is too long to reverse, its clips
     /// go forward. Without a mirror they already played forward from their trim, so it stays.
     pub(crate) fn unreverse_long_sample(&mut self, sample_id: u64) {

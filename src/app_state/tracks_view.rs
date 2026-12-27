@@ -48,6 +48,8 @@ pub(crate) struct TracksView {
     pub(crate) layers_held: bool,
     /// Clips dropped on an unfolded track, still on their way to their rows (rule 16).
     pub(crate) in_flight: Option<ClipsInFlight>,
+    /// The notes and chords of the library's sample files. Not saved, no undo step.
+    pub(crate) sample_analyses: crate::sample_analysis::SampleAnalyses,
 }
 
 /// Dropped sample clips of one track: held at the lane while its rows ease, then eased down.
@@ -97,6 +99,7 @@ impl TracksView {
             meter_lit_at: f64::NEG_INFINITY,
             layers_held: false,
             in_flight: None,
+            sample_analyses: Default::default(),
         }
     }
 }
