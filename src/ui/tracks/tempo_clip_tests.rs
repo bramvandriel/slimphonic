@@ -4,7 +4,7 @@
 use super::central_panel_smoke_tests::flat_shapes;
 use super::clip_shape::instance_box;
 use super::hit_test::{hit_test_body, hit_test_edges, EDGE_GRAB_OUTSIDE_PX};
-use super::lane_draw::draw_clip_waveform;
+use super::lane_draw::{draw_clip_waveform, ClipFrames};
 use super::{InstanceHit, TimelineView};
 use crate::app_clips::ClipInstanceCopy;
 use crate::clip_placement::{Placement, PlacementLength};
@@ -66,6 +66,7 @@ fn clip(start: f32, length: Option<f32>) -> SampleClipInstance {
         gain_db: 0.0,
         stretch: Default::default(),
         plays: true,
+        reversed: false,
     }
 }
 
@@ -131,22 +132,37 @@ fn the_right_edge_zone_sits_on_the_drawn_edge() {
 }
 
 /// The x range of the bars the lane draws for `inst`'s waveform, whose source is silent but
-/// for the seconds `loud` (the whole of it when `None`).
-fn bars(inst: &SampleClipInstance, map: &TempoMap, loud: Option<(f32, f32)>) -> (f32, f32) {
+/// for the seconds `loud` (the whole of it when `None`), from the overview or, when that is
+/// `coarse`, from the frames.
+fn bars(
+    inst: &SampleClipInstance,
+    map: &TempoMap,
+    loud: Option<(f32, f32)>,
+    coarse: bool,
+) -> (f32, f32) {
     let (view, lane) = view_and_lane();
     let lib = library();
-    let bps = 50.0;
+    let bps = if coarse { 5.0 } else { 50.0 };
+    let level = |s: f32| 0.8 * f32::from(loud.is_none_or(|(a, b)| s >= a && s < b));
     let buckets: Vec<[f32; 4]> = (0..(60.0 * bps) as usize)
-        .map(|k| {
-            let s = k as f32 / bps;
-            [0.8 * f32::from(loud.is_none_or(|(a, b)| s >= a && s < b)); 4]
-        })
+        .map(|k| [level(k as f32 / bps); 4])
         .collect();
     let (start, trim) = (inst.placement.start_beat, inst.placement.trim_start);
     let bpm = map.bpm_at(f64::from(start)) as f32;
-    let end = lib[0]
-        .natural_length_beats(1.0, bpm)
-        .min(trim + inst.local_length_beats(&lib, map));
+    let source = (0..60_000).flat_map(|f| [level(f as f32 / 1000.0); 2]);
+    let source = sample_asset::SampleAsset::new(2, 1000, source.collect());
+    let buffer = crate::audio::AudioBuffer {
+        samples: sample_asset::with_mirror(&source).into_raw_data(),
+        frames: 60_000,
+    };
+    let frames = Some(ClipFrames {
+        buffer: &buffer,
+        rate: 1000.0,
+        song_secs_per_beat: 60.0 / bpm,
+    });
+    let natural = lib[0].natural_length_beats(1.0, bpm);
+    let mirrored_in = inst.reversed.then_some(natural);
+    let end = natural.min(trim + inst.local_length_beats(&lib, map));
     let rect = instance_box(inst, &lib, map, view, lane);
     let output = crate::headless_frame::run_frame(
         &crate::fonts::context(),
@@ -155,8 +171,8 @@ fn bars(inst: &SampleClipInstance, map: &TempoMap, loud: Option<(f32, f32)>) -> 
             let painter = ui.ctx().clone().layer_painter(egui::LayerId::background());
             #[rustfmt::skip]
             draw_clip_waveform(
-                &painter, view, map, lane, rect, start, trim, trim, end, 60.0 / bpm, &buckets, bps,
-                2, egui::Color32::WHITE, 1.0, None, None,
+                &painter, view, map, lane, rect, start, trim, trim, end, mirrored_in, 60.0 / bpm,
+                &buckets, bps, 2, egui::Color32::WHITE, 1.0, frames, None,
             );
         },
     );
@@ -189,19 +205,43 @@ fn a_source_second_is_drawn_where_the_engine_plays_it() {
             // The source second a quarter of the way through the clip's playing time.
             let into = f64::from(inst.local_length_beats(&lib, &map)) * secs_per_beat * 0.25;
             let loud = (trim_secs + into) as f32;
-            let (left, right) = bars(&inst, &map, Some((loud, loud + 0.2)));
+            let (left, right) = bars(&inst, &map, Some((loud, loud + 0.2)), false);
             let play_x = view.beat_to_x(lane, map.beat_at(map.seconds_at(start) + into) as f32);
             assert!(
                 left <= play_x + 1.5 && play_x - 1.5 <= right,
                 "{case}: plays at x {play_x}, drawn {left}..{right}"
             );
             let outline = instance_box(&inst, &lib, &map, view, lane).right();
-            let whole = bars(&inst, &map, None).1;
+            let whole = bars(&inst, &map, None, false).1;
             assert!(
                 (whole - outline).abs() <= 1.5,
                 "{case}: waveform ends {whole}, outline {outline}"
             );
         }
+    }
+}
+
+#[test]
+fn a_reversed_clips_picture_is_the_forward_one_mirrored() {
+    let (view, lane) = view_and_lane();
+    let map = TempoMap::flat(120.0);
+    let forward = clip(4.0, Some(8.0));
+    let mut reversed = forward.clone();
+    reversed.flip(&library(), &map);
+    let area = instance_box(&forward, &library(), &map, view, lane);
+    for coarse in [false, true] {
+        // The clip plays the source's seconds 1 to 5.
+        let loud = Some((1.6, 2.4));
+        let (left, right) = bars(&forward, &map, loud, coarse);
+        let (from, to) = bars(&reversed, &map, loud, coarse);
+        let mirrored = (
+            area.left() + area.right() - right,
+            area.left() + area.right() - left,
+        );
+        assert!(
+            (from - mirrored.0).abs() <= 1.5 && (to - mirrored.1).abs() <= 1.5,
+            "coarse {coarse}: {from}..{to}, expected {mirrored:?}"
+        );
     }
 }
 

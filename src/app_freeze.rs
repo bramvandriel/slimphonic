@@ -1606,6 +1606,10 @@ impl SlimphonicApp {
             format!("{:?}", inst.stretch).hash(h);
             format!("{:?} {:?}", inst.fade_in, inst.fade_out).hash(h);
             (inst.gain_db.to_bits(), inst.plays).hash(h);
+            // Only when set, so a track frozen before the switch existed stays fresh.
+            if inst.reversed {
+                "reversed".hash(h);
+            }
         }
         if !track.sample_instances.is_empty() {
             self.declick_clip_edges.hash(h);
@@ -2928,7 +2932,7 @@ mod tests {
 
     #[test]
     fn a_fade_or_gain_edit_on_a_sample_clip_makes_a_frozen_track_stale() {
-        for edit in 0..4 {
+        for edit in 0..5 {
             let mut r = rig();
             r.app.tracks[r.idx]
                 .sample_instances
@@ -2941,6 +2945,7 @@ mod tests {
                     gain_db: 0.0,
                     stretch: crate::clip_mix::ClipStretch::Off,
                     plays: true,
+                    reversed: false,
                 });
             r.freeze(TapPoint::Dry);
             assert!(!goes_stale(&mut r.app, r.id));
@@ -2949,6 +2954,7 @@ mod tests {
                 0 => inst.fade_in.manual_secs = Some(0.5),
                 1 => inst.gain_db = -6.0,
                 2 => r.app.declick_clip_edges = !r.app.declick_clip_edges,
+                3 => inst.reversed = true,
                 _ => inst.plays = false,
             }
             assert!(goes_stale(&mut r.app, r.id), "edit {edit}");

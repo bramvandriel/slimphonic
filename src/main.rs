@@ -450,6 +450,9 @@ struct SampleClipInstance {
     /// False: a silent clip, never heard, covering nothing and not drawn on the lane
     /// (`clip_mix::resolve_track_with` leaves it out).
     plays: bool,
+    /// Plays its part of the sample backwards; the placement's trim then counts from the
+    /// sample's end (`flip`).
+    reversed: bool,
 }
 
 impl SampleLibraryClip {
@@ -463,6 +466,14 @@ impl SampleLibraryClip {
     /// here (`clip_mix::stretched_source_secs`).
     fn source_secs(&self, ratio: f64) -> f64 {
         clip_mix::stretched_source_secs(self.natural_length_secs, self.original_frames, ratio)
+    }
+
+    /// Whether a clip of it can be reversed (`sample_asset::reversible`).
+    fn reversible(&self) -> bool {
+        match self.original_frames {
+            Some((rate, frames)) => sample_asset::reversible(frames, rate),
+            None => f64::from(self.natural_length_secs) < sample_asset::REVERSIBLE_MAX_SECS,
+        }
     }
 }
 
@@ -515,6 +526,24 @@ impl SampleClipInstance {
         let c = sample_library.iter().find(|c| c.id == self.sample_id)?;
         let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
         Some(c.natural_length_beats(ratio, local_bpm))
+    }
+
+    /// Turns `reversed` over, the clip in its place with the same part of the sample: the trim
+    /// moves to the other end, and a box longer than its audio first shrinks to it. A clip with
+    /// no audio in its box keeps its placement.
+    fn flip(&mut self, sample_library: &[SampleLibraryClip], map: &tempo_map::TempoMap) {
+        self.reversed = !self.reversed;
+        let Some(natural) = self.natural_beats(sample_library, map) else {
+            return;
+        };
+        let left = natural - self.placement.trim_start;
+        let audible = self.local_length_beats(sample_library, map).min(left);
+        // An untrimmed clip that follows its sample goes on following it.
+        let whole = self.placement == Placement::at(self.placement.start_beat);
+        if audible > 0.0 && !whole {
+            self.placement.length = clip_placement::PlacementLength::Pinned(audible);
+            self.placement.trim_start = (left - audible).max(0.0);
+        }
     }
 }
 

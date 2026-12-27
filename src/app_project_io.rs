@@ -1659,6 +1659,7 @@ impl SlimphonicApp {
         );
         self.load_tempo_row(tempo_row, &mut taken_ids, &mut warnings, &mut audit);
         self.drop_misplaced_automation(&mut warnings);
+        self.unreverse_long_samples(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
         let stubs = (self.routing_view().resolved().unresolved.iter())
             .filter(|u| matches!(u.what, Reference::ClipPlacement(_)))
@@ -1974,6 +1975,28 @@ impl SlimphonicApp {
                  they belong on the tempo row and were dropped"
             ));
         }
+    }
+
+    /// Turns every reversed clip of a sample too long to reverse forward again, the same part of
+    /// the sample in its box; one line per track and sample.
+    fn unreverse_long_samples(&mut self, warnings: &mut LoadWarnings) {
+        let map = self.project_map();
+        let mut lines: Vec<String> = Vec::new();
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            for inst in track.sample_instances.iter_mut().filter(|i| i.reversed) {
+                let lib = self.sample_library.iter().find(|c| c.id == inst.sample_id);
+                if let Some(lib) = lib.filter(|c| !c.reversible()) {
+                    inst.flip(&self.sample_library, &map);
+                    lines.push(format!(
+                        "track {}, sample {:?}: Reverse works on samples shorter than one minute.",
+                        idx + 1,
+                        lib.name
+                    ));
+                }
+            }
+        }
+        lines.dedup();
+        lines.into_iter().for_each(|line| warnings.push(line));
     }
 
     /// Drops every placement whose effective length, once the libraries are in, is over

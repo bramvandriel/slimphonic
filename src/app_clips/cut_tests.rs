@@ -125,6 +125,7 @@ fn halves_keep_the_audio(map: TempoMap) {
             gain_db: 0.0,
             stretch,
             plays: true,
+            reversed: false,
         };
         whole.placement.trim_start = 1.0;
         whole.placement.length = pinned(5.0);
@@ -170,7 +171,7 @@ fn halves_keep_the_audio(map: TempoMap) {
 }
 
 #[test]
-fn a_copy_and_a_cuts_halves_keep_the_flag_and_a_stamp_plays() {
+fn a_copy_and_a_cuts_halves_keep_the_flags_and_a_stamp_plays() {
     let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("flag_copies", 44100, 44100);
     // Paste, duplicate and drag copies share `place_copy`: one of them stands for the three.
     for cut in [false, true] {
@@ -178,6 +179,7 @@ fn a_copy_and_a_cuts_halves_keep_the_flag_and_a_stamp_plays() {
         let track = app.add_track(InstrumentKind::Sample);
         app.create_sample_instance(track, &wav, 0.0);
         app.tracks[track].sample_instances[0].plays = false;
+        app.tracks[track].sample_instances[0].reversed = true;
         let id = app.tracks[track].sample_instances[0].id;
         let sel = selected(&app, track, ClipKind::Sample, id);
         app.clip_selection.replace(vec![sel]);
@@ -188,7 +190,7 @@ fn a_copy_and_a_cuts_halves_keep_the_flag_and_a_stamp_plays() {
         }
         let lane = &mut app.tracks[track].sample_instances;
         assert!(
-            lane.len() == 2 && lane.iter().all(|c| !c.plays),
+            lane.len() == 2 && lane.iter().all(|c| !c.plays && c.reversed),
             "cut {cut}"
         );
         lane.clear();

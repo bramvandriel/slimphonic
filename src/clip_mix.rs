@@ -1014,6 +1014,7 @@ mod tests {
             gain_db: 0.0,
             stretch,
             plays: true,
+            reversed: false,
         }
     }
 

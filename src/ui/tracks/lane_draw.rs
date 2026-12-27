@@ -694,11 +694,11 @@ fn draw_sample_pass(
                 if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
                     // Clip beats are beats at the tempo of the clip's start; the map bends them.
                     let tempo_bpm = map.bpm_at(f64::from(inst.start_beat)) as f32;
-                    let content_end_beats = lib_clip
-                        .natural_length_beats(
-                            inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
-                            tempo_bpm,
-                        )
+                    let natural_beats = lib_clip.natural_length_beats(
+                        inst.stretch.ratio(lib_clip.tempo_bpm, tempo_bpm),
+                        tempo_bpm,
+                    );
+                    let content_end_beats = natural_beats
                         .min(inst.trim_start + inst.local_length_beats(sample_library, map));
                     if content_end_beats > inst.trim_start {
                         let dim = |c: egui::Color32| {
@@ -739,6 +739,7 @@ fn draw_sample_pass(
                                 inst.trim_start,
                                 inst.trim_start,
                                 content_end_beats,
+                                (inst.reversed && lib_clip.reversible()).then_some(natural_beats),
                                 source_secs_per_beat,
                                 &overview.buckets,
                                 overview.buckets_per_second,
@@ -908,6 +909,8 @@ const OVERVIEW_BUCKETS_PER_COLUMN: f32 = 0.5;
 /// the library clip's beats (tempo-independent once both are captured),
 /// a live take derives it directly from the current tempo instead (see
 /// each call site).
+/// `mirrored_in`, given for a reversed clip, is the whole sample's length in clip beats: the
+/// clip's beats then count from the sample's end, and its picture is the forward one mirrored.
 /// `frames`, when given, is drawn from instead once the overview is too coarse.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip_waveform(
@@ -920,6 +923,7 @@ pub(super) fn draw_clip_waveform(
     trim_start: f32,
     content_start_beat: f32,
     content_end_beat: f32,
+    mirrored_in: Option<f32>,
     source_secs_per_beat: f32,
     buckets: &[[f32; 4]],
     buckets_per_second: f32,
@@ -980,18 +984,26 @@ pub(super) fn draw_clip_waveform(
         .map(|col| local_beat_at(wave_rect.left() + col as f32))
         .collect();
     let scaled = |per_beat: f64| edges.iter().map(|b| b * per_beat).collect::<Vec<f64>>();
-    let cols = match frames.filter(|_| overview_too_coarse) {
-        Some(f) => {
-            let len = (f.buffer.samples.len() / 2).min(f.buffer.frames);
+    let cols = match (frames.filter(|_| overview_too_coarse), mirrored_in) {
+        (Some(f), _) => {
             // not song time: the edges are clip beats, and this scale turns a clip beat into
             // seconds and, times the buffer's rate, into frames
             let frame_scale = f64::from(f.song_secs_per_beat) * f64::from(f.rate);
             crate::waveform_overview::columns_from_frames(
-                &f.buffer.samples[..len * 2],
+                f.buffer.played(mirrored_in.is_some()),
                 &scaled(frame_scale),
             )
         }
-        None => crate::waveform_overview::columns_for(
+        // `columns_for` takes ascending edges only: the forward columns, turned round.
+        (None, Some(whole)) => {
+            let at = |b: &f64| (f64::from(whole) - b) * f64::from(source_secs_per_beat);
+            let edges: Vec<f64> = edges.iter().rev().map(at).collect();
+            let mut cols =
+                crate::waveform_overview::columns_for(buckets, buckets_per_second, &edges);
+            cols.reverse();
+            cols
+        }
+        (None, None) => crate::waveform_overview::columns_for(
             buckets,
             buckets_per_second,
             &scaled(f64::from(source_secs_per_beat)),

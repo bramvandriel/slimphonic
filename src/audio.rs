@@ -51,8 +51,8 @@ mod wrap_split;
 use automation::*;
 use block_clock::*;
 pub(crate) use clip_player::{render_clips, Start};
-pub use clip_player::{same_buffer, ClipSchedule, ScheduledClip, Swap};
 use clip_player::{BlockTiming, PlayerState};
+pub use clip_player::{ClipSchedule, ScheduledClip, Swap};
 pub use dropouts::*;
 pub use frozen::FrozenAudio;
 use hardware_bus::HardwareBlock;
@@ -111,8 +111,25 @@ fn load_f32(a: &AtomicU32) -> f32 {
 /// Decoded, resampled-to-device-rate audio, interleaved stereo. Shared via
 /// `Arc` so placing a clip is just a pointer copy, not a data copy.
 pub struct AudioBuffer {
+    /// `frames` frames, followed in a clip's buffer by the same frames backwards
+    /// (`sample_asset::with_mirror`; not for a sample too long to reverse).
     pub samples: Vec<f32>,
     pub frames: usize,
+}
+
+impl AudioBuffer {
+    /// The frames a clip plays: forward, or backwards from the mirror. A buffer without a
+    /// mirror only plays forward.
+    #[inline]
+    pub fn played(&self, reversed: bool) -> &[f32] {
+        let len = self.frames.min(self.samples.len() / 2) * 2;
+        let from = if reversed && self.samples.len() >= len * 2 {
+            len
+        } else {
+            0
+        };
+        &self.samples[from..from + len]
+    }
 }
 
 /// `pending_seek`'s "no seek pending": a NaN bit pattern, never a posted

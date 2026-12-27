@@ -15,7 +15,8 @@
 //! - After a start, seek, loop wrap or tempo rescale the output ramps in over 3 ms: the
 //!   state is two atomics on the `TrackHandle`, counted in frames, so a render and a
 //!   playback give the same samples whatever the block size.
-//! - A clip whose buffer changed (`ScheduledClip::swap`) fades in over the same 3 ms, from
+//! - A reversed clip reads its buffer's mirrored half (`AudioBuffer::played`), forward.
+//! - A clip whose buffer or direction changed (`ScheduledClip::swap`) fades in over the same 3 ms, from
 //!   silence or from the old buffer read at the same clip position, without touching the
 //!   other clips: the progress is one packed atomic per schedule index in `PlayerState`.
 //! - Nothing here allocates or locks: the active clips sit in a fixed array (the topmost
@@ -41,19 +42,32 @@ const NONE: i64 = i64::MIN;
 pub struct ScheduledClip {
     pub clip: ResolvedClip,
     pub buffer: Option<Arc<AudioBuffer>>,
-    /// Set while the buffer has just changed under a playing clip.
+    /// Plays the buffer's mirror; `clip`'s source offset then counts from the sample's end.
+    pub reversed: bool,
+    /// Set while the buffer or the direction has just changed under a playing clip.
     pub swap: Option<Swap>,
 }
 
-/// A buffer change: the clip fades from `from` (`None` is silence) to its buffer when the
-/// player first meets this `serial`. Serials are never 0 and never reused.
+impl ScheduledClip {
+    /// Whether both read the same audio in the same direction: no swap between them.
+    pub fn same_source(&self, other: &Self) -> bool {
+        same_buffer(&self.buffer, &other.buffer) && self.reversed == other.reversed
+    }
+}
+
+/// A buffer or direction change: the clip fades from `from` (`None` is silence) to its buffer
+/// when the player first meets this `serial`. Serials are never 0 and never reused.
 #[derive(Clone)]
 pub struct Swap {
     pub from: Option<Arc<AudioBuffer>>,
+    pub from_reversed: bool,
+    /// Added to the clip's source offset where `from` is read: a change of direction also
+    /// moves the trim, and the old side goes on where it was.
+    pub from_shift: i64,
     pub serial: u32,
 }
 
-pub fn same_buffer(a: &Option<Arc<AudioBuffer>>, b: &Option<Arc<AudioBuffer>>) -> bool {
+fn same_buffer(a: &Option<Arc<AudioBuffer>>, b: &Option<Arc<AudioBuffer>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -63,15 +77,15 @@ pub fn same_buffer(a: &Option<Arc<AudioBuffer>>, b: &Option<Arc<AudioBuffer>>) -
 
 impl PartialEq for Swap {
     fn eq(&self, other: &Self) -> bool {
-        self.serial == other.serial && same_buffer(&self.from, &other.from)
+        self.serial == other.serial
+            && same_buffer(&self.from, &other.from)
+            && (self.from_reversed, self.from_shift) == (other.from_reversed, other.from_shift)
     }
 }
 
 impl PartialEq for ScheduledClip {
     fn eq(&self, other: &Self) -> bool {
-        self.clip == other.clip
-            && same_buffer(&self.buffer, &other.buffer)
-            && self.swap == other.swap
+        self.clip == other.clip && self.same_source(other) && self.swap == other.swap
     }
 }
 
@@ -375,13 +389,16 @@ fn play_run(
                     let g = scheduled.clip.envelope_in(rel, a.len);
                     let weight = g * remaining * scheduled.clip.gain;
                     let frame_out = &mut out[dst + f * channels..dst + (f + 1) * channels];
+                    let new = (&scheduled.buffer, scheduled.reversed);
+                    let src = a.offset + rel;
                     match &scheduled.swap {
                         Some(swap) if a.fade_done < ramp_len => {
                             let fade = ramp_gain(a.fade_done, ramp_len);
-                            add_frame(&scheduled.buffer, a.offset + rel, weight * fade, frame_out);
-                            add_frame(&swap.from, a.offset + rel, weight * (1.0 - fade), frame_out);
+                            let old = (&swap.from, swap.from_reversed);
+                            add_frame(new, src, weight * fade, frame_out);
+                            add_frame(old, src + swap.from_shift, weight * (1.0 - fade), frame_out);
                         }
-                        _ => add_frame(&scheduled.buffer, a.offset + rel, weight, frame_out),
+                        _ => add_frame(new, src, weight, frame_out),
                     }
                     remaining *= scheduled.clip.complement_in(g, rel);
                     if remaining <= 0.0 {
@@ -431,19 +448,23 @@ fn play_run(
     }
 }
 
-/// Adds frame `src` of the clip's source, times `weight`, to one output frame.
+/// Adds frame `src` of the clip's source (its buffer, reversed or not), times `weight`, to one
+/// output frame.
 #[inline]
-fn add_frame(buffer: &Option<Arc<AudioBuffer>>, src: i64, weight: f32, out: &mut [f32]) {
+fn add_frame(
+    (buffer, reversed): (&Option<Arc<AudioBuffer>>, bool),
+    src: i64,
+    weight: f32,
+    out: &mut [f32],
+) {
     let Some(buffer) = buffer else {
         return;
     };
-    if src < 0 || src as usize >= (buffer.samples.len() / 2).min(buffer.frames) {
+    let samples = buffer.played(reversed);
+    if src < 0 || src as usize >= samples.len() / 2 {
         return;
     }
-    let (l, r) = (
-        buffer.samples[src as usize * 2],
-        buffer.samples[src as usize * 2 + 1],
-    );
+    let (l, r) = (samples[src as usize * 2], samples[src as usize * 2 + 1]);
     if out.len() == 1 {
         out[0] += (l + r) * 0.5 * weight;
     } else {
@@ -460,7 +481,8 @@ fn add_run(scheduled: &ScheduledClip, first: i64, weight: f32, out: &mut [f32], 
     let Some(buffer) = &scheduled.buffer else {
         return;
     };
-    let available = (buffer.samples.len() / 2).min(buffer.frames) as i64;
+    let samples = buffer.played(scheduled.reversed);
+    let available = (samples.len() / 2) as i64;
     let frames = (out.len() / channels) as i64;
     // The part of the run the source covers.
     let lo = (-first).clamp(0, frames);
@@ -468,7 +490,7 @@ fn add_run(scheduled: &ScheduledClip, first: i64, weight: f32, out: &mut [f32], 
     for f in lo..hi {
         let src = ((first + f) * 2) as usize;
         let dst = f as usize * channels;
-        let (l, r) = (buffer.samples[src], buffer.samples[src + 1]);
+        let (l, r) = (samples[src], samples[src + 1]);
         if channels == 1 {
             out[dst] += (l + r) * 0.5 * weight;
         } else {

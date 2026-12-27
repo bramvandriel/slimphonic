@@ -121,6 +121,11 @@ impl SampleAsset {
         &self.data
     }
 
+    /// `raw_data`, taken out without a copy.
+    pub fn into_raw_data(self) -> Vec<f32> {
+        self.data
+    }
+
     /// True when `read_edited` returns the raw data unchanged: nothing to apply at read time.
     pub fn edits_are_identity(&self) -> bool {
         let e = &self.edits;

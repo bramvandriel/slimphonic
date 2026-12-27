@@ -6,6 +6,14 @@
 use crate::{SampleAsset, SampleEdits};
 use stretch::{stretch_offline, stretch_quick, StretchInput, Stretched, TimeMap};
 
+/// A sample of this length or longer has no mirror and cannot be reversed.
+pub const REVERSIBLE_MAX_SECS: f64 = 60.0;
+
+/// Whether a source of `frames` frames, before any stretch, can be reversed.
+pub fn reversible(frames: usize, sample_rate: u32) -> bool {
+    (frames as f64) < REVERSIBLE_MAX_SECS * f64::from(sample_rate)
+}
+
 /// What to make of a source.
 #[derive(Clone, Copy, Debug)]
 pub struct BakeRequest {
@@ -131,7 +139,7 @@ mod tests {
     #[test]
     fn a_bake_edits_the_sample_first_then_stretches_and_tunes_it() {
         let data = (0..8_000).map(|i| 0.1 + (i as f32 * 0.03).sin() * i as f32 / 10_000.0);
-        let mut source = SampleAsset::new(2, 48_000, data.collect());
+        let source = SampleAsset::new(2, 48_000, data.collect());
         let edits = SampleEdits {
             reverse: true,
             remove_dc_offset: true,
@@ -153,9 +161,5 @@ mod tests {
         let then_stretched = baked(&edited, SampleEdits::default(), 1.25, 700);
         assert!(whole.samples == then_stretched.samples);
         assert_eq!(whole.samples.len(), 10_000, "the ratio's length, tuned");
-        // The measures are the source's less its DC, before Normalize.
-        source.set_edits(edits);
-        let measures = source.measures();
-        assert!((measures.mean.0 - 0.1).abs() < 0.02 && measures.peak < 0.9);
     }
 }

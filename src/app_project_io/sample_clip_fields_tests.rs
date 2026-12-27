@@ -95,6 +95,43 @@ fn the_flag_is_saved_only_when_silent_and_a_file_without_it_plays() {
 }
 
 #[test]
+fn a_reversed_clip_is_kept_and_one_of_a_long_sample_loads_forward_with_one_warning() {
+    crate::settings::with_temp_config_home(|| {
+        for (secs, stays) in [(59.0, true), (60.0, false)] {
+            let (dir, wav) = saved_project("reversed");
+            let mut unset = None;
+            edit_sample_instance(&dir, |inst| {
+                unset = Some(inst.get("reversed").is_none());
+                inst["reversed"] = serde_json::json!(true);
+                inst["placement"]["trim_start"] = serde_json::json!(10.0);
+                inst["placement"]["length"] = serde_json::json!(20.0);
+            });
+            assert_eq!(unset, Some(true), "a forward clip writes no flag");
+            let clip =
+                project::clip_piece(&dir, |b| matches!(b, project::pieces::ClipBody::Sample(_)));
+            project::edit_piece(&clip, |json: &mut serde_json::Value| {
+                json["body"]["natural_length_secs"] = serde_json::json!(secs);
+            });
+            // The first open's save writes the flag as it was loaded.
+            for warnings in [usize::from(!stays), 0] {
+                let mut app = SlimphonicApp::for_test();
+                app.open_project(dir.clone()).expect("open");
+                let inst = &app.tracks[0].sample_instances[0];
+                // 60 s is 120 beats: forward, the same part starts at 120 - 10 - 20.
+                let trim = if stays { 10.0 } else { 90.0 };
+                assert_eq!((inst.reversed, inst.trim_start), (stays, trim), "{secs} s");
+                let msg = app.status.text().unwrap_or_default().to_string();
+                let said = msg.matches("Reverse works on samples shorter than one minute.");
+                assert_eq!(said.count(), warnings, "{secs} s: {msg:?}");
+                app.save_project_as(dir.clone()).expect("save");
+            }
+            std::fs::remove_dir_all(&dir).ok();
+            let _ = std::fs::remove_file(wav);
+        }
+    });
+}
+
+#[test]
 fn tempo_and_stretch_round_trip() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("stretch_round_trip");

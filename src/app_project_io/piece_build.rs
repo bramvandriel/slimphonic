@@ -403,6 +403,7 @@ impl SlimphonicApp {
                 gain_db: inst.gain_db,
                 stretch: stretch_to_data(inst.stretch),
                 plays: inst.plays,
+                reversed: inst.reversed,
             })
             .collect();
         let instrument = match &track.slot {

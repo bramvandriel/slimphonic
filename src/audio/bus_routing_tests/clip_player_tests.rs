@@ -80,6 +80,7 @@ pub(super) fn schedule_on(
             .into_iter()
             .map(|clip| ScheduledClip {
                 buffer: Some(clips[clip.input_index].1.clone()),
+                reversed: false,
                 swap: None,
                 clip,
             })
@@ -710,6 +711,8 @@ fn swapped(
     schedule.clips[0].buffer = Some(buffer.clone());
     schedule.clips[0].swap = Some(Swap {
         from: from.cloned(),
+        from_reversed: false,
+        from_shift: 0,
         serial,
     });
     schedule
@@ -948,6 +951,50 @@ fn left_over(harness: &MixHarness, track: &TrackHandle, blocks: usize) -> Vec<u3
         .flat_map(|_| block_left(harness, track, BLOCK))
         .map(f32::to_bits)
         .collect()
+}
+
+/// `clip_mix` cuts a clip to its audio at the map it resolves with; a slower installed map
+/// doubles the span, so the player is asked for frames past the audio's end.
+#[test]
+fn a_clip_plays_its_audio_to_the_last_frame_and_then_silence_also_under_a_slower_map() {
+    let dir = test_tmp::TestDir::new("clip_to_its_end");
+    let path = dir.join("a.wav");
+    let source = crate::audio::test_signal::stereo(48_000);
+    wav_writer::write_wav_f32(&path, 2, 48_000, &source).unwrap();
+    let input_of_stretch = stretch::StretchInput {
+        interleaved: &source,
+        channels: 2,
+        sample_rate: 48_000,
+    };
+    let mono = onsets::mono_of(&source, 2);
+    let onsets = onsets::detect(&mono, 48_000, &onsets::Config::DEFAULT);
+    let stretched = stretch::stretch_offline(&input_of_stretch, 1.5, &onsets, &|| false);
+    for (ratio, audio) in [(1.0, &source), (1.5, &stretched.unwrap().samples)] {
+        let ratio_q = clip_mix::ratio_q(ratio);
+        let buffer = crate::decoded_audio::render(&path, 48_000, ratio_q).unwrap();
+        for (slower, reversed) in [(false, false), (true, false), (false, true), (true, true)] {
+            let clip = (input(1, 0.0, 64.0, &buffer), buffer.clone());
+            let mut played = schedule(false, &[clip]);
+            played.clips[0].reversed = reversed;
+            let track = track_with(played);
+            let harness = playing_at(&track, 0);
+            if slower {
+                let map = crate::tempo_map::TempoMap::flat(60.0);
+                super::tempo_map_tests::install(&harness, map);
+            }
+            let left = left_over(&harness, &track, audio.len() / BLOCK);
+            let mut heard: Vec<f32> = audio.iter().step_by(2).copied().collect();
+            if reversed {
+                heard.reverse();
+            }
+            for (f, got) in left.into_iter().enumerate().skip(RAMP) {
+                let want = heard.get(f).copied().unwrap_or(0.0);
+                let got = f32::from_bits(got);
+                let case = (ratio, slower, reversed);
+                assert_eq!(got, want, "{case:?}, frame {f}");
+            }
+        }
+    }
 }
 
 #[test]

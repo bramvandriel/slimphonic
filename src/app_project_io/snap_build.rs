@@ -267,6 +267,7 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             gain_db,
             stretch,
             plays: sd.plays,
+            reversed: sd.reversed,
         });
     }
     if invalid_stretches > 0 {

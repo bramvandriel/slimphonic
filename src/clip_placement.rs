@@ -603,6 +603,7 @@ mod placement_tests {
             gain_db: 0.0,
             stretch: crate::clip_mix::ClipStretch::Off,
             plays: true,
+            reversed: false,
         };
         inst.placement.trim_start = trim;
         inst.placement.length = PlacementLength::Pinned(length);

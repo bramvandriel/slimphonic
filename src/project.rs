@@ -535,6 +535,10 @@ pub struct SampleInstanceData {
     /// Written only for a silent clip; absent means it plays.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub plays: bool,
+    /// Written only for a clip that plays backwards; `placement.trim_start` then counts from
+    /// the sample's end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversed: bool,
 }
 
 /// Mirrors `clip_mix::ClipStretch`: `"off"`, `"to_tempo"` or `{"ratio": 1.2}`

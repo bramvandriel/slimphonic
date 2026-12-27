@@ -2,6 +2,7 @@
 //! player share, and the worker that decodes a library sample off the GUI thread.
 
 use crate::audio::{self, AudioBuffer};
+use sample_asset::{bake, with_mirror, BakeRequest, SampleAsset, SampleEdits};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -182,48 +183,47 @@ impl ClipDecodeWorker {
 /// The file at `rate`, stretched to `ratio_q` from the decoded original (never from an
 /// earlier render), its attacks kept by the onset detector.
 #[cfg(test)]
-fn render(path: &std::path::Path, rate: u32, ratio_q: u32) -> Result<Arc<AudioBuffer>, String> {
+pub(crate) fn render(
+    path: &std::path::Path,
+    rate: u32,
+    ratio_q: u32,
+) -> Result<Arc<AudioBuffer>, String> {
     let original = audio::load_audio_file_resampled(path, rate)?;
-    if ratio_q == crate::clip_mix::RATIO_Q_ONE {
-        return Ok(original);
-    }
-    stretch_original(&original, rate, ratio_q, Quality::Full, &|| false)
-        .and_then(|buffer| buffer.ok_or_else(|| "the stretch was aborted".to_string()))
+    prepared(&original, rate, ratio_q, Quality::Full, &|| false)
+        .ok_or_else(|| "the stretch was aborted".to_string())
 }
 
-/// `original` stretched to `ratio_q`, always from the decoded original, never from an
-/// earlier render. `Ok(None)` is an abort.
-fn stretch_original(
-    original: &AudioBuffer,
+/// What a clip plays of `original` at `ratio_q`, always from the decoded original, never from
+/// an earlier render, with the mirror a reversed clip reads unless the sample is too long to
+/// reverse. `None` is an abort.
+fn prepared(
+    original: &Arc<AudioBuffer>,
     rate: u32,
     ratio_q: u32,
     quality: Quality,
     abort: &dyn Fn() -> bool,
-) -> Result<Option<Arc<AudioBuffer>>, String> {
-    let ratio = f64::from(ratio_q) / f64::from(crate::clip_mix::RATIO_Q_ONE);
-    let frames = original.frames.min(original.samples.len() / 2);
-    let input = stretch::StretchInput {
-        interleaved: &original.samples[..frames * 2],
-        channels: 2,
-        sample_rate: rate,
+) -> Option<Arc<AudioBuffer>> {
+    let source = original.played(false);
+    let mirrored = sample_asset::reversible(source.len() / 2, rate);
+    if ratio_q == crate::clip_mix::RATIO_Q_ONE && !mirrored {
+        return Some(original.clone());
+    }
+    let request = BakeRequest {
+        edits: SampleEdits::default(),
+        ratio: f64::from(ratio_q) / f64::from(crate::clip_mix::RATIO_Q_ONE),
+        tune_cents: 0,
+        keep_onsets: true,
+        quick: quality == Quality::Quick,
     };
-    let stretched = match quality {
-        Quality::Quick => stretch::stretch_quick(&input, ratio, abort),
-        Quality::Full => {
-            let onsets = onsets::detect(
-                &onsets::mono_of(input.interleaved, input.channels),
-                rate,
-                &onsets::Config::DEFAULT,
-            );
-            stretch::stretch_offline(&input, ratio, &onsets, abort)
-        }
-    };
-    Ok(stretched.map(|s| {
-        let frames = s.samples.len() / 2;
-        Arc::new(AudioBuffer {
-            samples: s.samples,
-            frames,
-        })
+    let source = SampleAsset::new(2, rate, source.to_vec());
+    let mut asset = SampleAsset::new(2, rate, bake(&source, &request, abort)?.samples);
+    let frames = asset.frame_count();
+    if mirrored {
+        asset = with_mirror(&asset);
+    }
+    Some(Arc::new(AudioBuffer {
+        samples: asset.into_raw_data(),
+        frames,
     }))
 }
 
@@ -379,9 +379,6 @@ fn run_job(
         Err(e) => return Outcome::Done(Err(e), (0, 0)),
     };
     let original_frames = (original.frames, invalid);
-    if job.key.is_plain() {
-        return Outcome::Done(Ok(original), original_frames);
-    }
     let stop = Cell::new(false);
     let in_render = Cell::new(false);
     // Only a full render yields: it stops for a new quick job, or when nobody wants it.
@@ -401,20 +398,19 @@ fn run_job(
         stop.get()
     };
     let rendered = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        stretch_original(
+        prepared(
             &original,
             job.key.rate,
             job.key.ratio_q,
             job.quality,
             &abort,
         )
-    }))
-    .unwrap_or_else(|_| Err("the decoder failed".to_string()));
+    }));
     match rendered {
         Ok(Some(buffer)) => Outcome::Done(Ok(buffer), original_frames),
         Ok(None) if stop.get() => Outcome::Yielded,
         Ok(None) => Outcome::Done(Err("the stretch was aborted".to_string()), original_frames),
-        Err(e) => Outcome::Done(Err(e), original_frames),
+        Err(_) => Outcome::Done(Err("the decoder failed".to_string()), original_frames),
     }
 }
 
@@ -713,7 +709,21 @@ mod tests {
         for decoded in both.drain(..) {
             let buffer = buffer_of(decoded);
             assert_eq!(buffer.frames, 36_000);
-            assert_eq!(buffer.samples.len(), 72_000);
+            assert_eq!(buffer.played(false).len(), 72_000);
+        }
+    }
+
+    #[test]
+    fn a_sample_under_a_minute_gets_its_mirror_and_one_of_a_minute_does_not() {
+        let dir = test_tmp::TestDir::new("mirror_limit");
+        let path = dir.join("a.wav");
+        for (secs, halves) in [(59, 2), (60, 1)] {
+            let frames = secs * 8_000;
+            let samples = crate::audio::test_signal::stereo(frames);
+            wav_writer::write_wav_f32(&path, 2, 8_000, &samples).unwrap();
+            let buffer = render(&path, 8_000, crate::clip_mix::RATIO_Q_ONE).unwrap();
+            assert_eq!(buffer.frames, frames);
+            assert_eq!(buffer.samples.len(), frames * 2 * halves, "{secs} s");
         }
     }
 

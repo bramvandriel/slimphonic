@@ -1008,6 +1008,7 @@ fn draw_lane_contents(
                             skipped_beats,
                             skipped_beats,
                             skipped_beats + local,
+                            None,
                             // Clip beats are beats at the tempo of the pass's start; the map bends them.
                             secs_per_beat,
                             buckets,

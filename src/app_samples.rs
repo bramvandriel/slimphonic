@@ -443,6 +443,8 @@ impl SlimphonicApp {
             {
                 inst.sample_id = sample_id;
                 inst.trim_start = 0.0;
+                let lib = self.sample_library.iter().find(|c| c.id == sample_id);
+                inst.reversed &= lib.is_some_and(SampleLibraryClip::reversible);
             }
         }
     }
@@ -537,6 +539,27 @@ impl SlimphonicApp {
             if heard {
                 raise_to_top(&mut track.sample_instances, instance_id);
             }
+        }
+    }
+
+    /// Turns a clip's Reverse over, one undo step (`SampleClipInstance::flip`); nothing for a
+    /// sample too long to reverse.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn toggle_sample_reversed(&mut self, track_idx: usize, instance_id: u64) {
+        if self.refuse_lane_edit(track_idx) {
+            return;
+        }
+        let map = self.played_map();
+        let place = |app: &Self| {
+            let lane = &app.tracks.get(track_idx)?.sample_instances;
+            let at = lane.iter().position(|c| c.id == instance_id)?;
+            let mut library = app.sample_library.iter();
+            let lib = library.find(|c| c.id == lane[at].sample_id)?;
+            lib.reversible().then_some(at)
+        };
+        if let Some(at) = place(self) {
+            self.push_app_undo();
+            self.tracks[track_idx].sample_instances[at].flip(&self.sample_library, &map);
         }
     }
 
@@ -1577,8 +1600,17 @@ pub(crate) mod sample_clip_instance_tests {
             path_b
         );
 
+        // Reverse stays on a sample that can be reversed, not on one of a minute.
+        let long = temp_wav("replace_long", 8_000, 480_000);
+        app.tracks[idx].sample_instances[0].reversed = true;
+        for (path, stays) in [(&path_a, true), (&long, false)] {
+            app.replace_sample_instance_content(idx, id, path);
+            assert_eq!(app.tracks[idx].sample_instances[0].reversed, stays);
+        }
+
         std::fs::remove_file(&path_a).ok();
         std::fs::remove_file(&path_b).ok();
+        std::fs::remove_file(&long).ok();
     }
 
     #[test]

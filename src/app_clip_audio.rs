@@ -2,7 +2,7 @@
 //! place (on a worker, at the device rate), and once a frame publishes each track's
 //! `ClipSchedule` (`audio/clip_player.rs`) built from `clip_mix`.
 
-use crate::audio::{same_buffer, AudioBuffer, ClipSchedule, ScheduledClip, Swap};
+use crate::audio::{AudioBuffer, ClipSchedule, ScheduledClip, Swap};
 use crate::clip_mix::{correlation, ResolvedClip};
 use crate::decoded_audio::{
     ClipDecodeWorker, DecodeResult, Decoded, DecodedAudioCache, Quality, WantedKey,
@@ -60,9 +60,9 @@ pub(crate) struct ClipAudio {
     /// Samples whose file did not decode, with the path that failed: asked again only
     /// when the library entry points elsewhere.
     failed: HashMap<u64, PathBuf>,
-    /// The buffer each clip instance published last (`None`: it was silent), to see a change.
-    published: HashMap<u64, Option<Arc<AudioBuffer>>>,
-    /// Instances whose buffer just changed, with the `ui_time` of the change.
+    /// What each clip instance published last, to see its buffer or direction change.
+    published: HashMap<u64, ScheduledClip>,
+    /// Instances whose buffer or direction just changed, with the `ui_time` of the change.
     swaps: HashMap<u64, (Swap, f64)>,
     swap_serial: u32,
     /// Instances not playing their full render yet: the lane draws them dimmed.
@@ -77,8 +77,11 @@ pub(crate) struct ClipAudio {
     correlations: RefCell<HashMap<OverlapKey, f32>>,
 }
 
+/// A sample's audio and whether it plays reversed.
+type DirectedKey = (ClipAudioKey, bool);
+
 /// Both samples, each one's source frame at the overlap's start, measured length, rate.
-type OverlapKey = (ClipAudioKey, ClipAudioKey, i64, i64, i64, u32);
+type OverlapKey = (DirectedKey, DirectedKey, i64, i64, i64, u32);
 
 /// One clip of a built schedule and what the publish records about it.
 struct BuiltClip {
@@ -99,7 +102,7 @@ impl ClipAudio {
     fn fade_correlation(
         &self,
         resolved: &[ResolvedClip],
-        sources: &[(ClipAudioKey, Option<Arc<AudioBuffer>>, bool)],
+        sources: &[(DirectedKey, Option<Arc<AudioBuffer>>, bool)],
         (k, from, to): (usize, i64, i64),
         (rate, held): (u32, bool),
     ) -> Option<f32> {
@@ -143,7 +146,7 @@ impl ClipAudio {
                 .take(n as usize)
                 .copied()
         }
-        let (sa, sb) = (&a.samples, &b.samples);
+        let (sa, sb) = (a.played(key_a.1), b.played(key_b.1));
         let r = (0..2)
             .filter_map(|c| correlation(ch(sa, from_a, c, frames), ch(sb, from_b, c, frames)))
             .reduce(f32::min)
@@ -186,7 +189,7 @@ impl ClipAudio {
                 let key = ClipAudioKey::of(inst.sample_id, ratio);
                 let buffer = self.cache.get(&key, rate).cloned();
                 let full = buffer.is_some() && !self.pending.contains(&(key, rate));
-                (key, buffer, full)
+                ((key, inst.reversed), buffer, full)
             })
             .collect();
         let correlations: Vec<_> = (0..resolved.len())
@@ -206,23 +209,26 @@ impl ClipAudio {
             .into_iter()
             .zip(sources)
             .zip(correlations)
-            .map(|((mut clip, (key, buffer, full)), (r_in, r_out))| {
-                let inst = &instances[clip.input_index];
-                // The UI draws from `above`; the engine does not read it.
-                clip.above = Vec::new();
-                let deferred = r_in.is_none() || r_out.is_none();
-                (clip.r_in, clip.r_out) = (r_in.unwrap_or(0.0), r_out.unwrap_or(0.0));
-                BuiltClip {
-                    provisional: !full && !self.failed.contains_key(&key.sample_id),
-                    instance_id: inst.id,
-                    deferred,
-                    scheduled: ScheduledClip {
-                        clip,
-                        buffer,
-                        swap: None,
-                    },
-                }
-            })
+            .map(
+                |((mut clip, ((key, reversed), buffer, full)), (r_in, r_out))| {
+                    let inst = &instances[clip.input_index];
+                    // The UI draws from `above`; the engine does not read it.
+                    clip.above = Vec::new();
+                    let deferred = r_in.is_none() || r_out.is_none();
+                    (clip.r_in, clip.r_out) = (r_in.unwrap_or(0.0), r_out.unwrap_or(0.0));
+                    BuiltClip {
+                        provisional: !full && !self.failed.contains_key(&key.sample_id),
+                        instance_id: inst.id,
+                        deferred,
+                        scheduled: ScheduledClip {
+                            clip,
+                            buffer,
+                            reversed,
+                            swap: None,
+                        },
+                    }
+                },
+            )
             .collect()
     }
 
@@ -299,7 +305,8 @@ fn clip_schedule_key(
     )
         .hash(&mut h);
     for inst in instances {
-        (inst.id, inst.sample_id, inst.gain_db.to_bits(), inst.plays).hash(&mut h);
+        (inst.id, inst.sample_id, inst.gain_db.to_bits()).hash(&mut h);
+        (inst.plays, inst.reversed).hash(&mut h);
         inst.placement.hash_into(&mut h);
         for fade in [inst.fade_in, inst.fade_out] {
             (
@@ -428,7 +435,7 @@ impl SlimphonicApp {
                 let clips = built
                     .into_iter()
                     .map(|b| {
-                        let (id, buffer) = (b.instance_id, b.scheduled.buffer.clone());
+                        let id = b.instance_id;
                         if b.provisional {
                             audio.provisional.insert(id);
                         }
@@ -440,11 +447,19 @@ impl SlimphonicApp {
                         let changed = audio
                             .published
                             .get(&id)
-                            .filter(|last| !same_buffer(last, &buffer));
+                            .filter(|last| !last.same_source(&b.scheduled));
                         if let Some(last) = changed {
                             audio.swap_serial += 1;
+                            let offset = |s: &ScheduledClip| s.clip.source_offset_frames;
+                            let flipped = last.reversed != b.scheduled.reversed;
                             let swap = Swap {
-                                from: last.clone(),
+                                from: last.buffer.clone(),
+                                from_reversed: last.reversed,
+                                from_shift: if flipped {
+                                    offset(last).saturating_sub(offset(&b.scheduled))
+                                } else {
+                                    0
+                                },
                                 serial: audio.swap_serial,
                             };
                             audio.swaps.insert(id, (swap, now));
@@ -455,7 +470,7 @@ impl SlimphonicApp {
                         {
                             audio.swaps.remove(&id);
                         }
-                        audio.published.insert(id, buffer);
+                        audio.published.insert(id, b.scheduled.clone());
                         ScheduledClip {
                             swap: audio.swaps.get(&id).map(|(swap, _)| swap.clone()),
                             ..b.scheduled
@@ -697,8 +712,10 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_clips::SelectedClipInstance;
     use crate::audio::test_signal;
     use crate::audio_backend::fake::FakeBackend;
+    use crate::clip_placement::{resize_placement_on_map, InstanceDragKind, InstanceDragState};
     use crate::InstrumentKind;
 
     const RATE: u32 = 48_000;
@@ -834,6 +851,116 @@ mod tests {
         );
         assert_eq!(got[..], buffer.samples[2000..3000]);
         std::fs::remove_file(path).ok();
+    }
+
+    fn track_of(app: &SlimphonicApp) -> usize {
+        let has_clip = |t: &crate::Track| !t.sample_instances.is_empty();
+        app.tracks.iter().position(has_clip).unwrap()
+    }
+
+    /// The clip's trim and length in beats, its edges not declicked.
+    fn placed(app: &mut SlimphonicApp, trim: f32, length: f32) {
+        app.declick_clip_edges = false;
+        let placement = &mut instance(app).placement;
+        placement.trim_start = trim;
+        placement.length = crate::clip_placement::PlacementLength::Pinned(length);
+    }
+
+    fn flip(app: &mut SlimphonicApp) {
+        let id = instance(app).id;
+        app.toggle_sample_reversed(track_of(app), id);
+    }
+
+    #[test]
+    fn a_reversed_clip_plays_the_same_part_backwards_through_cuts_drags_and_flips() {
+        use InstanceDragKind::{ResizeLeft, ResizeRight};
+        // Trim and length in beats, flips, then a cut half a beat in or an edge drag; and the
+        // thousands of frames of the sample (96, 4 beats) each clip then plays.
+        type Edge = Option<(InstanceDragKind, f32)>;
+        type Case = (f32, f32, usize, Edge, &'static [(usize, usize)]);
+        let cases: [Case; 7] = [
+            (0.5, 2.0, 1, None, &[(12, 60)]),
+            (1.0, 5.0, 1, None, &[(24, 96)]),
+            (1.0, 5.0, 2, None, &[(24, 96)]),
+            (0.5, 2.0, 1, None, &[(48, 60), (12, 48)]),
+            (0.5, 2.0, 1, Some((ResizeLeft, 0.5)), &[(12, 48)]),
+            (0.5, 2.0, 1, Some((ResizeLeft, -3.0)), &[(12, 96)]),
+            (0.5, 2.0, 1, Some((ResizeRight, -0.5)), &[(24, 60)]),
+        ];
+        let (mut app, path) = app_with_clip("reversed_edits");
+        let (track, whole) = (track_of(&app), instance(&mut app).clone());
+        let map = app.played_map();
+        for (case, (trim, length, flips, edge, parts)) in cases.into_iter().enumerate() {
+            app.tracks[track].sample_instances = vec![whole.clone()];
+            placed(&mut app, trim, length);
+            (0..flips).for_each(|_| flip(&mut app));
+            if let Some((kind, delta)) = edge {
+                let inst = instance(&mut app);
+                let length = inst.placement.effective_length(0.0);
+                let state = InstanceDragState::begin(inst, kind, length, None);
+                let grid = crate::span_edit::SnapGrid::new(1, Default::default());
+                resize_placement_on_map(&mut inst.placement, &state, delta, grid, false, &map);
+            }
+            if parts.len() == 2 {
+                let kind = crate::ClipKind::Sample;
+                let clip = SelectedClipInstance::on_track(app.tracks[track].id, kind, whole.id);
+                assert!(app.cut_clips(&[(clip, vec![4.5])], false));
+            }
+            app.settle_clip_audio();
+            let mut schedule = schedule_of(&app);
+            schedule.clips.iter_mut().for_each(|c| c.swap = None);
+            let spans = schedule.clips.iter().map(|c| &c.clip);
+            let mut spans: Vec<_> = spans.map(|c| (c.start_frame, c.len_frames)).collect();
+            spans.sort_unstable();
+            assert_eq!(spans.len(), parts.len(), "case {case}");
+            for (&(start, len), &(from, to)) in spans.iter().zip(parts) {
+                let steady = crate::audio::Start::Steady;
+                let len = len as usize;
+                let got = crate::audio::render_clips(&schedule, &map, RATE, start, len, steady);
+                let got: Vec<f32> = got.into_iter().step_by(2).collect();
+                let mut want: Vec<f32> = (from * 1000..to * 1000).map(test_signal::frame).collect();
+                if flips == 1 {
+                    want.reverse();
+                }
+                assert!(got == want, "case {case}: {len} frames of {from}..{to}");
+            }
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_flip_fades_from_the_old_direction_where_it_was() {
+        const RAMP: usize = 144;
+        // The second trim is its own mirror: the direction alone changes.
+        for (trim, first, last) in [(0.5, 12_000, 60_000), (1.0, 24_000, 72_000)] {
+            let (mut app, path) = app_with_clip("flip_fades");
+            placed(&mut app, trim, 2.0);
+            app.settle_clip_audio();
+            app.ui_time += 1.0;
+            app.publish_clip_schedules();
+            app.publish_clip_schedules();
+            flip(&mut app);
+            app.publish_clip_schedules();
+            let schedule = schedule_of(&app);
+            let at = 10_000;
+            let got = crate::audio::render_clips(
+                &schedule,
+                &app.played_map(),
+                RATE,
+                schedule.clips[0].clip.start_frame + at as i64,
+                RAMP,
+                crate::audio::Start::Ramped,
+            );
+            for f in 0..RAMP {
+                // The fresh player's own ramp has the fade's shape.
+                let g = 0.5 - 0.5 * (std::f32::consts::PI * f as f32 / RAMP as f32).cos();
+                let old = test_signal::frame(first + at + f);
+                let new = test_signal::frame(last - 1 - at - f);
+                let want = g * (g * new + (1.0 - g) * old);
+                assert!((got[f * 2] - want).abs() < 1e-6, "trim {trim}, frame {f}");
+            }
+            std::fs::remove_file(path).ok();
+        }
     }
 
     #[test]
@@ -1304,7 +1431,7 @@ mod tests {
             let key = ClipAudioKey::of(lib.id, ratio);
             let buffer = app.clip_audio.cache.get(&key, RATE).expect("rendered");
             assert_eq!(buffer.frames, promised, "ratio {ratio}");
-            assert_eq!(buffer.samples.len() / 2, promised, "ratio {ratio}");
+            assert_eq!(buffer.played(false).len() / 2, promised, "ratio {ratio}");
         }
         std::fs::remove_file(path).ok();
     }
