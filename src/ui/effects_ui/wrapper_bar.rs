@@ -336,8 +336,8 @@ const GLYPH_PILL_PAD: f32 = 6.0;
 /// ("typing here"), letters, digits and Space go to the plugin's own GUI;
 /// unselected, the DAW grabs them (`embedded_gui::KeyGrab::for_wrapper`).
 /// On every tab, for a plugin that has a native GUI at all (`gui_supported`);
-/// while none is docked it only changes the remembered choice. Lit in the wrapper's
-/// `accent`, as the open tab's label. Whether it was clicked this frame.
+/// selected, the wrapper's own keys play no notes either (`feed_wrapper_keys`).
+/// Lit in the wrapper's `accent`, as the open tab's label. Whether it was clicked this frame.
 pub(super) fn keyboard_pill(
     ui: &mut egui::Ui,
     gui_supported: bool,

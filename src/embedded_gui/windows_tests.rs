@@ -1,14 +1,15 @@
-//! Which key messages the hook takes from a docked plugin GUI, and which of two windows with one
-//! title is docked into, the pointer in points, and where a Browser file may be offered to a plugin
+//! Which key messages the hook takes from a docked plugin GUI, where the keyboard focus goes, which
+//! of two windows with one title is docked into, the pointer in points, and where a Browser file may be offered to a plugin
 //! GUI. No window is shown.
 
 use super::ole_offer::{drop_target, post_file, Target};
-use super::windows::{client_point, newest_window, CompanionKeys};
+use super::windows::{client_point, newest_window, CompanionKeys, EditorWindow, EmbeddedPluginGui};
 use super::{GrabbedKey, KeyGrab};
 use eframe::egui::{pos2, Key, Modifiers};
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop};
 use windows::Win32::UI::Shell::*;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// A window nobody sees, at (40, 30) of its parent or of the screen.
@@ -104,6 +105,73 @@ fn the_pointer_is_in_points_and_none_outside_the_client_area() {
     ] {
         assert_eq!(client_point(&client, POINT { x, y }, scale), point);
     }
+}
+
+/// A companion docked in a wrapper: (the wrapper, the companion, the plugin's window in it, a
+/// text field in that).
+fn docked() -> (HWND, EmbeddedPluginGui, HWND, HWND) {
+    let wrapper = hidden(std::ptr::null_mut(), 0);
+    let companion = EmbeddedPluginGui::create("", WS_EX_TOOLWINDOW, WS_POPUP, 0).unwrap();
+    assert!(companion.set_parent(wrapper as isize));
+    let plugin = hidden(companion.window_id() as HWND, 0);
+    (wrapper, companion, plugin, hidden(plugin, 0))
+}
+
+#[test]
+fn the_keyboard_follows_a_mouse_press_into_the_plugin_and_back() {
+    let (wrapper, gui, plugin, field) = docked();
+    let (companion, popup) = (gui.window_id() as HWND, hidden(std::ptr::null_mut(), 0));
+    for (case, focus, message, pressed, expected) in [
+        ("the plugin", wrapper, WM_LBUTTONDOWN, plugin, plugin),
+        ("deeper in it", wrapper, WM_RBUTTONDOWN, field, field),
+        ("inside already", field, WM_LBUTTONDOWN, plugin, field),
+        ("beside it", wrapper, WM_LBUTTONDOWN, companion, wrapper),
+        ("the bar", field, WM_LBUTTONDOWN, wrapper, wrapper),
+        ("the title", field, WM_NCLBUTTONDOWN, wrapper, wrapper),
+        ("another window", field, WM_LBUTTONDOWN, popup, field),
+    ] {
+        let mut msg = MSG::default();
+        let now = unsafe {
+            SetFocus(focus);
+            assert_eq!(GetFocus(), focus, "{case}");
+            PostMessageW(pressed, message, 0, 0);
+            assert!(PeekMessageW(&mut msg, pressed, message, message, PM_REMOVE) != 0);
+            GetFocus()
+        };
+        assert_eq!(now, expected, "{case}");
+    }
+    drop(gui);
+    unsafe { (DestroyWindow(wrapper), DestroyWindow(popup)) };
+}
+
+#[test]
+fn a_window_that_is_active_again_gives_the_plugin_its_focus_back() {
+    let (wrapper, gui, _, field) = docked();
+    // A sandbox child's, which has no wrapper.
+    let editor = EditorWindow::new("", (9, 9), false).unwrap();
+    let own = editor.window_id() as HWND;
+    let child = hidden(own, 0);
+    let other = hidden(std::ptr::null_mut(), 0);
+    for (case, root, focus, closed, expected) in [
+        ("the bar", wrapper, wrapper, false, wrapper),
+        ("a text field", wrapper, field, false, field),
+        ("a field closed meanwhile", wrapper, field, true, wrapper),
+        ("a sandboxed plugin", own, child, false, child),
+    ] {
+        let now = unsafe {
+            SetFocus(focus);
+            SetActiveWindow(other);
+            assert_eq!(GetFocus(), other, "{case}");
+            if closed {
+                DestroyWindow(focus);
+            }
+            SetActiveWindow(root);
+            GetFocus()
+        };
+        assert_eq!(now, expected, "{case}");
+    }
+    drop((gui, editor));
+    unsafe { (DestroyWindow(wrapper), DestroyWindow(other)) };
 }
 
 #[test]

@@ -31,16 +31,18 @@ use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsChild,
     IsWindow, LoadCursorW, RegisterClassW, SetForegroundWindow, SetParent, SetWindowLongPtrW,
     SetWindowPos, SetWindowsHookExW, ShowWindow, CW_USEDEFAULT, GA_PARENT, GA_ROOT,
     GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WH_GETMESSAGE, WM_CLOSE, WM_KEYDOWN,
-    WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NULL,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 /// The main window, recorded once at startup.
@@ -138,6 +140,8 @@ pub(super) struct CompanionKeys {
     held: Vec<Key>,
     /// Taken presses and releases since the last `route_keys`.
     events: Vec<GrabbedKey>,
+    /// The window that had the focus when the one around the companion was deactivated.
+    focus_left: isize,
 }
 
 thread_local! {
@@ -227,6 +231,67 @@ pub fn focus_wrapper_of(companion: isize) {
     }
 }
 
+/// Runs `f` on every companion; not at all when a window message arrives while they are borrowed.
+fn each_companion(f: impl FnMut(&mut CompanionKeys)) {
+    let _ = COMPANIONS.try_with(|companions| {
+        if let Ok(mut companions) = companions.try_borrow_mut() {
+            companions.iter_mut().for_each(f);
+        }
+    });
+}
+
+/// The keyboard follows a mouse press on `clicked`: into the plugin, unless it is in there
+/// already (an open text field would close), or back to the wrapper. Windows moves the focus to
+/// no child window by itself, and many plugins never ask for it.
+fn focus_pressed(clicked: HWND) {
+    let focus = unsafe { GetFocus() };
+    let mut moves = false;
+    each_companion(|c| {
+        let window = c.window as HWND;
+        let (in_plugin, focus_in_plugin) =
+            unsafe { (IsChild(window, clicked) != 0, IsChild(window, focus) != 0) };
+        // A wrapper has no child windows but the companion.
+        let on_wrapper = clicked != window && clicked == unsafe { GetAncestor(window, GA_ROOT) };
+        moves |= in_plugin && !focus_in_plugin || on_wrapper && focus_in_plugin;
+    });
+    if moves {
+        gui_debug!("press: focus {focus:?} -> {clicked:?}");
+        unsafe { SetFocus(clicked) };
+    }
+}
+
+/// Added to the window procedure of the window around a companion. When that window is active
+/// again Windows focuses it, not the plugin's window inside that had the focus: that one is noted
+/// when it goes and gets the focus back.
+unsafe extern "system" fn focus_keeper(
+    root: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let result = unsafe { DefSubclassProc(root, message, wparam, lparam) };
+    if message == WM_ACTIVATE {
+        let (active, focus) = (wparam & 0xffff != 0, unsafe { GetFocus() });
+        let mut back = None;
+        each_companion(|c| {
+            let window = c.window as HWND;
+            if unsafe { GetAncestor(window, GA_ROOT) } != root {
+            } else if !active {
+                c.focus_left = focus as isize;
+            } else if unsafe { IsChild(window, c.focus_left as HWND) } != 0 {
+                back = Some(c.focus_left as HWND);
+            }
+        });
+        if let Some(back) = back {
+            gui_debug!("window {root:?} is active again: focus {focus:?} -> {back:?}");
+            unsafe { SetFocus(back) };
+        }
+    }
+    result
+}
+
 pub fn mouse_is_over(companion: isize) -> bool {
     let (mut rect, mut mouse) = (RECT::default(), POINT::default());
     unsafe {
@@ -270,26 +335,37 @@ pub fn modifiers_down() -> Modifiers {
 
 /// Takes the DAW's keys out of the GUI thread's messages. It runs inside `PeekMessage`, so before
 /// winit's `TranslateMessage` (a taken press makes no `WM_CHAR`) and possibly inside a plugin
-/// call: it only queues.
+/// call: a key it only queues. A mouse press moves the focus before the window pressed hears of
+/// it, so a plugin that then focuses a text field of its own has the last word.
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let msg = lparam as *mut MSG;
+    let removed = wparam as u32 & PM_REMOVE != 0;
     if code >= 0 && matches!(unsafe { (*msg).message }, WM_KEYDOWN..=WM_SYSKEYUP) {
         let msg = unsafe { &mut *msg };
         let modifiers = modifiers_down();
-        let removed = wparam as u32 & PM_REMOVE != 0;
-        let _ = COMPANIONS.try_with(|companions| {
-            let Ok(mut companions) = companions.try_borrow_mut() else {
-                return;
-            };
-            for c in companions.iter_mut() {
-                let window = c.window as HWND;
-                let inside = msg.hwnd == window || unsafe { IsChild(window, msg.hwnd) } != 0;
-                if let Some(event) = c.take(msg, removed, inside, modifiers) {
-                    c.queue(event);
-                    msg.message = WM_NULL;
-                }
+        each_companion(|c| {
+            let window = c.window as HWND;
+            let inside = msg.hwnd == window || unsafe { IsChild(window, msg.hwnd) } != 0;
+            let taken = c.take(msg, removed, inside, modifiers);
+            if removed && matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                let (to, focus, grab) = (msg.hwnd, unsafe { GetFocus() }, c.grab);
+                let taken = taken.is_some();
+                // Never which key: a password may be typed.
+                gui_debug!("key for {to:?}: in {window:?} {inside}, {focus:?}, {grab:?}, {taken}");
+            }
+            if let Some(event) = taken {
+                c.queue(event);
+                msg.message = WM_NULL;
             }
         });
+    } else if code >= 0
+        && removed
+        && matches!(
+            unsafe { (*msg).message },
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN
+        )
+    {
+        focus_pressed(unsafe { (*msg).hwnd });
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -333,6 +409,7 @@ impl EditorWindow {
         let window = EmbeddedPluginGui::create(title, 0, style, CW_USEDEFAULT)
             .inspect_err(|e| eprintln!("sandbox child: no editor window: {e}"))
             .ok()?;
+        unsafe { SetWindowSubclass(window.window as HWND, Some(focus_keeper), 0, 0) };
         let mut editor = Self { window, size };
         editor.fit(size);
         Some(editor)
@@ -431,7 +508,7 @@ impl EmbeddedPluginGui {
 
     /// A hidden window of 1 by 1 whose keys the hook takes; at the system's choice of place for
     /// `CW_USEDEFAULT` as `at`.
-    fn create(title: &str, ex_style: u32, style: u32, at: i32) -> Result<Self, String> {
+    pub(super) fn create(title: &str, ex_style: u32, style: u32, at: i32) -> Result<Self, String> {
         let class: Vec<u16> = "SlimphonicPluginGui\0".encode_utf16().collect();
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         // None in a plugin host child, which has no main window.
@@ -564,7 +641,7 @@ impl EmbeddedPluginGui {
 
     /// Moves, resizes and shows the companion, once docked; nothing while the rect is
     /// unchanged. It takes no keyboard focus: the wrapper keeps it (Space still plays) until the
-    /// user clicks into the plugin, whose window then takes it itself.
+    /// user clicks into the plugin (`focus_pressed`).
     pub fn sync_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
         let target = (x, y, width.max(1), height.max(1));
         if !self.docked || (self.shown && self.rect == Some(target)) {
@@ -619,7 +696,7 @@ impl EmbeddedPluginGui {
     /// Makes the (hidden) companion a child of `parent`, or for 0 a window of its own again,
     /// owned by the main window. Windows wants the child style set before a parent is given and
     /// removed after it is taken away.
-    fn set_parent(&self, parent: isize) -> bool {
+    pub(super) fn set_parent(&self, parent: isize) -> bool {
         let window = self.window as HWND;
         let style = |kind| unsafe {
             SetWindowLongPtrW(
@@ -632,6 +709,8 @@ impl EmbeddedPluginGui {
             style(WS_CHILD);
             unsafe { SetParent(window, parent as HWND) };
             if unsafe { GetAncestor(window, GA_PARENT) } as isize == parent {
+                // Once per window, however often it is docked into.
+                unsafe { SetWindowSubclass(parent as HWND, Some(focus_keeper), 0, 0) };
                 return true;
             }
         }

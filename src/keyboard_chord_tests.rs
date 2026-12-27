@@ -48,18 +48,18 @@ impl Rig {
         wrapper: (bool, Vec<egui::Event>),
         wrapper_text_focus: bool,
     ) {
-        self.windows_docked(dt, main, wrapper, wrapper_text_focus, false);
+        self.windows_keys_to(dt, main, wrapper, wrapper_text_focus, (false, false));
     }
 
-    /// As `windows`, the wrapper being an effect wrapper that has a native
-    /// GUI docked when `docked`.
-    fn windows_docked(
+    /// As `windows`, given (the wrapper's keyboard pill is selected, it is an
+    /// effect's with a native GUI docked).
+    fn windows_keys_to(
         &mut self,
         dt: f64,
         main: (bool, Vec<egui::Event>),
         wrapper: (bool, Vec<egui::Event>),
         wrapper_text_focus: bool,
-        docked: bool,
+        (to_plugin, docked): (bool, bool),
     ) {
         self.time += dt;
         let raw = |(focused, events): (bool, Vec<egui::Event>)| egui::RawInput {
@@ -86,11 +86,12 @@ impl Rig {
                     response.request_focus();
                 }
             });
-            crate::ui::effects_ui::feed_effect_wrapper_keys(
+            crate::ui::effects_ui::feed_wrapper_keys(
                 &mut wrapper_feed,
                 ctx,
                 enabled,
                 wrapper_focused,
+                to_plugin,
                 docked,
             );
         });
@@ -389,17 +390,19 @@ fn every_held_note_is_released_when_no_window_is_focused() {
 }
 
 #[test]
-fn an_effect_wrapper_with_a_docked_native_gui_feeds_no_keys_of_its_own() {
+fn a_wrapper_with_its_keyboard_pill_on_or_an_effect_gui_docked_feeds_no_keys_of_its_own() {
     crate::settings::with_temp_config_home(|| {
-        let mut rig = Rig::new();
-        rig.windows_docked(
-            0.016,
-            (false, vec![]),
-            (true, vec![key(Key::A, true, false)]),
-            false,
-            true,
-        );
-        assert!(ons(&rig.drain()).is_empty());
+        for keys_to in [(true, false), (false, true)] {
+            let mut rig = Rig::new();
+            rig.windows_keys_to(
+                0.016,
+                (false, vec![]),
+                (true, vec![key(Key::A, true, false)]),
+                false,
+                keys_to,
+            );
+            assert!(ons(&rig.drain()).is_empty(), "{keys_to:?}");
+        }
     });
 }
 

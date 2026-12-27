@@ -19,8 +19,10 @@ errors and zero (non-dead-code) warnings and fails on either.
   `embedded_gui/windows.rs` never ran. A companion is shown only once docked; after 2 s without
   docking the wrapper turns to the Generic tab and the Status bar warns "Could not show ...".
   Use third-party plugins with their own window, one instrument and one effect, in CLAP and in VST3
-  (e.g. Surge XT and Surge XT Effects): the Slim plugins have none. VST3 editors have not been
-  opened on Windows yet; nor have the DAW's keys been tried with the focus in a real editor.
+  (e.g. Surge XT and Surge XT Effects): the Slim plugins have none. Click a text field
+  in the editor, type and paste, click the bar and back, Alt+Tab away and back: the focus rule
+  ("Docked plugin editors on Windows") has only run on hidden test windows. The debug log has a
+  line per key press and per focus change.
   Each must appear docked, with a `[gui] companion ...: docked into ...` line. Switch to Generic
   and back, then close and reopen: it must show every time.
 - WINDOWS: / MACOS: `slimphonic <path>` already opens a song; registering `.slimphonic` so a
@@ -247,8 +249,13 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
 - Keys: one `WH_GETMESSAGE` hook on the GUI thread, from the first companion on, takes the
   `KeyGrab` keys pressed inside a companion before `TranslateMessage` and turns the message into
   `WM_NULL`, so no `WM_CHAR` follows. A taken key's repeats and release are taken wherever they
-  arrive. The hook only queues and invalidates the wrapper's window; `route_keys` runs in the
-  frame that follows.
+  arrive. A key the hook only queues, and it invalidates the wrapper's window; `route_keys` runs in
+  the frame that follows.
+- Focus: Windows moves it to no child window on a click. The same hook does (`focus_pressed`): a
+  mouse press in the plugin focuses the window pressed unless the focus is inside already, one
+  elsewhere in the wrapper takes it back. When the wrapper is active again Windows focuses
+  the wrapper itself; a subclass on it (`focus_keeper`, on `WM_ACTIVATE`, which winit leaves alone)
+  notes the window that had the focus and gives it back.
 
 winit shows a new window before it sizes and places it, so a wrapper and its bar's overlay start
 hidden and are shown once placed (`window_placement::STARTS_HIDDEN`, `sync_wrapper_visible`): a

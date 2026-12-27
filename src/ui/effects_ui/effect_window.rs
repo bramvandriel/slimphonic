@@ -196,11 +196,12 @@ pub(super) fn draw_effect_editor_window(
         let gui_embedded = gui_docked.is_some();
         let layer = BarLayer::for_wrapper(native_shown && gui_embedded, gui_focused);
         let this_focused = ctx.input(|i| i.focused);
-        feed_effect_wrapper_keys(
+        feed_wrapper_keys(
             &mut bar.keys,
             ctx,
             keys.keyboard_as_midi,
             this_focused,
+            keys.to_plugin,
             native_shown && gui_embedded,
         );
         let cooldown_over = gui_cooldown_elapsed(any_gui_destroyed_at, ctx.input(|i| i.time));
@@ -511,19 +512,21 @@ pub(super) fn draw_effect_editor_window(
     }
 }
 
-/// Feeds an effect wrapper's own key events into the app's one keyboard
-/// feed, unless a native GUI is docked in it: that GUI's keys come through
-/// the X11 grab (`play_effect_wrapper_keys`) and must not be played twice.
+/// Feeds a wrapper's own key events into the app's one keyboard feed, unless
+/// its keyboard pill is selected (`to_plugin`: typing plays no notes) or, for
+/// an effect, a native GUI is docked in it: that GUI's keys come through
+/// the grab (`play_effect_wrapper_keys`) and must not be played twice.
 /// A key is owned by one path for its whole press, so a note held through
 /// the grab is never released through this feed.
-pub(crate) fn feed_effect_wrapper_keys(
+pub(crate) fn feed_wrapper_keys(
     feed: &mut crate::computer_keyboard::KeyboardFeed,
     ctx: &egui::Context,
     enabled: bool,
     window_focused: bool,
-    native_gui_docked: bool,
+    to_plugin: bool,
+    effect_gui_docked: bool,
 ) {
-    if !native_gui_docked {
+    if !to_plugin && !effect_gui_docked {
         feed.feed(ctx, enabled, window_focused);
     }
 }
