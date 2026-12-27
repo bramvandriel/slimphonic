@@ -176,6 +176,15 @@ impl<T: Clone> PerLibrary<T> {
         self.opened.lock_ignore_poison().push((key, value.clone()));
         Ok(value)
     }
+
+    /// Takes out what `wanted` picks, for the caller to end; the rest stays.
+    pub(crate) fn take_where(&self, wanted: impl Fn(&std::path::Path, &T) -> bool) -> Vec<T> {
+        self.opened
+            .lock_ignore_poison()
+            .extract_if(.., |(path, value)| wanted(path, value))
+            .map(|(_, value)| value)
+            .collect()
+    }
 }
 
 /// Whether `path` is one of `skip` or lies inside one (a `.vst3` bundle's binary), compared

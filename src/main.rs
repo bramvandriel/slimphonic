@@ -3444,6 +3444,7 @@ fn main() -> eframe::Result<()> {
     platform::process::no_system_error_boxes();
     // The plugin probe child: no window, no audio, no settings (`web_catalog/probe.rs`).
     if let Some(code) = web_catalog::probe::child_mode_entry() {
+        vst3_host::exit_modules();
         std::process::exit(code);
     }
     // The Online libraries' web child: GTK and WebKit, never loaded in the app itself
@@ -3454,6 +3455,7 @@ fn main() -> eframe::Result<()> {
     // The plugin host child of the sandbox: one hosted plugin per process, no window of its own
     // (`plugin_sandbox/`).
     if let Some(code) = plugin_sandbox::child_mode_entry() {
+        vst3_host::exit_modules();
         std::process::exit(code);
     }
     // Read once; `--version` and `--self-test` answer on the terminal, so before the log redirect.
@@ -3533,6 +3535,8 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     );
+    // The app is dropped, the Master's plugins with it.
+    vst3_host::exit_modules();
     // The window closed on purpose: the next start has nothing to recover, and the coming
     // `exit` is the app's own.
     platform::signals::mark_run_ended();

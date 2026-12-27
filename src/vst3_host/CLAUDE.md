@@ -85,8 +85,9 @@ shared run loop and fd waker are described with CLAP in
   none, so an effect with a MIDI input lists under Effects. Modules (`module.rs`, the
   one opener for scan, probe and load): the module opened once per process
   (`plugin_library::PerLibrary`): `ModuleEntry`, `GetPluginFactory`, then `IPluginFactory3::setHostContext` with a
-  host application kept for the process; `ModuleExit` never (a module is never
-  unloaded). The web catalogue's probe always loads (`plugins_in_file`). Bring-up
+  host application kept for the process; as the process ends `exit_modules` releases the factory and
+  calls `ModuleExit`/`ExitDll` for every module with no instance left (static destructors free shared
+  resources too late); never unloaded. The web catalogue's probe always loads (`plugins_in_file`). Bring-up
   (`load_from_factory`) follows the spec's order: component and
   controller `initialize`, the component handler installed and a split
   pair connected, then state (inside `PluginReadouts::

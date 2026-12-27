@@ -28,7 +28,7 @@
 //!   an event input bus decides only for a class with none).
 //! - Scan and module (`scan.rs`, `module.rs`, `module_info.rs`): a bundle's
 //!   `moduleinfo.json` lists it without a load; `ModuleEntry` once per module,
-//!   `IPluginFactory3::setHostContext`, never `ModuleExit`.
+//!   `IPluginFactory3::setHostContext`, `ModuleExit` as the process ends.
 //! - GUI embedding (`IPlugView`, `gui::platform_type`) through `Vst3Gui` (see
 //!   its own doc comment) — the controller, view and every GUI-hosting
 //!   object live there, not on `Vst3Effect`/`Vst3Instrument` itself,
@@ -118,6 +118,7 @@ use host_objects::*;
 pub use instrument::*;
 use load::*;
 use midi_map::*;
+pub(crate) use module::exit_modules;
 use param_info::*;
 pub(crate) use plugin_core::*;
 use process_objects::*;
@@ -126,7 +127,7 @@ pub use scan::*;
 
 // Library loading is Linux-only (`platform::dylib`): `ModuleEntry`
 // needs the raw `dlopen` handle. Opened through `plugin_library`, never
-// closed (`ModuleExit` is never called either). Every load, scan and
+// closed (`ModuleExit` runs as the process ends). Every load, scan and
 // teardown of a component or controller runs under `plugin_library::
 // lock_module_entry`, the JUCE message-thread lesson (see there).
 

@@ -185,7 +185,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     }
     let mut kept: Option<Kept> = None;
     // The app closing its end (or dying) is the only way to be asked to leave.
-    loop {
+    'served: loop {
         let tick = match &kept {
             Some(kept) if kept.gui_shown => GUI_TICK,
             _ => TICK,
@@ -210,11 +210,14 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
             let dirty = kept.changed_state().then_some(Reply::StateDirty);
             for unasked in [names, resize, closed, keys, dirty].into_iter().flatten() {
                 if link::send(&mut channel, &(link::UNASKED, unasked)).is_err() {
-                    return 0;
+                    break 'served;
                 }
             }
         }
     }
+    // Shared with the audio thread, which never ends: taken out, so `main` can exit its module.
+    let hosted = audio_half.lock_structural().take();
+    drop(hosted);
     0
 }
 

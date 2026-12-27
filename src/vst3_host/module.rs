@@ -5,21 +5,23 @@
 //! PerLibrary`, under the module entry lock): `dlopen`, `ModuleEntry`, `GetPluginFactory`,
 //! and the factory's `IPluginFactory3`, when it has one, then gets `setHostContext` with a
 //! host application this process keeps, so the context lives as long as the module. Every
-//! later scan and load reuses that factory. `ModuleExit` is never called: a module is never
-//! unloaded (`LeakedLibrary`), and the SDK pairs the two around `dlclose`; `ModuleEntry`/
-//! `ModuleExit` are a refcounted pair in the SDK's own Linux module, so a second entry would
-//! only raise a count no exit ever lowers.
+//! later scan and load reuses that factory. As the process ends, `exit_modules` releases it and
+//! calls `ModuleExit` once, so a module frees its shared resources while the process is whole,
+//! not from its static destructors. The library is never unloaded (`LeakedLibrary`).
 
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::platform::dylib::Library;
 
 /// An opened, entered module: its library (never closed) and its factory (the module's own
-/// reference, kept for the process).
+/// reference, kept until `exit_modules`).
 #[derive(Clone)]
 pub(super) struct Vst3Module {
+    /// Every instance holds a clone (`Vst3Core::_lib`), so a count of one means none is alive.
     pub(super) lib: Arc<LeakedLibrary>,
     pub(super) factory: *mut c_void,
+    /// `ExitDll`, optional on Windows, or Linux's `ModuleExit` ("system" is "C" there).
+    exit: Option<ExitDllFn>,
 }
 
 // The factory is a process-wide object of a module that is never unloaded, called only under
@@ -36,6 +38,32 @@ pub(super) unsafe fn open_module(so_path: &std::path::Path) -> Result<Vst3Module
     MODULES.get_or_open(so_path, |so_path| open_and_enter(so_path))
 }
 
+/// Exits every entered module no instance is alive of. Main thread, as the process ends.
+// LINUX-CHECK: a VST3 module's ModuleExit runs at app close
+pub(crate) fn exit_modules() {
+    exit_idle(&MODULES);
+}
+
+fn exit_idle(modules: &crate::plugin_library::PerLibrary<Vst3Module>) {
+    let _entry = crate::plugin_library::lock_module_entry();
+    let idle = modules.take_where(|path, module| {
+        let idle = Arc::strong_count(&module.lib) == 1;
+        if !idle {
+            eprintln!("VST3: {} still has an instance, not exited", path.display());
+        }
+        idle
+    });
+    for module in idle {
+        // SAFETY: entered once, no instance left, and out of the table: nothing calls it again.
+        unsafe {
+            release(module.factory);
+            if let Some(exit) = module.exit {
+                exit();
+            }
+        }
+    }
+}
+
 /// `open_module`'s first open of `so_path`.
 #[cfg(target_os = "linux")]
 unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String> {
@@ -43,10 +71,9 @@ unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String
     let module_entry: ModuleEntryFn = *lib
         .get::<ModuleEntryFn>(b"ModuleEntry\0")
         .map_err(|e| e.to_string())?;
-    // Must exist in a well-formed module, even though never called.
-    if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
-        return Err("no ModuleExit symbol".into());
-    }
+    // Must exist in a well-formed module.
+    let exit = lib.get::<ExitDllFn>(b"ModuleExit\0");
+    let exit = Some(*exit.map_err(|_| "no ModuleExit symbol")?);
     let get_factory: GetPluginFactoryFn = *lib
         .get::<GetPluginFactoryFn>(b"GetPluginFactory\0")
         .map_err(|e| e.to_string())?;
@@ -59,12 +86,11 @@ unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String
     let lib = Arc::new(LeakedLibrary::new(Library::from_raw(raw)));
     crate::plugin_library::note_kept_open(so_path);
     let factory = factory_with_context(so_path, get_factory)?;
-    Ok(Vst3Module { lib, factory })
+    Ok(Vst3Module { lib, factory, exit })
 }
 
 /// `open_module`'s first open of `dll_path` on Windows: `LoadLibrary`, then `InitDll` when
-/// the module exports it (it is optional there, unlike Linux's `ModuleEntry`). `ExitDll` is
-/// never called, as `ModuleExit` is not: the module is never unloaded.
+/// the module exports it (it and `ExitDll` are optional there, unlike Linux's pair).
 #[cfg(windows)]
 unsafe fn open_and_enter(dll_path: &std::path::Path) -> Result<Vst3Module, String> {
     let lib = open_library_eager(dll_path).map_err(|e| e.to_string())?;
@@ -77,10 +103,11 @@ unsafe fn open_and_enter(dll_path: &std::path::Path) -> Result<Vst3Module, Strin
             return Err("InitDll failed".into());
         }
     }
+    let exit = lib.get::<ExitDllFn>(b"ExitDll\0").ok().map(|exit| *exit);
     let lib = Arc::new(LeakedLibrary::new(lib));
     crate::plugin_library::note_kept_open(dll_path);
     let factory = factory_with_context(dll_path, get_factory)?;
-    Ok(Vst3Module { lib, factory })
+    Ok(Vst3Module { lib, factory, exit })
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -101,7 +128,7 @@ pub(super) unsafe fn factory_with_context(
     Ok(factory)
 }
 
-/// `IPluginFactory3::setHostContext` with a new host application, both references kept for
+/// `IPluginFactory3::setHostContext` with a new host application, whose reference is kept for
 /// the rest of the process. A factory without `IPluginFactory3` gets none (the spec's
 /// fallback: each component's `initialize` still gets its own).
 unsafe fn set_host_context(factory: *mut c_void, so_path: &std::path::Path) {
@@ -117,6 +144,7 @@ unsafe fn set_host_context(factory: *mut c_void, so_path: &std::path::Path) {
     if (vtbl.set_host_context)(factory3, host_app) != K_RESULT_OK {
         eprintln!("VST3: {name} refused the factory's host context");
     }
+    release(factory3);
 }
 
 #[cfg(test)]
@@ -157,6 +185,7 @@ mod tests {
                 Ok::<_, String>(Vst3Module {
                     lib: Arc::new(LeakedLibrary::new(crate::platform::dylib::this())),
                     factory: factory_with_context(so, context_factory)?,
+                    exit: None,
                 })
             });
             factories.push(module.unwrap().factory);
@@ -164,6 +193,35 @@ mod tests {
         assert_eq!(factories[0], factories[1], "one factory");
         assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
         assert_eq!(CONTEXTS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn each_module_without_an_instance_is_exited_once_after_its_factory_is_gone() {
+        unsafe extern "system" fn exit<const N: usize>() -> bool {
+            test_factory::EVENTS.with_borrow_mut(|events| events.push(["exit 0", "exit 1"][N]));
+            true
+        }
+        let modules = crate::plugin_library::PerLibrary::<Vst3Module>::new();
+        let enter = |name: &str, exit: ExitDllFn| {
+            let module = modules.get_or_open(name.as_ref(), |path| {
+                let lib = Arc::new(LeakedLibrary::new(crate::platform::dylib::this()));
+                let (factory, exit) = (test_factory::new(), Some(exit));
+                unsafe { set_host_context(factory, path) };
+                Ok::<_, String>(Vst3Module { lib, factory, exit })
+            });
+            module.unwrap().lib
+        };
+        let (first, second) = (enter("0.vst3", exit::<0>), enter("1.vst3", exit::<1>));
+        let pass = || {
+            exit_idle(&modules);
+            test_factory::EVENTS.take()
+        };
+        assert!(pass().is_empty(), "both have an instance");
+        drop(first);
+        assert_eq!(pass(), ["factory gone", "exit 0"]);
+        drop(second);
+        assert_eq!(pass(), ["factory gone", "exit 1"], "it had stayed entered");
+        assert!(pass().is_empty(), "exited once");
     }
 }
 
@@ -173,11 +231,18 @@ mod tests {
 #[cfg(test)]
 pub(super) mod test_factory {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[repr(C)]
     struct Fake {
         vtbl: *const IPluginFactory3Vtbl,
         on_context: fn(*mut c_void),
+        refs: AtomicU32,
+    }
+
+    thread_local! {
+        /// What happened to this thread's modules, in order.
+        pub(super) static EVENTS: std::cell::RefCell<Vec<&'static str>> = Default::default();
     }
 
     /// Leaked, like a module's factory.
@@ -185,6 +250,7 @@ pub(super) mod test_factory {
         Box::into_raw(Box::new(Fake {
             vtbl: &VTBL,
             on_context,
+            refs: AtomicU32::new(1),
         })) as *mut c_void
     }
 
@@ -205,14 +271,22 @@ pub(super) mod test_factory {
         .contains(&iid)
         {
             *obj = this;
+            add_ref(this);
             K_RESULT_OK
         } else {
             *obj = std::ptr::null_mut();
             K_NO_INTERFACE
         }
     }
-    unsafe extern "C" fn refcount(_: *mut c_void) -> u32 {
-        1
+    unsafe extern "C" fn add_ref(this: *mut c_void) -> u32 {
+        (*(this as *const Fake)).refs.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    unsafe extern "C" fn drop_ref(this: *mut c_void) -> u32 {
+        let left = (*(this as *const Fake)).refs.fetch_sub(1, Ordering::SeqCst) - 1;
+        if left == 0 {
+            EVENTS.with_borrow_mut(|events| events.push("factory gone"));
+        }
+        left
     }
     unsafe extern "C" fn info(_: *mut c_void, _: *mut PFactoryInfo) -> TResult {
         K_RESULT_OK
@@ -288,8 +362,8 @@ pub(super) mod test_factory {
         base: IPluginFactory2Vtbl {
             base: IPluginFactoryVtbl {
                 query_interface: query,
-                add_ref: refcount,
-                release: refcount,
+                add_ref,
+                release: drop_ref,
                 get_factory_info: info,
                 count_classes: count,
                 get_class_info: class_info,

@@ -1034,7 +1034,7 @@ pub struct IInfoListener {
 // export these beside `GetPluginFactory`; the host calls `ModuleEntry`
 // right after `dlopen` and `ModuleExit` before `dlclose`, since Linux has
 // no DllMain-style hook. (Slimphonic never `dlclose`s a module, so it
-// calls `ModuleEntry` once per module and `ModuleExit` never.)
+// calls `ModuleEntry` once per module and `ModuleExit` as the process ends.)
 
 pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void) -> bool;
 pub type ModuleExitFn = unsafe extern "C" fn() -> bool;
