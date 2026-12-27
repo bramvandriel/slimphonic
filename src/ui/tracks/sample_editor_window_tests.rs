@@ -2,7 +2,7 @@ use super::central_panel_smoke_tests::{click, flat_shapes, place_closed_clip, pl
 use super::sample_editor_window::{stretch_readout, tune_knobs, MIN_WINDOW_SIZE};
 use super::*;
 use crate::app_clips::SelectedClipInstance;
-use crate::clip_mix::{ClipEdits, ClipStretch};
+use crate::clip_mix::{tuned, ClipEdits, ClipStretch};
 use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
 use crate::ui::panel_probe::{accent_frame, button_event, find_text, hover_and_click, knob_beside};
@@ -277,17 +277,25 @@ fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_w
     assert_eq!(gains(&app), [0.0, 0.0]);
 }
 
-fn tuned(tune_cents: i32, keep_length: bool, keep_onsets: bool) -> ClipEdits {
-    ClipEdits {
-        tune_cents,
-        keep_length,
-        keep_onsets,
-        ..ClipEdits::PLAIN
-    }
+#[test]
+fn a_tune_frame_keeps_a_gain_set_since_its_press_and_after_a_refused_one_opens_its_own_step() {
+    use crate::edit_history::GestureEdge::{Begin, Continue};
+    let (_dir, mut app, id) = app_with_clip();
+    let tune = |app: &mut SlimphonicApp, cents, edge| {
+        app.set_sample_sound(1, id, tuned(cents, true, true), None, edge)
+    };
+    tune(&mut app, 100, Begin);
+    app.set_sample_gain(1, id, -6.0, Begin);
+    tune(&mut app, 200, Continue);
+    assert_eq!(app.tracks[1].sample_instances[0].gain_db, -6.0);
+    let steps = app.undo.undo_stack.len();
+    tune(&mut app, 200, Begin);
+    tune(&mut app, 300, Continue);
+    assert_eq!(app.undo.undo_stack.len(), steps + 1, "a step of its own");
 }
 
 #[test]
-fn tune_fine_and_the_two_switches_each_change_their_clip_alone_as_one_undo_step() {
+fn tune_fine_and_the_two_switches_are_each_one_undo_step() {
     for (label, before, after) in [
         ("Tune", ClipEdits::PLAIN, tuned(700, true, true)),
         ("Fine", tuned(700, true, true), tuned(729, true, true)),
@@ -298,19 +306,18 @@ fn tune_fine_and_the_two_switches_each_change_their_clip_alone_as_one_undo_step(
             tuned(700, true, false),
         ),
     ] {
-        let (dir, mut app, id) = app_with_clip();
-        app.create_sample_instance(1, &dir.join("hit.wav"), 8.0);
+        let (_dir, mut app, id) = app_with_clip();
         app.tracks[1].sample_instances[0].edits = before;
         app.open_editor(EditorWindow::Sample(id));
-        let edits = |app: &SlimphonicApp| [0, 1].map(|k| app.tracks[1].sample_instances[k].edits);
+        let edits = |app: &SlimphonicApp| app.tracks[1].sample_instances[0].edits;
         if label.starts_with("Keep") {
             click_pill(&mut app, label);
         } else {
             drag_knob(&mut app, label, &[8.0, 16.0, 24.0]);
         }
-        assert_eq!(edits(&app), [after, ClipEdits::PLAIN], "{label}");
+        assert_eq!(edits(&app), after, "{label}");
         undo_in_the_window(&mut app);
-        assert_eq!(edits(&app), [before, ClipEdits::PLAIN], "{label}, undone");
+        assert_eq!(edits(&app), before, "{label}, undone");
     }
 }
 

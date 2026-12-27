@@ -613,25 +613,27 @@ impl SlimphonicApp {
         };
         let clip = &self.tracks[track_idx].sample_instances[at];
         let map = self.played_map();
-        let with_sound = |clip: &SampleClipInstance| {
-            let mut next = clip.clone();
-            next.set_edits(edits, &map);
-            next.normalize = normalize;
-            next
-        };
-        let next = with_sound(clip);
+        let mut next = clip.clone();
+        next.set_edits(edits, &map);
+        next.normalize = normalize;
         if (next.edits, next.normalize) == (clip.edits, clip.normalize) {
+            self.undo.frame_changed_nothing(edge);
             return;
         }
         self.gesture_step(edge, Self::push_app_undo, |app| {
-            // From the clip at the press, which the gesture's step holds: scaled frame by frame,
-            // a drag out and back would not return the exact trim.
+            // Scaled from the press, which the gesture's step holds: frame by frame, a drag out
+            // and back would not return the exact trim. Only what the edits scale: another
+            // control may have opened the step.
             let step = app.undo.undo_stack.last();
             let press = step.and_then(|step| {
                 let mut clips = step.tracks.iter().flat_map(|t| &t.sample_instances);
                 clips.find(|c| c.id == instance_id)
             });
-            app.tracks[track_idx].sample_instances[at] = press.map_or(next, with_sound);
+            if let Some(press) = press {
+                (next.edits, next.placement) = (press.edits, press.placement);
+                next.set_edits(edits, &map);
+            }
+            app.tracks[track_idx].sample_instances[at] = next;
         });
     }
 

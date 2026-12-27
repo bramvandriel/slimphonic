@@ -97,6 +97,17 @@ impl Default for ClipEdits {
     }
 }
 
+/// Tests: a clip only tuned.
+#[cfg(test)]
+pub(crate) fn tuned(tune_cents: i32, keep_length: bool, keep_onsets: bool) -> ClipEdits {
+    ClipEdits {
+        tune_cents,
+        keep_length,
+        keep_onsets,
+        ..ClipEdits::PLAIN
+    }
+}
+
 impl ClipEdits {
     /// The sample as it is.
     pub(crate) const PLAIN: Self = Self {
