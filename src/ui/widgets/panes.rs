@@ -277,7 +277,7 @@ mod pane_fill_rect_tests {
     #[test]
     fn the_plates_right_edge_lies_inside_the_fill_and_the_fill_never_overhangs_it() {
         let (plate, fill) = (pane_plate_band(pane()), pane_fill_rect(pane()));
-        assert!(fill.min.y >= plate.min.y, "top");
+        assert_eq!(fill.min.y, plate.min.y, "top");
         assert!(fill.max.y <= plate.max.y, "bottom");
         assert_eq!(
             fill.min.x,
@@ -288,15 +288,6 @@ mod pane_fill_rect_tests {
             plate.max.x >= fill.min.x + PANE_ROUNDING + PANE_PLATE_OVERLAP
                 && plate.max.x < fill.max.x,
             "the plate ends under the fill's flat interior"
-        );
-    }
-
-    #[test]
-    fn the_accent_shows_around_the_top_left_corner() {
-        let (plate, fill) = (pane_plate_band(pane()), pane_fill_rect(pane()));
-        assert_eq!(
-            fill.min.y, plate.min.y,
-            "the curve, not a gap, shows the accent"
         );
     }
 }

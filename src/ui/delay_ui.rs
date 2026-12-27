@@ -578,10 +578,7 @@ mod width_ballooning_regression_probe {
         });
     }
 
-    /// The Time pane is the same size in either mode (measured: 119.8 x
-    /// 126; the Free/Sync pills no longer set its width, so it was 140 x
-    /// (was 298.9 x 245 in two rows).
-    /// (was 326.8 x 259).
+    /// The Time pane is the same size in either mode, and the panel keeps its size.
     #[test]
     fn the_time_pane_and_the_panel_keep_their_measured_size() {
         let controls = delay_controls();

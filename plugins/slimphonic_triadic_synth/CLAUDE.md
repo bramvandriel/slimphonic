@@ -246,7 +246,7 @@ Preset management"). The design, from its record (plan A and later):
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
   columns (left pane, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
-  the panel is 854 x 377 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
+  the panel is 848 x 377 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
   column is Filter (a "drive" knob row under the heading, a separator, then the filter's own
   rows), Filter LFO, a separator, then an "Out" heading over the Gain knob ("Output Gain"). The
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
