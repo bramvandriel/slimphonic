@@ -19,16 +19,16 @@ conversation, not ad hoc descriptions like "the left panel":
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
   on disk. **The welcome screen** (`ui/welcome_dialog.rs`, Settings > Welcome screen…) is a modal
   without a title bar, every text but the title at the app's font size and one line spacing
-  (`LINE_SPACING`): two boxes of equal width and rows of one form and height (three lines). Get ready: Sound
-  (where it goes, with Test unless nothing plays; right under it a line whose link opens the audio
-  settings, the same dialog as Settings > Audio…, over the screen, and "Records from" the
+  (`LINE_SPACING`): two boxes of equal width and rows of one form and height (three lines), a line between them. Get ready: Playback
+  (where the sound goes, with Test unless nothing plays; right under it a line whose link opens the audio
+  settings, the same dialog as Settings > Audio…, over the screen), Recording ("Records from" the
   system's default input, whose Test records 3 s in memory, closes the input and plays them
   back once, or "No input device" without a button; either Test ends a running recording, as
   closing the screen does), Samples (the starter pack once
   published: its state in the row's line and one button; no row once it is there), Plugins (Find…, where the
   catalogue is available). Start: the first song in `assets/songs/demo`, a Choose dropdown of
   `templates`, Start empty; the first two are inactive while their folder is empty. Every button has one width, the widest's. Under them
-  the window map (the Tracks pane in two parts, Tracks and Clips) with six steps (the hovered step lights its area), a line, "Your computer keyboard
+  the window map (the Tracks pane in two parts, Tracks and Clips) with six steps (1 to 3 down the first column, 4 to 6 down the second; the hovered step lights its area), a line, "Your computer keyboard
   plays notes" (names the song's key; a piano without labels over the notes the letter keys play in the song's scale; a letter
   or a click sounds the Test tone, the Triadic Synth's Saw at full Chaos, at that pitch, silent while the input's Test records), a
   line, "Try it here" (two texts side by side, under them a knob bound to nothing and two bars, three rows

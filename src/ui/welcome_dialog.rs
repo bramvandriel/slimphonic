@@ -375,7 +375,7 @@ fn press(ui: &mut egui::Ui, key: &str, lit: bool, enabled: bool) -> bool {
     pill(ui, texts::text(key), width, lit, accent, enabled).clicked()
 }
 
-/// Get ready: the sound, the starter pack once published, the plugin catalogue.
+/// Get ready: playback, recording, the starter pack once published, the plugin catalogue.
 fn get_ready(
     ui: &mut egui::Ui,
     dialog: &WelcomeDialog,
@@ -386,7 +386,7 @@ fn get_ready(
         Some(device) => texts::fill("welcome.sound_goes_to", &[("device", device)]),
         None => texts::text("welcome.no_sound").to_string(),
     };
-    let bottom = row(ui, texts::text("welcome.sound"), &line, |ui| {
+    let bottom = row(ui, texts::text("welcome.playback"), &line, |ui| {
         if dialog.sound.is_some() && press(ui, "welcome.test", false, true) {
             *action = Some(WelcomeAction::Test);
         }
@@ -396,12 +396,12 @@ fn get_ready(
     if audio_link(ui) {
         *action = Some(WelcomeAction::AudioSettings);
     }
+    ui.separator();
     let line = match &dialog.input {
         Some(input) => texts::fill("welcome.records_from", &[("device", &input.display_name)]),
         None => texts::text("welcome.no_input").to_string(),
     };
-    // Part of the sound row above: no name of its own.
-    row(ui, "", &line, |ui| {
+    row(ui, texts::text("welcome.record"), &line, |ui| {
         let test = match dialog.recording {
             Some(_) => "welcome.recording",
             None => "welcome.test",
@@ -572,7 +572,8 @@ fn row(ui: &mut egui::Ui, name: &str, about: &str, button: impl FnOnce(&mut egui
     text.top() + name_height + line_height
 }
 
-/// The map of the window beside the six steps; the step under the pointer lights its area.
+/// The map of the window beside the six steps, three to a column; the step under the pointer
+/// lights its area.
 fn how(ui: &mut egui::Ui) {
     let column = (WIDTH - MAP_WIDTH - GAP - STEP_GAP) / 2.0;
     let visuals = ui.visuals();
@@ -587,15 +588,15 @@ fn how(ui: &mut egui::Ui) {
         }
         ui.painter().layout_job(job)
     });
-    let rows = [0, 2, 4].map(|i| steps[i].size().y.max(steps[i + 1].size().y) + STEP_ROW_GAP);
+    let rows = [0, 1, 2].map(|i| steps[i].size().y.max(steps[i + 3].size().y) + STEP_ROW_GAP);
     let height = rows.iter().sum::<f32>() - STEP_ROW_GAP;
     let size = egui::vec2(WIDTH, MAP_HEIGHT.max(height));
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let top = rect.center().y - height / 2.0;
     let mut lit = 0;
     for (i, galley) in steps.into_iter().enumerate() {
-        let x = rect.left() + MAP_WIDTH + GAP + (i % 2) as f32 * (column + STEP_GAP);
-        let y = top + rows[..i / 2].iter().sum::<f32>();
+        let x = rect.left() + MAP_WIDTH + GAP + (i / 3) as f32 * (column + STEP_GAP);
+        let y = top + rows[..i % 3].iter().sum::<f32>();
         let step = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(column, galley.size().y));
         if ui.rect_contains_pointer(step) {
             lit = i + 1;

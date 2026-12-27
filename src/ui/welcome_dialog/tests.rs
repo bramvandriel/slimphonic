@@ -113,6 +113,20 @@ fn the_steps_show_without_a_scroll_at_720_and_title_and_foot_stay_at_1024_by_600
 }
 
 #[test]
+fn the_steps_read_down_the_first_column_and_then_the_second() {
+    let (mut dialog, screen) = (full(), Screen::sized(egui::vec2(1280.0, 900.0)));
+    let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
+    let texts = painted(&screen, &mut draw).0;
+    let find = |key| texts.iter().find(|t| t.0 == texts::text(key));
+    let at = STEPS.map(|key| find(key).unwrap().1.min);
+    assert!(at[0].x < at[3].x && at[0].y < at[1].y && at[1].y < at[2].y);
+    for (first, second) in [(0, 3), (1, 4), (2, 5)] {
+        assert_eq!((at[first].x, at[second].x), (at[0].x, at[3].x), "{at:?}");
+        assert_eq!(at[first].y, at[second].y, "{at:?}");
+    }
+}
+
+#[test]
 fn every_button_has_one_width() {
     let mut widths = Vec::new();
     for (pack, input, buttons) in [(PACK, full().input, 8), (None, None, 6)] {
@@ -167,6 +181,7 @@ fn each_button_gives_its_action() {
     let texts = texts_of(&mut silent);
     assert!(!has(&texts, "welcome.test"), "nothing to test: {texts:?}");
     assert!(has(&texts, "welcome.no_input"), "{texts:?}");
+    assert!(has(&texts, "welcome.playback") && has(&texts, "welcome.record"));
     assert!(texts_of(&mut full()).contains(&"Records from Microphone".to_string()));
     let demo = full().demo.unwrap();
     for (mut dialog, pack, label, expected) in [
