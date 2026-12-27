@@ -751,6 +751,27 @@ pub(crate) fn label_knob_row_with(
     width: f32,
     bipolar: bool,
 ) -> (LabelKnobRow, egui::Response) {
+    let id = egui::Id::new(salt);
+    let (rect, label, response) = label_knob_row_of(ui, label, size, width, |ui| {
+        if bipolar {
+            pan_knob_control_ui(ui, id, control, size, format)
+        } else {
+            knob_control_ui(ui, id, control, size, format)
+        }
+    });
+    let knob = response.rect;
+    (LabelKnobRow { rect, label, knob }, response)
+}
+
+/// [`label_knob_row`] around any `size` knob, a parameter's or not: the row's rect, the
+/// label's, and what `knob` returns.
+pub(crate) fn label_knob_row_of<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: KnobSize,
+    width: f32,
+    knob: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, egui::Rect, R) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size.px()), egui::Sense::hover());
     let mut row = ui.new_child(
         egui::UiBuilder::new()
@@ -758,18 +779,8 @@ pub(crate) fn label_knob_row_with(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let label = row.label(label).rect;
-    let id = egui::Id::new(salt);
-    let response = row
-        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if bipolar {
-                pan_knob_control_ui(ui, id, control, size, format)
-            } else {
-                knob_control_ui(ui, id, control, size, format)
-            }
-        })
-        .inner;
-    let knob = response.rect;
-    (LabelKnobRow { rect, label, knob }, response)
+    let knob = row.with_layout(egui::Layout::right_to_left(egui::Align::Center), knob);
+    (rect, label, knob.inner)
 }
 
 /// Where [`label_knob_row`] put its row, label and knob; read by the

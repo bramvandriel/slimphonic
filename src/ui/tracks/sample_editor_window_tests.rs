@@ -5,7 +5,7 @@ use crate::app_clips::SelectedClipInstance;
 use crate::clip_mix::{tuned, ClipEdits, ClipStretch};
 use crate::clip_placement::PlacementLength;
 use crate::lane_owner::LaneOwner;
-use crate::ui::panel_probe::{accent_frame, button_event, find_text, hover_and_click, knob_beside};
+use crate::ui::panel_probe::{accent_frame, button_event, find_text, hover_and_click};
 use crate::InstrumentKind;
 use sample_asset::{NormalizeMode, SampleEdits};
 use test_tmp::TestDir;
@@ -58,12 +58,21 @@ fn click_pill(app: &mut SlimphonicApp, label: &str) -> Vec<egui::epaint::Clipped
     rested.unwrap()
 }
 
-/// Presses the knob beside `label` and drags it to each of `ups`, in points above the press.
+/// The knob face nearest `label`, beside it or under it.
+fn knob_of(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Rect {
+    let label = find_text(shapes, label).unwrap().center();
+    let mut faces = flat_shapes(shapes);
+    faces.retain(|s| matches!(s, egui::Shape::Circle(c) if c.fill == egui::Color32::BLACK));
+    faces.sort_by_key(|s| s.visual_bounding_rect().center().distance(label) as i32);
+    faces[0].visual_bounding_rect()
+}
+
+/// Presses the knob of `label` and drags it to each of `ups`, in points above the press.
 fn drag_knob(app: &mut SlimphonicApp, label: &str, ups: &[f32]) {
     let ctx = crate::fonts::context();
     let shapes = window_frame(app, &ctx, Vec::new());
-    let knob = knob_beside(&shapes, find_text(&shapes, label).unwrap());
-    let at = |up: f32| knob.unwrap().center() - egui::vec2(0.0, up);
+    let knob = knob_of(&shapes, label);
+    let at = |up: f32| knob.center() - egui::vec2(0.0, up);
     let button = |up, down| button_event(at(up), egui::PointerButton::Primary, down);
     let moved = |up: &f32| egui::Event::PointerMoved(at(*up));
     let mut events = vec![moved(&0.0), button(0.0, true)];
@@ -275,6 +284,37 @@ fn each_pill_changes_its_clip_alone_as_one_undo_step() {
 }
 
 #[test]
+fn the_controls_stand_in_three_groups_over_the_readout() {
+    let (_dir, mut app, id) = app_with_clip();
+    app.open_editor(EditorWindow::Sample(id));
+    let shapes = window_shapes(&mut app);
+    let at = |label| find_text(&shapes, label).expect(label);
+    let y = at("Normalize").center().y;
+    let mut lines = flat_shapes(&shapes);
+    lines.retain(|s| matches!(s, egui::Shape::LineSegment { .. }));
+    let mut rules: Vec<_> = lines.iter().map(|s| s.visual_bounding_rect()).collect();
+    rules.retain(|r| r.height() > 40.0 && r.y_range().contains(y)); // no knob's pointer
+    assert_eq!(rules.len(), 2);
+    let gain = knob_of(&shapes, "Gain");
+    for [a, b, label, c] in [
+        ["Normalize", "Reverse", "Step", "Keep length"],
+        ["Remove DC", "Swap L/R", "Fine", "Keep onsets"],
+    ] {
+        let line = [at(a), at(b), at(label), knob_of(&shapes, label), at(c)];
+        let level = |r: &egui::Rect| (r.center().y - line[0].center().y).abs() < 1.0;
+        assert!(line.iter().all(level), "{line:?}");
+        let row = [&[gain, rules[0]][..], &line[..2], &[rules[1]], &line[2..]].concat();
+        let apart = row.windows(2).all(|w| w[0].right() < w[1].left());
+        assert!(apart, "{row:?}");
+    }
+    let under = |a, b| (at(a).center().x - at(b).center().x).abs() < 1.0;
+    assert!(under("Normalize", "Remove DC") && under("Reverse", "Swap L/R"));
+    assert!(at("Normalize").bottom() < at("Remove DC").top() && at("Gain").bottom() < gain.top());
+    let readout = at("Not stretched"); // the last line, inside the headless 10000 points' margin
+    assert!(gain.bottom() < readout.top() && readout.bottom() <= 9992.0);
+}
+
+#[test]
 fn a_gain_drag_is_one_undo_step_on_its_own_clip_and_the_row_fits_the_narrowest_window() {
     let (dir, mut app, id) = app_with_clip();
     app.create_sample_instance(1, &dir.join("hit.wav"), 8.0);
@@ -322,7 +362,7 @@ fn a_tune_frame_keeps_a_gain_set_since_its_press_and_after_a_refused_one_opens_i
 #[test]
 fn tune_fine_and_the_two_switches_are_each_one_undo_step() {
     for (label, before, after) in [
-        ("Tune", ClipEdits::PLAIN, tuned(700, true, true)),
+        ("Step", ClipEdits::PLAIN, tuned(700, true, true)),
         ("Fine", tuned(700, true, true), tuned(729, true, true)),
         ("Keep length", ClipEdits::PLAIN, tuned(0, false, true)),
         (
@@ -355,7 +395,7 @@ fn a_tape_tune_dragged_out_and_back_returns_the_exact_trim_and_length() {
     let placement = clip.placement;
     app.open_editor(EditorWindow::Sample(id));
     let steps = app.undo.undo_stack.len();
-    drag_knob(&mut app, "Tune", &[8.0, 16.0, 24.0, 16.0, 8.0, 0.0]);
+    drag_knob(&mut app, "Step", &[8.0, 16.0, 24.0, 16.0, 8.0, 0.0]);
     assert_eq!(app.undo.undo_stack.len(), steps + 1);
     let clip = &app.tracks[1].sample_instances[0];
     assert_eq!(clip.edits, tuned(0, false, true));

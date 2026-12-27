@@ -199,6 +199,13 @@ pub(crate) fn sample_edit_pill_width(ui: &egui::Ui) -> f32 {
 pub(crate) fn sample_edit_controls(ui: &mut egui::Ui, edits: SampleEdits) -> Option<SampleEdits> {
     let mut next = edits;
     let width = sample_edit_pill_width(ui);
+    normalize_pill(ui, &mut next, width);
+    swap_stereo_pill(ui, &mut next, width);
+    remove_dc_pill(ui, &mut next, width);
+    (next != edits).then_some(next)
+}
+
+pub(crate) fn normalize_pill(ui: &mut egui::Ui, edits: &mut SampleEdits, width: f32) {
     let steps = CycleValues {
         off: 0,
         once: 1,
@@ -208,12 +215,17 @@ pub(crate) fn sample_edit_controls(ui: &mut egui::Ui, edits: SampleEdits) -> Opt
     let current = normalize_index(edits.normalize);
     let (pill, step) = cycle_pill(ui, current, ["Normalize", "Peak", "RMS"], steps, size);
     if let Some(step) = step {
-        next.normalize = NormalizeMode::from_index(step as i32);
+        edits.normalize = NormalizeMode::from_index(step as i32);
     }
     pill.on_hover_text(text("sampler.normalize"));
+}
+
+pub(crate) fn swap_stereo_pill(ui: &mut egui::Ui, edits: &mut SampleEdits, width: f32) {
     let swap = button_pill(ui, "Swap L/R", edits.swap_stereo, width);
-    next.swap_stereo ^= swap.on_hover_text(text("sampler.swap_stereo")).clicked();
+    edits.swap_stereo ^= swap.on_hover_text(text("sampler.swap_stereo")).clicked();
+}
+
+pub(crate) fn remove_dc_pill(ui: &mut egui::Ui, edits: &mut SampleEdits, width: f32) {
     let remove_dc = button_pill(ui, "Remove DC", edits.remove_dc_offset, width);
-    next.remove_dc_offset ^= remove_dc.on_hover_text(text("sampler.remove_dc")).clicked();
-    (next != edits).then_some(next)
+    edits.remove_dc_offset ^= remove_dc.on_hover_text(text("sampler.remove_dc")).clicked();
 }

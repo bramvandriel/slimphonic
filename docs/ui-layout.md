@@ -325,15 +325,16 @@ conversation, not ad hoc descriptions like "the left panel":
   (`ui/tracks/sample_editor_window.rs`), one at a time: the clip's whole source as it
   sounds, with 6 dB of room above full scale and a quiet line at plus and minus 100 %, what the clip
   trims away dimmed, a line in the selected clip's border colour at each end of the played part (drawn
-  only, not dragged), its fades, the playhead; under it a row with
-  the Gain knob (the clip's gain over the Sampler's slice Gain range, -24 to +12 dB; the lane's gain
-  handle sets values beyond it) and pills, Reverse (greyed, saying why, on a sample of a minute or
-  longer), Normalize (Off, Peak, RMS), Swap L/R and Remove DC; under that Tune (semitones) and Fine
-  (cents), two knobs on the clip's one tune, Keep length (greyed, saying why, on a clip stretched to the
-  song's tempo) and Keep onsets (greyed where it has no effect); each changes this placed
-  clip alone as one undo step; then a line saying what was done to its time. Space plays or stops the
-  song, and the undo keys take the song's own steps. It closes with its clip or track, on an undo past
-  the clip's creation and on Freeze.
+  only, not dragged), its fades, the playhead; under it the controls in three groups between vertical
+  separators. Gain: its label over a large knob (the clip's gain over the Sampler's slice Gain range, -24
+  to +12 dB; the lane's gain handle sets values beyond it). Pills, two by two: Normalize (Off, Peak, RMS)
+  and Reverse (greyed, saying why, on a sample of a minute or longer), over Remove DC and Swap L/R. Tune,
+  two lines of a label, a small knob and a pill: Step (semitones) with Keep length (greyed, saying why, on
+  a clip stretched to the song's tempo), over Fine (cents) with Keep onsets (greyed where it has no
+  effect); both knobs set the clip's one tune. Each control changes this placed clip alone as one undo
+  step; then a line saying what was done to its time. Space plays or stops the song, and the undo keys
+  take the song's own steps. It closes with its clip or track, on an undo past the clip's creation and on
+  Freeze.
   The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
   ruler and the tempo row, one ruler-height tall (`app_sections::ROW_HEIGHT`), drawn only while the song has a
   section (no toggle; the last removal takes it away). Like the ruler it is pinned above the scrolling list;
