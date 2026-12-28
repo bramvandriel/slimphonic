@@ -111,21 +111,16 @@ fn points_left_after_a_menu_delete(app: &mut SlimphonicApp, ctx: &egui::Context)
         pressed,
         modifiers,
     };
-    let x = point(view, ctx, track, 2.0).x;
-    // The menu's "Delete" entry shows once a shift+right-click has landed on the point.
-    let mut y = lane.top() + 2.0;
-    let delete = loop {
-        assert!(y < lane.bottom(), "no point menu opened");
-        let at = egui::pos2(x, y);
-        step(app, shift, vec![egui::Event::PointerMoved(at)]);
-        step(app, shift, vec![button(at, RIGHT, true, shift)]);
-        step(app, shift, vec![button(at, RIGHT, false, shift)]);
-        let out = step(app, NONE, Vec::new());
-        if let Some(rect) = crate::ui::panel_probe::find_text(&out.shapes, "Delete") {
-            break rect.center();
-        }
-        y += 3.0;
-    };
+    // On the point itself: a press above it opens the clip's menu, which then covers the point.
+    let map = AutomationLaneMap::new(clip_box(lane, lane.left(), lane.right()), 0.0, 4.0);
+    let at = egui::pos2(point(view, ctx, track, 2.0).x, map.value_to_y(60.0));
+    step(app, shift, vec![egui::Event::PointerMoved(at)]);
+    step(app, shift, vec![button(at, RIGHT, true, shift)]);
+    step(app, shift, vec![button(at, RIGHT, false, shift)]);
+    let out = step(app, NONE, Vec::new());
+    let delete = crate::ui::panel_probe::find_text(&out.shapes, "Delete")
+        .expect("the point menu opened")
+        .center();
     step(app, NONE, vec![egui::Event::PointerMoved(delete)]);
     step(app, NONE, vec![button(delete, LEFT, true, NONE)]);
     step(app, NONE, vec![button(delete, LEFT, false, NONE)]);
@@ -309,7 +304,7 @@ fn a_listen_from_the_middle_of_a_clip_ramps_in_and_follows_its_fade_out() {
     let (mut app, ctx, driver) = sample_rig(false);
     app.tracks[3].sample_instances[0].fade_out.manual_secs = Some(1.0);
     // Two beats in: the last second of the clip is its fade-out, 72_000 frames into the file.
-    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.0, true);
+    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.1, true);
     let gain = crate::clip_mix::gain_linear(6.0) * crate::audio::pan_law(0.5).0;
     let fade = |f: usize| out[2 * f] / ramp_at(72_000, f, gain);
     assert!(fade(60) < 0.6, "the start ramps in: {}", fade(60));
@@ -323,7 +318,7 @@ fn a_listen_on_a_long_clip_renders_a_second_at_the_press_and_the_rest_a_chunk_a_
     let (mut app, ctx, driver) = sample_rig(false);
     app.tracks[3].sample_instances[0].placement.length =
         crate::clip_placement::PlacementLength::Pinned(8.0);
-    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.0, true);
+    let out = listen_heard((&mut app, &ctx, &driver), 3, 4.1, true);
     assert!(
         out[2 * 47_990] != 0.0 && out[2 * 48_100] == 0.0,
         "one second, then a gap"

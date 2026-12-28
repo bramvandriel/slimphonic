@@ -306,7 +306,7 @@ impl SlimphonicApp {
     /// Reset view: the zoom and scroll of a fresh project and every track at
     /// its standard height.
     pub(crate) fn reset_view(&mut self) {
-        self.tracks_view.tracks_visible_bars = crate::audio::TIMELINE_BARS as f32;
+        self.tracks_view.tracks_visible_bars = crate::app_state::TracksView::HOME_VISIBLE_BARS;
         self.tracks_view.tracks_scroll_beats = 0.0;
         self.reset_track_heights();
     }
@@ -901,7 +901,7 @@ mod tests {
         press(&mut app, &ctx, egui::Key::Num0, CTRL);
         assert_eq!(
             app.tracks_view.tracks_visible_bars,
-            crate::audio::TIMELINE_BARS as f32
+            crate::app_state::TracksView::HOME_VISIBLE_BARS
         );
         assert_eq!(app.tracks_view.tracks_scroll_beats, 0.0);
     }
@@ -926,10 +926,7 @@ mod tests {
         }
         press(&mut app, &ctx, Plus, CTRL);
         press(&mut app, &ctx, Num0, CTRL_SHIFT);
-        assert_eq!(
-            app.tracks_view.tracks_visible_bars,
-            crate::audio::TIMELINE_BARS as f32
-        );
+        assert_eq!(app.tracks_view.tracks_visible_bars, before);
     }
 
     #[test]

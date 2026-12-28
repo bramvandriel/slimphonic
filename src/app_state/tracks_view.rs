@@ -1,7 +1,7 @@
 //! The Tracks pane's view state: scroll, zoom, follow mode and the row layout
 //! the Tracks pane and the Mixer both draw from.
 
-use crate::{app_follow, audio, settings, track_layout};
+use crate::{app_follow, settings, track_layout};
 use eframe::egui;
 
 pub(crate) struct TracksView {
@@ -75,6 +75,10 @@ impl ClipsInFlight {
 }
 
 impl TracksView {
+    /// The opening zoom: the right edge falls on no bar or beat line, so the lanes read as
+    /// going on past it, not as a fixed page that fits.
+    pub(crate) const HOME_VISIBLE_BARS: f32 = 7.7;
+
     pub(crate) fn new(track_layout_config: settings::TrackLayoutConfig) -> Self {
         Self {
             selected_clip_rect: None,
@@ -84,7 +88,7 @@ impl TracksView {
             scroll_to_track: None,
             track_layout_config,
             track_layout: Default::default(),
-            tracks_visible_bars: audio::TIMELINE_BARS as f32,
+            tracks_visible_bars: Self::HOME_VISIBLE_BARS,
             tracks_scroll_beats: 0.0,
             follow: app_follow::FollowMode::Off,
             follow_animation: None,

@@ -884,7 +884,7 @@ fn dragging_one_samples_clip_past_anothers_start_swaps_no_rows() {
     let mid = app.tracks_view.track_layout_config.standard_height / 2.0;
     let (from, to) = (
         on_row(&mut app, &ctx, row, 0.8, mid),
-        on_row(&mut app, &ctx, row, 1.8, mid),
+        on_row(&mut app, &ctx, row, 2.0, mid),
     );
     drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
     settle(&mut app);
