@@ -104,7 +104,7 @@ fn spans(clip: &MidiClip) -> Vec<(f32, f32)> {
 }
 
 #[test]
-fn a_border_strip_stretches_the_selection_and_a_click_or_a_press_beside_it_does_not() {
+fn in_every_tool_but_listen_a_border_strip_stretches_the_selection_and_a_click_does_not() {
     let mut h = Harness::new();
     let none = egui::Modifiers::NONE;
     let fine = holding(crate::controls::current().grid());
@@ -120,24 +120,35 @@ fn a_border_strip_stretches_the_selection_and_a_click_or_a_press_beside_it_does_
         (fine, 0.5, 4.0, 3.0, 6.08, [(0.0, 0.76), (0.76, 0.76)], 2),
         // notes already shorter than the smallest length do not jump at the press
         (none, 0.01, 4.0, 3.0, 2.0, [(0.0, 0.01), (0.5, 0.01)], 2),
-        // a click on the strip keeps the selection; a press 7 px out starts a rubber band
+        // a click on the strip keeps the selection; a press 7 px out is the tool's own, in Edit
+        // a rubber band
         (none, 0.5, 4.0, 3.0, 4.0, [(0.0, 0.5), (0.5, 0.5)], 2),
         (none, 0.5, 4.0, 7.0, 6.0, [(0.0, 0.5), (0.5, 0.5)], 0),
     ];
-    for (held, len, from, dx, to, expected, selected) in table {
+    for (mode, row) in EditTool::ALL
+        .into_iter()
+        .flat_map(|m| table.map(|row| (m, row)))
+    {
+        let (held, len, from, dx, to, expected, selected) = row;
+        if selected == 0 && mode != EditTool::Edit {
+            continue;
+        }
+        h.mode = mode;
         h.modifiers = held;
         let mut clip = boxed_pair(&mut h, len);
         let before = spans(&clip);
         stretch_drag(&mut h, &mut clip, (from, dx), to);
         let got = spans(&clip);
+        let expected = if mode.edits() { &expected[..] } else { &before };
         let off: f32 = got
             .iter()
             .zip(expected)
             .map(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs())
             .sum();
-        assert!(off < 0.005, "{from} {dx} {to}: {got:?}");
-        assert_eq!(undo_depth(&clip), (got != before) as usize, "{to}");
-        assert_eq!(clip.selected_notes.len(), selected, "{from} {dx} {to}");
+        assert!(off < 0.005, "{mode:?} {from} {dx} {to}: {got:?}");
+        assert_eq!(got.len(), 2, "{mode:?} {to}: none painted, none cut");
+        assert_eq!(undo_depth(&clip), (got != before) as usize, "{mode:?} {to}");
+        assert_eq!(clip.selected_notes.len(), selected, "{mode:?} {from} {to}");
     }
     h.modifiers = none;
 }

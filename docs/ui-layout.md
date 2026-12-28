@@ -914,7 +914,7 @@ in every tool, no outline): rounded out to whole bars, or tight around the notes
 that made the selection was released with the grid modifier held (`MidiClip::tight_box`, the
 selected ids at that release; the box is tight only while it equals the selection, so
 paste, duplicate or a copy drag (new ids) gives a bar-rounded box again; arrow keys, or Ctrl+A
-over the same notes, keep it tight). It is at least 3 rows high. In Edit its left and right
+over the same notes, keep it tight). It is at least 3 rows high. In Edit, Paint and Cut (there with the primary button; not in Listen) its left and right
 borders are **handles**: a 6 px strip just outside each border over the box's full height (just
 inside at beat 0), a note under the pointer wins, a click on a strip does nothing. Dragging one
 (`DragState::Stretch`) scales the selected notes' starts, ends and curve points about the other

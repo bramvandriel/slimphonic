@@ -1592,9 +1592,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     if let Some((rect, left)) = resize_edge {
         crate::ui::widgets::paint_crop_edge(&grid_painter, rect, left);
     }
-    // The box's border handle under `pos`: Edit only, and a note under the pointer wins.
+    // The box's border handle under `pos`: not in Listen, and a note under the pointer wins.
     let strip_at = |pos: egui::Pos2, notes: &[MidiNote]| {
-        let rect = box_rect.filter(|_| mode == EditTool::Edit && pos.x >= grid_rect.left())?;
+        let rect = box_rect.filter(|_| mode.edits() && pos.x >= grid_rect.left())?;
         if hit_test(pos, notes).is_some() || swallowed(pos, notes) {
             return None;
         }
@@ -1647,7 +1647,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
             // A press on the key column or on a locked line starts no gesture.
             let in_grid = pos.x >= grid_rect.left() && !swallowed(pos, notes);
-            if in_grid && mode == EditTool::Cut {
+            let on_handle = !secondary_cut_drag && strip_at(pos, notes).is_some();
+            if in_grid && mode == EditTool::Cut && !on_handle {
                 // On a note or on empty space alike: nothing moves, the line is cut on release.
                 select_box.cancel(ui.ctx());
                 cut_line.press(ui.ctx(), pos, secondary_cut_drag);
