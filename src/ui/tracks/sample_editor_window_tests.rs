@@ -397,6 +397,48 @@ fn each_pill_changes_its_clip_alone_as_one_undo_step() {
 }
 
 #[test]
+fn the_kept_onsets_are_ticked_where_they_sound_and_counted_and_none_when_they_do_nothing() {
+    let dropped = texts::text("sample_editor.onsets_dropped");
+    let some = Some(vec![0.5, 0.75]);
+    // The ratio, reversed, the edits, what the render kept; the ticks over the length, the text.
+    #[rustfmt::skip]
+    let rows = [
+        (2.0, false, ClipEdits::PLAIN, some.clone(), vec![0.25, 0.375], Some("2 onsets")),
+        (1.0, true, tuned(300, true, true), some.clone(), vec![0.5, 0.25], Some("2 onsets")),
+        (2.0, true, ClipEdits::PLAIN, some.clone(), vec![0.75, 0.625], Some("2 onsets")),
+        (2.0, false, ClipEdits::PLAIN, None, vec![], Some(dropped)),
+        (2.0, false, tuned(0, false, false), some.clone(), vec![], None),
+        (1.0, false, ClipEdits::PLAIN, some, vec![], None),
+    ];
+    for (ratio, reversed, edits, kept, ticks, says) in rows {
+        let (_dir, mut app, id) = app_with_clip();
+        let clip = &mut app.tracks[1].sample_instances[0];
+        (clip.stretch, clip.reversed, clip.edits) = (ClipStretch::Ratio(ratio), reversed, edits);
+        let key = crate::decoded_audio::ClipAudioKey::of(clip, f64::from(ratio));
+        app.clip_audio.onsets.insert(key, kept);
+        app.open_editor(EditorWindow::Sample(id));
+        let shapes = window_shapes(&mut app);
+        let color = theme::palette().onset_tick;
+        let x = |s: egui::Shape| match s {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
+                Some(points[0].x)
+            }
+            _ => None,
+        };
+        let drawn: Vec<f32> = flat_shapes(&shapes).into_iter().filter_map(x).collect();
+        let wave = fills(&shapes, clip_content_color());
+        let (left, right) = (wave[0].left(), wave.last().unwrap().right());
+        let at = |x: &f32| (x - left) / (right - left);
+        assert_eq!(drawn.len(), ticks.len(), "{ratio} {reversed} {edits:?}");
+        let near = |(x, want): (&f32, &f32)| (at(x) - want).abs() < 0.002;
+        assert!(drawn.iter().zip(&ticks).all(near), "{drawn:?} {ticks:?}");
+        for text in ["2 onsets", dropped] {
+            assert_eq!(find_text(&shapes, text).is_some(), says == Some(text));
+        }
+    }
+}
+
+#[test]
 fn the_controls_stand_in_three_groups_over_the_readout() {
     let (_dir, mut app, id) = app_with_clip();
     app.open_editor(EditorWindow::Sample(id));

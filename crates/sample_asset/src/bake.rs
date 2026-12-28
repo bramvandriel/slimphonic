@@ -33,6 +33,9 @@ pub struct Baked {
     pub samples: Vec<f32>,
     /// Where the source's frames landed in `samples`; `None` when neither stretched nor tuned.
     pub map: Option<TimeMap>,
+    /// The onsets whose attacks were kept, in frames of the edited source; `None` when there
+    /// were too many for this stretch and none was.
+    pub onsets: Option<Vec<usize>>,
 }
 
 /// Prepares `asset` as `request` says; the asset's own edits do not count. `None` once
@@ -51,7 +54,11 @@ pub fn bake(
     };
     let tune = request.tune_cents;
     if request.ratio == 1.0 && tune == 0 {
-        return Some(Baked { samples, map: None });
+        return Some(Baked {
+            samples,
+            map: None,
+            onsets: Some(Vec::new()),
+        });
     }
     let input = StretchInput {
         interleaved: &samples,
@@ -62,17 +69,18 @@ pub fn bake(
     // the pitch moves, the length does not. Past `RATIO_RANGE` the stretch is clamped and
     // so is the pitch (the length stays right).
     let stretch_ratio = request.ratio * (f64::from(tune) / 1200.0).exp2();
+    let mut onsets = Vec::new();
     let mut stretched = if request.quick {
         stretch_quick(&input, stretch_ratio, abort)?
     } else {
-        let onsets = if request.keep_onsets {
+        if request.keep_onsets {
             let mono = onsets::mono_of(&samples, channels);
-            onsets::detect(&mono, sample_rate, &onsets::Config::DEFAULT)
-        } else {
-            Vec::new()
-        };
+            onsets = onsets::detect(&mono, sample_rate, &onsets::Config::DEFAULT);
+        }
         stretch_offline(&input, stretch_ratio, &onsets, abort)?
     };
+    // A note says the stretch kept none of them.
+    let onsets = stretched.notes.is_empty().then_some(onsets);
     if tune != 0 {
         // A build overtaken during the stretch is dropped, never handed on without its tune.
         if abort() {
@@ -85,6 +93,7 @@ pub fn bake(
     Some(Baked {
         samples: stretched.samples,
         map: Some(stretched.map),
+        onsets,
     })
 }
 

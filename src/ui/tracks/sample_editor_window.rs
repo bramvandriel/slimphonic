@@ -5,13 +5,14 @@
 use super::fade_handles::{lane_cursor, shifted_gain_db, FadeDrag, FadeHandles, HandlePlace};
 use super::*;
 use crate::clip_mix::{ratio_q, ClipEdits, ClipFade, ClipStretch, ResolvedClip, FALLBACK_RATE};
+use crate::decoded_audio::KeptOnsets;
 use crate::edit_history::{GestureEdge, UndoStep};
 use crate::tempo_map::TempoMap;
 use crate::ui::widgets::{
     button_pill, l_knob_column_width, label_knob_row_of, label_knob_row_width, normalize_pill,
     pill_width_for, remove_dc_pill, sample_edit_pill_width, swap_stereo_pill, undo_redo_keys,
     waveform_playhead_ui, widget_state_scope, widget_state_scope_why, DisplaySound, IntKnob,
-    KnobFormat, KnobSize, NoteStrip, SampleDisplay, ValueKnob, WaveView, WidgetState,
+    KnobFormat, KnobSize, MarkerBand, NoteStrip, SampleDisplay, ValueKnob, WaveView, WidgetState,
     HANDLE_RADIUS_NEAR, NOTE_STRIP_HEIGHT, PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
@@ -23,6 +24,9 @@ const STEP_REACH: i32 = 24;
 /// The level at the waveform's edge, linear (+6 dB): a clip's gain does not clip, so what it
 /// lifts past full scale is drawn.
 const HEADROOM: f32 = 2.0;
+
+/// A kept onset's tick as a share of the plot's height: the Slicer's strongest.
+const ONSET_TICK: f32 = 0.25;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 297.0);
 /// Wide enough for the three groups of controls.
@@ -67,6 +71,9 @@ pub(super) struct SampleEditorView<'a> {
     to_tempo: bool,
     /// `ClipEdits::onsets_matter`.
     onsets_matter: bool,
+    /// Where the kept attacks sound, once the full render is there and while Keep onsets does
+    /// something.
+    onsets: Option<KeptOnsets>,
     gain_db: f32,
     /// What the picture is drawn with: the clip's gain and Normalize's, linear.
     gain: f32,
@@ -201,6 +208,15 @@ impl SlimphonicApp {
         let names = analyses.names(&sample.path, inst.edits.tune_cents, self.key);
         let names = names.into_iter();
         let names = names.map(|area| area.placed(file_secs_per_sec, mirrored_in));
+        let onsets_matter = inst.edits.onsets_matter(ratio_q(ratio));
+        let onsets = (self.clip_audio.onsets.get(&key))
+            .filter(|_| onsets_matter && inst.edits.keep_onsets)
+            .cloned();
+        // Not `NamedArea::placed`: these are seconds of the render already, uneven as it is.
+        let onsets = onsets.map(|kept| {
+            let placed = |at| mirrored_in.map_or(at, |length| length - at);
+            kept.map(|kept| kept.into_iter().map(placed).collect())
+        });
         Some(SampleEditorView {
             sample,
             total_secs,
@@ -222,7 +238,8 @@ impl SlimphonicApp {
             clip_edits: inst.edits,
             fades: [inst.fade_in, inst.fade_out],
             to_tempo: inst.stretch == ClipStretch::ToTempo,
-            onsets_matter: inst.edits.onsets_matter(ratio_q(ratio)),
+            onsets_matter,
+            onsets,
             gain_db: inst.gain_db,
             gain: clip.as_ref().map_or(1.0, |c| c.gain) * self.clip_audio.normalize_gain(inst),
             fade_color: track_color(track),
@@ -316,7 +333,19 @@ fn draw_sample_editor(
                 let tune = draw_tune(ui, editor, view);
                 action = fades.or(gain).or(pills).or(tune);
             });
-            ui.label(&view.readout);
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            let line = egui::vec2(ui.available_width(), line);
+            ui.allocate_ui_with_layout(line, centred, |ui| {
+                ui.label(&view.readout);
+                // Under Keep onsets, not beside it: the narrowest window has no room there.
+                if let Some(kept) = &view.onsets {
+                    ui.separator();
+                    ui.label(match kept {
+                        Some(at) => texts::fill("sample_editor.onsets_kept", &[("n", &at.len())]),
+                        None => texts::text("sample_editor.onsets_dropped").to_string(),
+                    });
+                }
+            });
         });
         // Its own OS window, so the main window's key checks never see these.
         let typing = ui.ctx().egui_wants_keyboard_input();
@@ -544,6 +573,10 @@ fn draw_picture(
     for y in [-full, full].map(|dy| plot.rect.center().y + dy) {
         let line = egui::Stroke::new(1.0_f32, quiet);
         ui.painter().hline(plot.rect.x_range(), y, line);
+    }
+    let (tick, color) = (plot.rect.height() * ONSET_TICK, theme::palette().onset_tick);
+    for &at in view.onsets.iter().flatten().flatten() {
+        plot.tick(ui, at / total, MarkerBand::Lower, tick, color);
     }
     if let Some(clip) = &view.clip {
         // An end can stand a rounding step outside the plot: `x_of` keeps it, the clip shows it.

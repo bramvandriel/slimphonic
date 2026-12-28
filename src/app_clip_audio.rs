@@ -5,7 +5,8 @@
 use crate::audio::{AudioBuffer, ClipSchedule, ScheduledClip, Swap};
 use crate::clip_mix::{correlation, ResolvedClip};
 use crate::decoded_audio::{
-    ClipAudioKey, ClipDecodeWorker, DecodeResult, Decoded, DecodedAudioCache, Quality, WantedKey,
+    ClipAudioKey, ClipDecodeWorker, DecodeResult, Decoded, DecodedAudioCache, KeptOnsets, Quality,
+    WantedKey,
 };
 use crate::SlimphonicApp;
 use sample_asset::Measures;
@@ -32,6 +33,8 @@ pub(crate) struct ClipAudio {
     /// The measures of each sample heard so far, by its id and whether Remove DC is on: the
     /// stretch and the other edits leave them as they are.
     measures: HashMap<(u64, bool), Measures>,
+    /// What each full render in `cache` kept of its onsets.
+    pub(crate) onsets: HashMap<ClipAudioKey, KeptOnsets>,
     worker: ClipDecodeWorker,
     /// `(key, rate)` asked of the worker and not yet fully answered: a quick render may
     /// be cached already, the full one (or a `Superseded`) is still to come.
@@ -282,6 +285,7 @@ impl ClipAudio {
     pub(crate) fn clear(&mut self) {
         self.cache.clear();
         self.measures.clear();
+        self.onsets.clear();
         self.pending.clear();
         self.sent.clear();
         self.failed.clear();
@@ -404,6 +408,7 @@ impl SlimphonicApp {
         }
         keep.extend(named.into_iter().map(ClipAudioKey::plain));
         self.clip_audio.cache.retain(|key| keep.contains(key));
+        (self.clip_audio.onsets).retain(|key, _| keep.contains(key));
         let library: HashSet<u64> = self.sample_library.iter().map(|c| c.id).collect();
         self.clip_audio.failed.retain(|id, _| library.contains(id));
     }
@@ -673,7 +678,7 @@ impl SlimphonicApp {
             ));
         }
         match decoded.result {
-            DecodeResult::Ok((buffer, measures)) => {
+            DecodeResult::Ok((buffer, measures, onsets)) => {
                 let of = (key.sample_id, key.edits.remove_dc);
                 audio.measures.insert(of, measures);
                 let complete = audio.cache.get(&key, decoded.rate).is_some()
@@ -683,6 +688,7 @@ impl SlimphonicApp {
                 }
                 if full {
                     audio.failed.remove(&key.sample_id);
+                    audio.onsets.insert(key, onsets);
                 }
                 audio.cache.insert(key, decoded.rate, buffer);
                 true
@@ -1103,6 +1109,8 @@ mod tests {
         let (mut app, path) = app_with_clip_of("keep_onsets", &wav);
         stretch_to(&mut app, 1.5);
         settled_at_beat_half(&mut app);
+        let kept = app.clip_audio.onsets.values().flatten();
+        assert!(kept.map(Vec::len).max() >= Some(7), "the full render's");
         let before = schedule_of(&app).clips[0].clone();
         set_sound(&mut app, tuned(0, true, false), None);
         app.publish_clip_schedules();

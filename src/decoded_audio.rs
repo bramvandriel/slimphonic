@@ -141,9 +141,13 @@ pub(crate) enum Quality {
     Full,
 }
 
+/// Where the attacks Keep onsets kept sound in a full render, in its seconds, forward; `None`
+/// when there were too many for the stretch and it kept none.
+pub(crate) type KeptOnsets = Option<Vec<f32>>;
+
 /// A finished buffer and, always (any one answer may come alone), the measures of the source after
 /// Remove DC, before the stretch.
-pub(crate) type Rendered = (Arc<AudioBuffer>, Measures);
+pub(crate) type Rendered = (Arc<AudioBuffer>, Measures, KeptOnsets);
 
 pub(crate) enum DecodeResult {
     Ok(Rendered),
@@ -243,7 +247,7 @@ pub(crate) fn render(
         ..ClipAudioKey::plain(0)
     };
     prepared(&original, rate, &key, Quality::Full, &|| false)
-        .map(|(buffer, _)| buffer)
+        .map(|(buffer, ..)| buffer)
         .ok_or_else(|| "the stretch was aborted".to_string())
 }
 
@@ -261,7 +265,7 @@ fn prepared(
     let mirrored = sample_asset::reversible(source.len() / 2, rate);
     if key.is_plain() && !mirrored {
         let measures = sample_asset::measure(source, 2, false);
-        return Some((original.clone(), measures));
+        return Some((original.clone(), measures, Some(Vec::new())));
     }
     let request = BakeRequest {
         edits: SampleEdits {
@@ -279,13 +283,19 @@ fn prepared(
     source.set_edits(request.edits);
     // Always, not only for a normalized clip: turning Normalize on renders nothing.
     let measures = source.measures();
-    let mut asset = SampleAsset::new(2, rate, bake(source, &request, abort)?.samples);
+    let baked = bake(source, &request, abort)?;
+    // Through the map: between the kept attacks the stretch is not even.
+    let played = |at| (baked.map.as_ref()).map_or(at, |map| map.map_frame(at));
+    let secs = |at: usize| (played(at as f64) / f64::from(rate)) as f32;
+    let onsets = baked.onsets.map(|at| at.into_iter().map(secs).collect());
+    let mut asset = SampleAsset::new(2, rate, baked.samples);
     let frames = asset.frame_count();
     if mirrored {
         asset = with_mirror(&asset);
     }
     let samples = asset.into_raw_data();
-    Some((Arc::new(AudioBuffer { samples, frames }), measures))
+    let buffer = Arc::new(AudioBuffer { samples, frames });
+    Some((buffer, measures, onsets))
 }
 
 struct Job {
@@ -730,7 +740,7 @@ mod tests {
 
     fn buffer_of(decoded: Decoded) -> Arc<AudioBuffer> {
         match decoded.result {
-            DecodeResult::Ok((buffer, _)) => buffer,
+            DecodeResult::Ok((buffer, ..)) => buffer,
             DecodeResult::Superseded => panic!("superseded"),
             DecodeResult::Err(e) => panic!("{e}"),
         }
@@ -766,6 +776,42 @@ mod tests {
             let buffer = buffer_of(decoded);
             assert_eq!(buffer.frames, 36_000);
             assert_eq!(buffer.played(false).len(), 72_000);
+        }
+    }
+
+    #[test]
+    fn a_full_render_says_where_its_kept_attacks_sound_or_that_it_kept_none() {
+        // Close hits, then far ones: a plain ratio would put the later ones elsewhere.
+        let apart = [12_000, 18_000, 24_000, 30_000, 60_000];
+        let dense: Vec<usize> = (1..24).map(|k| k * 4_000).collect();
+        for (hits, kept) in [(&apart[..], true), (&dense[..], false)] {
+            let hit = |i: usize| {
+                let since = hits.iter().filter(|&&at| at <= i).max().map(|at| i - at);
+                let level = since.map_or(0.0, |s| (-(s as f32) / 600.0).exp());
+                level * (i as f32 * 1.7).sin()
+            };
+            let samples: Vec<f32> = (0..96_000).flat_map(|i| [hit(i); 2]).collect();
+            let original = Arc::new(AudioBuffer {
+                frames: 96_000,
+                samples,
+            });
+            let key = ClipAudioKey {
+                ratio_q: crate::clip_mix::ratio_q(1.5),
+                ..ClipAudioKey::plain(0)
+            };
+            let full = prepared(&original, 48_000, &key, Quality::Full, &|| false);
+            let (buffer, _, onsets) = full.unwrap();
+            assert_eq!(onsets.is_some(), kept);
+            let Some(onsets) = onsets else { continue };
+            assert_eq!(onsets.len(), hits.len(), "{onsets:?}");
+            for at in onsets {
+                let at = (at * 48_000.0) as usize;
+                let loudest = |from: usize, to: usize| {
+                    let part = &buffer.samples[2 * from..2 * to];
+                    part.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+                };
+                assert!(loudest(at, at + 200) > 0.8 && loudest(at - 300, at - 50) < 0.1);
+            }
         }
     }
 
@@ -818,7 +864,7 @@ mod tests {
                     .find(|d| d.key.ratio_q == ratio_q && d.quality == quality)
                     .expect("both passes of both ratios answer");
                 match &decoded.result {
-                    DecodeResult::Ok((buffer, _)) => assert_eq!(buffer.frames, frames),
+                    DecodeResult::Ok((buffer, ..)) => assert_eq!(buffer.frames, frames),
                     _ => panic!("rendered"),
                 }
             }
