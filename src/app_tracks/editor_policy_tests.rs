@@ -472,7 +472,6 @@ fn a_pinned_window_survives_escape() {
     assert!(app.editor_pins.is_pinned(EditorWindow::Instrument(id)));
 }
 
-/// The main window gets the focus when the user closes a wrapper, not when the app does.
 #[test]
 fn the_close_button_unpins_first_and_closes_second_focusing_the_main_window() {
     let (mut app, ctx) = app_with_layout();
@@ -504,18 +503,20 @@ fn the_close_button_unpins_first_and_closes_second_focusing_the_main_window() {
             .commands
             .contains(&egui::ViewportCommand::Focus)
     };
+    let escape = || ctx.data_mut(|d| d.insert_temp(EditorEscape::id(), true));
     let instrument = EditorWindow::Instrument(app.tracks[a].id);
     for window in [instrument, EditorWindow::Effect(slot.id)] {
         pin(&mut app, window);
-        frame(&mut app, false);
+        escape();
+        assert!(!frame(&mut app, false), "{window:?}: pinned, it stays");
         assert!(!frame(&mut app, true), "{window:?}: only unpinned");
         assert_eq!(app.open_editor_window(), Some(window), "the window stays");
         assert!(!app.editor_pins.is_pinned(window), "the toggle went dark");
         assert!(frame(&mut app, true), "{window:?}: the main window's focus");
         assert!(app.open_editor_window().is_none());
         app.open_editor(window);
-        app.close_editor();
-        assert!(!frame(&mut app, false), "{window:?}: closed by the app");
+        escape();
+        assert!(frame(&mut app, false), "{window:?}: Escape too");
     }
 }
 

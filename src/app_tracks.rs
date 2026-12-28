@@ -1337,10 +1337,16 @@ impl SlimphonicApp {
     /// Run once per frame after every window drew: applies
     /// `editor_close_requests` and an Escape an editor window reported.
     pub(crate) fn apply_editor_close_policy(&mut self, ctx: &egui::Context, close: bool) {
-        let escaped_in_editor = ctx.data_mut(|d| d.remove_temp::<bool>(EditorEscape::id()));
-        if close || escaped_in_editor.unwrap_or(false) {
+        let escaped_in_editor =
+            ctx.data_mut(|d| d.remove_temp::<bool>(EditorEscape::id())) == Some(true);
+        if close || escaped_in_editor {
             crate::embedded_gui::gui_debug!("Escape: closing the open editor");
+            let open = self.open_editor_windows().len();
             self.close_editor();
+            if escaped_in_editor && self.open_editor_windows().len() < open {
+                // As a wrapper's [X]: not another program's window.
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            }
         }
         // A pin ends with its window, whoever closed it (a deleted slot, a window's own X).
         if self.editor_pins.any() {

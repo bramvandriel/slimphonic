@@ -36,13 +36,14 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetAncestor,
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsChild,
-    IsWindow, LoadCursorW, RegisterClassW, SetForegroundWindow, SetParent, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, CW_USEDEFAULT, GA_PARENT, GA_ROOT,
-    GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCDESTROY, WM_NULL, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, RegisterClassW, SetForegroundWindow,
+    SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, CW_USEDEFAULT,
+    GA_PARENT, GA_ROOT, GWLP_HWNDPARENT, GWL_STYLE, HWND_TOP, IDC_ARROW, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL,
+    WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_NCDESTROY, WM_NULL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// The main window, recorded once at startup.
@@ -425,7 +426,10 @@ impl EditorWindow {
             if !show {
                 ShowWindow(window, SW_HIDE);
             } else if !cfg!(test) {
-                ShowWindow(window, SW_SHOWNORMAL);
+                // Not while it shows: this would undo a maximise or a snap.
+                if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+                    ShowWindow(window, SW_SHOWNORMAL);
+                }
                 SetForegroundWindow(window);
             }
         }
