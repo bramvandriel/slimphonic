@@ -310,7 +310,7 @@ fn draw_instrument_window(
     }
 
     let sample = (track.slot.handle()).and_then(|h| h.sample_path.lock_ignore_poison().clone());
-    let key = (keyboard_layout.root, keyboard_layout.scale);
+    let key = keyboard_layout.note_key();
     track.view.sampler_waveform_cache.note_strip = super::super::widgets::NoteStrip {
         names: sample.map_or(Vec::new(), |path| analyses.names(&path, 0, key)),
         tone: super::super::tracks::dark(super::super::tracks::track_color(track)),

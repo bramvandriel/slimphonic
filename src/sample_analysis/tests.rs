@@ -44,7 +44,7 @@ fn a_wanted_file_gets_its_areas_once() {
     table.want(&wanted, None);
     assert_eq!(table.of(&path), Analysis::Waiting);
     let names = |table: &SampleAnalyses| -> Vec<String> {
-        let names = table.names(&path, 0, DEFAULT_KEY).into_iter();
+        let names = table.names(&path, 0, Some(DEFAULT_KEY)).into_iter();
         names.map(|area| area.name).collect()
     };
     assert_eq!(names(&table), ["…"]);
@@ -86,7 +86,9 @@ fn names_are_tuned_and_spelt_by_the_key_unless_too_little_lies_in_its_scale() {
                 certainty: 1.0,
             })
             .collect();
-        let names = area_names(&areas, tune, key).into_iter().map(|a| a.name);
+        let names = area_names(&areas, tune, Some(key))
+            .into_iter()
+            .map(|a| a.name);
         assert_eq!(names.collect::<Vec<_>>().join(" "), expected);
     }
 }

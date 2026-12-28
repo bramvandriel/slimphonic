@@ -534,6 +534,7 @@ impl SlimphonicApp {
             let row_visuals =
                 crate::track_selection::row_visuals(&self.tracks, &self.selection);
             let midi_lanes = crate::track_hierarchy::midi_lane_ids(&self.tracks);
+            let note_key = self.keyboard_layout().note_key();
             let mut row = RowCtx {
                 midi_lanes: &midi_lanes,
                 will_record_midi: &will_record_midi,
@@ -543,7 +544,7 @@ impl SlimphonicApp {
                 libs: &libs,
                 note_names: note_strips::NoteNames {
                     analyses: &self.sample_files.analyses,
-                    key: self.key,
+                    key: note_key,
                 },
                 selection: &self.selection,
                 ab_listened: self.tracks_view.ab.listened,

@@ -4609,8 +4609,8 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   entry follows a path that Save rewrites.
 - **Left, one assembly:** `ui/tracks/note_strips.rs` and `ui/tracks/sample_editor_window.rs` each build a
   clip's names (tune, ratio, mirror); the next unit in either makes it one function.
-- **Open for Bram:** the strip spells by the project's key and ignores the "Note names" choice each
-  machine keeps (`KeyboardLayout::note_key`).
+- **Spelling** (Bram, 2026-12-28: "Setting first"): the "Note names" choice each machine keeps
+  (`KeyboardLayout::note_key`) comes first; the project's key counts only under By key.
 
 ## What a MIDI clip plays on (`plans/20261227.ClipPlaysOn.md` v2.1, 2026-12-27, not built)
 

@@ -158,6 +158,35 @@ fn each_name_stands_where_the_clip_plays_its_area() {
     }
 }
 
+#[test]
+fn names_are_spelt_as_the_piano_roll_spells_them_under_either_note_names_setting() {
+    use crate::computer_keyboard::{KeyboardScale, NoteSpelling};
+    use crate::midi_clip::{note_name_in_key, pitch_class_name_in_key};
+    let (kind, bass) = (Kind::Major, None);
+    let chord = Reading::Chord {
+        root: 10,
+        kind,
+        bass,
+    };
+    let (mut app, _dir) = song(&[0.0], &[(0.0, 2.0, Reading::Note(58)), (2.0, 4.0, chord)]);
+    app.key = (5, KeyboardScale::Major);
+    let editor = app.sample_editor_for(app.tracks[0].sample_instances[0].id);
+    for (spelling, expected) in [
+        (NoteSpelling::Plain, ["A#3", "A#"]),
+        (NoteSpelling::ByKey, ["Bb3", "Bb"]),
+    ] {
+        app.computer_keys.spelling = spelling;
+        let key = app.keyboard_layout().note_key();
+        let roll = [note_name_in_key(58, key), pitch_class_name_in_key(58, key)];
+        assert_eq!(roll, expected);
+        let lane = drawn(&mut app).2.into_iter().map(|(name, _)| name);
+        assert_eq!(lane.collect::<Vec<_>>(), expected, "{spelling:?}");
+        let view = app.sample_editor_view(editor.as_ref().unwrap()).unwrap();
+        let names = view.note_strip.names.into_iter().map(|area| area.name);
+        assert_eq!(names.collect::<Vec<_>>(), expected, "{spelling:?}");
+    }
+}
+
 /// Both clips, the lower first, play the file as if from beat 4 up to beat 12.
 #[test]
 fn an_overlap_is_named_once_when_both_clips_read_the_same_and_left_empty_otherwise() {

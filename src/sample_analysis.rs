@@ -117,7 +117,12 @@ impl SampleAnalyses {
 
     /// The names a strip shows for the file at `path`, in the file's own seconds
     /// (`area_names`); one "…" along all of it while it waits.
-    pub(crate) fn names(&self, path: &Path, tune_cents: i32, key: NoteKey) -> Vec<NamedArea> {
+    pub(crate) fn names(
+        &self,
+        path: &Path,
+        tune_cents: i32,
+        key: Option<NoteKey>,
+    ) -> Vec<NamedArea> {
         match self.of(path) {
             Analysis::Areas(areas) => area_names(&areas, tune_cents, key),
             Analysis::Waiting => vec![NamedArea {
@@ -151,9 +156,10 @@ impl NamedArea {
     }
 }
 
-/// The names of `areas` tuned by `tune_cents`, to the nearest semitone: spelt by `key` or, when
-/// too little of the sample lies in its scale (`chords::names_follow_key`), all in sharps.
-fn area_names(areas: &[Area], tune_cents: i32, key: NoteKey) -> Vec<NamedArea> {
+/// The names of `areas` tuned by `tune_cents`, to the nearest semitone: spelt by `key` or, for
+/// `None` (`KeyboardLayout::note_key`) and when too little of the sample lies in its scale
+/// (`chords::names_follow_key`), all in sharps.
+fn area_names(areas: &[Area], tune_cents: i32, key: Option<NoteKey>) -> Vec<NamedArea> {
     let semitones = (tune_cents as f32 / 100.0).round() as i32;
     let mut areas = areas.to_vec();
     for area in &mut areas {
@@ -170,7 +176,8 @@ fn area_names(areas: &[Area], tune_cents: i32, key: NoteKey) -> Vec<NamedArea> {
         }
     }
     let (secs, named) = pitch_detect::sounding_time(&areas);
-    let key = spelling_key(key).filter(|key| chords::names_follow_key(&secs, named, *key));
+    let key =
+        (key.and_then(spelling_key)).filter(|key| chords::names_follow_key(&secs, named, *key));
     let spelling = key.map_or(Spelling::Sharps, Spelling::Key);
     let named = areas.into_iter().map(|area| NamedArea {
         from: area.from,

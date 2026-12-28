@@ -206,7 +206,8 @@ impl SlimphonicApp {
         let file_secs_per_sec = (1.0 / ratio) as f32;
         let mirrored_in = edits.reverse.then_some(total_secs);
         let analyses = &self.sample_files.analyses;
-        let names = analyses.names(&sample.path, inst.edits.tune_cents, self.key);
+        let note_key = self.keyboard_layout().note_key();
+        let names = analyses.names(&sample.path, inst.edits.tune_cents, note_key);
         let names = names.into_iter();
         let names = names.map(|area| area.placed(file_secs_per_sec, mirrored_in));
         let onsets_matter = inst.edits.onsets_matter(ratio_q(ratio));

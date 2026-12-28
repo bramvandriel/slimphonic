@@ -104,8 +104,8 @@ Entries 1 to 5 are described in `docs/design-notes.md`.
 1. A clip stretched with Keep onsets: its zoomed-out waveform and its note names are placed as if it
    were stretched evenly ("One sample editor").
 2. A Sensitivity for Keep onsets: not built, Bram picks one of four options ("One sample editor").
-3. Notes and chords: the handles reach through the strip (4c), the analysis saved with the song (2b),
-   and whether the strip follows the "Note names" setting ("Notes and chords shown on samples").
+3. Notes and chords: the handles reach through the strip (4c) and the analysis saved with the song (2b)
+   ("Notes and chords shown on samples").
 4. "Clip plays on {track}" and a sound for a MIDI clip on no track: five units, none built ("What a MIDI
    clip plays on").
 5. One header for the piano roll, the automation editor and the Sample editor; an undo history per

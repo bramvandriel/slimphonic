@@ -13,7 +13,8 @@ use crate::ui::widgets::{paint_note_strip, NoteStrip, NARROWEST};
 #[derive(Clone, Copy)]
 pub(super) struct NoteNames<'a> {
     pub analyses: &'a SampleAnalyses,
-    pub key: NoteKey,
+    /// `KeyboardLayout::note_key`.
+    pub key: Option<NoteKey>,
 }
 
 /// One heard clip on the lane, all in x: its box, where it is heard, and its names there.
