@@ -46,9 +46,10 @@ Before each commit: `scripts/ritual.sh --auto`.
    `scripts/ritual.sh --plugin sampler --plugin drumkit`, and commit both: the code they share changed
    after their Linux builds, and the Sampler's sound did too (Keep onsets, the hit on the first frame,
    the Slicer's ranking: "One sample editor").
-   If the Section commit is on master (`git log -- plugins/slimphonic_winds`),
-   do the same for `winds`. For the others only tests, comments and functions they do not call
-   changed: no rebuild needed.
+   Do the same for `winds` (`scripts/ritual.sh rebuild-clap winds`, then `--plugin winds`): its Linux
+   build is from before Section, and since its control list changed, the bundled plugins' contract test
+   (`clap_contract`) fails on Linux until then (`git log -- plugins/slimphonic_winds crates/wind_core`).
+   For the others only tests, comments and functions they do not call changed: no rebuild needed.
 4. Run the offline benchmarks `CLAUDE.md` asks for after a change to DSP or the audio path, none of
    which has run on Linux for this work: `cargo test --release bench_ -- --ignored --nocapture
    --test-threads=1`, old against new as it says there.
@@ -90,7 +91,9 @@ has the full instruction.
   which are taller for it (`sample_analysis.rs`, `ui/widgets/note_strip.rs`, `ui/tracks/note_strips.rs`,
   `RowLayout::strip_height` in `track_layout.rs`). The names follow the "Note names" setting and are
   near-white everywhere; on the Tracks lanes they stand on an opaque fill in the track's darkened colour.
-- Slim Wind Instruments has a Section switch: three players per key ("Slim Winds: the first listen").
+- Slim Wind Instruments has a Section knob, 1 to 6 players per key: 2 and 3 add the neighbouring
+  recordings, 4 to 6 a detuned unison double of each player, ever wider. Its panel has one Trumpet row
+  (Open, Straight, Harmon) ("Slim Winds: the first listen").
 - The Sample editor has the clip's fade handles, and ticks and counts the onsets Keep onsets kept
   (`ui/tracks/sample_editor_window.rs`; `Baked::onsets`, `ClipAudio::onsets`).
 - Keep onsets keeps the beat: each kept onset lands where an even stretch puts it, in the Sampler and
@@ -114,7 +117,7 @@ has the full instruction.
 
 ### The queue, in order
 
-Entries 1 to 7 are described in `docs/design-notes.md`.
+Entries 1 to 6 are described in `docs/design-notes.md`.
 
 1. Notes and chords: the handles reach through the strip (4c), the analysis saved with the song (2b),
    and Bram's answer on the flats under By key ("Notes and chords shown on samples").
@@ -127,11 +130,10 @@ Entries 1 to 7 are described in `docs/design-notes.md`.
 5. One "root of this sample" function for the Sampler's Detect and the note names ("Comparing the two
    pitch detectors on the Starter Pack").
 6. Later: onsets the user can pick up and move in the Sample editor ("One sample editor").
-7. The Section switch on the Slim Wind Instruments' panel ("Slim Winds: the first listen").
-8. Tests that scan this machine's real plugin folders, and so open third-party plugins:
+7. Tests that scan this machine's real plugin folders, and so open third-party plugins:
    `SlimphonicApp::for_test()` (`main.rs`) and the rescan tests in `app_web_catalog/tests.rs`. They need
    the scan roots (`scan_roots` of each format) redirected to a temp folder.
-9. On Windows only:
+8. On Windows only:
    - a clean shut-down of the sandbox child, which is killed today: it gets 4 seconds ("Plugin sandbox
      on Windows");
    - extra outputs, two monitors, and an installer, which also registers `.slimphonic` (`slimphonic
@@ -165,8 +167,10 @@ Entries 1 to 7 are described in `docs/design-notes.md`.
   "What a MIDI clip plays on"). He asked on 2026-12-28 whether it still can be; not decided.
 - A choice by ear: whether Detect keeps folding a root it is certain of into A3..F5 ("Comparing the two
   pitch detectors on the Starter Pack").
-- A listen: whether Section sounds like a section or like a chorus, and a Triadic track under a Winds
-  track for the "Synth" idea, which stays an idea ("Slim Winds: the first listen").
+- A listen to the Section knob ("Slim Winds: the first listen"): steps 2 and 3 against 4 to 6, a section
+  or a chorus; the doubles' detunes (+4, +2 and -4 cents) and the 0.6 width at 6, both set by
+  calculation, not by ear; slurs in Mono glide; the horn, where some keys have fewer players.
+- A listen: a Triadic track under a Winds track for the "Synth" idea, which stays an idea (same entry).
 
 ## The cross-check of 2026-12-20
 
@@ -303,7 +307,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
    `platform::Os::target_folder`; the Windows session adds `x86_64-pc-windows-msvc/`.
    A plugin may also carry data beside its target folders: the Slim Piano reads
    `plugins/slimphonic_piano/sounds/{grand,upright,electric,harpsichord}` and the Slim Wind Instruments
-   `plugins/slimphonic_winds/sounds/{trumpet,tenor_sax}` from `<folder of the real .clap>/../sounds/`
+   `plugins/slimphonic_winds/sounds/` (a folder per instrument) from `<folder of the real .clap>/../sounds/`
    (`loader.rs`, `piano_core::shared::sounds_dir`; the path comes from `clap_plugin_support::plugin_path()`, byte-exact on Unix and
    lossy UTF-8 elsewhere), so the Windows `piano.clap` finds the same `sounds/` one level above
    `x86_64-pc-windows-msvc/`. The sets are committed (`plugins/CLAUDE.md`).
