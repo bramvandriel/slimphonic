@@ -27,12 +27,19 @@ use std::sync::Arc;
 
 /// Notes sounding at once; the next takes the quietest.
 pub const MAX_NOTES: usize = 16;
-/// The players of a section note: the key's own root, then its neighbours.
+/// The players of the largest section: the key's own root, then its neighbours. The steps are the
+/// owner's design: 1 the key's own recording, 2 the nearer neighbour with it, 3 both neighbours.
 const PLAYERS: usize = 3;
-/// Per player its detune in cents and its left and right gains (a balance of 0.3 to either side at
-/// the centre's power), the first as a note without a section plays (by ear, the owner's to change).
+/// Per player its detune in cents, the first as a note without a section plays (by ear, the
+/// owner's to change).
 const DETUNE_CENTS: [f64; PLAYERS] = [0.0, -6.0, 7.0];
-const GAINS: [[f32; 2]; PLAYERS] = [[1.0, 1.0], [1.1586, 0.811], [0.811, 1.1586]];
+/// For a note of one, two and three players, each one's left and right gains at the centre's power:
+/// a pair is balanced 0.15 either way, three have the neighbours at 0.3 (by ear, the owner's too).
+const GAINS: [[[f32; 2]; PLAYERS]; PLAYERS] = [
+    [[1.0, 1.0]; PLAYERS],
+    [[1.0776, 0.9159], [0.9159, 1.0776], [1.0, 1.0]],
+    [[1.0, 1.0], [1.1586, 0.811], [0.811, 1.1586]],
+];
 /// A neighbour more semitones than this from the key is left out: the recording's formants shift
 /// with it and its top aliases. Every set but the horn already stays within it.
 const MAX_SHIFT: u8 = 9;
@@ -122,9 +129,10 @@ pub(crate) fn section_plan(set: &SoundSet, rate: f64) -> Box<[[Option<KeyPlan>; 
 
 pub struct Engine {
     set: Arc<SoundSet>,
-    /// Per key, what each player of a section plays; the first alone without one.
+    /// Per key, what each player of the largest section plays; `part` picks from them.
     plan: Box<[[Option<KeyPlan>; PLAYERS]]>,
-    section: bool,
+    /// The players a note asks for, 1 to `PLAYERS`.
+    section: usize,
     /// The lowest and highest root: the keys that sound.
     range: (u8, u8),
     law: Law,
@@ -160,7 +168,7 @@ impl Engine {
         let law = Law::new(&set, sample_rate);
         Self {
             plan: section_plan(&set, sample_rate),
-            section: false,
+            section: 1,
             range: (midis.clone().min().unwrap_or(0), midis.max().unwrap_or(0)),
             held: vec![law.own(0.0); 128].into_boxed_slice(),
             law,
@@ -265,9 +273,9 @@ impl Engine {
         }
     }
 
-    /// Whether a note is three players (`section_plan`); for the notes that start from now on.
-    pub fn set_section(&mut self, on: bool) {
-        self.section = on;
+    /// How many players a note is, 1 to 3 (`section_plan`); for the notes that start from now on.
+    pub fn set_section(&mut self, players: usize) {
+        self.section = players;
     }
 
     /// Whether nothing sounds and nothing will without a new event: the plugin's sleep decision.
@@ -476,8 +484,17 @@ impl Engine {
     }
 
     /// The root `player` plays `key` with and its step, if a note struck now has that player.
-    fn part(&self, key: u8, player: usize) -> Option<(usize, f64)> {
-        let plan = self.plan[usize::from(key)][player].filter(|_| player == 0 || self.section)?;
+    pub(crate) fn part(&self, key: u8, player: usize) -> Option<(usize, f64)> {
+        let players = &self.plan[usize::from(key)];
+        let away =
+            |p: usize| players[p].map_or(u8::MAX, |k| self.set.roots[k.root].midi.abs_diff(key));
+        let plays = match self.section {
+            0 | 1 => player == 0,
+            // The nearer neighbour, the lower one at a tie.
+            2 => player == 0 || player == 1 + usize::from(away(2) < away(1)),
+            _ => true,
+        };
+        let plan = players[player].filter(|_| plays)?;
         Some((plan.root, plan.ratio * self.tune_ratio))
     }
 
@@ -624,7 +641,8 @@ impl Engine {
         // Without a section a note has the slots it always had, so it steals as it always did.
         let sections = players > 1 || self.voices.iter().any(|v| v.active && v.player > 0);
         let room = 2 * MAX_NOTES * if sections { PLAYERS } else { 1 };
-        for (player, (root, step)) in (0..).zip(parts).filter_map(|(p, part)| Some((p, part?))) {
+        let sounding = (0..).zip(parts).filter_map(|(p, part)| Some((p, part?)));
+        for ((player, (root, step)), gains) in sounding.zip(GAINS[players.max(1) - 1]) {
             // A slot that is free, else the one nearest silence, never another of this note's.
             let voices = &self.voices[..room];
             let slot = voices.iter().position(|v| !v.active).unwrap_or_else(|| {
@@ -648,7 +666,7 @@ impl Engine {
                 now,
                 slur: slurs[player],
                 player,
-                gains: GAINS[player].map(|g| g * gain),
+                gains: gains.map(|g| g * gain),
                 delay: if player == 0 { 0 } else { entry },
                 like: parts[0].map_or(root, |(first, _)| first),
             };

@@ -548,7 +548,7 @@ fn rendering_and_events_allocate_nothing_in_every_play_mode() {
         (Play::MonoGlide, Family::Saxophone),
         (Play::MonoGlide, Family::Trumpet),
     ] {
-        let mut e = section(true, play);
+        let mut e = section(3, play);
         e.set_glide_secs(0.06);
         e.set_family(family);
         e.set_vibrato(1.0, 5.0);
@@ -1220,13 +1220,13 @@ fn the_phase_search_picks_the_place_that_reading_every_point_picks_on_every_set(
     }
 }
 
-/// `pitched`'s tones on roots near enough to each other for a section, on or off.
-fn section(on: bool, play: Play) -> Engine {
+/// `pitched`'s tones on roots near enough to each other for a section, at step `players`.
+fn section(players: usize, play: Play) -> Engine {
     let roots = [(48, 96), (51, 80), (55, 64), (60, 48), (67, 32)];
     let roots = roots.map(|(midi, period)| (midi, period, 0, [-24.0, -12.0]));
     let mut e = Engine::new(set_of(0.3, roots), f64::from(RATE));
     e.set_play(play);
-    e.set_section(on);
+    e.set_section(players);
     e
 }
 
@@ -1240,32 +1240,70 @@ fn a_section_plays_its_own_root_and_two_neighbours_never_one_twice() {
     let pair = roots(&[48, 55]);
     // The horn's top: a neighbour more than 9 semitones from the key is left out.
     let horn = roots(&[57, 60, 74, 77]);
-    for (set, key, expected) in [
-        (&four, 56, [Some(2), Some(1), Some(3)]),
-        (&four, 48, [Some(0), Some(1), Some(2)]),
-        (&four, 60, [Some(3), Some(1), Some(2)]),
-        (&pair, 48, [Some(0), Some(1), None]),
-        (&pair, 55, [Some(1), Some(0), None]),
-        (&horn, 65, [Some(1), Some(0), Some(2)]),
-        (&horn, 77, [Some(3), Some(2), None]),
+    // (.., the roots at step 3, the player beside the first at step 2: the nearer, the lower at a tie)
+    for (set, key, expected, second) in [
+        (&four, 56, [Some(2), Some(1), Some(3)], 1),
+        (&four, 54, [Some(2), Some(1), Some(3)], 1),
+        (&four, 57, [Some(2), Some(1), Some(3)], 2),
+        (&four, 48, [Some(0), Some(1), Some(2)], 1),
+        (&four, 60, [Some(3), Some(1), Some(2)], 2),
+        (&pair, 48, [Some(0), Some(1), None], 1),
+        (&pair, 55, [Some(1), Some(0), None], 1),
+        (&horn, 65, [Some(1), Some(0), Some(2)], 1),
+        (&horn, 77, [Some(3), Some(2), None], 1),
     ] {
         let plan = section_plan(set, f64::from(RATE));
         assert_eq!(plan[key].map(|p| p.map(|p| p.root)), expected, "{key}");
+        let mut e = Engine::new(set.clone(), f64::from(RATE));
+        for (step, plays) in [
+            (1, [true, false, false]),
+            (2, [true, second == 1, second == 2]),
+            (3, [true; 3]),
+        ] {
+            e.set_section(step);
+            let played = [0, 1, 2].map(|p| e.part(key as u8, p).map(|(root, _)| root));
+            let wanted = [0, 1, 2].map(|p| expected[p].filter(|_| plays[p]));
+            assert_eq!(played, wanted, "{key} at step {step}");
+        }
+    }
+}
+
+#[test]
+fn a_section_is_balanced_left_and_right_at_every_step_and_with_a_neighbour_missing() {
+    // The key's other neighbour lies too far, so step 3 has two players there.
+    let missing = [48, 55, 75].map(|m| (m, PERIOD, 0, LEVELS[0]));
+    for step in 1..=3 {
+        for mut e in [
+            section(1, Play::Chords),
+            Engine::new(set_of(0.0, missing), f64::from(RATE)),
+        ] {
+            e.set_section(step);
+            let [l, r] = play(&mut e, &[(0, Ev::On(55, 40.0))], 400_000, &[256]);
+            // Over many beats: a side player with none opposite would lean 1.5 dB.
+            let lean = db(&l[20_000..]) - db(&r[20_000..]);
+            assert!(lean.abs() < 0.5, "step {step}: {lean} dB");
+        }
     }
 }
 
 #[test]
 fn a_sections_added_players_enter_10_to_30_ms_after_the_first_the_same_in_every_render() {
     let events = [(777, Ev::On(60, 100.0))];
-    let render = |on, cuts: &[usize]| play(&mut section(on, Play::Chords), &events, 9_000, cuts);
-    let (one, three) = (render(false, &[256]), render(true, &[256]));
-    assert!(three[0][..777].iter().all(|&v| v == 0.0) && three[0][778] != 0.0);
-    // The first player alone, a third of the power, until the next one enters.
-    let first = 3f32.sqrt().recip();
-    let added = |i: &usize| (three[0][*i] - one[0][*i] * first).abs() > 1e-6;
-    let entry = (777..9_000).find(added).expect("an added player") - 777;
-    assert!((480..=1_440).contains(&entry), "{entry} frames");
-    assert!(render(true, &[7, 64, 33, 250, 31]) == three);
+    let render = |step, cuts: &[usize]| {
+        let mut e = section(step, Play::Chords);
+        play(&mut e, &events, 9_000, cuts)
+    };
+    let one = render(1, &[256]);
+    // (the step, the first player's left gain, its share of the power taken)
+    for (step, first) in [(2, 1.0776 * 0.5f32.sqrt()), (3, 3f32.sqrt().recip())] {
+        let more = render(step, &[256]);
+        assert!(more[0][..777].iter().all(|&v| v == 0.0) && more[0][778] != 0.0);
+        // The first player alone until the next one enters.
+        let added = |i: &usize| (more[0][*i] - one[0][*i] * first).abs() > 1e-6;
+        let entry = (777..9_000).find(added).expect("an added player") - 777;
+        assert!((480..=1_440).contains(&entry), "{step}: {entry} frames");
+        assert!(render(step, &[7, 64, 33, 250, 31]) == more);
+    }
 }
 
 #[test]
@@ -1278,24 +1316,24 @@ fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
         ((300, Off(48)), 20_194),
         ((6_000, Choke(48)), 6_090),
     ] {
-        let mut e = section(true, Play::Chords);
+        let mut e = section(3, Play::Chords);
         play(&mut e, &[held, end], silent + 100, &[256]);
         assert!(e.is_silent(), "{end:?}");
     }
     for line in [Play::Mono, Play::MonoGlide] {
-        let mut e = section(true, line);
+        let mut e = section(3, line);
         e.set_glide_secs(0.02);
         play(&mut e, &[held, (6_000, On(60, 100.0))], 12_000, &[256]);
         assert!(!e.is_sounding(48) && e.is_sounding(60), "{line:?}");
     }
     // A player the old note lacked slurs in with the rest at once; the first alone is centred.
-    let mut e = section(false, Play::MonoGlide);
+    let mut e = section(1, Play::MonoGlide);
     play(&mut e, &[held], 6_000, &[256]);
-    e.set_section(true);
+    e.set_section(3);
     let [l, r] = play(&mut e, &[(0, On(60, 100.0))], 400, &[256]);
     assert!(l != r);
     // The seventeenth note takes one note, whole.
-    let mut e = section(true, Play::Chords);
+    let mut e = section(3, Play::Chords);
     let note = |k: u8| (0, On(k, 20.0 + 5.0 * f64::from(k - 48)));
     let notes: Vec<_> = (48..65).map(note).collect();
     play(&mut e, &notes, 3_000, &[256]);
@@ -1306,17 +1344,19 @@ fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
 fn a_section_note_is_as_loud_as_one_player_whatever_its_roots_levels() {
     // Equal roots, then two whose soft takes are 6 dB apart.
     let uneven = || [(48, PERIOD, 0, LEVELS[0]), (55, PERIOD, 0, LEVELS[1])];
-    let sets: [&dyn Fn() -> Engine; 2] = [&|| section(false, Play::Chords), &|| {
+    let sets: [&dyn Fn() -> Engine; 2] = [&|| section(1, Play::Chords), &|| {
         Engine::new(set_of(0.0, uneven()), f64::from(RATE))
     }];
     for (set, key) in [(0, 48), (0, 57), (0, 67), (1, 48), (1, 55)] {
-        let [off, on] = [false, true].map(|on| {
+        let [one, two, three] = [1, 2, 3].map(|players| {
             let mut e = sets[set]();
-            e.set_section(on);
+            e.set_section(players);
             let [l, r] = play(&mut e, &[(0, Ev::On(key, 40.0))], 200_000, &[256]);
             db(&[&l[20_000..], &r[20_000..]].concat())
         });
-        assert!((on - off).abs() < 1.5, "{set} {key}: {on} against {off} dB");
+        for more in [two, three] {
+            assert!((more - one).abs() < 1.5, "{set} {key}: {more}, {one} dB");
+        }
     }
 }
 

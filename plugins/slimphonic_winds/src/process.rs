@@ -171,7 +171,7 @@ impl AudioState {
             }
             PARAM_SECTION => {
                 for engine in self.engines.iter_mut().flatten() {
-                    engine.set_section(self.p[id] == 1.0);
+                    engine.set_section(self.p[id] as usize);
                 }
             }
             _ => {}

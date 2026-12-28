@@ -31,8 +31,8 @@ fn sets_dir() -> PathBuf {
 enum Play {
     Restruck,
     Held,
-    /// Eight held notes, one player each or a section.
-    Eight(bool),
+    /// Eight held notes at a Section step.
+    Eight(usize),
     /// Solo with vibrato: one slur every cycle, on a key a whole tone up.
     Slurs,
     /// Solo: a drawn trill, 16 slurs in one block, every cycle.
@@ -108,7 +108,7 @@ fn bench_wind_engine() {
             family,
             Play::Held,
         );
-        for (what, section) in [("8 held", false), ("8 held, section", true)] {
+        for (what, section) in [("8 held", 1), ("8 held, section", 3)] {
             row(
                 &format!("{name} {what}"),
                 &set,

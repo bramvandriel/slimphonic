@@ -188,9 +188,9 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = Plugin::note_ports_ext();
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 const STATE_MAGIC: u32 = 0x444E_5753; // "SWND"
-/// Bumped whenever the param list changes: a blob of another layout must fail cleanly rather
-/// than land its values on the wrong params.
-const STATE_VERSION: u32 = 4;
+/// Bumped whenever the param list or what a value means changes: a blob of another layout must
+/// fail cleanly rather than land its values on the wrong params.
+const STATE_VERSION: u32 = 5;
 
 /// The generic f64 state: parameters only (the sound sets are never saved).
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();

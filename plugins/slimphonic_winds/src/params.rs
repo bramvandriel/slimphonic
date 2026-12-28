@@ -16,6 +16,7 @@ pub(crate) const PARAM_PLAY: usize = 4;
 pub(crate) const PARAM_GLIDE: usize = 5;
 pub(crate) const PARAM_VIBRATO: usize = 6;
 pub(crate) const PARAM_VIBRATO_RATE: usize = 7;
+/// How many players a key is (`wind_core::Engine::set_section`).
 pub(crate) const PARAM_SECTION: usize = 8;
 pub(crate) const PARAM_COUNT: usize = 9;
 
@@ -84,7 +85,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Glide", 0.0, 60.0, 15.0),
     ParamSpec::new("Vibrato", 0.0, 1.0, 0.0),
     ParamSpec::new("Vibrato rate", 3.0, 8.0, 5.5),
-    ParamSpec::switch("Section", false),
+    ParamSpec::new("Section", 1.0, 3.0, 1.0).stepped(),
 ];
 
 /// The instrument an Instrument value picks (a NaN is the trumpet, an out-of-range value the

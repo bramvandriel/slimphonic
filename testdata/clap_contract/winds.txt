@@ -17,6 +17,6 @@ params 9
   #5 id=5 name="Glide" module="" min=0.0 max=60.0 flags=0x20
   #6 id=6 name="Vibrato" module="" min=0.0 max=1.0 flags=0x20
   #7 id=7 name="Vibrato rate" module="" min=3.0 max=8.0 flags=0x20
-  #8 id=8 name="Section" module="" min=0.0 max=1.0 flags=0x21
+  #8 id=8 name="Section" module="" min=1.0 max=3.0 flags=0x21
 process(silence) 4
 process(silence) after reset 4
