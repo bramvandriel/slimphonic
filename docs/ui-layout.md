@@ -264,9 +264,8 @@ conversation, not ad hoc descriptions like "the left panel":
   (Main or Reference) by kind and a y within it, and `content_height` (the add row, the drop zones)
   is the Main stack's. They are drawn by the same row functions (`segment_rows::draw_segment_rows`)
   in a `Panel::bottom("tracks_reference_strip")` pinned at the pane's floor, above the scrollbar
-  footer (`TRACKS_FOOTER_HEIGHT`, the lowest of the three bottom panels, then the strip, then the
-  Reference drop line) and the effects pane, sharing the timeline's horizontal scroll and zoom, the lanes'
-  left edge of last frame (`lanes_left`) and every overlay a row paints (playhead, loop range,
+  footer (`TRACKS_FOOTER_HEIGHT`, the lower of the two bottom panels) and the effects pane,
+  sharing the timeline's horizontal scroll and zoom, the lanes' left edge of last frame (`lanes_left`) and every overlay a row paints (playhead, loop range,
   grid). The Mixer's strip stands on Master's pane instead, so it carries an empty floor
   (`mixer::strip_floor`: the footer's height plus the pane's own bottom margin less
   `MASTER_PANE_LINE_OFFSET`, 13 px) that makes both strips level row for row. The list's floor
@@ -280,12 +279,9 @@ conversation, not ad hoc descriptions like "the left panel":
   dragged to and from the song's tracks as between any two Samples lanes. Selecting one shows its effect chain.
   The Cut tool works there: `finish_cut` runs once per segment on that segment's rows and lane
   area (the strip's after the scroll area), so a cut line never spans both; the eraser and
-  Ctrl+V on a selected reference go through the shared lane and `track_holds_clip_kind` paths. While
-  an audio file (`DragPayload::Wav`) is dragged and no reference exists, a thin **drop line**
-  (`drop_zones::draw_reference_drop_line`, `Panel::bottom("tracks_reference_drop_line")`, the
-  strip's place) shows; dropping there is `NewTrackDrop::ReferenceWithClip` (one undo step, the clip
-  at beat 0). The add row's drop still makes a Sample track. A reference's fader and output pan are
-  no automation or link targets (`parameters::strip_knob_offered`); load clears a stored Mute or Solo.
+  Ctrl+V on a selected reference go through the shared lane and `track_holds_clip_kind` paths. Only
+  + Add makes a Reference track; a dropped file never does, it adds a clip to one that is there.
+  A reference's fader and output pan are no automation or link targets (`parameters::strip_knob_offered`); load clears a stored Mute or Solo.
   **A/B**: a reference row's Mute / Solo space holds one `daw_toggle_button` "A/B" (`draw_mute_solo`); lit
   means that reference plays instead of the song, one at a time, a click on the lit one returns the song, and
   the key left of `1` (physical Backquote, `app_ab.rs`) switches between the song and the last selected

@@ -174,7 +174,6 @@
     "add_reference": "A finished song to compare your mix against: outside the mix",
     "empty_lanes_hint": "Drop instruments, samples or clips here",
     "empty_headers_hint": "Drop instruments or samples here",
-    "reference_drop_hint": "Drop here for a Reference track",
     "stretch_no_tempo": "No tempo known for this sample",
     "height_expand": "Expand",
     "height_standard": "Back to standard",

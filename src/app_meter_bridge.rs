@@ -12,9 +12,9 @@ use crate::{plugin_library, plugin_source::PluginSource, InstrumentKind, Slimpho
 const BRIDGE_NAME: &str = "Slim Meter Bridge";
 
 impl SlimphonicApp {
-    /// The menu entry and the drop on the drop line: a Reference track, and a Slim Meter
-    /// Bridge at the end of Master's chain unless Master has one, all one undo step. A full
-    /// chain gets the track alone and the reason on the Status bar.
+    /// The menu entry, the only way to a Reference track: the track, and a Slim Meter Bridge
+    /// at the end of Master's chain unless Master has one, all one undo step. A full chain gets
+    /// the track alone and the reason on the Status bar.
     pub(crate) fn add_reference_track(&mut self) -> usize {
         self.as_one_undo_step(|app| {
             let idx = app.add_track(InstrumentKind::Reference);

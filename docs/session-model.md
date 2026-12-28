@@ -2748,7 +2748,7 @@ The routing view (`routing.rs`) calls it; it also reports the parents that wait,
 
 ## Slim Meter Bridge: Follow and "Add reference track"
 
-"Add reference track" (the Add menu, and a file dropped on the drop line, which is the same action:
+"Add reference track" (the Add menu only; a dropped file never makes a Reference track:
 `add_reference_track`, `app_meter_bridge.rs`) also adds a Slim Meter Bridge at the END of Master's
 chain, in Follow mode, in the same undo step as the track, unless Master already has one (left as it is)
 or its chain is full (`MAX_CHAIN_LEN`: the track alone, the Status bar says why). A new project has none.

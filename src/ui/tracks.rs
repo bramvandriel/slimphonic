@@ -173,8 +173,6 @@ pub(crate) struct TracksLayoutProbe {
     /// The clip the list's rows draw with.
     pub on_screen: egui::Rect,
     pub footer: egui::Rect,
-    /// The Reference drop line, while it shows.
-    pub drop_line: Option<egui::Rect>,
 }
 
 #[cfg(test)]
@@ -191,7 +189,6 @@ impl Default for TracksLayoutProbe {
             add_slot: egui::Rect::NOTHING,
             on_screen: egui::Rect::NOTHING,
             footer: egui::Rect::NOTHING,
-            drop_line: None,
         }
     }
 }
@@ -488,7 +485,6 @@ impl SlimphonicApp {
                 _ => 0.0,
             };
             let dragging_is_move = matches!(&self.dragging, Some(DragPayload::Instance { .. }));
-            let drop_line = drop_zones::reference_drop_line_shown(self.dragging.as_ref(), &self.tracks);
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
@@ -666,8 +662,6 @@ impl SlimphonicApp {
             let strip_height = self.tracks_view.track_layout.reference_height();
             let mut strip_rows = segment_rows::SegmentRows::default();
             let mut strip_rect = egui::Rect::NOTHING;
-            #[cfg(test)]
-            let mut drop_line_rect = None;
             if strip_height > 0.0 {
                 strip_rect = egui::Panel::bottom("tracks_reference_strip")
                     .exact_size(strip_height)
@@ -695,28 +689,7 @@ impl SlimphonicApp {
                     .rect;
             }
 
-            // No Reference yet and an audio file in the air: the drop line holds the strip's place.
-            if drop_line {
-                let line = egui::Panel::bottom("tracks_reference_drop_line")
-                    .exact_size(drop_zones::REFERENCE_DROP_LINE_HEIGHT)
-                    .frame(egui::Frame::new())
-                    .show_separator_line(false)
-                    .show_inside(ui, |ui| ui.max_rect())
-                    .inner;
-                drop_zones::draw_reference_drop_line(
-                    ui,
-                    line,
-                    pointer_pos,
-                    pointer_released,
-                    row.actions,
-                );
-                #[cfg(test)]
-                {
-                    drop_line_rect = Some(line);
-                }
-            }
-
-            // The list's floor: what the three bottom panels left.
+            // The list's floor: what the two bottom panels left.
             let list_floor = ui.available_rect_before_wrap().bottom();
 
             // The ruler and the sections row are pinned above the scrolling list, so loops and
@@ -1123,7 +1096,6 @@ impl SlimphonicApp {
                 layout_probe.split_x = split_x;
                 layout_probe.separator = separator;
                 layout_probe.footer = footer_rect;
-                layout_probe.drop_line = drop_line_rect;
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe));
             }
 
