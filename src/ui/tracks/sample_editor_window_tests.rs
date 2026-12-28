@@ -312,19 +312,36 @@ fn the_view_places_the_clip_in_its_source_as_it_plays() {
     let reversed: Set = |app| app.tracks[1].sample_instances[0].reversed = true;
     let stretched: Set = |app| app.tracks[1].sample_instances[0].stretch = ClipStretch::Ratio(2.0);
     let playing: Set = |app| (app.playing, app.playhead_beats) = (true, 1.25);
-    // The length, the playhead, the mirrored length, the file's seconds in one of the window's.
-    for (set, total, playhead, mirrored, file_secs) in [
-        (trimmed, 1.0, None, None, 1.0),
-        (reversed, 1.0, None, Some(1.0), 1.0),
-        (stretched, 2.0, None, None, 0.5),
-        (playing, 1.0, Some(0.375), None, 1.0),
+    let up_300: Set = |app| app.tracks[1].sample_instances[0].edits = tuned(300, true, true);
+    // The length, the playhead, the mirrored length, the file's seconds in one of the window's,
+    // and where A minor from 0.25 to 0.5 s of the file stands, by which name.
+    for (set, total, playhead, mirrored, file_secs, named) in [
+        (trimmed, 1.0, None, None, 1.0, (0.25, 0.5, "Am")),
+        (reversed, 1.0, None, Some(1.0), 1.0, (0.5, 0.75, "Am")),
+        (stretched, 2.0, None, None, 0.5, (0.5, 1.0, "Am")),
+        (playing, 1.0, Some(0.375), None, 1.0, (0.25, 0.5, "Am")),
+        (up_300, 1.0, None, None, 1.0, (0.25, 0.5, "Cm")),
     ] {
         let (_dir, mut app, id) = app_with_clip();
+        let a_minor = pitch_detect::Area {
+            from: 0.25,
+            to: 0.5,
+            reading: pitch_detect::Reading::Chord {
+                root: 9,
+                kind: pitch_detect::Kind::Minor,
+                bass: None,
+            },
+            certainty: 1.0,
+        };
+        let analyses = &mut app.sample_files.analyses;
+        analyses.set(&app.sample_library[0].path, &[a_minor]);
         let clip = &mut app.tracks[1].sample_instances[0];
         (clip.trim_start, clip.length) = (0.5, PlacementLength::Pinned(0.5));
         set(&mut app);
         let editor = app.sample_editor_for(id).unwrap();
         let view = app.sample_editor_view(&editor).unwrap();
+        let area = &view.note_strip.names[0];
+        assert_eq!((area.from, area.to, area.name.as_str()), named);
         let clip = view.clip.unwrap();
         let place = (view.total_secs, clip.start_beat, clip.end_beat);
         assert_eq!(place, (total, 0.25, 0.5));

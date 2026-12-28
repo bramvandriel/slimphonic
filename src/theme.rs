@@ -211,6 +211,9 @@ pub fn wrapper_bar_fill() -> Color32 {
 /// A line that is not a border (curve, grid, playhead, cable) keeps its own width.
 pub const BORDER_WIDTH: f32 = 1.0;
 
+/// The corner radius of a clip, a lane, a waveform's box and the note strip under one.
+pub const CLIP_RADIUS: f32 = 2.0;
+
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
 
 /// The DAW's own chrome, set once globally.

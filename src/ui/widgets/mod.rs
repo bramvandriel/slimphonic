@@ -67,6 +67,7 @@ mod name_tag;
 #[cfg(test)]
 mod name_tag_tests;
 mod note_selector;
+mod note_strip;
 mod panes;
 #[cfg(test)]
 mod panes_fold_tests;
@@ -116,6 +117,7 @@ pub(crate) use mini_curve::*;
 pub(crate) use name_field::*;
 pub(crate) use name_tag::{name_tag, paint_name_tag, with_name_tag};
 pub(crate) use note_selector::*;
+pub(crate) use note_strip::{paint_note_strip, NoteStrip, NOTE_STRIP_HEIGHT};
 pub(crate) use panes::*;
 pub(crate) use param_curve::*;
 pub(crate) use piano_keys::*;

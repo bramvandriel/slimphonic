@@ -19,6 +19,8 @@ pub(crate) struct DisplaySound<'a> {
     pub(crate) read: [&'a dyn Fn(usize, i64) -> f32; 2],
     /// A picture the caller has ready, instead of the two traces: no frame is read.
     pub(crate) picture: Option<&'a PaintPicture<'a>>,
+    /// The notes and chords under the plot, in the display's own seconds.
+    pub(crate) strip: &'a NoteStrip,
 }
 
 /// A trace's peaks and RMS per bucket, of the channel average.
@@ -73,8 +75,8 @@ impl SampleDisplay {
         (self.overviews[1], self.applied_view) = (None, None);
     }
 
-    /// Draws the frame, the tempo grid and the traces (`empty_text` without a sound) in `size`
-    /// and the scrollbar under it.
+    /// Draws the frame, the tempo grid and the traces (`empty_text` without a sound) in `size`,
+    /// and the note strip and the scrollbar under it.
     pub(crate) fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -109,7 +111,15 @@ impl SampleDisplay {
             waveform_peaks_ui(ui, view.rect, &self.edited_peaks, trace);
             waveform_rms_ui(ui, view.rect, &self.edited_peaks, &self.edited_rms, core);
         }
-        // Always reserved, so loading a sample never changes the panel's size.
+        // Both rows always reserved, so neither a sample nor its names change the panel's size.
+        ui.add_space(NOTE_STRIP_HEIGHT);
+        if let Some(sound) = sound {
+            let under = egui::vec2(size.x, NOTE_STRIP_HEIGHT);
+            let under = egui::Rect::from_min_size(view.rect.left_bottom(), under);
+            paint_note_strip(ui.painter(), under, sound.strip, |secs| {
+                view.rect.left() + view.visible_frac_of(secs as f32 / total_secs) * size.x
+            });
+        }
         let (scroll, visible) = (&mut self.scroll_secs, self.visible_secs);
         waveform_scrollbar(ui, size.x, scrollbar_salt, total_secs, visible, scroll);
         view

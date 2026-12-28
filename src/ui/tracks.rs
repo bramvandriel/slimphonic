@@ -93,6 +93,7 @@ pub(crate) use hit_test::{
     classify_press, edge_grab_inside, hit_test_body, hit_test_edges, lane_click, select_or_open,
     track_holds_clip_kind, EdgeGrab, InstanceHit, PressAction, SelectOpen,
 };
+pub(crate) use lane_draw::dark;
 use row::RowCtx;
 pub(crate) use sample_editor_window::{sample_editor_viewport, SampleEditor};
 pub(crate) use sections_lane::SectionAction;

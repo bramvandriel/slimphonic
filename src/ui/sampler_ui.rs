@@ -36,9 +36,9 @@ use super::widgets::{
     push_to_floor, sample_edit_controls, split_hold, stretch_last, text_width, titled_pane,
     titled_pane_with_switch, toggle_pill, top_row_gap, waveform_playhead_ui, waveform_region_ui,
     widget_state_scope, widget_state_scope_why, AdsrLabels, AdsrLayout, BrowseDialog, DisplaySound,
-    DragField, DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, SampleDisplay,
-    ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT, PANEL_ROW_GAP,
-    PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
+    DragField, DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, NoteStrip, PillSpec,
+    SampleDisplay, ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT,
+    PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
 };
 use crate::{effects, theme, InstrumentHandle};
 use sample_asset::{NormalizeMode, SampleEdits};
@@ -81,6 +81,9 @@ pub(crate) struct WaveformCache {
     slice_edit: slice_pane::SliceEditing,
     /// This Sampler's Send to Drum Kit is writing its files (the app's `TrackView::kit_send`).
     sending_to_kit: bool,
+    /// The notes and chords of the sample as recorded, in its file's seconds; set each frame by
+    /// the window before the panel draws.
+    pub(crate) note_strip: NoteStrip,
 }
 
 impl WaveformCache {
@@ -1570,12 +1573,19 @@ fn draw_display(
         raw_data.get(idx).copied().unwrap_or(0.0)
     };
     let edited = |ch, frame| asset.map_or(0.0, |a| a.read_edited(ch, frame));
+    let mirrored_in = current_edits(p.handle).reverse.then_some(total_secs);
+    let names = cache.note_strip.names.iter().cloned();
+    let note_strip = NoteStrip {
+        names: names.map(|area| area.placed(1.0, mirrored_in)).collect(),
+        ..cache.note_strip
+    };
     let sound = asset.map(|asset| DisplaySound {
         frames: asset.frame_count(),
         rate: asset.sample_rate as f32,
         channels,
         read: [&raw, &edited],
         picture: None,
+        strip: &note_strip,
     });
     let size = egui::vec2(width, WAVEFORM_EDITOR_HEIGHT + cache.extra.y);
     let map = crate::tempo_map::TempoMap::flat(f64::from(grid_bpm));

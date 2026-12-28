@@ -356,10 +356,19 @@ impl SlimphonicApp {
     }
 
     /// Takes in a finished note and chord analysis and states which files are wanted: every
-    /// library sample whose waveform is there, so none waits behind an analysis. While a take
-    /// records no job runs and the table stays as it is. Called once per frame, after the
-    /// overviews.
+    /// library sample whose waveform is there, so none waits behind an analysis, and before them
+    /// the file of the open Sample editor and of each open Sampler. While a take records no job
+    /// runs and the table stays as it is. Called once per frame, after the overviews.
     pub(crate) fn poll_sample_analyses(&mut self) {
+        let edited = (self.dialogs.sample_editor.as_ref())
+            .and_then(|editor| self.editable_sample(editor.instance))
+            .map(|(_, _, sample)| sample.path.clone());
+        let open = self.tracks.iter().filter(|t| t.view.show_editor);
+        let samplers = (open.filter_map(|t| t.slot.handle()))
+            .filter(|h| h.plugin_id() == crate::BUNDLED_SAMPLER_ID)
+            .filter_map(|h| h.sample_path.lock_ignore_poison().clone());
+        let shown: Vec<_> = edited.into_iter().chain(samplers).collect();
+        let shown = || shown.iter().map(|path| path.as_path());
         let analyses = &mut self.sample_files.analyses;
         analyses.poll();
         if self.takes.take_running() || self.takes.midi_take_running() {
@@ -367,7 +376,8 @@ impl SlimphonicApp {
             return;
         }
         let ready = self.sample_library.iter().filter(|c| c.overview.is_some());
-        analyses.want(&ready.map(|c| c.path.as_path()).collect(), None);
+        let files = ready.map(|c| c.path.as_path()).chain(shown()).collect();
+        analyses.want(&files, shown());
     }
 
     /// Called once a sample's real length is known: when that is too long to reverse, its clips

@@ -1,4 +1,5 @@
 use super::*;
+use crate::computer_keyboard::{KeyboardScale, DEFAULT_KEY};
 use crate::{InstrumentKind, SlimphonicApp};
 use pitch_detect::Reading;
 use std::time::{Duration, Instant};
@@ -36,7 +37,13 @@ fn a_wanted_file_gets_its_areas_once() {
     let mut table = SampleAnalyses::default();
     table.want(&wanted, None);
     assert_eq!(table.of(&path), Analysis::Waiting);
+    let names = |table: &SampleAnalyses| -> Vec<String> {
+        let names = table.names(&path, 0, DEFAULT_KEY).into_iter();
+        names.map(|area| area.name).collect()
+    };
+    assert_eq!(names(&table), ["…"]);
     settle(&mut table);
+    assert_eq!(names(&table), ["A3"]);
     let Analysis::Areas(areas) = table.of(&path) else {
         panic!("no areas");
     };
@@ -44,6 +51,59 @@ fn a_wanted_file_gets_its_areas_once() {
     assert_eq!(readings, [Reading::Note(57)]);
     table.want(&wanted, None);
     assert!(table.running.is_none(), "no second job");
+}
+
+#[test]
+fn names_are_tuned_and_spelt_by_the_key_unless_too_little_lies_in_its_scale() {
+    use Reading::{Chord, Note, Unclear};
+    let chord = |root, kind, bass| Chord { root, kind, bass };
+    let all = [
+        chord(9, Kind::Minor, Some(9)),
+        chord(0, Kind::Major, Some(9)),
+        chord(7, Kind::Dominant7, None),
+        chord(0, Kind::Power, None),
+        Note(57),
+        Unclear,
+    ];
+    let whole_tone = (2, KeyboardScale::WholeTone);
+    let [outside, inside] = [61, 58].map(|note| vec![Note(note); 8]);
+    let [sharps, flats] = ["C#4", "Bb3"].map(|name| [name; 8].join(" "));
+    for (readings, tune, key, expected) in [
+        (&all[..], 0, DEFAULT_KEY, "Am C/A G7 C5 A3 ?"),
+        (&all[..], 349, DEFAULT_KEY, "Cm Eb/C Bb7 Eb5 C4 ?"),
+        // C# and A# outside and inside D minor, below and at the count that is judged.
+        (&[Note(61), Note(58)][..], 0, DEFAULT_KEY, "Db4 Bb3"),
+        (&[Note(61), Note(58)][..], 0, whole_tone, "C#4 A#3"),
+        (&outside[..], 0, DEFAULT_KEY, &sharps[..]),
+        (&inside[..], 0, DEFAULT_KEY, &flats[..]),
+    ] {
+        let areas: Vec<Area> = (readings.iter().cloned().zip(0..))
+            .map(|(reading, at)| Area {
+                from: f64::from(at),
+                to: f64::from(at) + 1.0,
+                reading,
+                certainty: 1.0,
+            })
+            .collect();
+        let names = area_names(&areas, tune, key).into_iter().map(|a| a.name);
+        assert_eq!(names.collect::<Vec<_>>().join(" "), expected);
+    }
+}
+
+#[test]
+fn a_samplers_file_is_wanted_while_its_window_is_open() {
+    let mut app = SlimphonicApp::for_test();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let id = crate::BUNDLED_SAMPLER_ID;
+    let handle = crate::ui::panel_probe::probe_instrument_handle(id, "Sampler", Vec::new());
+    let file = PathBuf::from("no such folder/no such sample.wav");
+    *handle.sample_path.lock().unwrap() = Some(file.clone());
+    app.tracks[idx].slot = crate::InstrumentSlot::Plugin(handle);
+    for (open, expected) in [(true, Analysis::Waiting), (false, Analysis::Unknown)] {
+        app.tracks[idx].view.show_editor = open;
+        app.poll_sample_analyses();
+        assert_eq!(app.sample_files.analyses.of(&file), expected);
+    }
 }
 
 #[test]

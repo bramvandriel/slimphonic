@@ -1456,6 +1456,24 @@ fn the_measured_size_is_the_drawn_size_in_every_state() {
     }
 }
 
+#[test]
+fn a_name_mirrors_with_reverse_in_playback_and_not_in_slicer_mode() {
+    let mut h = Harness::loaded();
+    h.cache.note_strip.names = vec![crate::sample_analysis::NamedArea {
+        from: 0.1,
+        to: 0.4,
+        name: "Am".to_string(),
+    }];
+    for (reverse, mode, starts) in [(0.0, 0.0, 0.1), (1.0, 0.0, 0.6), (1.0, 1.0, 0.1)] {
+        h.set("Reverse", reverse);
+        h.set("Mode", mode);
+        let shapes = h.shapes();
+        let (name, wave) = (text(&shapes, "Am"), waveform_frame(&shapes));
+        let at = (name.left() - wave.left()) / wave.width();
+        assert!((at - starts).abs() < 0.01, "{reverse} {mode}: {at}");
+    }
+}
+
 /// A pill click through the real panel is a user edit like any knob:
 /// it latches the automation override.
 #[test]

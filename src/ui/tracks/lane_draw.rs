@@ -98,7 +98,7 @@ pub(super) fn draw_midi_instance(
         name.to_string()
     };
     let clip_rect = clip_box(rect, x0, x1);
-    painter.rect_filled(clip_rect, 2.0, fill);
+    painter.rect_filled(clip_rect, theme::CLIP_RADIUS, fill);
     // The loop markers where this window actually reaches them
     // (`midi_clip::loop_marker_offsets`, the mapping playback uses),
     // so a left crop never moves them: the loop start darker, each
@@ -174,10 +174,10 @@ pub(super) fn draw_waiting_stub(
     }
     let clip_rect = clip_box(rect, x0, x1);
     let grey = theme::palette().clip_text;
-    painter.rect_filled(clip_rect, 2.0, grey.gamma_multiply(0.12));
+    painter.rect_filled(clip_rect, theme::CLIP_RADIUS, grey.gamma_multiply(0.12));
     painter.rect_stroke(
         clip_rect,
-        2.0,
+        theme::CLIP_RADIUS,
         egui::Stroke::new(theme::BORDER_WIDTH, grey.gamma_multiply(0.4)),
         egui::StrokeKind::Inside,
     );
@@ -319,7 +319,7 @@ pub(super) fn draw_lane(
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
     if !lane_background_transparent {
-        painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+        painter.rect_filled(rect, theme::CLIP_RADIUS, visuals.extreme_bg_color);
     }
     draw_beat_grid(
         &painter,
@@ -380,7 +380,7 @@ pub(super) fn draw_lane(
     if frozen {
         // The pane's own fill over the clips, the way a bypassed slot greys.
         let pane = crate::ui::widgets::inactive_look(visuals).pill;
-        painter.rect_filled(rect, 2.0, pane.gamma_multiply(0.6));
+        painter.rect_filled(rect, theme::CLIP_RADIUS, pane.gamma_multiply(0.6));
     }
 
     // The selected placements: outlined in the piano roll's "selected"
@@ -423,7 +423,12 @@ pub(super) fn draw_lane(
             match region.filter(|region| !region.is_whole()) {
                 Some(region) => outline_seen(&painter, &region, sel_rect, stroke),
                 None => {
-                    painter.rect_stroke(sel_rect, 2.0, stroke, egui::StrokeKind::Inside);
+                    painter.rect_stroke(
+                        sel_rect,
+                        theme::CLIP_RADIUS,
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
                 }
             }
         }
@@ -463,8 +468,8 @@ pub(super) struct SampleClips<'a> {
     pub on_row: bool,
 }
 
-/// A clip's colour where it is not heard: the same at every row height.
-pub(super) fn dark(colour: egui::Color32) -> egui::Color32 {
+/// A clip's colour where it is not heard, the same at every row height; and the note strip's.
+pub(crate) fn dark(colour: egui::Color32) -> egui::Color32 {
     colour.gamma_multiply(0.35)
 }
 
@@ -653,7 +658,7 @@ fn draw_sample_pass(
         let fill = tone(track_bg_color);
         match &solid {
             None => {
-                painter.rect_filled(clip_rect, 2.0, fill);
+                painter.rect_filled(clip_rect, theme::CLIP_RADIUS, fill);
             }
             Some(region) => fill_columns(painter, region, clip_rect, fill),
         }
@@ -674,7 +679,7 @@ fn draw_sample_pass(
                     let span = egui::Rect::from_x_y_ranges(xs, clip_rect.y_range());
                     painter.with_clip_rect(span).rect_stroke(
                         clip_rect,
-                        2.0,
+                        theme::CLIP_RADIUS,
                         egui::Stroke::new(1.0_f32, fill),
                         egui::StrokeKind::Inside,
                     );

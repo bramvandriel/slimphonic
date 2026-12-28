@@ -39,6 +39,8 @@ struct InstrumentWindowFrame<'a> {
     groovebox_play: Option<(u64, f32, usize)>,
     /// The windows the user pinned open.
     pins: &'a crate::app_state::EditorPins,
+    /// The notes and chords a Sampler's display names.
+    analyses: &'a crate::sample_analysis::SampleAnalyses,
 }
 
 /// One thing an instrument editor window decided, applied by the app after the window loop
@@ -116,6 +118,7 @@ fn draw_instrument_window(
         transport_playing,
         groovebox_play,
         pins,
+        analyses,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -304,6 +307,13 @@ fn draw_instrument_window(
     if editor_visible_now {
         builder = window_placements.place(builder, placement_key, viewport_id, default_size.into());
     }
+
+    let sample = (track.slot.handle()).and_then(|h| h.sample_path.lock_ignore_poison().clone());
+    let key = (keyboard_layout.root, keyboard_layout.scale);
+    track.view.sampler_waveform_cache.note_strip = super::super::widgets::NoteStrip {
+        names: sample.map_or(Vec::new(), |path| analyses.names(&path, 0, key)),
+        tone: super::super::tracks::dark(super::super::tracks::track_color(track)),
+    };
 
     // The editor window's own parameter undo, over the panel it
     // draws (never a plugin's own native GUI: that has its own).
@@ -897,6 +907,7 @@ impl SlimphonicApp {
             keyboard: self.midi.keyboard(),
             transport_playing: self.playing,
             pins: &self.editor_pins,
+            analyses: &self.sample_files.analyses,
             groovebox_play: self.groovebox_play.as_ref().and_then(|p| {
                 let (position, slot) = self.groovebox_play_state(p.track_id)?;
                 Some((p.track_id, position, slot))

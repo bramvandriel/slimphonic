@@ -145,7 +145,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   kind with every optional tone; `ParseError` gives a byte offset and a reason. Spelling:
   `SpellingKey { tonic, intervals: [u8; 7] }` spells a heptatonic key (the app's
   `midi_clip::spelling_intervals` turns a `KeyboardScale` into its seven), `note_name` is
-  the app's note names, `Spelling::Key` or `Flats` the chord names' root and bass.
+  the app's note names, `Spelling::Key`, `Flats` or `Sharps` the chord names' root and bass.
   `names_follow_key` says whether a sample's names are spelt by the key at all: with fewer than 8
   named areas always, else when `IN_SCALE_SHARE` (0.8) of the sounding time is in the scale.
   `testdata/billboard_chord_labels.txt` is the McGill Billboard vocabulary (CC0, source in

@@ -65,10 +65,10 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, width: f32, height: f32) -> e
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let visuals = ui.visuals();
     ui.painter()
-        .rect_filled(rect, 2.0, visuals.extreme_bg_color);
+        .rect_filled(rect, theme::CLIP_RADIUS, visuals.extreme_bg_color);
     ui.painter().rect_stroke(
         rect,
-        2.0,
+        theme::CLIP_RADIUS,
         egui::Stroke::new(1.0f32, visuals.widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );

@@ -146,13 +146,14 @@ impl SpellingKey {
     }
 }
 
-/// How a chord name spells its root and bass: by a key, or in flats.
+/// How a chord name spells its root and bass: by a key, in sharps or in flats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Spelling {
     /// The key's spelling for a pitch class in it; outside it, flats when the key spells
     /// nothing sharp (C major, the flat keys) and sharps otherwise. A key that cannot be
     /// spelt without a double accidental spells in sharps.
     Key(SpellingKey),
+    Sharps,
     Flats,
 }
 
@@ -161,6 +162,7 @@ impl Spelling {
     pub fn spell(self, pc: u8) -> Spelt {
         let pc = pc % 12;
         match self {
+            Spelling::Sharps => Spelt::plain(pc, false),
             Spelling::Flats => Spelt::plain(pc, true),
             Spelling::Key(key) => match key.letters() {
                 Some(table) => table[pc as usize].unwrap_or_else(|| {

@@ -1189,6 +1189,14 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096), zoomed
 overview of each trace, zoomed in from the frames, by the lanes' rule but only once each point
 has a whole bucket (`waveform_overview::too_coarse`; `ui/widgets/sample_display.rs`).
 
+Between the plot and its scrollbar, here and in the Sample editor, a **note strip** names the notes
+and chords found in the sample (`ui/widgets/note_strip.rs`, 13 points, always reserved; nothing in it
+answers the pointer): "?" where a pitch has no certain name, "…" while the file waits for its
+analysis, no frame when there is nothing. The Sampler names the file as recorded, mirrored under
+Reverse in Playback; the Sample editor what the clip plays, stretched, mirrored and tuned. The names
+follow the project's key when enough of the sample lies in it (`chords::names_follow_key`), else
+sharps, whatever the picker's note spelling says.
+
 - **Browse for Sample**, a pill above the panes.
 - **The top row, the sample's own panes:** Sample (Normalize, one pill cycling Off, Peak and
   RMS and reading the mode while on; Swap L/R, Remove DC) | Tune (Step, the Coarse Tune, over Fine, label-left rows of the small knob) | Stretch (its

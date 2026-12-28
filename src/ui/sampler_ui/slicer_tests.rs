@@ -79,9 +79,10 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
         seen[0].3
     );
     // The Stretch pane (the top row's tallest) is Length, Keep onsets and the file-tempo line:
-    // 20 px lower than with the Tempo field, ÷2/×2 and the Bars row, and as wide.
+    // 20 px lower than with the Tempo field, ÷2/×2 and the Bars row, and as wide. The note strip
+    // is 13 of the height.
     assert!(
-        (seen[0].3 - egui::vec2(781.0, 493.1)).length() < 0.5,
+        (seen[0].3 - egui::vec2(781.0, 506.1)).length() < 0.5,
         "the panel is {:?}",
         seen[0].3
     );

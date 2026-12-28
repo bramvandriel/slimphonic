@@ -11,8 +11,8 @@ use crate::ui::widgets::{
     button_pill, l_knob_column_width, label_knob_row_of, label_knob_row_width, normalize_pill,
     pill_width_for, remove_dc_pill, sample_edit_pill_width, swap_stereo_pill, undo_redo_keys,
     waveform_playhead_ui, widget_state_scope, widget_state_scope_why, DisplaySound, IntKnob,
-    KnobFormat, KnobSize, SampleDisplay, ValueKnob, WaveView, WidgetState, HANDLE_RADIUS_NEAR,
-    PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
+    KnobFormat, KnobSize, NoteStrip, SampleDisplay, ValueKnob, WaveView, WidgetState,
+    HANDLE_RADIUS_NEAR, NOTE_STRIP_HEIGHT, PILL_HEIGHT, WAVEFORM_SCROLLBAR_HEIGHT,
 };
 use crate::ui::window_placement::{modal_dialog_showing, WindowPlacements};
 use sample_asset::{NormalizeMode, SampleEdits, SLICE_GAIN_DB_RANGE};
@@ -24,9 +24,9 @@ const STEP_REACH: i32 = 24;
 /// lifts past full scale is drawn.
 const HEADROOM: f32 = 2.0;
 
-const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 284.0);
+const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 297.0);
 /// Wide enough for the three groups of controls.
-pub(super) const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(520.0, 184.0);
+pub(super) const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(520.0, 197.0);
 
 /// The open Sample editor: its clip, by instance id, and the window's own state. Here and not on
 /// the clip, whose copies and undo steps would carry it along.
@@ -71,6 +71,8 @@ pub(super) struct SampleEditorView<'a> {
     /// What the picture is drawn with: the clip's gain and Normalize's, linear.
     gain: f32,
     fade_color: egui::Color32,
+    /// The notes and chords as they sound, tuned.
+    pub(super) note_strip: NoteStrip,
     /// The song's tempo where the clip starts and its meter, for the grid.
     grid: (TempoMap, TimeSignature),
     start_beat: f32,
@@ -193,6 +195,12 @@ impl SlimphonicApp {
             remove_dc_offset: inst.edits.remove_dc,
             normalize: inst.normalize,
         };
+        let file_secs_per_sec = (1.0 / ratio) as f32;
+        let mirrored_in = edits.reverse.then_some(total_secs);
+        let analyses = &self.sample_files.analyses;
+        let names = analyses.names(&sample.path, inst.edits.tune_cents, self.key);
+        let names = names.into_iter();
+        let names = names.map(|area| area.placed(file_secs_per_sec, mirrored_in));
         Some(SampleEditorView {
             sample,
             total_secs,
@@ -204,8 +212,12 @@ impl SlimphonicApp {
                 song_secs_per_beat: 1.0,
             }),
             rate: rate as f32,
-            file_secs_per_sec: (1.0 / ratio) as f32,
-            mirrored_in: edits.reverse.then_some(total_secs),
+            file_secs_per_sec,
+            mirrored_in,
+            note_strip: NoteStrip {
+                names: names.collect(),
+                tone: dark(track_color(track)),
+            },
             edits,
             clip_edits: inst.edits,
             fades: [inst.fade_in, inst.fade_out],
@@ -453,7 +465,8 @@ fn draw_picture(
     editor: &mut SampleEditor,
     view: &SampleEditorView,
 ) -> Option<SampleEditorAction> {
-    let below = WAVEFORM_SCROLLBAR_HEIGHT
+    let below = NOTE_STRIP_HEIGHT
+        + WAVEFORM_SCROLLBAR_HEIGHT
         + controls_height(ui)
         + ui.text_style_height(&egui::TextStyle::Body)
         + 3.0 * ui.spacing().item_spacing.y;
@@ -500,6 +513,7 @@ fn draw_picture(
         channels: 2,
         read: [&|_, _| 0.0; 2],
         picture: Some(&picture),
+        strip: &view.note_strip,
     };
     let missing = editor.missing.then(|| {
         let path = &view.sample.path;
