@@ -597,10 +597,11 @@ impl SlimphonicApp {
             answer_download(self, &question, button);
         }
         if rescan {
-            // Only this Rescan lets the user's own quarantined libraries load again.
+            // Only this Rescan lets the user's own quarantined libraries load again, and opens
+            // the unchanged ones too.
             self.run_busy(|app, _| {
                 app.web_catalog.release_user_quarantine();
-                app.rescan_plugins();
+                app.rescan_plugins(crate::plugin_library::Rescan::Everything);
             });
         }
         if close {

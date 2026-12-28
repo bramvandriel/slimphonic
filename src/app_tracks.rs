@@ -379,9 +379,9 @@ impl SlimphonicApp {
     /// in while the app runs shows up without a restart. Tracks already
     /// holding a plugin keep their loaded instance. The web catalogue's view of what is installed
     /// follows every rescan.
-    pub(crate) fn rescan_plugins(&mut self) {
+    pub(crate) fn rescan_plugins(&mut self, rescan: crate::plugin_library::Rescan) {
         for format in crate::plugin_format::current_formats() {
-            (format.invalidate_scan)();
+            (format.invalidate_scan)(rescan);
         }
         let scan = self.web_catalog.scan_plugins();
         self.available_plugins = scan.plugins;

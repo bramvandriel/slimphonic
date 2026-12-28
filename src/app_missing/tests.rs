@@ -302,6 +302,26 @@ fn a_lane_and_a_link_on_a_missing_plugin_drive_again_when_locate_finds_it() {
 }
 
 #[test]
+fn only_the_rescan_pill_forgets_the_saved_scan() {
+    use crate::plugin_library::Rescan;
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::for_test();
+        // A skipped library keeps this scan out of the cache the parallel tests share.
+        app.web_catalog.quarantined.push("/nowhere.clap".into());
+        app.rescan_plugins(Rescan::Changed);
+        let state = crate::settings::state_dir().unwrap();
+        let saved = state.join("plugin-scan-clap.json");
+        let text = std::fs::read_to_string(&saved).unwrap();
+        std::fs::write(&saved, text.replace("com.slimphonic.delay", "saved")).unwrap();
+        for (rescan, from_the_file) in [(Rescan::Changed, true), (Rescan::Everything, false)] {
+            app.rescan_plugins(rescan);
+            let answered = app.available_plugins.iter().any(|p| p.key_id() == "saved");
+            assert_eq!(answered, from_the_file);
+        }
+    });
+}
+
+#[test]
 fn a_rescan_that_finds_the_plugin_retries_every_missing_slot() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("rescan");

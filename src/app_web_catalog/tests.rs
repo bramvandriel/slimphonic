@@ -601,7 +601,7 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
             "{message}"
         );
         // A rescan keeps it out too.
-        app.rescan_plugins();
+        app.rescan_plugins(Rescan::Changed);
         assert!(!lists_plugin_from(&app, &delay));
 
         app.web_try_again("dexed");
@@ -1406,7 +1406,7 @@ fn a_users_own_library_is_skipped_named_for_rescan_and_loaded_again_by_rescan() 
         why.insert(delay.clone(), "crashed".into());
         app.web_catalog.release_user_quarantine();
         assert!(app.web_catalog.quarantine_why.is_empty());
-        app.rescan_plugins();
+        app.rescan_plugins(Rescan::Everything);
         assert!(lists_plugin_from(&app, &delay), "Rescan did not load it");
         assert!(Quarantine::in_settings().unwrap().pending().is_empty());
     });
@@ -1417,7 +1417,7 @@ fn rescan_keeps_a_web_installed_file_quarantined_until_try_again() {
     settings::with_temp_config_home(|| {
         let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let mut app = app_with_a_quarantined(&delay);
-        app.rescan_plugins();
+        app.rescan_plugins(Rescan::Changed);
         assert!(!lists_plugin_from(&app, &delay));
         assert_eq!(
             app.web_catalog.status_of("dexed"),

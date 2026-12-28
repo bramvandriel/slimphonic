@@ -5,7 +5,7 @@ use crate::platform::os::Os;
 use crate::plugin_format::{
     each_once, listed_folders, HostedKind, InFileId, PluginFormat, ScannedPlugin,
 };
-use crate::plugin_library::{KnownLibraries, LibraryScan, ScanCache, ScanSafety};
+use crate::plugin_library::{KnownLibraries, LibraryScan, Rescan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -166,9 +166,9 @@ pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<Vst3Plugin
     SCAN_CACHE.get_or_scan_changed(safety, |known| scan_libraries(&scan_roots(), safety, known))
 }
 
-/// Forgets the cached and the saved scan; the next `scan_plugins` opens every binary again.
-pub fn invalidate_scan_cache() {
-    SCAN_CACHE.invalidate();
+/// Forgets the cached scan, so the next `scan_plugins` walks the disk again.
+pub(crate) fn invalidate_scan_cache(rescan: Rescan) {
+    SCAN_CACHE.invalidate(rescan);
 }
 
 /// Walks exactly `roots` and their subfolders (no environment); a `known` binary is not opened,

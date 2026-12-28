@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::platform::os::Os;
 use crate::plugin_category::EffectGroup;
 use crate::plugin_key::PluginKey;
-use crate::plugin_library::ScanSafety;
+use crate::plugin_library::{Rescan, ScanSafety};
 use crate::plugin_source::PluginSource;
 use crate::web_catalog::manifest::Entry;
 use crate::{clap_host, ladspa, vst3_host};
@@ -88,7 +88,7 @@ pub(crate) struct FormatSpec {
     /// Every plugin under `scan_roots`.
     pub scan: fn(&ScanSafety) -> PluginScan,
     /// Forgets the format's cached scan, so the next `scan` walks the disk again.
-    pub invalidate_scan: fn(),
+    pub invalidate_scan: fn(Rescan),
     /// `scan` over exactly these folders, uncached.
     #[cfg(test)]
     pub scan_dirs: fn(&[PathBuf], &ScanSafety) -> PluginScan,

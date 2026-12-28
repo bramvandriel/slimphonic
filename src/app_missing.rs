@@ -246,7 +246,7 @@ impl SlimphonicApp {
                 }
             }
             MissingAction::Retry => self.run_busy(move |app, _| {
-                app.rescan_plugins();
+                app.rescan_plugins(crate::plugin_library::Rescan::Changed);
                 app.retry_missing(target);
             }),
             MissingAction::Locate => {

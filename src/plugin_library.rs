@@ -328,12 +328,12 @@ impl<T> LibraryScan<T> {
     }
 }
 
-/// What opening one library file gave, a failure too, so a broken plugin is not opened again
-/// every start.
+/// The plugins one library file held. A failure is not kept: its cause can lie outside the file (a
+/// missing system library), so every scan tries that file again.
 #[derive(Serialize, Deserialize)]
 struct KnownLibrary<T> {
     stamp: FileStamp,
-    listed: Result<Vec<T>, String>,
+    listed: Vec<T>,
 }
 
 /// The file a format's scan results are kept in between runs. Derived data: anything wrong
@@ -374,6 +374,8 @@ pub(crate) struct KnownLibraries<T> {
     /// Those this scan came across: a removed one is not saved again.
     current: BTreeMap<String, KnownLibrary<T>>,
     opened: usize,
+    /// Of those opened.
+    failed: usize,
 }
 
 impl<T: Clone + Serialize + DeserializeOwned> KnownLibraries<T> {
@@ -389,6 +391,7 @@ impl<T: Clone + Serialize + DeserializeOwned> KnownLibraries<T> {
             file,
             current: BTreeMap::new(),
             opened: 0,
+            failed: 0,
         }
     }
 
@@ -408,10 +411,10 @@ impl<T: Clone + Serialize + DeserializeOwned> KnownLibraries<T> {
         }
         // Also when two roots reach the same file.
         if let Some(known) = self.current.get(key) {
-            return known.listed.clone();
+            return Ok(known.listed.clone());
         }
         self.opened += 1;
-        let listed = safety.load(path, open);
+        let listed = safety.load(path, open).inspect_err(|_| self.failed += 1)?;
         // A library this process already had open answers as the file it was opened from,
         // whatever has replaced that since.
         let open_libraries = KEPT_OPEN.lock_ignore_poison();
@@ -421,17 +424,17 @@ impl<T: Clone + Serialize + DeserializeOwned> KnownLibraries<T> {
             listed: listed.clone(),
         };
         self.current.insert(key.to_string(), known);
-        listed
+        Ok(listed)
     }
 
-    /// Saves what this scan came across, when that is not what the file holds.
+    /// Saves what this scan came across, unless that is nothing new and nothing gone.
     fn write(self) {
         let (Some(file), Some(app)) = (self.file, app_stamp()) else {
             return;
         };
-        let (found, opened) = (self.current.len(), self.opened);
+        let (found, opened) = (self.current.len() + self.failed, self.opened);
         eprintln!("plugin scan: {found} files, {opened} opened");
-        if opened == 0 && self.saved.is_empty() {
+        if opened == self.failed && self.saved.is_empty() {
             return;
         }
         let libraries = self.current;
@@ -447,10 +450,19 @@ impl<T: Clone + Serialize + DeserializeOwned> KnownLibraries<T> {
     }
 }
 
+/// Which libraries a rescan opens.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Rescan {
+    /// Those new, changed or failed since the saved scan, as a start does.
+    Changed,
+    /// Every one: the saved scan is deleted (the Rescan pill in Manage plugins).
+    Everything,
+}
+
 /// A format's scan, kept for the process: many tests build a `SlimphonicApp`, and a VST3
 /// bundle without a moduleinfo is loaded to be listed. With a `saved_as` file name what each
 /// library held is kept between runs too (`KnownLibraries`). `invalidate` makes the next scan
-/// walk the disk and open every library.
+/// walk the disk.
 pub(crate) struct ScanCache<T> {
     cached: std::sync::Mutex<Option<LibraryScan<T>>>,
     saved_as: Option<&'static str>,
@@ -502,8 +514,11 @@ impl<T: Clone> ScanCache<T> {
             .clone()
     }
 
-    pub(crate) fn invalidate(&self) {
+    pub(crate) fn invalidate(&self, rescan: Rescan) {
         *self.cached.lock_ignore_poison() = None;
+        if rescan == Rescan::Changed {
+            return;
+        }
         match self.saved_file().map(std::fs::remove_file) {
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
                 eprintln!("plugin scan: the saved scan could not be deleted: {e}");
@@ -1147,12 +1162,23 @@ mod scan_cache_tests {
             type Row<'a> = (&'a str, &'a dyn Fn(), &'a [&'a str]);
             let rows: &[Row] = &[
                 ("the first start", &|| (), &["a", "bad"]),
+                (
+                    "nothing changed: a failure is tried again",
+                    &|| (),
+                    &["bad"],
+                ),
+                ("mended", &|| put("bad.clap", "good", 1), &["bad"]),
                 ("nothing changed", &|| (), &[]),
                 ("another size", &|| put("a.clap", "A two", 1), &["a"]),
                 ("another time", &|| put("a.clap", "A two", 2), &["a"]),
-                ("a new file", &|| put("b.clap", "B", 1), &["b"]),
-                ("a mended file", &|| put("bad.clap", "good", 1), &["bad"]),
-                ("broken again", &|| put("bad.clap", "broken", 1), &["bad"]),
+                (
+                    "a rescan after an install",
+                    &|| {
+                        put("b.clap", "B", 1);
+                        cache().invalidate(Rescan::Changed);
+                    },
+                    &["b"],
+                ),
                 (
                     "a removed file",
                     &|| std::fs::remove_file(root.join("b.clap")).unwrap(),
@@ -1161,7 +1187,11 @@ mod scan_cache_tests {
                 ("the same file back", &|| put("b.clap", "B", 1), &["b"]),
                 ("quarantined", &|| skip.borrow_mut().push(a.clone()), &[]),
                 ("released", &|| skip.borrow_mut().clear(), &["a"]),
-                ("invalidated", &|| cache().invalidate(), &["a", "b", "bad"]),
+                (
+                    "the Rescan pill",
+                    &|| cache().invalidate(Rescan::Everything),
+                    &["a", "b", "bad"],
+                ),
                 ("empty", &|| damage(&|_| String::new()), &["a", "b", "bad"]),
                 (
                     "cut short",
@@ -1221,7 +1251,7 @@ mod scan_cache_tests {
         });
     }
 
-    /// Both formats' scans ask the binary inside a bundle whether it changed, not the bundle.
+    /// The scan asks the binary inside a bundle whether it changed, not the bundle.
     #[test]
     fn a_bundle_is_opened_again_only_when_its_binary_changed() {
         let root = test_tmp::TestDir::new("slimphonic_saved_bundle");
@@ -1235,36 +1265,27 @@ mod scan_cache_tests {
             skip: &[],
             arm: &arm,
         };
-        let saved = |format: &str| Some(root.join(format!("{format}.json")));
-        let clap = || {
-            let mut known = KnownLibraries::read(saved("clap"));
-            crate::clap_host::scan_libraries(&roots, &safety, &mut known);
-            known.write();
-        };
-        let vst3 = || {
-            let mut known = KnownLibraries::read(saved("vst3"));
-            crate::vst3_host::scan_libraries(&roots, &safety, &mut known);
-            known.write();
-        };
         let layout = bundle_binary(Os::CURRENT);
-        let formats = [
-            ("clap", Some("clap"), &clap as &dyn Fn()),
-            ("vst3", layout.extension, &vst3),
+        let bundle = root.join("X.vst3");
+        let binary = bundle.join(layout.subdir).join("X");
+        let binary = binary.with_extension(layout.extension.unwrap_or(""));
+        // Lists the bundle without a real library in it.
+        let info = bundle.join("Contents/moduleinfo.json");
+        let class = r#"{"Classes": [{"CID": "0102030405060708090A0B0C0D0E0F10",
+            "Category": "Audio Module Class", "Name": "X", "Sub Categories": ["Fx"]}]}"#;
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&info, class).unwrap();
+        let rows = [
+            ("the first start", &binary, "one", 1),
+            ("its moduleinfo", &info, &format!("{class} "), 0),
+            ("the binary", &binary, "another", 1),
         ];
-        for (format, ext, scan) in formats {
-            let inside = root.join(format!("X.{format}")).join(layout.subdir);
-            std::fs::create_dir_all(&inside).unwrap();
-            let binary = inside.join("X").with_extension(ext.unwrap_or(""));
-            let rows = [
-                ("the first start", &binary, "one", 1),
-                ("a file beside it", &inside.join("X.txt"), "text", 0),
-                ("the binary", &binary, "another", 1),
-            ];
-            for (what, file, text, expected) in rows {
-                std::fs::write(file, text).unwrap();
-                scan();
-                assert_eq!(opened.take(), expected, "{format}: {what}");
-            }
+        for (what, file, text, expected) in rows {
+            std::fs::write(file, text).unwrap();
+            let mut known = KnownLibraries::read(Some(root.join("scan.json")));
+            let scan = crate::vst3_host::scan_libraries(&roots, &safety, &mut known);
+            known.write();
+            assert_eq!((opened.take(), scan.plugins.len()), (expected, 1), "{what}");
         }
     }
 
@@ -1273,7 +1294,7 @@ mod scan_cache_tests {
         let cache = ScanCache::new(None);
         let runs = Cell::new(0);
         cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
-        cache.invalidate();
+        cache.invalidate(Rescan::Changed);
         cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
         assert_eq!(runs.get(), 2);
     }

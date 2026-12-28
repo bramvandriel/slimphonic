@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::effects::{ControlRange, Effect, EffectControl};
 use crate::platform::os::Os;
-use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
+use crate::plugin_library::{LibraryScan, Rescan, ScanCache, ScanSafety};
 
 type LadspaHandle = *mut c_void;
 
@@ -181,8 +181,8 @@ pub(crate) fn scan_libraries_cached(safety: &ScanSafety) -> LibraryScan<LadspaPl
 }
 
 /// Forgets the cached scan; the next one walks the disk again.
-pub fn invalidate_scan_cache() {
-    SCAN_CACHE.invalidate();
+pub(crate) fn invalidate_scan_cache(rescan: Rescan) {
+    SCAN_CACHE.invalidate(rescan);
 }
 
 /// Every `.so` directly in `roots` (no cache, no environment); one that is no LADSPA

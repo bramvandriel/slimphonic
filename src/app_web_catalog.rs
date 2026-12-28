@@ -17,7 +17,7 @@ use crate::load_safety::LoadWarnings;
 use crate::one_shot::{JobPoll, OneShot};
 use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
-use crate::plugin_library::{is_skipped, QUARANTINED_REASON, QUARANTINED_USER_REASON};
+use crate::plugin_library::{is_skipped, Rescan, QUARANTINED_REASON, QUARANTINED_USER_REASON};
 use crate::plugin_prefs::PluginPrefs;
 use crate::settings::WriteKind;
 use crate::texts;
@@ -1435,7 +1435,7 @@ impl SlimphonicApp {
                 self.status.warn(line);
             }
             if released > 0 {
-                self.run_busy(|app, _| app.rescan_plugins());
+                self.run_busy(|app, _| app.rescan_plugins(Rescan::Changed));
             }
             if released > 0 && still == 0 {
                 self.status.info(format!(
@@ -1488,7 +1488,7 @@ impl SlimphonicApp {
             }
         }
         if files_changed {
-            self.run_busy(|app, _| app.rescan_plugins());
+            self.run_busy(|app, _| app.rescan_plugins(Rescan::Changed));
         }
         if message.is_some() {
             self.status.set(severity, message);
@@ -1505,7 +1505,7 @@ impl SlimphonicApp {
     /// files again, so a second crash quarantines them again.
     pub(crate) fn web_try_again(&mut self, catalog_id: &str) {
         self.web_catalog.forget_quarantine(catalog_id);
-        self.run_busy(|app, _| app.rescan_plugins());
+        self.run_busy(|app, _| app.rescan_plugins(Rescan::Changed));
     }
 
     /// Removes an installed entry's files, unless a track or effect uses one.

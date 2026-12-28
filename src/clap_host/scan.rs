@@ -6,7 +6,7 @@ use crate::plugin_category::EffectGroup;
 use crate::plugin_format::{
     each_once, listed_folders, HostedKind, InFileId, PluginFormat, ScannedPlugin,
 };
-use crate::plugin_library::{KnownLibraries, LibraryScan, ScanCache, ScanSafety};
+use crate::plugin_library::{KnownLibraries, LibraryScan, Rescan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -323,9 +323,9 @@ pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<ClapPlugin
     SCAN_CACHE.get_or_scan_changed(safety, |known| scan_libraries(&scan_roots(), safety, known))
 }
 
-/// Forgets the cached and the saved scan; the next `scan_plugins` opens every file again.
-pub fn invalidate_scan_cache() {
-    SCAN_CACHE.invalidate();
+/// Forgets the cached scan, so the next `scan_plugins` walks the disk again.
+pub(crate) fn invalidate_scan_cache(rescan: Rescan) {
+    SCAN_CACHE.invalidate(rescan);
 }
 
 /// The `.clap` files under `dir` (`plugin_library::plugins_under`), plus the binaries inside
@@ -858,7 +858,7 @@ mod scan_dirs_tests {
     #[test]
     fn invalidating_the_cache_makes_the_next_scan_walk_the_disk_again() {
         let before = scan_plugins().len();
-        invalidate_scan_cache();
+        invalidate_scan_cache(Rescan::Everything);
         assert_eq!(scan_plugins().len(), before);
     }
 }

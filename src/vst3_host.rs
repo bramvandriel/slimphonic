@@ -856,7 +856,7 @@ mod surge_xt_hosting_tests {
         within(180, "the single-threaded reload sequence", || {
             use crate::plugin_gui::NativeGui;
             for round in 0..3 {
-                invalidate_scan_cache();
+                invalidate_scan_cache(crate::plugin_library::Rescan::Everything);
                 let Some(info) = find_surge_instrument() else {
                     eprintln!("skipping: no Surge XT VST3 instrument");
                     return;
@@ -901,7 +901,7 @@ mod surge_xt_hosting_tests {
                 }
 
                 // A rescan with no instance alive, then two at once.
-                invalidate_scan_cache();
+                invalidate_scan_cache(crate::plugin_library::Rescan::Everything);
                 let info = find_surge_instrument().expect("still scanned");
                 let (mut a, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
                 let (mut b, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();

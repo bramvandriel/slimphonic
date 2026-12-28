@@ -650,15 +650,18 @@ summing in travel), never the raw value.
   host context (`module::open_module`), an LV2 library's descriptors next;
   `note_kept_open`/`is_kept_open`, "is it loaded" for CLAP and VST3 alike;
   `ScanCache`, a format's scan kept for the process, and between runs for CLAP and VST3:
-  `KnownLibraries` saves what opening each library gave, a failure too, in
+  `KnownLibraries` saves the plugins each opened library held in
   `settings::state_dir()/plugin-scan-{clap,vst3}.json`. Every start walks the folders and opens
   only a file whose path, modified time or size differs (for a bundle the binary inside, not the
-  folder, and not its `moduleinfo.json`). Accepted limits, until a Rescan: a file replaced by
-  one of the same size and modified time is not noticed, and a library that failed for a reason
-  outside its file (a missing system library) stays failed. Derived data: a missing, damaged or
-  other build's file (it carries the executable's own time and size, so every relink of the app
-  is one full scan) is a full scan, a damaged one logged, and `invalidate`
-  deletes it, so every rescan opens everything. A quarantined library is never answered from it.
+  folder, and not its `moduleinfo.json`). A failure is not remembered, since its cause can lie
+  outside the file (a missing system library): that file is tried again at every scan. Accepted
+  limits, until the Rescan pill: a file replaced by one of the same size and modified time is not
+  noticed, and a listing that depends on things outside the file (a shell or bridge whose set of
+  plugins grows) stays as saved. Derived data: a missing, damaged or other build's file (it
+  carries the executable's own time and size, so every relink of the app is one full scan) is a
+  full scan, a damaged one logged. The Rescan pill in Manage plugins deletes it and opens
+  everything (`Rescan::Everything`); every other rescan (an install, "Try again", "Rescan and
+  reload") opens what a start would. A quarantined library is never answered from it.
   One log line per scan: "plugin scan: N files, M opened")
 - `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted plugin hooks
   into, both formats; see `src/clap_host/CLAUDE.md`)
@@ -1031,7 +1034,7 @@ captured and inspected.
   does not scan it: the record names it by its file name, unknown, and changes no pref; the
   quarantine's own sentence follows it in the same Status line ("... crashed Slimphonic while it
   was being scanned; it is skipped; press Rescan ..."). Sandboxing would not have helped there:
-  the scan loads every library in process.
+  the scan opens a new or changed library in process.
 
 
 ## Testing
