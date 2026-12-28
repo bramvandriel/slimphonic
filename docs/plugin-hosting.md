@@ -1034,7 +1034,8 @@ captured and inspected.
   does not scan it: the record names it by its file name, unknown, and changes no pref; the
   quarantine's own sentence follows it in the same Status line ("... crashed Slimphonic while it
   was being scanned; it is skipped; press Rescan ..."). Sandboxing would not have helped there:
-  the scan opens a new or changed library in process.
+  the scan opens in process every library it does not remember: a new or changed one, one that
+  failed before, and all of them after the Manage plugins Rescan.
 
 
 ## Testing
