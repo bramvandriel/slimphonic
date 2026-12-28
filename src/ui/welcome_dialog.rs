@@ -49,7 +49,7 @@ const PRACTICE_TOP: u8 = 64;
 /// Every button's text but the dropdown's: the widest sets the width of all.
 const BUTTONS: [&str; 9] = [
     "welcome.test",
-    "welcome.recording",
+    "welcome.testing_input",
     "welcome.download",
     "welcome.go_on",
     "starter_pack.cancel",
@@ -401,9 +401,9 @@ fn get_ready(
         Some(input) => texts::fill("welcome.records_from", &[("device", &input.display_name)]),
         None => texts::text("welcome.no_input").to_string(),
     };
-    row(ui, texts::text("welcome.record"), &line, |ui| {
+    row(ui, texts::text("welcome.recording"), &line, |ui| {
         let test = match dialog.recording {
-            Some(_) => "welcome.recording",
+            Some(_) => "welcome.testing_input",
             None => "welcome.test",
         };
         if dialog.input.is_some() && press(ui, test, false, true) {

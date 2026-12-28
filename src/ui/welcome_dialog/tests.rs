@@ -118,12 +118,10 @@ fn the_steps_read_down_the_first_column_and_then_the_second() {
     let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
     let texts = painted(&screen, &mut draw).0;
     let find = |key| texts.iter().find(|t| t.0 == texts::text(key));
-    let at = STEPS.map(|key| find(key).unwrap().1.min);
-    assert!(at[0].x < at[3].x && at[0].y < at[1].y && at[1].y < at[2].y);
-    for (first, second) in [(0, 3), (1, 4), (2, 5)] {
-        assert_eq!((at[first].x, at[second].x), (at[0].x, at[3].x), "{at:?}");
-        assert_eq!(at[first].y, at[second].y, "{at:?}");
-    }
+    let [a, b, c, d, e, f] = STEPS.map(|key| find(key).unwrap().1.min);
+    assert!(a.x < d.x && a.y < b.y && b.y < c.y);
+    assert_eq!([a.y, b.y, c.y], [d.y, e.y, f.y]);
+    assert_eq!([a.x, a.x, d.x, d.x], [b.x, c.x, e.x, f.x]);
 }
 
 #[test]
@@ -151,7 +149,7 @@ fn the_practice_texts_start_level_over_their_controls_and_all_fits_at_900() {
     let mut show = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
     let texts = painted(&screen, &mut show).0;
     let at = |start: &str| texts.iter().find(|t| t.0.starts_with(start)).unwrap().1;
-    let (knob_text, notes_text) = (at("Drag up or down"), at("Drag a note"));
+    let (knob_text, notes_text) = (at("Drag to turn"), at("Drag a note"));
     assert_eq!(knob_text.top(), notes_text.top());
     let knob = screen.ctx.read_response(egui::Id::new(PRACTICE_KNOB));
     let knob = knob.unwrap().rect;
@@ -181,7 +179,7 @@ fn each_button_gives_its_action() {
     let texts = texts_of(&mut silent);
     assert!(!has(&texts, "welcome.test"), "nothing to test: {texts:?}");
     assert!(has(&texts, "welcome.no_input"), "{texts:?}");
-    assert!(has(&texts, "welcome.playback") && has(&texts, "welcome.record"));
+    assert!(has(&texts, "welcome.playback") && has(&texts, "welcome.recording"));
     assert!(texts_of(&mut full()).contains(&"Records from Microphone".to_string()));
     let demo = full().demo.unwrap();
     for (mut dialog, pack, label, expected) in [
@@ -264,7 +262,7 @@ fn either_test_or_closing_the_screen_ends_a_recording() {
             app.apply_welcome(TestInput);
             let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
             let texts = shown(&screen, &mut draw);
-            assert!(has(&texts, "welcome.recording"), "{texts:?}");
+            assert!(has(&texts, "welcome.testing_input"), "{texts:?}");
             app.apply_welcome(action.clone());
             assert!(!mic.pump("Microphone", &[0.5; 480], 0, 0), "{action:?}");
             driver.pump_blocks(10, 480);
