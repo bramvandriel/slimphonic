@@ -122,17 +122,12 @@ fn acid_then<R: Read + Seek>(
         } else {
             let flags = u32_at(&b, 0);
             let tempo = f32::from_bits(u32_at(&b, 20));
-            let tempo_ok = tempo.is_finite() && (40.0..=300.0).contains(&tempo);
-            if !tempo_ok {
-                meta.warnings
-                    .push("its ACID tempo is not a usable number".to_string());
-            }
             meta.acid = Some(Acid {
                 one_shot: flags & 1 != 0,
                 root_note: (flags & 2 != 0 && u16_at(&b, 4) <= 127).then(|| u16_at(&b, 4) as u8),
                 beats: u32_at(&b, 12),
                 meter: (u16_at(&b, 18), u16_at(&b, 16)),
-                tempo_bpm: tempo_ok.then_some(tempo),
+                tempo_bpm: (40.0..=300.0).contains(&tempo).then_some(tempo),
             });
         }
     }
@@ -327,10 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn a_nan_acid_tempo_is_skipped_with_a_line() {
+    fn an_unusable_acid_tempo_is_no_tempo() {
         let m = parse(wav(10, &[acid(0, 0, 4, f32::NAN)])).unwrap();
         assert_eq!(m.acid.unwrap().tempo_bpm, None);
-        assert_eq!(m.warnings.len(), 1);
         let m = parse(wav(10, &[acid(0, 0, 4, 1000.0)])).unwrap();
         assert_eq!(m.acid.unwrap().tempo_bpm, None);
     }
