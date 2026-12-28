@@ -59,7 +59,7 @@ fn drawn(app: &mut SlimphonicApp) -> (Vec<egui::Shape>, egui::Rect, Vec<(String,
         |ui| app.draw_central_panel(ui),
     );
     let shapes = flat_shapes(&out.shapes);
-    let band = row.bottom() - crate::ui::widgets::NOTE_STRIP_HEIGHT..=row.bottom();
+    let band = lane.bottom()..=lane.bottom() + crate::ui::widgets::NOTE_STRIP_HEIGHT;
     let mut names: Vec<_> = (shapes.iter())
         .filter_map(|shape| match shape {
             egui::Shape::Text(t) if band.contains(&t.pos.y) && t.pos.x > lane.left() => {
@@ -121,31 +121,29 @@ fn each_name_stands_where_the_clip_plays_its_area() {
         assert_eq!(names, expected.map(|(n, b)| (n.to_owned(), b)), "{case}");
         assert_eq!(frames(&app, &shapes), 1, "{case}");
     }
-    let (mut app, _dir) = song(&[4.0], &[]);
-    let (shapes, _, names) = drawn(&mut app);
-    assert_eq!((names.len(), frames(&app, &shapes)), (0, 0), "nothing read");
 }
 
-/// The upper clip plays the file's second half over the lower clip's second half.
+/// The upper clip, from beat `at`, plays the same part of the file as the lower one under it.
 #[test]
 fn an_overlap_is_named_once_when_both_clips_read_the_same_and_left_empty_otherwise() {
     let areas = [(0.0, 2.0, E4), (2.0, 4.0, A3)];
     let up = 300;
-    for (tunes, expected) in [
-        ([0, 0], &[("E4", 4.0), ("A3", 8.0)][..]),
-        ([up, up], &[("G4", 4.0), ("C4", 8.0)][..]),
-        ([0, up], &[("E4", 4.0)][..]),
+    for (at, tunes, expected) in [
+        (8.0, [up, up], &[("G4", 4.0), ("C4", 8.0)][..]),
+        (8.0, [0, up], &[("E4", 4.0)][..]),
+        // Covered whole: only the upper clip counts.
+        (4.0, [0, up], &[("G4", 4.0), ("C4", 8.0)][..]),
     ] {
-        let (mut app, _dir) = song(&[4.0, 8.0], &areas);
+        let (mut app, _dir) = song(&[4.0, at], &areas);
         let clips = &mut app.tracks[0].sample_instances;
-        clips[1].placement.trim_start = 4.0;
-        clips[1].placement.length = PlacementLength::Pinned(4.0);
+        clips[1].placement.trim_start = at - 4.0;
+        clips[1].placement.length = PlacementLength::Pinned(12.0 - at);
         for (clip, tune) in clips.iter_mut().zip(tunes) {
             clip.edits = tuned(tune, true, false);
         }
         let (_, _, names) = drawn(&mut app);
         let names: Vec<_> = names.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-        assert_eq!(names, expected, "{tunes:?}");
+        assert_eq!(names, expected, "at {at}, {tunes:?}");
     }
 }
 

@@ -20,7 +20,7 @@ pub(super) struct NoteNames<'a> {
 struct Named {
     clip_rect: egui::Rect,
     heard: egui::Rangef,
-    names: Vec<NamedArea>,
+    strip: NoteStrip,
 }
 
 /// Draws the names of `clips` in `strip`, the band under their lane `rect`.
@@ -32,7 +32,6 @@ pub(super) fn draw_note_strips(
     clips: &SampleClips,
     names: NoteNames,
 ) {
-    let tone = dark(clips.track_bg_color);
     let named = named_clips(rect, view, clips, names);
     for (i, clip) in named.iter().enumerate() {
         // Where two clips overlap neither writes, unless both read one name all along: then the
@@ -40,49 +39,56 @@ pub(super) fn draw_note_strips(
         let others = named.iter().enumerate().filter(|&(j, _)| j != i);
         let empty = others.filter_map(|(j, other)| {
             let both = clip.heard.intersection(other.heard);
-            let name = name_along(&clip.names, both);
-            let writes = i < j && name.is_some() && name == name_along(&other.names, both);
-            (both.span() > 0.0 && !writes).then_some(both)
+            let name = || name_along(&clip.strip.names, both);
+            let same = || name().is_some() && name() == name_along(&other.strip.names, both);
+            (both.span() > 0.0 && !(i < j && same())).then_some(both)
         });
         let end = egui::Rangef::point(clip.clip_rect.right());
         let mut gaps: Vec<_> = empty.chain([end]).collect();
         gaps.sort_by(|a, b| a.min.total_cmp(&b.min));
         let ys = clip.clip_rect.bottom()..=strip.bottom();
         let under = egui::Rect::from_x_y_ranges(clip.clip_rect.x_range(), ys);
-        let names = clip.names.clone();
-        let names = NoteStrip { names, tone };
         let mut from = under.left();
         for gap in gaps {
             let part = strip.with_min_x(from).with_max_x(gap.min);
             let part = part.intersect(painter.clip_rect());
             if part.width() > 0.0 {
-                paint_note_strip(&painter.with_clip_rect(part), under, &names, |x| x as f32);
+                let painter = painter.with_clip_rect(part);
+                paint_note_strip(&painter, under, &clip.strip, |x| x as f32);
             }
             from = from.max(gap.max);
         }
     }
 }
 
-/// The heard clips in view, lowest first; one still waiting for its analysis has no names.
+/// The clips in view, lowest first, without those a clip above covers whole; one still waiting
+/// for its analysis has no names.
 fn named_clips(
     rect: egui::Rect,
     view: TimelineView,
     clips: &SampleClips,
     NoteNames { analyses, key }: NoteNames,
 ) -> Vec<Named> {
+    let tone = dark(clips.track_bg_color);
+    // Of a whole file, so built once for all the pieces it was cut into.
+    let mut built = std::collections::HashMap::new();
     let heard = clips.resolved.iter().filter_map(|r| {
         let inst = clips.instances.iter().find(|c| c.id == r.id)?;
         let sample = clips.library.iter().find(|c| c.id == inst.sample_id)?;
         let clip_rect = instance_box(inst, clips.library, clips.map, view, rect);
-        if !clip_rect.x_range().intersects(rect.x_range()) {
+        let mut above = r.above.iter().map(|&j| &clips.resolved[j]);
+        let covered = above.any(|a| a.start_beat <= r.start_beat && a.end_beat >= r.end_beat);
+        if covered || !clip_rect.x_range().intersects(rect.x_range()) {
             return None;
         }
         let x = |beat: f32| view.beat_to_x(rect, beat);
         let heard = egui::Rangef::new(x(r.start_beat as f32), x(r.end_beat as f32));
-        let mut names = analyses.names(&sample.path, inst.edits.tune_cents, key);
-        if analyses.of(&sample.path) == Analysis::Waiting {
-            names.clear();
-        }
+        let tune = inst.edits.tune_cents;
+        let areas =
+            (built.entry((sample.id, tune))).or_insert_with(|| match analyses.of(&sample.path) {
+                Analysis::Waiting => Vec::new(),
+                _ => analyses.names(&sample.path, tune, key),
+            });
         let ratio = inst.played_ratio(sample.tempo_bpm, clips.map);
         let mirrored = inst.reversed && sample.reversible();
         let mirrored_in = mirrored.then(|| sample.source_secs(ratio) as f32);
@@ -91,16 +97,21 @@ fn named_clips(
             let beat = crate::time::beat_at_seconds(secs, beats.bpm) as f32;
             f64::from(x(beats.song_beat(beat)))
         };
-        for area in &mut names {
-            let placed = area.clone().placed((1.0 / ratio) as f32, mirrored_in);
-            (area.from, area.to) = (x_at(placed.from), x_at(placed.to));
-        }
-        names.retain(|a| a.from < f64::from(heard.max) && a.to > f64::from(heard.min));
+        let names = areas.iter().filter_map(|area| {
+            // The name itself is copied only where it is heard.
+            let name = String::new();
+            let placed = NamedArea { name, ..*area }.placed((1.0 / ratio) as f32, mirrored_in);
+            let (from, to) = (x_at(placed.from), x_at(placed.to));
+            let is_heard = from < heard.max.into() && to > heard.min.into();
+            let name = is_heard.then(|| area.name.clone())?;
+            Some(NamedArea { from, to, name })
+        });
+        let mut names: Vec<_> = names.collect();
         names.sort_by(|a, b| a.from.total_cmp(&b.from));
         Some(Named {
             clip_rect,
             heard,
-            names,
+            strip: NoteStrip { names, tone },
         })
     });
     heard.collect()
