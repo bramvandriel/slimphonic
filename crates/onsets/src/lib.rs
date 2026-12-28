@@ -50,7 +50,7 @@ pub fn mono_of(interleaved: &[f32], channels: usize) -> Vec<f32> {
 }
 
 /// Half-wave rectified change of the log magnitude spectrum, one value
-/// per hop; the first is 0.
+/// per hop; the first is against silence, or 0 for a sample that starts quietly.
 fn spectral_flux(mono: &[f32], config: &Config) -> Vec<f32> {
     let (frame, hop) = (config.frame, config.hop);
     let bins = frame / 2 + 1;
@@ -77,14 +77,23 @@ fn spectral_flux(mono: &[f32], config: &Config) -> Vec<f32> {
         for (k, c) in cur.iter_mut().enumerate() {
             *c = (1.0 + 1000.0 * re[k].hypot(im[k])).ln();
         }
-        flux.push(if i == 0 {
-            0.0
-        } else {
-            cur.iter().zip(&prev).map(|(c, p)| (c - p).max(0.0)).sum()
-        });
+        flux.push(cur.iter().zip(&prev).map(|(c, p)| (c - p).max(0.0)).sum());
         std::mem::swap(&mut prev, &mut cur);
     }
+    // Against silence even a noise floor is a large change: only a loud start is a hit.
+    if count > 0 && peak_of(&mono[..frame]) < peak_of(mono) * ATTACK_SHARE {
+        flux[0] = 0.0;
+    }
     flux
+}
+
+fn peak_of(mono: &[f32]) -> f32 {
+    mono.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+}
+
+/// The largest flux but the first, which is against silence and would dwarf the real changes.
+fn max_flux(flux: &[f32]) -> f32 {
+    flux.iter().skip(1).copied().fold(0.0f32, f32::max)
 }
 
 fn median_around(flux: &[f32], i: usize) -> f32 {
@@ -100,8 +109,7 @@ fn median_around(flux: &[f32], i: usize) -> f32 {
 /// The first sample from `lo` that reaches a tenth of the loudest one in
 /// `lo..hi`.
 fn attack_of(mono: &[f32], lo: usize, hi: usize) -> usize {
-    let peak = mono[lo..hi].iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    let threshold = peak * ATTACK_SHARE;
+    let threshold = peak_of(&mono[lo..hi]) * ATTACK_SHARE;
     (lo..hi).find(|&j| mono[j].abs() >= threshold).unwrap_or(lo)
 }
 
@@ -119,7 +127,7 @@ pub fn detect(mono: &[f32], sample_rate: u32, config: &Config) -> Vec<usize> {
     let Some(flux) = flux_of(mono, config) else {
         return Vec::new();
     };
-    let max_flux = flux.iter().copied().fold(0.0f32, f32::max);
+    let max_flux = max_flux(&flux);
     let margin = (1.0 - config.sensitivity.clamp(0.0, 1.0)) * 0.5 * max_flux;
     let spacing = (config.min_spacing_secs * sample_rate as f32).round() as usize;
 
@@ -151,7 +159,7 @@ pub fn detect_ranked(mono: &[f32], config: &Config) -> Vec<RankedOnset> {
     let Some(flux) = flux_of(mono, config) else {
         return Vec::new();
     };
-    let max_flux = flux.iter().copied().fold(0.0f32, f32::max);
+    let max_flux = max_flux(&flux);
     let mut ranked: Vec<RankedOnset> = Vec::new();
     for i in peaks(&flux, config) {
         let above = flux[i] - median_around(&flux, i);
@@ -178,7 +186,7 @@ fn flux_of(mono: &[f32], config: &Config) -> Option<Vec<f32>> {
 /// The flux frames that are local maxima above the noise floor (ties go to the earliest).
 fn peaks<'a>(flux: &'a [f32], config: &Config) -> impl Iterator<Item = usize> + 'a {
     let floor = MIN_FLUX_PER_BIN * (config.frame / 2 + 1) as f32;
-    (1..flux.len()).filter(move |&i| {
+    (0..flux.len()).filter(move |&i| {
         let f = flux[i];
         let lo = i.saturating_sub(PEAK_RADIUS);
         let hi = (i + PEAK_RADIUS + 1).min(flux.len());
@@ -253,8 +261,26 @@ mod tests {
         let buf: Vec<f32> = (0..RATE as usize * 2)
             .map(|i| (i as f32 / RATE as f32 * 440.0 * std::f32::consts::TAU).sin() * 0.5)
             .collect();
-        let found = detect(&buf, RATE, &Config::DEFAULT);
-        assert!(found.is_empty(), "{found:?}");
+        // Two frames in, the sine has reached a tenth of its peak.
+        assert_eq!(detect(&buf, RATE, &Config::DEFAULT), [2]);
+    }
+
+    #[test]
+    fn a_hit_on_the_first_frame_is_found_and_hides_none_after_it() {
+        // The same soft clicks after a loud start, and after nothing but the noise floor.
+        let soft = |start: f32| {
+            clicks(RATE as usize * 2, 0, 24_000, move |k| {
+                [start, 0.3][k.min(1)]
+            })
+        };
+        let (loud, quiet) = (soft(1.0), soft(0.0));
+        let later = detect(&quiet, RATE, &Config::DEFAULT);
+        assert_eq!(later.len(), 3, "{later:?}");
+        let found = detect(&loud, RATE, &Config::DEFAULT);
+        assert!(found[0] < 16, "{found:?}");
+        assert_eq!(found[1..], later);
+        let ranked = detect_ranked(&loud, &Config::DEFAULT);
+        assert_eq!((ranked[0].frame, ranked[0].strength), (found[0], 1.0));
     }
 
     #[test]
