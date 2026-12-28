@@ -3554,6 +3554,8 @@ The one-editor policy gets one exception the user controls: a Pin toggle on ever
 window (`app_state::EditorPins`, runtime only). `editor_may_close` is the single predicate; Escape and
 other editors opening skip a pinned window, its [X] unpins first. Project new/open close pinned windows
 too; Export, Freeze and Bake close pinned windows and forget the pins (Bram 2026-12-20: pin it again yourself).
+Any window of ours that closes gives the focus to the main window, pinned windows open or not (only plugin wrappers
+can be pinned; tested). Bram, 2026-12-28: "I strongly prefer **one** set of rules and a simpler code base".
 
 ## Foldable panes (W1, `plans/20261203.ReferenceTrack.md`, 2026-12-04)
 `widgets::titled_pane_with(ui, title, PaneOptions, contents)` is the one titled pane; `titled_pane`,
@@ -3576,6 +3578,8 @@ Tonal balance, Stereo (width per band over 3 s, correlation) and Loudness and dy
 range, true peak, PLR, PSR, low-end crest, the difference line, two level bars). The loudness is read always; the integrated figures, range and true peak count only while the transport plays (a stop moves Momentary, Short-term, the spectra and the stereo readings only), a tap gap is skipped and flagged "incomplete since Reset". The Channels row (a pair of peak meters per track, cabled to the
 owner) and L1, the reference curves in Master's loudness chart (one `LevelMeter` per Reference on its `TrackHandle`, one
 thinner curve per reference in its track colour under the song's), are built: the plan is complete.
+The drop line that made a Reference track is removed (built 2026-12-28; Bram: "dragging samples in must never create a
+reference track by accident. Only +Add -> Reference track").
 
 ## Project packages: a song as one `.slimphonic` file (`plans/20261130.ProjectPackage.md`, 2026-12-04 to 12-05)
 
@@ -4439,6 +4443,12 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   (`plugin_kinds` in `settings.json`) are gone: the catalogue's few MIDI effects are curated and a
   test checks every id in each format (Bram: "we need to make sure that we do not make errors
   ourselves"); `kind_of` is the curated kind, else the scan's.
+- **Section** (Bram, 2026-12-28): "i want a section toggle, that adds two players from neighboring
+  notes (different samples, repitched) and your timing proposal, plus the brightness bloom", for the
+  instrument only. In work that day on the branch `winds-section`: see `git log --
+  plugins/slimphonic_winds`. Its Linux `.clap` must be rebuilt on Linux.
+- **An idea, not decided:** a "Synth" amount that mixes two detuned saws (`chaos_osc`, `biquad`) under
+  the recordings, about 150 to 200 lines. First Bram tries a Triadic track under a Winds track.
 
 ## 20261221. Drag and drop in one shape (`plans/20261221.DragAndDrop.md`, 2026-12-21 to 12-22)
 
@@ -4501,8 +4511,10 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   window that shows keeps its maximised size (`fe8e0343`, `7b3af0a5`;
   `NativeGui::bring_external_window`).
 - **Left:** a clean shut-down of the child: the app always kills it, so a protected plugin's
-  `deinit` or `ExitDll` never runs. On Linux: the `// LINUX-CHECK:` lines in `platform/` and
-  `plugin_sandbox/`, and the sandbox benchmark (`plugin_sandbox/bench.rs`) old against new, since U2
+  `deinit` or `ExitDll` never runs. Bram, 2026-12-28: "4 Seconds, and make it a remark on the next
+  start-up." So the child is asked to stop, waited for 4 seconds, then ended by force, and a forced end
+  is remarked on at the next start; that remark's wording is his to give. On Linux: the
+  `// LINUX-CHECK:` lines in `platform/` and `plugin_sandbox/`, and the sandbox benchmark (`plugin_sandbox/bench.rs`) old against new, since U2
   changed the shared doorbell code.
 
 ## One sample editor for the Sampler and for sample clips (`plans/20261226.SampleEditor.md` v4, 2026-12-26 to 12-28)
@@ -4512,7 +4524,10 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   two users of shared code. Reverse plays a mirror appended to the prepared sound; a sample of a minute
   or longer cannot be reversed, by one constant (`REVERSIBLE_MAX_SECS`). Normalize is Off, Peak or RMS
   over the whole source. The changed sound of the Sampler's Reverse (S8a below) is accepted. 2026-12-27:
-  Keep length off by default, Keep onsets on.
+  Keep length off by default, Keep onsets on. 2026-12-28: Keep onsets gets "No Sensitivity control",
+  the ticks and the count stay (measured: the Slicer's rank rule keeps only a subset of what the bake
+  keeps, and the bake is shared with the Sampler); the clip's gain handle, unlike the knobs, does not
+  turn on a sideways drag: "Stay vertical (Recommended)".
 - **The plan author's design:** one bake (`sample_asset::bake`) and one display
   (`ui/widgets/sample_display.rs`); Normalize as a gain, so it is instant; a clip stretched to the song's
   tempo keeps its length whatever the switch says.
@@ -4530,14 +4545,6 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   render's `TimeMap` (`crates/stretch/src/lib.rs`, `map_frame` and `unmap_frame`; `Baked::map` holds it)
   per render key beside `ClipAudio::onsets` (`app_clip_audio.rs`), and place the overview's columns, the
   names and the ticks through it. A clip without one draws as today.
-- **Left, a Sensitivity for Keep onsets: Bram decides first.** The Slicer's rule keeps the
-  `round(n^sensitivity)` strongest onsets (`crates/sample_asset/src/slice_table.rs`). At 0.5 it keeps
-  fewer than the clip's bake keeps today (6, 9 and 13 of 8, 16 and 32 clean hits measured on Windows),
-  and no constant default matches today's sound. The bake is shared with the Sampler
-  (`plugins/slimphonic_sampler/src/derive.rs`), and at a high setting the guards cover over 60 % of the
-  sample, where `guarded_map` drops them all. Options: A the rank rule at 0.5; B the same at about
-  0.65; C "Auto" until the knob is touched; D trim today's detected set, with the default at the top.
-  The managing session recommends D.
 - **Left, one header for the clip editors:** the piano roll, the automation editor and the Sample
   editor share a row with the name, undo and redo, the play buttons and a slot for the editor's own
   tools; the Sample editor's "Stretched to ... %" readout moves into it. The Sampler is no clip editor
@@ -4586,7 +4593,13 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   Reference row, in a frame behind the clip; where two clips overlap the strip stays empty unless both
   read the same name. One table in the song keyed by the sample file, saved with it. The piano roll's
   naming stays as it is, to be reconsidered once all of this is built. 2026-12-27: a certain bass that is
-  not the root stands after a slash ("C/A"), left off where it does not fit.
+  not the root stands after a slash ("C/A"), left off where it does not fit. 2026-12-28, all built that
+  day: the "Note names" choice of each machine (`KeyboardLayout::note_key`) comes before the key
+  ("Setting first (Recommended)"), so the rule above holds only under By key; "I want the band under a
+  clip not to be transparent, that confuses which areas got detected." and "give the 'pop-out' below
+  sample clips the 35% darkeded fill so that there are no grid lines visible through it", with the names
+  in "The track's own colour", on the "Tracks lanes only": the Sampler and the Sample editor keep their
+  look.
 - **Shipped:** the detector (`crates/pitch_detect/src/harmony.rs`, `DETECTOR_VERSION` 6, its known limits
   in the module's doc); the background analysis, one file at a time (`sample_analysis.rs`, `44ca0478`);
   the strip in the Sampler and the Sample editor (`ui/widgets/note_strip.rs`, `06e16e17`, `414004e4`);
@@ -4609,8 +4622,9 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   entry follows a path that Save rewrites.
 - **Left, one assembly:** `ui/tracks/note_strips.rs` and `ui/tracks/sample_editor_window.rs` each build a
   clip's names (tune, ratio, mirror); the next unit in either makes it one function.
-- **Spelling** (Bram, 2026-12-28: "Setting first"): the "Note names" choice each machine keeps
-  (`KeyboardLayout::note_key`) comes first; the project's key counts only under By key.
+- **Open for Bram:** under By key the strip writes notes outside the scale in the key's flats (Db, Eb
+  and Ab in C major too), like its chord names, while the piano roll writes C#, D# and G#; and on a long
+  sample mostly outside the key the strip falls back to sharps.
 
 ## What a MIDI clip plays on (`plans/20261227.ClipPlaysOn.md` v2.1, 2026-12-27, not built)
 
@@ -4644,3 +4658,43 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   W the Welcome practice notes on the saw voice (read `ae73b0ce` first: it changed how they play after
   the plan was written). P1 can be briefed from this; the rules, the voice's design and the units need
   one more review before S.
+
+## The remembered plugin scan (2026-12-28)
+
+- **The ask** (Bram, 2026-12-28): "I believe this scan-and-remember (aslo for faster start-up) is nice to
+  have and the last thing to finish here."
+- **Shipped, unit 1** (`6d9b6684`, `e45c3f3e`; `plugin_library.rs`: `KnownLibraries`, `FileStamp`,
+  `Rescan`): what each CLAP and VST3 file listed is kept in `plugin-scan-clap.json` and
+  `plugin-scan-vst3.json` in the state folder, by path, modified time and size, for this build of the
+  app only. A start, and the rescan after an install, open only what is new or changed. A file that
+  failed is not remembered, since the cause can lie outside it: every scan tries it again. Only the
+  Manage plugins Rescan forgets what is saved and opens everything. LADSPA is not saved.
+- **Left, unit 2, for Linux too** (Bram, 2026-12-28: "Linux queue, text OK (Recommended)"): new or changed
+  plugin files are opened and closed in the existing probe child (`web_catalog/probe.rs`,
+  `SLIMPHONIC_PROBE`) first. One that faults or gives an error, in its shut-down code too, is shown to the
+  user and set to run with Crash protection. Only the module is opened and closed: no instance, no
+  editor. The approved text: "This plugin did not open and close cleanly when Slimphonic checked it, so
+  it runs with Crash protection. You can turn that off on its Generic tab."
+
+## Comparing the two pitch detectors on the Starter Pack (2026-12-28, not built)
+
+- **The ask** (Bram, 2026-12-28): "with single notes, the root detector in Sampler seemed more robust on
+  real samples than our current chord & notes detector. I want to test this further later on, but maybe
+  you can also use our own sample library (Slim Starter Pack) with known pitches to test both algorithms
+  and see which one is best". Put off the same day: "drop C for now and write that down in a plan".
+- **The two:** the root detector is `pitch_detect::detect_root` (YIN, `crates/pitch_detect/src/lib.rs`);
+  the notes and chords come from `pitch_detect::analyse` (`harmony.rs` beside it), which calls
+  `detect_root` on each area it cuts and keeps only a certain reading (`Detected::is_certain`: confidence
+  0.8, agreement 0.9). So on a single note a difference comes from how the areas are cut, from those
+  bars, or from what `analyse` checks after them, not from another pitch algorithm. The Sampler's own
+  detect button (`ui/sampler_ui.rs`) applies no such bar; a sample dropped on a track does
+  (`app_samples.rs`).
+- **The sounds:** `src/starter_pack.rs` downloads the pack (a release zip) into the user's samples folder:
+  349 files, `ABOUT.txt` among them. 128 have a name that ends in a pitch ("Bass 808 Long C1.wav",
+  "Bassoon F2.wav", "Keys Celesta C5.wav"), some of them drums, cymbals and vocals. `crates/wav_meta`
+  reads the root note of a `smpl` or `acid` chunk; whether the pack's files carry one, and whether it
+  agrees with the name, is not checked.
+- **The plan:** a scratch scorer, never committed (the lean-tests rule in `CLAUDE.md`: "no committed
+  `#[ignore]`d listening, scoring or diagnostic harness"). It runs both over every file whose name ends in
+  a note name and reports per folder, for each: right, wrong by an octave, wrong otherwise, no answer.
+  Then decide from the figures.

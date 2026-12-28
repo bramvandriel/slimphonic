@@ -10,20 +10,15 @@ errors and zero (non-dead-code) warnings and fails on either.
 ## Next session
 
 The hand-over of 2026-12-28: development goes back to Linux. A session there has only what is in
-git. What each plan decided and what its open units are is in `docs/design-notes.md` (the last four
+git. What each plan decided and what its open units are is in `docs/design-notes.md` (the last six
 entries); a unit that needs a decision or a design before it can be briefed says so there.
 
 ### State
 
-- `master` was `f42bea35` when this was written, and pushed. On Windows 8367 tests passed.
-- One test fails there on an unattended, locked machine only:
-  `the_keyboard_follows_a_mouse_press_into_the_plugin_and_back` (`embedded_gui/windows_tests.rs`). With
-  no window in the foreground Windows refuses the first activation call (`SetFocus`) a process makes
-  and grants the later ones, so the test fails when its own call is the first. The cure is one first
-  call that is not judged; `git log -- src/embedded_gui/windows_tests.rs` says whether it is merged.
+- Where `master` stands: see `git log`. How many tests pass: the last lines of the full ritual.
 - As the log reads, the last work on Linux is `a6ddb864` (2026-12-25, just after midnight), and
-  everything from `046760a7` on (197 commits, that one included) was written on Windows. Nobody has used that work on Linux. The daily
-  CI builds and tests `master` on Ubuntu, which proves neither windows nor sound. The tag
+  everything from `046760a7` on, that one included, was written on Windows. Nobody has used that
+  work on Linux. The daily CI builds and tests `master` on Ubuntu, which proves neither windows nor sound. The tag
   `linux-last-good` (2026-11-07) is older than much of the Linux work: it is the point to go back to,
   not the point to compare with.
 
@@ -37,13 +32,15 @@ Before each commit: `scripts/ritual.sh --auto`.
    Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
 2. Prove that the move of the Sampler's bake into `crates/sample_asset` changed no sound, before its
    `.clap` is rebuilt. The move is `9597861a`. On `9597861a~1`, in a worktree, copy in
-   `plugins/slimphonic_sampler/src/bake_pin_tests.rs`, adapted to that code's `EditToggles` (its
-   `normalize` is an `Option`), and record the 16 Linux hashes. On master pin them beside the Windows
+   `plugins/slimphonic_sampler/src/bake_pin_tests.rs` (use `EditToggles` for `SampleEdits` and
+   `normalize_mode_from_param` for `NormalizeMode::from_index`; add the `mod bake_pin_tests;` line to
+   that commit's `lib.rs`), and record the 16 Linux hashes. On master pin them beside the Windows
    ones through `slice_play_tests::pin` (made `pub(crate)`) and lift the `cfg(all(test, windows))` gate
    on the module in the plugin's `lib.rs` to `cfg(test)`. A hash that differs is a finding, not a new pin.
 3. `scripts/ritual.sh rebuild-clap sampler` and `scripts/ritual.sh rebuild-clap drumkit`, then
    `scripts/ritual.sh --plugin sampler --plugin drumkit`, and commit both: the code they share changed
-   after their Linux builds. For the 22 others only tests, comments and functions they do not call
+   after their Linux builds. If the Section commit is on master (`git log -- plugins/slimphonic_winds`),
+   do the same for `winds`. For the others only tests, comments and functions they do not call
    changed: no rebuild needed.
 4. Run the offline benchmarks `CLAUDE.md` asks for after a change to DSP or the audio path, none of
    which has run on Linux for this work: `cargo test --release bench_ -- --ignored --nocapture
@@ -52,12 +49,13 @@ Before each commit: `scripts/ritual.sh --auto`.
 
 ### The Linux checks
 
-27 `LINUX-CHECK:` markers in 21 files (after `//`, and one after `#` in `scripts/ritual.sh`); the marker
+28 `LINUX-CHECK:` markers in 22 files (after `//`, and one after `#` in `scripts/ritual.sh`); the marker
 has the full instruction.
 
 | Area | File | Check |
 |---|---|---|
 | Closing | `src/clap_host/library.rs`, `src/vst3_host/module.rs` | after a third-party CLAP (`deinit`) and VST3 (`ModuleExit`) plugin was used, the app exits by itself and the next start reports no crash |
+| Plugin scan | `src/plugin_library.rs` | the second start lists the same plugins and opens none |
 | Plugin windows | `src/ui/effects_ui/native_gui_service.rs` | the X11 key grab: Space and letters reach Slimphonic, digits the plugin; a held note ends when another program gets the focus |
 | | `src/ui/effects_ui/instrument_window.rs` | hold A in a docked editor, click [X], release: the note ends |
 | | `src/ui/wrapper_overlay.rs` | two monitors: the Size picker's list stands under its pill |
@@ -74,17 +72,22 @@ has the full instruction.
 | Builds | `crates/sample_asset/src/bake.rs`, `plugins/slimphonic_sampler/src/bake_pin_tests.rs` | steps 2 and 3 above |
 | | `scripts/ritual.sh` | `rebuild-clap sampler` gives the same bytes with `CARGO_INCREMENTAL=1` as with 0 |
 
-### New in the night of 27 to 28 December
+### New from the night of 27 December to the 28th
 
+- A start opens only the plugin files that changed ("The remembered plugin scan" in the design notes).
 - A crash-protected plugin opens its wrapper and its own window with one click, returns the focus, and
   a maximised window keeps its size (`plugin_sandbox/gui.rs`, `app_tracks.rs`,
-  `embedded_gui/windows.rs`).
+  `embedded_gui/windows.rs`). A window that closes gives the focus to the main window: one rule for
+  all windows, pinned ones open or not ("Pin on plugin wrapper windows").
 - Notes and chords in a strip in the Sampler, the Sample editor and under the clips of Expanded rows,
   which are taller for it (`sample_analysis.rs`, `ui/widgets/note_strip.rs`, `ui/tracks/note_strips.rs`,
-  `RowLayout::strip_height` in `track_layout.rs`).
+  `RowLayout::strip_height` in `track_layout.rs`). The names follow the "Note names" setting; on the
+  Tracks lanes they stand on an opaque fill, in the track's own colour.
 - The Sample editor has the clip's fade handles, and ticks and counts the onsets Keep onsets kept
   (`ui/tracks/sample_editor_window.rs`; `Baked::onsets`, `ClipAudio::onsets`).
-- A row's round height buttons stay where they are as it expands (`ui/tracks/header.rs`).
+- A row's round height buttons stay where they are as it expands, clear of the Tracks list's scrollbar
+  (`ui/tracks/header.rs`).
+- A dragged sample never makes a Reference track; only + Add does ("Reference Mastering").
 - Knobs and value fields turn on a drag in both directions (`drag_amount`,
   `ui/widgets/drag_field.rs`).
 - The piano roll's selection box has its stretch handles in Paint and Cut too (`piano_roll.rs`).
@@ -94,27 +97,32 @@ has the full instruction.
   (`ui/window_placement.rs`), and `wrapper_waits` there holds a wrapper back behind a dialog.
 - Closing calls CLAP `deinit` beside VST3's module exit (`plugin_library.rs`, `PerLibrary::end_idle`).
 - A smoke run ends with `[smoke] exit done` (`main.rs`) and leaves a crash record as a normal run does
-  (`app_smoke.rs`, `crash_record.rs`).
+  (`app_smoke.rs`, `crash_record.rs`), in the real cache folder: one that faults shows at the next start
+  and can turn Crash protection on (Bram, 2026-12-28: "Keep as built (Recommended)").
 - A WAV with an unusable ACID tempo loads without a warning (`crates/wav_meta`).
 
 ### The queue, in order
 
-Entries 1 to 5 are described in `docs/design-notes.md`.
+Entries 1 to 6 are described in `docs/design-notes.md`.
 
 1. A clip stretched with Keep onsets: its zoomed-out waveform and its note names are placed as if it
    were stretched evenly ("One sample editor").
-2. A Sensitivity for Keep onsets: not built, Bram picks one of four options ("One sample editor").
-3. Notes and chords: the handles reach through the strip (4c) and the analysis saved with the song (2b)
-   ("Notes and chords shown on samples").
-4. "Clip plays on {track}" and a sound for a MIDI clip on no track: five units, none built ("What a MIDI
+2. Notes and chords: the handles reach through the strip (4c), the analysis saved with the song (2b),
+   and Bram's answer on the flats under By key ("Notes and chords shown on samples").
+3. "Clip plays on {track}" and a sound for a MIDI clip on no track: five units, none built ("What a MIDI
    clip plays on").
-5. One header for the piano roll, the automation editor and the Sample editor; an undo history per
+4. One header for the piano roll, the automation editor and the Sample editor; an undo history per
    sample clip ("One sample editor").
-6. On Windows only:
-   - a plugin wrapper placed as it is created: it can show at a wrong spot for an instant;
-   - a remembered plugin scan: a file on disk keyed by path, size and modified time, and a probe child
-     that opens the new or changed libraries;
-   - a clean shut-down of the sandbox child, which is killed today;
+5. New or changed plugin files opened and closed in a child process first ("The remembered plugin
+   scan", unit 2).
+6. The two pitch detectors scored on the Starter Pack ("Comparing the two pitch detectors on the Starter
+   Pack").
+7. Tests that scan this machine's real plugin folders, and so open third-party plugins:
+   `SlimphonicApp::for_test()` (`main.rs`) and the rescan tests in `app_web_catalog/tests.rs`. They need
+   the scan roots (`scan_roots` of each format) redirected to a temp folder.
+8. On Windows only:
+   - a clean shut-down of the sandbox child, which is killed today: it gets 4 seconds ("Plugin sandbox
+     on Windows");
    - extra outputs, two monitors, and an installer, which also registers `.slimphonic` (`slimphonic
      <path>` already opens a song; Linux has `packaging/linux`);
    - Ableton Link, still a stub there (`build.rs` returns early; the seam table has the defines);
@@ -133,18 +141,10 @@ Entries 1 to 5 are described in `docs/design-notes.md`.
   `linux.json` with 28 picks on its branch `picks-28`, pushed (`d209f50`) but not signed. Run `git fetch`
   there first. Bram signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
 
-### Texts for Bram to confirm
+### Texts for Bram to give
 
-Built on a proposal:
-
-| Text | Where |
-|---|---|
-| "Drag to turn a knob." | Welcome screen, the practice line |
-| "Playback", "Recording" | Welcome screen, the two headings under Get ready |
-| "{n} onsets", "1 onset" | Sample editor, after the stretch readout |
-| "onsets not kept: too many for this stretch" | the same place |
-| "…" while a file waits for its analysis | the note strip in the Sampler and the Sample editor |
-| "?" where a pitch has no certain name (Bram preferred it to "X") | every note strip |
+The texts built on a proposal are all accepted (2026-12-28). One is still his to give: the remark at
+the next start after a sandbox child had to be ended by force ("Plugin sandbox on Windows").
 
 ## The cross-check of 2026-12-20
 
@@ -394,6 +394,11 @@ driver's state (a restart).
 winit also makes a window on a monitor of the system's choice, in that monitor's scale, so the
 overlay is sent its position again once its own scale is known
 (`wrapper_overlay::overlay_position`).
+
+A wrapper can show at a wrong spot for an instant. Not pursued (Bram, 2026-12-28: "Drop it
+(Recommended)"). `WindowPlacements::place` gives the position at creation; egui-winit 0.34.3 applies it
+twice, as a logical position at creation and as a physical one after it. Whether the two disagree on a
+scaled display was never measured.
 
 Not tried yet:
 - The overlay on two monitors of different scaling.
