@@ -226,7 +226,7 @@ const KNOBS: [KnobSpec; 5] = [
     KnobSpec {
         param: "Section",
         format: KnobFormat::Steps { suffix: "" },
-        hover: None,
+        hover: Some("winds.section"),
     },
 ];
 
@@ -476,7 +476,7 @@ fn probe_controls(instrument: usize) -> Vec<effects::EffectControl> {
         (PLAY_PARAM, 0.0, 2.0, 0.0),
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
-        ("Section", 1.0, 3.0, 1.0),
+        ("Section", 1.0, 6.0, 1.0),
     ])
 }
 

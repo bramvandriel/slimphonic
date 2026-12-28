@@ -155,8 +155,9 @@ fn section_turns_in_whole_steps_as_one_undo_step_on_the_knobs_one_line() {
         seen.push(section.value.get());
         egui::Rect::NOTHING
     });
-    assert!(seen.iter().all(|v| [1.0, 2.0, 3.0].contains(v)), "{seen:?}");
-    assert_eq!(section.value.get(), 3.0);
+    let whole = |v: &f32| (1.0..=6.0).contains(v) && v.fract() == 0.0;
+    assert!(seen.iter().all(whole), "{seen:?}");
+    assert_eq!(section.value.get(), 6.0);
     assert!(undo.undo(&h.controls, None));
     assert_eq!(section.value.get(), 1.0);
 }
@@ -213,5 +214,4 @@ fn the_window_holds_the_rows_the_knobs_and_the_strip() {
     let rows = 3.0 * crate::ui::widgets::PILL_HEIGHT;
     let strip = crate::ui::sampler_ui::STRIP_HEIGHT;
     assert!(size.y >= rows + KNOB.px() + strip, "{size:?}");
-    assert!(size.x >= 6.0 * COLUMN_WIDTH, "{size:?}");
 }

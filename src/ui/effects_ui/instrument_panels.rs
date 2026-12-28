@@ -33,7 +33,7 @@ pub(crate) enum BundledInstrumentKind {
     Luthier,
     /// The Slim Piano: a Grand | Upright | Electric | Harpsichord selector, six knobs and a second row of three for the electric sound.
     Piano,
-    /// The Slim Wind Instruments: a row of pills per instrument family, Play, four knobs, a key strip.
+    /// The Slim Wind Instruments: a row of pills per instrument family, five knobs, Play, a key strip.
     Winds,
 }
 

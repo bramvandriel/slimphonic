@@ -4446,14 +4446,16 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 - **Section** (Bram, 2026-12-28): "i want a section toggle, that adds two players from neighboring
   notes (different samples, repitched) and your timing proposal, plus the brightness bloom", for the
   instrument only. Built that day (`git log -- plugins/slimphonic_winds crates/wind_core`), then made a
-  knob, 1 to 3 players on a key: its own recording, at 2 the nearer neighbouring root repitched (the pair
-  panned 0.15 either way), at 3 both (0.3 either side; a neighbour more than 9 semitones away is left out),
-  these at -6 and +7 cents, 10 to 30 ms late, the level kept. The CPU per note grows with the players. Its
-  Linux `.clap` must be rebuilt on Linux.
-- **Section 4 to 6 is not in:** Bram asked for a double of each player from the root's other take ("Doubles
-  from the other take"), never the same recording twice. Horn A1, D5 and F5 and tuba D4 have one take, which
-  serves as both, so 18 of the horn's 45 keys and 7 of the tuba's 29 would need it. Open for Bram: leave the
-  double out there, or keep the knob at 1 to 3.
+  knob, 1 to 6 players on a key: its own recording, at 2 the nearer neighbouring root repitched (the pair
+  panned 0.15 either way), at 3 both (0.3 either side; a neighbour more than 9 semitones away is left out,
+  and two players left at 3 take the pair's positions), these at -6 and +7 cents, 10 to 30 ms late, the
+  level kept. The CPU per note grows with the players. Its Linux `.clap` must be rebuilt on Linux.
+- **Section 4 to 6** (Bram, 2026-12-28): 4 doubles the own player, 5 the first neighbour too, 6 all three,
+  wider at each step (0.45, 0.52, 0.6). First "Doubles from the other take"; but horn A1, D5 and F5 and tuba
+  D4 have one take, which serves as both, so 18 of the horn's 45 keys and 7 of the tuba's 29 would have
+  doubled the same recording anyway. Then "Add 4 to 6 as plain unison": a double is the same recording as
+  its original at +4, +2 and -4 cents, with its own entry, drift and vibrato; a missing neighbour takes its
+  double with it.
 - **Bloom is not in** (Bram, 2026-12-28: "Section only"): it had to be built on the tone tilt, and made a
   trumpet note's first 50 ms only 0.1 to 0.5 dB darker.
 - **Older songs** (Bram, 2026-12-28: "Accept (Recommended)"): the changed control list makes the plugin
