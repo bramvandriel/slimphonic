@@ -30,7 +30,9 @@ Before each commit: `scripts/ritual.sh --auto`.
 1. Read the last CI run. Make the licence files anew with `scripts/ritual.sh licenses`, as the export
    encoders joined: it needs `cargo-about` and the network, and rewrites `THIRD-PARTY-LICENSES.txt` of
    the app and of every plugin. The ritual compares them, but skips that check without `cargo-about`.
-   Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
+   Then run the full ritual (`scripts/ritual.sh`), smoke runs included. Expected red, there and probably in
+   CI from 29 December on: `clap_contract_matches_golden_for_every_bundled_plugin`, for `winds` only (the
+   committed Linux `winds.clap` has 8 parameters, the golden 9); step 3 cures it.
 2. Prove that the move of the Sampler's bake into `crates/sample_asset` changed no sound, before its
    `.clap` is rebuilt. The move is `9597861a`. On `9597861a~1`, in a worktree, copy in
    `plugins/slimphonic_sampler/src/bake_pin_tests.rs` (use `EditToggles` for `SampleEdits` and
