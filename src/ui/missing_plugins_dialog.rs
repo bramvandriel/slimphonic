@@ -28,6 +28,8 @@ pub(crate) struct ListedPlugin {
 
 pub(crate) struct MissingPluginsDialog {
     pub plugins: Vec<ListedPlugin>,
+    /// The entries Install all has still to start; closing the dialog drops them.
+    pub queue: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,18 +43,46 @@ pub(crate) enum RowButton {
 pub(crate) enum MissingPluginsAction {
     Install(String),
     Website(String),
+    InstallAll(Vec<String>),
     Continue,
 }
 
 struct Row {
     name: String,
     status: String,
+    /// No slot lacks it any more.
+    back: bool,
     button: Option<(RowButton, String)>,
+}
+
+impl Row {
+    /// The entry the row's button installs.
+    fn installs(&self) -> Option<&String> {
+        match &self.button {
+            Some((RowButton::Install | RowButton::InstallAgain, entry)) => Some(entry),
+            _ => None,
+        }
+    }
+}
+
+/// The entries Install all works through, each once; none unless every row that is not back
+/// can be installed.
+fn install_all(rows: &[Row]) -> Vec<String> {
+    let mut entries = Vec::new();
+    for row in rows.iter().filter(|r| !r.back) {
+        let Some(entry) = row.installs() else {
+            return Vec::new();
+        };
+        if !entries.contains(entry) {
+            entries.push(entry.clone());
+        }
+    }
+    entries
 }
 
 struct View {
     rows: Vec<Row>,
-    /// A listed job runs: its progress is read each frame.
+    /// A listed job runs, or Install all has more to start: a frame is due.
     waiting: bool,
 }
 
@@ -124,7 +154,7 @@ fn view(app: &SlimphonicApp, dialog: &MissingPluginsDialog) -> View {
     let missing: Vec<_> = (app.missing_targets().into_iter())
         .filter_map(|target| app.missing_at(target))
         .collect();
-    let mut waiting = false;
+    let mut waiting = !dialog.queue.is_empty();
     let rows = (dialog.plugins.iter())
         .map(|plugin| {
             let id = plugin.source.identity();
@@ -144,8 +174,9 @@ fn view(app: &SlimphonicApp, dialog: &MissingPluginsDialog) -> View {
                 waiting |= matches!(&status, EntryStatus::Busy(job) if job.is_active());
                 Some((status, PluginFormat::chosen_for(entry)))
             });
+            let back = slots.is_empty();
             let (status, button) = status_and_button(&RowFacts {
-                back: slots.is_empty(),
+                back,
                 did_not_start,
                 entry,
                 format: plugin.source.format(),
@@ -165,6 +196,7 @@ fn view(app: &SlimphonicApp, dialog: &MissingPluginsDialog) -> View {
             Row {
                 name,
                 status,
+                back,
                 button: button.zip(entry_id),
             }
         })
@@ -231,6 +263,12 @@ fn draw(ctx: &egui::Context, view: &View, asking: bool) -> Option<MissingPlugins
             if pill_button(ui, texts::text("missing_plugins.continue")).clicked() {
                 action = Some(MissingPluginsAction::Continue);
             }
+            let all = install_all(&view.rows);
+            if !all.is_empty()
+                && pill_button(ui, texts::text("missing_plugins.install_all")).clicked()
+            {
+                action = Some(MissingPluginsAction::InstallAll(all));
+            }
         });
     });
     action
@@ -246,13 +284,35 @@ impl SlimphonicApp {
         match draw(ctx, &view, self.web_tab.pending_download.is_some()) {
             None => {}
             Some(MissingPluginsAction::Continue) => self.dialogs.missing_plugins = None,
-            Some(MissingPluginsAction::Install(id)) => apply(ctx, self, &id, RowAction::Install),
+            Some(MissingPluginsAction::Install(id)) => {
+                // Asked here, so Install all does not ask it again.
+                (self.dialogs.missing_plugins.iter_mut())
+                    .for_each(|d| d.queue.retain(|queued| queued != &id));
+                apply(ctx, self, &id, RowAction::Install);
+            }
             Some(MissingPluginsAction::Website(id)) => {
                 let entry = self.web_catalog.catalog.entry(&id);
                 let link = entry.and_then(|e| e.host_install()?.link_url.as_ref());
                 let action = link.map_or(RowAction::OpenHomepage, |_| RowAction::OpenLink);
                 apply(ctx, self, &id, action);
             }
+            Some(MissingPluginsAction::InstallAll(all)) => {
+                if let Some(dialog) = &mut self.dialogs.missing_plugins {
+                    dialog.queue = all;
+                }
+            }
+        }
+        // After the dialog's Escape: a question first drawn in this frame must not take it.
+        let busy = self.web_tab.pending_download.is_some()
+            || (self.web_catalog.jobs.iter()).any(|j| j.state.is_active());
+        let Some(dialog) = self.dialogs.missing_plugins.as_mut().filter(|_| !busy) else {
+            return;
+        };
+        // An entry whose row lost its button meanwhile (installed by hand) is passed over.
+        (dialog.queue).retain(|id| view.rows.iter().any(|r| r.installs() == Some(id)));
+        if !dialog.queue.is_empty() {
+            let id = dialog.queue.remove(0);
+            apply(ctx, self, &id, RowAction::Install);
         }
     }
 }

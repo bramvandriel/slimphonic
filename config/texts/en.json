@@ -455,6 +455,7 @@
     "install": "Install",
     "install_again": "Install again",
     "website": "Go to website",
+    "install_all": "Install all",
     "continue": "Continue"
   },
   "source": {

@@ -64,11 +64,17 @@ pub(crate) fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
 /// Rewrites every CLAP plugin id in `dir`'s project.json to `id`, and its
 /// library path to `path` when given.
 pub(crate) fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
-    fn walk(value: &mut serde_json::Value, id: &str, path: Option<&str>) {
+    rename_plugins(dir, &|_| id, path);
+}
+
+/// `point_plugins_at` with each new id chosen from the one it replaces.
+pub(crate) fn rename_plugins<'a>(dir: &Path, id: &dyn Fn(&str) -> &'a str, path: Option<&str>) {
+    fn walk<'a>(value: &mut serde_json::Value, id: &dyn Fn(&str) -> &'a str, path: Option<&str>) {
         match value {
             serde_json::Value::Object(map) => {
-                if map.contains_key("plugin_id") {
-                    map.insert("plugin_id".into(), id.into());
+                if let Some(old) = map.get("plugin_id").and_then(|v| v.as_str()) {
+                    let new = id(old).into();
+                    map.insert("plugin_id".into(), new);
                     if let Some(path) = path {
                         map.insert("plugin_path".into(), path.into());
                     }

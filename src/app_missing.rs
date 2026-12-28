@@ -173,8 +173,10 @@ impl SlimphonicApp {
             // The install question would be asked in its window, under the dialog.
             self.web_tab.manager = None;
         }
-        self.dialogs.missing_plugins =
-            (!plugins.is_empty()).then_some(MissingPluginsDialog { plugins });
+        self.dialogs.missing_plugins = (!plugins.is_empty()).then(|| MissingPluginsDialog {
+            plugins,
+            queue: Vec::new(),
+        });
     }
 
     /// The scan has the plugin, here or elsewhere.

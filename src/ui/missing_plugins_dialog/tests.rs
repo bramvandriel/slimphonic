@@ -3,6 +3,8 @@ use std::path::Path;
 use test_tmp::TestDir;
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::app_project_io::missing_plugin_tests::rename_plugins;
 use crate::app_project_io::missing_plugin_tests::{point_plugins_at, project_with_plugins};
 #[cfg(target_os = "linux")]
 use crate::app_web_catalog::InstallJob;
@@ -134,50 +136,129 @@ fn an_opening_with_a_missing_plugin_asks_once_and_an_undo_or_safe_mode_never() {
 }
 
 #[test]
+fn install_all_takes_each_entry_once_and_only_while_every_row_still_out_has_install() {
+    // A row a letter: '.' is back, '-' has no button, 'w' only a website, 'b' Install again.
+    let row = |c: char| {
+        let button = match c {
+            '.' | '-' => None,
+            'w' => Some(RowButton::Website),
+            'b' => Some(RowButton::InstallAgain),
+            _ => Some(RowButton::Install),
+        };
+        let (name, status, back) = (String::new(), String::new(), c == '.');
+        let button = button.map(|b| (b, c.to_string()));
+        Row {
+            name,
+            status,
+            back,
+            button,
+        }
+    };
+    for (rows, entries) in [("aba.", "ab"), ("aw", ""), ("a-", ""), (".", "")] {
+        let rows: Vec<Row> = rows.chars().map(row).collect();
+        assert_eq!(install_all(&rows).concat(), entries, "{}", entries);
+    }
+}
+
+/// The dialog and the install question, in `update`'s order.
+#[cfg(target_os = "linux")]
+fn dialogs(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
+    |ui| {
+        let ctx = ui.ctx().clone();
+        app.draw_missing_plugins(&ctx);
+        app.draw_download_confirm(&ctx);
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")] // The catalogue is empty elsewhere.
-fn escape_answers_the_install_question_alone_and_continue_closes_while_a_job_runs() {
+fn install_all_asks_one_at_a_time_a_no_skips_only_that_one_and_closing_the_dialog_stops_it() {
     with_temp_config_home(|| {
         let dir = TestDir::new("slimphonic_missing_install");
         let mut app = SlimphonicApp::for_test();
-        // A CLAP entry that asks before it installs, on a computer that has none of it.
+        // Two CLAP plugins whose entries ask before they install, on a computer without them.
         app.available_plugins.clear();
         app.web_catalog.set_scanned(&[]);
         let web = &app.web_catalog;
-        let (entry, plugin) = (web.catalog.plugins.iter())
+        let two: Vec<_> = (web.catalog.plugins.iter())
             .filter(|e| PluginFormat::chosen_for(e) == Some(PluginFormat::Clap))
             .filter(|e| web.needs_confirmation(&e.catalog_id).is_some())
             .filter(|e| web.status_of(&e.catalog_id) == EntryStatus::NotInstalled)
-            .find_map(|e| {
-                Some((
-                    e.catalog_id.clone(),
-                    PluginFormat::Clap.ids(e).first()?.clone(),
-                ))
-            })
-            .expect("the catalogue has such an entry");
-        song_lacking(dir.path(), &plugin);
+            .filter_map(|e| PluginFormat::Clap.ids(e).first().cloned())
+            .take(2)
+            .collect();
+        let (mut song, _, _) = project_with_plugins();
+        song.save_project_as(dir.path().to_path_buf())
+            .expect("save");
+        // The instrument lacks one, the two effects the other.
+        let id = |old: &str| two[usize::from(!old.contains("sampler"))].as_str();
+        rename_plugins(dir.path(), &id, Some("/gone/a.clap"));
         app.open_project(dir.path().to_path_buf()).expect("open");
-        let screen = Screen::new();
-        let draw = &mut |ui: &mut egui::Ui| {
-            let ctx = ui.ctx().clone();
-            app.draw_missing_plugins(&ctx);
-            app.draw_download_confirm(&ctx);
-        };
-        screen.settle(draw);
-        screen.click_text("Install", draw);
-        screen.settle(draw);
-        screen.frame(vec![key(egui::Key::Escape)], draw);
-        screen.settle(draw);
-        assert!(app.web_tab.pending_download.is_none());
-        assert!(app.dialogs.missing_plugins.is_some(), "the question only");
-
         app.web_catalog.jobs.push(InstallJob {
-            catalog_id: entry,
+            catalog_id: "another".into(),
             state: JobState::Queued,
             notes: Vec::new(),
         });
-        let draw = &mut |ui: &mut egui::Ui| app.draw_missing_plugins(&ui.ctx().clone());
-        screen.settle(draw);
-        screen.click_text("Continue", draw);
+        let screen = Screen::new();
+        let asked = |app: &mut SlimphonicApp| {
+            screen.settle(&mut dialogs(app));
+            app.web_tab.pending_download.as_ref().map(|p| p.0.clone())
+        };
+        let escape =
+            |app: &mut SlimphonicApp| screen.frame(vec![key(egui::Key::Escape)], &mut dialogs(app));
+
+        screen.settle(&mut dialogs(&mut app));
+        screen.click_text("Install all", &mut dialogs(&mut app));
+        assert_eq!(asked(&mut app), None, "an install runs");
+        // An entry no row offers any more is passed over.
+        let queue = &mut app.dialogs.missing_plugins.as_mut().expect("open").queue;
+        queue.insert(0, "gone".into());
+        app.web_catalog.jobs[0].state = JobState::Failed("no space".into());
+        let first = asked(&mut app).expect("the first question");
+        assert_eq!(app.web_catalog.jobs.len(), 1);
+        escape(&mut app);
+        let second = asked(&mut app).expect("a no skips only that one");
+        assert_ne!(first, second);
+        escape(&mut app);
+        assert_eq!(asked(&mut app), None);
+
+        // A row's own Install (the lower row's) asks on its own.
+        screen.click_text("Install", &mut dialogs(&mut app));
+        assert_eq!(asked(&mut app).as_ref(), Some(&second));
+        escape(&mut app);
+
+        // Said no there while another install runs, it is not the queue's to ask again.
+        app.web_catalog.jobs[0].state = JobState::Queued;
+        screen.click_text("Install all", &mut dialogs(&mut app));
+        screen.click_text("Install", &mut dialogs(&mut app));
+        assert_eq!(asked(&mut app).as_ref(), Some(&second));
+        escape(&mut app);
+        app.web_catalog.jobs[0].state = JobState::Cancelled;
+        assert_eq!(asked(&mut app).as_ref(), Some(&first));
+        escape(&mut app);
+        assert_eq!(asked(&mut app), None);
+
+        // A queued entry that fails lets the next one start.
+        screen.click_text("Install all", &mut dialogs(&mut app));
+        assert_eq!(asked(&mut app).as_ref(), Some(&first));
+        app.web_tab.pending_download = None;
+        app.web_catalog.jobs[0].catalog_id = first;
+        assert_eq!(asked(&mut app), Some(second));
+        app.web_catalog.jobs[0].catalog_id = "another".into();
+        escape(&mut app);
+
+        // Escape on the frame an entry is due closes the dialog and starts nothing.
+        app.web_catalog.jobs[0].state = JobState::Queued;
+        screen.click_text("Install all", &mut dialogs(&mut app));
+        app.web_catalog.jobs[0].state = JobState::Cancelled;
+        escape(&mut app);
+        assert_eq!(asked(&mut app), None);
+        assert!(app.dialogs.missing_plugins.is_none());
+
+        app.ask_about_missing_plugins();
+        app.web_catalog.jobs[0].state = JobState::Queued;
+        screen.settle(&mut dialogs(&mut app));
+        screen.click_text("Continue", &mut dialogs(&mut app));
         assert!(app.dialogs.missing_plugins.is_none());
         assert_eq!(app.web_catalog.jobs.len(), 1, "the job goes on");
     });

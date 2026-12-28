@@ -1543,6 +1543,8 @@ and the Sampler's envelope overlay (both are drawn from the bottom edge on their
 
 ## `src/ui/` beyond the five regions
 
+**The missing-plugins dialog** (`ui/missing_plugins_dialog.rs`): after a song opens with plugins that are not running, a modal lists one row per plugin with its status and, where it helps, Install, Install again or Go to website; Continue or Escape closes it. **Install all** shows only while every row not back in place can be installed, and takes the entries one at a time, each once: the next starts when no question is open and no install runs, a no skips only that one, and closing the dialog starts no more.
+
 **Popups, one rule** (Bram, 2026-12-21): every menu, dropdown, picker and right-click menu opens `widgets::POPUP_GAP` (2 points) from what opened it (below it, or above when it flips; from the pointer for a right-click), and no entry wraps: a menu is as wide as its widest entry, one longer than 480 points is cut with an ellipsis (`popups.rs`: `popup_below`, `dropdown`, `menu_button_until_closed`, the `*_until_closed` openers; submenus keep egui's own offset).
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's

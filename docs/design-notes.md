@@ -4807,3 +4807,16 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
     yet: define it first (which area counts, and what a chord gives).
   - Before building: a test on real recordings with known pitches, since the pack has only those 8.
   - Bram decides by ear whether Detect keeps folding into A3..F5 when the detector is certain.
+
+## The missing plugins of a song (`plans/20261223.MissingPlugins.md` v03, 2026-12-23 to 12-28)
+
+- **The ask** (Bram, 2026-12-22): a song with plugins that are not installed should say so in one view,
+  with a way to install them. Agreed (2026-12-23): no Cancel, since the song is already safely open, and
+  "Install all" still asks about large downloads and licences.
+- **Shipped:** MP0, an installed plugin is found by its format and id when the saved path is wrong; MP1,
+  the dialog (`ui/missing_plugins_dialog.rs`); MP2, Install all. `docs/ui-layout.md` has the behaviour.
+- **Install all** works from the rows, not from a second list of what can be installed: the queue holds
+  entry ids, one each however many plugins an entry has, lives in the dialog so closing it stops it, and
+  an entry no row offers any more is dropped. It waits for every install, one the user started by hand
+  included.
+- **Not built:** "Don't show again for this song", should a song with a plugin you never install nag.
