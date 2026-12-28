@@ -4538,8 +4538,10 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   LAME's info frame is overwritten at the end, so an MP3 re-imports at the exact length; an empty
   chunk never reaches libvorbis, which takes it for the end of the stream. No format is ever
   greyed out, so the dialog's reason hover is gone.
-- **Left:** the `// LINUX-CHECK:` lines in `encoders.rs`, `THIRD-PARTY-LICENSES.txt` made anew on
-  Linux, and Bram's comparison of the old and new sound there.
+- **Checked on Linux (2026-12-28):** `flac -t` reports ok on a 24-bit export; ffmpeg decodes FLAC,
+  MP3 and OGG and reads title and artist; `release.sh` refuses a binary with an encoder symbol in
+  `nm -D`; the app does not use libsndfile (libpulse0 brings it anyway).
+- **Left:** Bram's comparison of the old and new sound on Linux.
 
 ## Plugin sandbox on Windows (`plans/20261226.WindowsPluginSandbox.md` v3, 2026-12-26 to 12-28)
 

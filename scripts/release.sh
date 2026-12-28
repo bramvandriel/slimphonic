@@ -3,7 +3,9 @@
 #
 #   scripts/release.sh                   release build, then package
 #   scripts/release.sh --binary <path>   package an existing binary
+#   scripts/release.sh --without-songs   package without the demo song or templates, for tests
 #
+# The package's version is Cargo.toml's plus `prerelease` below.
 # Every file from the repository is one git tracks, so local sample libraries and stray work
 # cannot slip in. Needs dpkg-dev (dpkg-shlibdeps) and binutils.
 set -euo pipefail
@@ -16,20 +18,41 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ID=eu.slimphonic.Slimphonic
 # The glibc of the oldest supported systems (Ubuntu 24.04, Mint 22; Debian 13 is newer).
 MAX_GLIBC=2.39
+# What the package's version adds to Cargo.toml's; empty at the final release. `~` sorts
+# before the release itself, so apt upgrades from alpha to alpha and on to the release.
+prerelease="~alpha1"
 
-binary=""
-case "${1:-}" in
-    "") ;;
-    --binary) binary="$(realpath -e "${2:?--binary needs a path}")" ;;
-    *) die "usage: release.sh [--binary <path>]" ;;
-esac
-for tool in dpkg-deb dpkg-shlibdeps objdump strip; do
+binary="" without_songs=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --binary) binary="$(realpath -e "${2:?--binary needs a path}")"; shift ;;
+        --without-songs) without_songs=1 ;;
+        *) die "usage: release.sh [--binary <path>] [--without-songs]" ;;
+    esac
+    shift
+done
+for tool in dpkg-deb dpkg-shlibdeps nm objdump strip; do
     command -v "$tool" >/dev/null || die "$tool is missing (packages: dpkg-dev, binutils)"
 done
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -n 1)"
 [[ -n "$version" ]] || die "no version in Cargo.toml"
-name="slimphonic_${version}_amd64.deb"
+
+# The app offers the `.slimphonic` files directly in these folders (`shipped_songs`).
+empty="" suffix="" note=""
+for kind in demo templates; do
+    git -C "$REPO" -c core.quotePath=false ls-files "assets/songs/$kind" \
+        | grep -iE "^assets/songs/$kind/[^/]*\.slimphonic$" >/dev/null \
+        || empty="$empty assets/songs/$kind"
+done
+if [[ -n "$empty" ]]; then
+    [[ -n "$without_songs" ]] \
+        || die "no .slimphonic song is committed in:$empty (--without-songs packages without, for tests)"
+    echo "release: warning: packaging without songs, none committed in:$empty" >&2
+    suffix="-without-songs" note=", without songs: for tests only"
+fi
+
+name="slimphonic_${version}${prerelease}_amd64$suffix.deb"
 rm -f "$REPO/dist/$name"
 target=""
 if [[ -z "$binary" ]]; then
@@ -94,6 +117,8 @@ done <<<"$plugins"
 
 put_tracked "$share" assets/presets
 put_tracked "$share" assets/songs
+songs=""
+[[ ! -d "$share/assets/songs" ]] || songs="$(du -sh "$share/assets/songs" | cut -f1)"
 ln -s ../../share/slimphonic/assets "$lib/assets"
 
 put_tracked "$doc" assets/fonts/DejaVu-LICENSE
@@ -109,7 +134,7 @@ install -Dm644 "$REPO/packaging/linux/$ID.desktop" "$desktop"
 install -Dm644 "$REPO/packaging/linux/$ID.xml" "$root/usr/share/mime/packages/$ID.xml"
 install -Dm644 "$REPO/packaging/linux/$ID.metainfo.xml" "$metainfo"
 date="$(git -C "$REPO" log -1 --format=%cs)"
-sed -i "s|^</component>|  <releases>\n    <release version=\"$version\" date=\"$date\"/>\n  </releases>\n</component>|" "$metainfo"
+sed -i "s|^</component>|  <releases>\n    <release version=\"$version$prerelease\" date=\"$date\"/>\n  </releases>\n</component>|" "$metainfo"
 # Icons, once there are any: packaging/linux/<id>.svg and <id>-{48,64,128,256}.png.
 icons="$root/usr/share/icons/hicolor"
 while IFS= read -r file; do
@@ -138,6 +163,11 @@ for file in "$root/usr/bin/slimphonic" "${claps[@]}"; do
         || die "${file##*/} needs glibc $needs, newer than $MAX_GLIBC: build on an older system"
 done
 
+# The export encoders are inside the binary: none of their names is among its dynamic symbols.
+if nm -D "$root/usr/bin/slimphonic" | grep -E ' (vorbis|ogg|lame)_'; then
+    die "the binary does not carry its own export encoders"
+fi
+
 # dpkg-shlibdeps reads the linked libraries; it wants a debian/control beside it.
 mkdir -p "$tmp/shlibs/debian"
 printf 'Source: slimphonic\n\nPackage: slimphonic\nArchitecture: amd64\n' >"$tmp/shlibs/debian/control"
@@ -150,7 +180,7 @@ opened="libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkb
 (cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum >DEBIAN/md5sums)
 cat >"$root/DEBIAN/control" <<EOF
 Package: slimphonic
-Version: $version
+Version: $version$prerelease
 Architecture: amd64
 Maintainer: Bram van Driel <info@slimphonic.eu>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
@@ -189,4 +219,4 @@ unpacked --self-test || die "--self-test failed"
 
 mkdir -p "$REPO/dist"
 mv "$tmp/$name" "$REPO/dist/$name"
-echo "release: dist/$name, $(du -h "$REPO/dist/$name" | cut -f1)"
+echo "release: dist/$name, $(du -h "$REPO/dist/$name" | cut -f1)${songs:+ (songs: $songs unpacked)}$note"

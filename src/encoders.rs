@@ -1,10 +1,6 @@
 //! Export's FLAC, MP3 and Ogg Vorbis encoders, compiled into the app on every system (WAV is
 //! `wav_writer`'s). The only file that names the three encoder crates: `flac-codec` (Rust),
 //! `mp3lame-encoder` (LAME) and `vorbis_rs` (libvorbis with the aoTuV and Lancer patches).
-// LINUX-CHECK: export one song in all four formats: each file plays in another player and shows its title and artist.
-// LINUX-CHECK: `flac -t` on a 24-bit FLAC export: it reports ok.
-// LINUX-CHECK: `scripts/release.sh`, then install the `.deb` on a system without libsndfile: it installs, and an MP3 export plays.
-// LINUX-CHECK: `nm -D` on the release binary: no `vorbis_`, `ogg_` or `lame_` symbol is listed.
 
 use flac_codec::encode::{FlacSampleWriter, Options};
 use mp3lame_encoder::{Bitrate, FlushGap, InterleavedPcm, Quality, VbrMode};

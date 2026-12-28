@@ -41,7 +41,7 @@ Before each commit: `scripts/ritual.sh --auto`.
 
 ### The Linux checks
 
-25 `LINUX-CHECK:` markers in 19 files (after `//`); the marker has the full instruction.
+21 `LINUX-CHECK:` markers in 18 files (after `//`); the marker has the full instruction.
 
 | Area | File | Check |
 |---|---|---|
@@ -55,7 +55,6 @@ Before each commit: `scripts/ritual.sh --auto`.
 | | `src/plugin_sandbox/link.rs`, `src/plugin_sandbox/wire.rs` | its settings survive save and reopen; an export with it finishes |
 | Recording and songs | `src/audio_backend/pulse_input.rs` | the Welcome screen names the default microphone and Test plays it back, on both backends; "No input device" with every input off |
 | | `src/app_project_io.rs` | opening another song with Record armed; a broken project after an unsaved recording |
-| Export | `src/encoders.rs` (4) | all four formats play with title and artist; `flac -t`; the `.deb` without libsndfile; no encoder symbol in `nm -D` |
 | Idle | `src/gui_wake.rs` | the meters move while playing; near 0 % CPU when idle |
 | Online libraries | `src/online_libraries/child/view.rs` (4) | tabs keep their page; two tabs preload; Splice's sign-in and compact view; downloads and their rows |
 | | `src/app_online_libraries.rs`, `src/ui/online_libraries_ui.rs` | reopened within a minute the page is there; it fills the window after a library is switched off |
