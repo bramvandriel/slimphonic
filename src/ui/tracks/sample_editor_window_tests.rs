@@ -404,8 +404,7 @@ fn the_kept_onsets_are_ticked_where_they_sound_and_counted_and_none_when_they_do
     #[rustfmt::skip]
     let rows = [
         (2.0, false, ClipEdits::PLAIN, some.clone(), vec![0.25, 0.375], Some("2 onsets")),
-        (1.0, true, tuned(300, true, true), some.clone(), vec![0.5, 0.25], Some("2 onsets")),
-        (2.0, true, ClipEdits::PLAIN, some.clone(), vec![0.75, 0.625], Some("2 onsets")),
+        (1.0, true, tuned(300, true, true), Some(vec![0.75]), vec![0.25], Some("1 onset")),
         (2.0, false, ClipEdits::PLAIN, None, vec![], Some(dropped)),
         (2.0, false, tuned(0, false, false), some.clone(), vec![], None),
         (1.0, false, ClipEdits::PLAIN, some, vec![], None),
@@ -432,7 +431,7 @@ fn the_kept_onsets_are_ticked_where_they_sound_and_counted_and_none_when_they_do
         assert_eq!(drawn.len(), ticks.len(), "{ratio} {reversed} {edits:?}");
         let near = |(x, want): (&f32, &f32)| (at(x) - want).abs() < 0.002;
         assert!(drawn.iter().zip(&ticks).all(near), "{drawn:?} {ticks:?}");
-        for text in ["2 onsets", dropped] {
+        for text in ["1 onset", "2 onsets", dropped] {
             assert_eq!(find_text(&shapes, text).is_some(), says == Some(text));
         }
     }

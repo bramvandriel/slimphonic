@@ -4,6 +4,7 @@
 
 use super::fade_handles::{lane_cursor, shifted_gain_db, FadeDrag, FadeHandles, HandlePlace};
 use super::*;
+use crate::app_routing::plural;
 use crate::clip_mix::{ratio_q, ClipEdits, ClipFade, ClipStretch, ResolvedClip, FALLBACK_RATE};
 use crate::decoded_audio::KeptOnsets;
 use crate::edit_history::{GestureEdge, UndoStep};
@@ -71,9 +72,9 @@ pub(super) struct SampleEditorView<'a> {
     to_tempo: bool,
     /// `ClipEdits::onsets_matter`.
     onsets_matter: bool,
-    /// Where the kept attacks sound, once the full render is there and while Keep onsets does
-    /// something.
-    onsets: Option<KeptOnsets>,
+    /// Where the kept attacks sound, not mirrored, once the full render is there and while Keep
+    /// onsets does something.
+    onsets: Option<&'a KeptOnsets>,
     gain_db: f32,
     /// What the picture is drawn with: the clip's gain and Normalize's, linear.
     gain: f32,
@@ -209,14 +210,8 @@ impl SlimphonicApp {
         let names = names.into_iter();
         let names = names.map(|area| area.placed(file_secs_per_sec, mirrored_in));
         let onsets_matter = inst.edits.onsets_matter(ratio_q(ratio));
-        let onsets = (self.clip_audio.onsets.get(&key))
-            .filter(|_| onsets_matter && inst.edits.keep_onsets)
-            .cloned();
-        // Not `NamedArea::placed`: these are seconds of the render already, uneven as it is.
-        let onsets = onsets.map(|kept| {
-            let placed = |at| mirrored_in.map_or(at, |length| length - at);
-            kept.map(|kept| kept.into_iter().map(placed).collect())
-        });
+        let onsets =
+            (self.clip_audio.onsets.get(&key)).filter(|_| onsets_matter && inst.edits.keep_onsets);
         Some(SampleEditorView {
             sample,
             total_secs,
@@ -338,10 +333,10 @@ fn draw_sample_editor(
             ui.allocate_ui_with_layout(line, centred, |ui| {
                 ui.label(&view.readout);
                 // Under Keep onsets, not beside it: the narrowest window has no room there.
-                if let Some(kept) = &view.onsets {
+                if let Some(kept) = view.onsets {
                     ui.separator();
                     ui.label(match kept {
-                        Some(at) => texts::fill("sample_editor.onsets_kept", &[("n", &at.len())]),
+                        Some(at) => plural(at.len(), "onset", "onsets"),
                         None => texts::text("sample_editor.onsets_dropped").to_string(),
                     });
                 }
@@ -575,7 +570,9 @@ fn draw_picture(
         ui.painter().hline(plot.rect.x_range(), y, line);
     }
     let (tick, color) = (plot.rect.height() * ONSET_TICK, theme::palette().onset_tick);
-    for &at in view.onsets.iter().flatten().flatten() {
+    for &at in view.onsets.into_iter().flatten().flatten() {
+        // Not `NamedArea::placed`: these are seconds of the render already, uneven as it is.
+        let at = view.mirrored_in.map_or(at, |length| length - at);
         plot.tick(ui, at / total, MarkerBand::Lower, tick, color);
     }
     if let Some(clip) = &view.clip {

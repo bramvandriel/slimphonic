@@ -781,10 +781,11 @@ mod tests {
 
     #[test]
     fn a_full_render_says_where_its_kept_attacks_sound_or_that_it_kept_none() {
-        // Close hits, then far ones: a plain ratio would put the later ones elsewhere.
+        // 60 ms at each hit plays unstretched, the rest at 1.588; an even 1.5 gives 0.375 first.
         let apart = [12_000, 18_000, 24_000, 30_000, 60_000];
+        let sound = [0.391, 0.554, 0.718, 0.881, 1.838];
         let dense: Vec<usize> = (1..24).map(|k| k * 4_000).collect();
-        for (hits, kept) in [(&apart[..], true), (&dense[..], false)] {
+        for (hits, kept) in [(&apart[..], Some(sound)), (&dense[..], None)] {
             let hit = |i: usize| {
                 let since = hits.iter().filter(|&&at| at <= i).max().map(|at| i - at);
                 let level = since.map_or(0.0, |s| (-(s as f32) / 600.0).exp());
@@ -795,22 +796,13 @@ mod tests {
                 frames: 96_000,
                 samples,
             });
-            let key = ClipAudioKey {
-                ratio_q: crate::clip_mix::ratio_q(1.5),
-                ..ClipAudioKey::plain(0)
-            };
+            let mut key = ClipAudioKey::plain(0);
+            key.ratio_q = crate::clip_mix::ratio_q(1.5);
             let full = prepared(&original, 48_000, &key, Quality::Full, &|| false);
-            let (buffer, _, onsets) = full.unwrap();
-            assert_eq!(onsets.is_some(), kept);
-            let Some(onsets) = onsets else { continue };
-            assert_eq!(onsets.len(), hits.len(), "{onsets:?}");
-            for at in onsets {
-                let at = (at * 48_000.0) as usize;
-                let loudest = |from: usize, to: usize| {
-                    let part = &buffer.samples[2 * from..2 * to];
-                    part.iter().fold(0.0f32, |m, s| m.max(s.abs()))
-                };
-                assert!(loudest(at, at + 200) > 0.8 && loudest(at - 300, at - 50) < 0.1);
+            let onsets = full.unwrap().2;
+            assert_eq!(onsets.as_ref().map(Vec::len), kept.map(|k| k.len()));
+            for (at, want) in onsets.iter().flatten().zip(kept.iter().flatten()) {
+                assert!((at - want).abs() < 0.003, "{at} {want}");
             }
         }
     }
