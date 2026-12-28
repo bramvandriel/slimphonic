@@ -30,28 +30,15 @@ Before each commit: `scripts/ritual.sh --auto`.
 1. Read the last CI run. Make the licence files anew with `scripts/ritual.sh licenses`, as the export
    encoders joined: it needs `cargo-about` and the network, and rewrites `THIRD-PARTY-LICENSES.txt` of
    the app and of every plugin. The ritual compares them, but skips that check without `cargo-about`.
-   Then run the full ritual (`scripts/ritual.sh`), smoke runs included. Expected red, there and probably in
-   CI from 29 December on: `clap_contract_matches_golden_for_every_bundled_plugin`, for `winds` only (the
-   committed Linux `winds.clap` has 8 parameters, the golden 9); step 3 cures it.
-2. Prove that the move of the Sampler's bake into `crates/sample_asset` changed no sound, before its
-   `.clap` is rebuilt. The move is `9597861a`. On `9597861a~1`, in a worktree, copy in
-   `plugins/slimphonic_sampler/src/bake_pin_tests.rs` (use `EditToggles` for `SampleEdits` and
-   `normalize_mode_from_param` for `NormalizeMode::from_index`, called with `edits.3 as f32` since it
-   takes an `f32`; add the `mod bake_pin_tests;` line to that commit's `lib.rs`), and record the 16 Linux hashes. On master pin them beside the Windows
-   ones through `slice_play_tests::pin` (made `pub(crate)`) and lift the `cfg(all(test, windows))` gate
-   on the module in the plugin's `lib.rs` to `cfg(test)`. The 14 rows with Keep onsets off prove the
-   move: one of those that differs is a finding, not a new pin. The two rows with Keep onsets on (ratio
-   1500; ratio 853 with tune -300) differ from that commit by design, since kept onsets now land on the
-   even positions: record those two on master as Linux's own values, and pin them once a fresh reader
-   has checked them.
-3. `scripts/ritual.sh rebuild-clap sampler` and `scripts/ritual.sh rebuild-clap drumkit`, then
-   `scripts/ritual.sh --plugin sampler --plugin drumkit`, and commit both: the code they share changed
-   after their Linux builds, and the Sampler's sound did too (Keep onsets, the hit on the first frame,
-   the Slicer's ranking: "One sample editor").
-   Do the same for `winds` (`scripts/ritual.sh rebuild-clap winds`, then `--plugin winds`): its Linux
-   build is from before Section, and since its control list changed, the bundled plugins' contract test
-   (`clap_contract`) fails on Linux until then (`git log -- plugins/slimphonic_winds crates/wind_core`).
-   For the others only tests, comments and functions they do not call changed: no rebuild needed.
+   Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
+2. The move of the Sampler's bake into `crates/sample_asset` (`9597861a`) changed no sound: on Linux the
+   14 rows of `bake_pin_tests.rs` with Keep onsets off hold the values recorded on `9597861a~1`. Open:
+   the two rows with Keep onsets on (ratio 1500; ratio 853 with tune -300) differ from that commit by
+   design, since kept onsets now land on the even positions. Pin this code's Linux values for them once
+   a fresh reader has checked them.
+3. The Linux builds of `winds`, `sampler`, `drumkit`, `piano`, `wummsgeber` and `zuiver` are from this
+   code. `delay`, `limiter`, `parametric_eq`, `reverb` and `saturation` were not rebuilt: built at one
+   checkout path, their sources then and now give the same bytes.
 4. Run the offline benchmarks `CLAUDE.md` asks for after a change to DSP or the audio path, none of
    which has run on Linux for this work: `cargo test --release bench_ -- --ignored --nocapture
    --test-threads=1`, old against new as it says there.
@@ -59,8 +46,7 @@ Before each commit: `scripts/ritual.sh --auto`.
 
 ### The Linux checks
 
-28 `LINUX-CHECK:` markers in 22 files (after `//`, and one after `#` in `scripts/ritual.sh`); the marker
-has the full instruction.
+26 `LINUX-CHECK:` markers in 20 files (after `//`); the marker has the full instruction.
 
 | Area | File | Check |
 |---|---|---|
@@ -79,8 +65,7 @@ has the full instruction.
 | Online libraries | `src/online_libraries/child/view.rs` (4) | tabs keep their page; two tabs preload; Splice's sign-in and compact view; downloads and their rows |
 | | `src/app_online_libraries.rs`, `src/ui/online_libraries_ui.rs` | reopened within a minute the page is there; it fills the window after a library is switched off |
 | Catalogue | `src/web_catalog/manifest.rs` | sign and publish `linux.json` (see "Not in this repository") |
-| Builds | `crates/sample_asset/src/bake.rs`, `plugins/slimphonic_sampler/src/bake_pin_tests.rs` | steps 2 and 3 above |
-| | `scripts/ritual.sh` | `rebuild-clap sampler` gives the same bytes with `CARGO_INCREMENTAL=1` as with 0 |
+| Builds | `plugins/slimphonic_sampler/src/bake_pin_tests.rs` | step 2 above: the two rows still open |
 
 ### New from the night of 27 December to the 28th
 

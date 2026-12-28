@@ -1,7 +1,6 @@
 //! Preparing a whole sample for playback: its edits, then the stretch with each onset's attack
 //! kept, then the resample that turns the stretch's surplus into pitch; and the mirror a
 //! reversed read plays forward. Allocates and scans the sample: never on the audio thread.
-// LINUX-CHECK: rebuild the Sampler's .clap (and the Drum Kit's if its build changed) after S1
 
 use crate::{SampleAsset, SampleEdits};
 use stretch::{stretch_offline, stretch_quick, StretchInput, Stretched, TimeMap};
