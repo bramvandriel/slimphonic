@@ -146,7 +146,11 @@ Entries 1 to 6 are described in `docs/design-notes.md`.
      must appear docked, with a `[gui] companion ...: docked into ...` line, and again after Generic and
      back and after close and reopen; click a text field in it, type and paste, click the bar and back,
      Alt+Tab away and back;
-   - why windows created invisible turned white is not known ("Docked plugin editors on Windows");
+   - our windows turn white and the main window stops redrawing after a third-party editor was
+     open; back on 2026-12-28, cause not known ("Docked plugin editors on Windows");
+   - the audio output was rebuilt four times in eight minutes in that session ("The stream configuration is
+     no longer valid and must be rebuilt"), each first try failing with "Cannot change thread mode after it
+     is set (os error -2147417850)" before a retry by device id worked; a link with the white windows is not known;
    - why the second start opened one VST3 file of 24 again is not known ("The remembered plugin scan").
 
 ### Not in this repository
@@ -412,12 +416,51 @@ Never create a window of ours invisible to show it later: they draw with OpenGL.
 bar's overlay did so from `7e830433` (25 December) on, to hide that winit shows a new window before
 it sizes and places it. In optimised builds, once a third-party plugin's editor had been open, a
 reopened wrapper and every window of ours opened after it (a MIDI editor) stayed white, the main
-window stopped updating while the app kept working, and later the graphics driver faulted. Debug
-builds were stable; the mechanism inside eframe, glutin or the driver is not known. Bisected on
+window stopped updating while the app kept working, and later the app faulted inside the graphics
+driver, which shows where it broke, not why. Debug builds were stable; the mechanism is not known. Bisected on
 2026-12-27 with optimised builds: `2985df53` stable, `ed09588f` white, master white, master
 with only the hidden start off stable (Surge XT, Vital, Serum 2; CLAP and VST3). Ruled out: docking
 with `SetParent` against floating, egui_glow's GL error checks, the keyboard focus commits, the
 driver's state (a restart).
+
+**The fault came back on 2026-12-28, open.** An optimised build of master `f51171ba`, which has the rule
+above, turned white again: the rule removed a trigger, not the cause. Keep it. Observed, twice within
+fifteen minutes, with Serum 2 (VST3) on a track:
+- First: the tester maximised that track's MIDI editor; Windows closed the app as hung (event 1002,
+  16:57:44). Second: the MIDI editor opened white, the main window no longer redrew, and what enlarging the
+  white window exposed was black. The process still answered: GUI thread waiting for messages, CPU near zero.
+- The log ends the same way both times: the Serum 2 wrapper docked and open, then `closed by the app,
+  opening Some(PianoRoll(..))`, `companion ..: hidden`, `wrapper "..": visible false`. The next window of
+  ours is the white one. In the first run a bundled instrument's wrapper was opened and closed in between.
+- In the white run the wrapper was hidden and minimised (`WS_MINIMIZE`); the companion was a hidden `WS_POPUP`
+  owned by the main window, with one `VSTGUI...` child. `d3d11.dll`, `dxgi.dll` and `dcomp.dll` were loaded
+  beside `opengl32.dll`.
+
+Treat it as a regression (Bram, 2026-12-28: "We had something stable in the past, now it is
+broken"): make the steps reproduce it at will, then bisect with Fast-profile builds. Steps: open Serum 2's
+editor, open that track's MIDI editor (which closes the wrapper), maximise it. Stable: `79a5eedf` (27
+December, 21:57), which he used that evening with Serum 2. White: `f51171ba`. Not established: whether these
+steps fail on `79a5eedf` too, so whether the fault was absent there or only not triggered; the builds of 28
+December 09:29 and 12:14 were used for hours without a report of it. The window-related commits between, in order:
+- `fe8e0343` a protected plugin's window opens with its wrapper; [X] gives the main window the focus
+- `7b3af0a5` Escape gives the focus too; a raised window keeps its maximised size
+- `723c93fe` a wrapper opened behind a dialog is created after it, not hidden
+- `2e5d5c71` the window rule written at the builders (comments only)
+- `de290f07` the `SLIMPHONIC_GUI_FLOAT` experiment removed from `embedded_gui/windows.rs`
+- `a99af3a7`, `9a003bff` the window rule and the editor's focus explained (comments only)
+- `01ad5147` CLAP `deinit` at closing
+- `5bd1d031` a fault while closing leaves a record
+
+The mechanism is not established. One untested idea: the plugin leaves a drawing context of its own current
+on our GUI thread when its window is hidden (weakened: VSTGUI draws with Direct2D/Direct3D on Windows). A
+cure must hold for any machine.
+
+Next time: start with `SLIMPHONIC_GUI_DEBUG=1`, `SLIMPHONIC_PLUGIN_DEBUG=1` and `SLIMPHONIC_FRAME_LOG=1` (a
+`[frames]` line a second shows whether frames still run), and make a memory dump before closing the app.
+Two full dumps of the white state are on the Windows machine, unread for want of a debugger (Microsoft's
+WinDbg): `C:\Development\slim-logs\slimphonic-white-20261228-170349.dmp` and one made with Task Manager.
+Proposed, not built: under `SLIMPHONIC_GUI_DEBUG`, log every open, show, hide, resize and maximise of our own
+editor windows; only plugin wrappers log today, so the open and the maximise above are not in the log.
 
 winit also makes a window on a monitor of the system's choice, in that monitor's scale, so the
 overlay is sent its position again once its own scale is known
