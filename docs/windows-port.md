@@ -11,7 +11,8 @@ errors and zero (non-dead-code) warnings and fails on either.
 
 The hand-over of 2026-12-28: development goes back to Linux. A session there has only what is in
 git. What each plan decided and what its open units are is in `docs/design-notes.md` (the last six
-entries); a unit that needs a decision or a design before it can be briefed says so there.
+entries, and "Slim Winds: the first listen"); a unit that needs a decision or a design before it can be
+briefed says so there.
 
 ### State
 
@@ -81,8 +82,9 @@ has the full instruction.
   all windows, pinned ones open or not ("Pin on plugin wrapper windows").
 - Notes and chords in a strip in the Sampler, the Sample editor and under the clips of Expanded rows,
   which are taller for it (`sample_analysis.rs`, `ui/widgets/note_strip.rs`, `ui/tracks/note_strips.rs`,
-  `RowLayout::strip_height` in `track_layout.rs`). The names follow the "Note names" setting; on the
-  Tracks lanes they stand on an opaque fill, in the track's own colour.
+  `RowLayout::strip_height` in `track_layout.rs`). The names follow the "Note names" setting and are
+  near-white everywhere; on the Tracks lanes they stand on an opaque fill in the track's darkened colour.
+- Slim Wind Instruments has a Section switch: three players per key ("Slim Winds: the first listen").
 - The Sample editor has the clip's fade handles, and ticks and counts the onsets Keep onsets kept
   (`ui/tracks/sample_editor_window.rs`; `Baked::onsets`, `ClipAudio::onsets`).
 - A row's round height buttons stay where they are as it expands, clear of the Tracks list's scrollbar
@@ -103,7 +105,7 @@ has the full instruction.
 
 ### The queue, in order
 
-Entries 1 to 6 are described in `docs/design-notes.md`.
+Entries 1 to 7 are described in `docs/design-notes.md`.
 
 1. A clip stretched with Keep onsets: its zoomed-out waveform and its note names are placed as if it
    were stretched evenly ("One sample editor").
@@ -117,10 +119,11 @@ Entries 1 to 6 are described in `docs/design-notes.md`.
    scan", unit 2).
 6. The two pitch detectors scored on the Starter Pack ("Comparing the two pitch detectors on the Starter
    Pack").
-7. Tests that scan this machine's real plugin folders, and so open third-party plugins:
+7. The Section switch on the Slim Wind Instruments' panel ("Slim Winds: the first listen").
+8. Tests that scan this machine's real plugin folders, and so open third-party plugins:
    `SlimphonicApp::for_test()` (`main.rs`) and the rescan tests in `app_web_catalog/tests.rs`. They need
    the scan roots (`scan_roots` of each format) redirected to a temp folder.
-8. On Windows only:
+9. On Windows only:
    - a clean shut-down of the sandbox child, which is killed today: it gets 4 seconds ("Plugin sandbox
      on Windows");
    - extra outputs, two monitors, and an installer, which also registers `.slimphonic` (`slimphonic
@@ -141,10 +144,12 @@ Entries 1 to 6 are described in `docs/design-notes.md`.
   `linux.json` with 28 picks on its branch `picks-28`, pushed (`d209f50`) but not signed. Run `git fetch`
   there first. Bram signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
 
-### Texts for Bram to give
+### Still Bram's to give
 
-The texts built on a proposal are all accepted (2026-12-28). One is still his to give: the remark at
-the next start after a sandbox child had to be ended by force ("Plugin sandbox on Windows").
+- A text: the remark at the next start after a sandbox child had to be ended by force ("Plugin sandbox on
+  Windows"). The texts built on a proposal are all accepted (2026-12-28).
+- A listen: whether Section sounds like a section or like a chorus, and a Triadic track under a Winds
+  track for the "Synth" idea, which stays an idea ("Slim Winds: the first listen").
 
 ## The cross-check of 2026-12-20
 
