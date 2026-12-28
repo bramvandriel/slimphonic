@@ -4,8 +4,6 @@
 //! the tonic's letter. A pitch class outside the key, or a key that would need a double
 //! accidental, falls back to plain sharps (note names) or the key's direction (chord names).
 
-use crate::table::Mask;
-
 /// Every pitch class in sharps, C first.
 pub const SHARP_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -66,6 +64,13 @@ impl Spelt {
             -1 => "b",
             _ => "",
         }
+    }
+
+    /// `note`'s name in this spelling, with its octave (C4 is MIDI 60). The octave belongs to
+    /// the letter: Cb4 is MIDI 59.
+    pub fn with_octave(self, note: u8) -> String {
+        let octave = (i32::from(note) - i32::from(self.accidental)).div_euclid(12) - 1;
+        format!("{self}{octave}")
     }
 }
 
@@ -183,25 +188,20 @@ pub const IN_SCALE_SHARE: f32 = 0.8;
 const MIN_AREAS_JUDGED: usize = 8;
 
 /// Whether note and chord names are spelt by the key: `secs` is how long each pitch class sounds
-/// in `areas` named areas (`pitch_detect::sounding_time` gives both), `scale` the key's pitch
-/// classes (bit 0 is C).
-pub fn names_follow_key(secs: &[f32; 12], areas: usize, scale: Mask) -> bool {
-    let inside = (0..12).filter(|pc| scale >> pc & 1 == 1);
-    let inside: f32 = inside.map(|pc| secs[pc]).sum();
+/// in `areas` named areas (`pitch_detect::sounding_time` gives both).
+pub fn names_follow_key(secs: &[f32; 12], areas: usize, key: SpellingKey) -> bool {
+    let inside = key.intervals.iter().map(|step| (key.tonic + step) % 12);
+    let inside: f32 = inside.map(|pc| secs[usize::from(pc)]).sum();
     areas < MIN_AREAS_JUDGED || inside >= IN_SCALE_SHARE * secs.iter().sum::<f32>()
 }
 
-/// `note`'s name with its octave (C4 is MIDI 60), spelt for `key`, or in sharps for `None`
-/// and for a note outside the key. The octave belongs to the letter: Cb4 is MIDI 59.
+/// `note`'s name with its octave (`Spelt::with_octave`), spelt for `key`, or in sharps for
+/// `None` and for a note outside the key.
 pub fn note_name(note: u8, key: Option<SpellingKey>) -> String {
     let pc = note % 12;
     let spelled = key
         .and_then(SpellingKey::letters)
         .and_then(|t| t[pc as usize]);
-    let Some(s) = spelled else {
-        let octave = i32::from(note / 12) - 1;
-        return format!("{}{octave}", SHARP_NAMES[pc as usize]);
-    };
-    let octave = (i32::from(note) - i32::from(s.accidental)).div_euclid(12) - 1;
-    format!("{s}{octave}")
+    let spelled = spelled.unwrap_or_else(|| Spelt::plain(pc, false));
+    spelled.with_octave(note)
 }

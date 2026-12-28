@@ -311,6 +311,10 @@ fn the_view_places_the_clip_in_its_source_as_it_plays() {
     let trimmed: Set = |_| {};
     let reversed: Set = |app| app.tracks[1].sample_instances[0].reversed = true;
     let stretched: Set = |app| app.tracks[1].sample_instances[0].stretch = ClipStretch::Ratio(2.0);
+    let both: Set = |app| {
+        let clip = &mut app.tracks[1].sample_instances[0];
+        (clip.reversed, clip.stretch) = (true, ClipStretch::Ratio(2.0));
+    };
     let playing: Set = |app| (app.playing, app.playhead_beats) = (true, 1.25);
     let up_300: Set = |app| app.tracks[1].sample_instances[0].edits = tuned(300, true, true);
     // The length, the playhead, the mirrored length, the file's seconds in one of the window's,
@@ -319,6 +323,7 @@ fn the_view_places_the_clip_in_its_source_as_it_plays() {
         (trimmed, 1.0, None, None, 1.0, (0.25, 0.5, "Am")),
         (reversed, 1.0, None, Some(1.0), 1.0, (0.5, 0.75, "Am")),
         (stretched, 2.0, None, None, 0.5, (0.5, 1.0, "Am")),
+        (both, 2.0, None, Some(2.0), 0.5, (1.0, 1.5, "Am")),
         (playing, 1.0, Some(0.375), None, 1.0, (0.25, 0.5, "Am")),
         (up_300, 1.0, None, None, 1.0, (0.25, 0.5, "Cm")),
     ] {

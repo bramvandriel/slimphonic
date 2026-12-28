@@ -35,7 +35,7 @@ fn names_follow_the_key_with_few_areas_or_four_fifths_of_the_time_in_the_scale()
     ] {
         let mut secs = [0.0; 12];
         (secs[2], secs[1]) = (inside, outside);
-        let follow = names_follow_key(&secs, areas, Key::natural_minor(2).degrees);
+        let follow = names_follow_key(&secs, areas, SpellingKey::natural_minor(2));
         assert_eq!(follow, expected, "{inside} {outside} {areas}");
     }
 }

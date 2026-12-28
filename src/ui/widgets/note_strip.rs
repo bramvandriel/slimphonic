@@ -59,11 +59,8 @@ pub(crate) fn paint_note_strip(
         let laid_out = |text: &str| {
             painter.layout_no_wrap(text.to_owned(), crate::fonts::small_font(), accent)
         };
-        if let Some(text) = [name, short]
-            .map(laid_out)
-            .into_iter()
-            .find(|t| t.size().x <= room)
-        {
+        let mut texts = [name, short].into_iter().map(laid_out);
+        if let Some(text) = texts.find(|t| t.size().x <= room) {
             let left = egui::pos2(start, rect.center().y);
             let at = egui::Align2::LEFT_CENTER.anchor_size(left, text.size());
             painter.galley(at.min, text, accent);

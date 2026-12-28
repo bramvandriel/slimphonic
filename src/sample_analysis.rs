@@ -128,12 +128,6 @@ impl SampleAnalyses {
             Analysis::Unknown => Vec::new(),
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn set(&mut self, path: &Path, areas: &[Area]) {
-        let areas = Analysis::Areas(areas.into());
-        self.files.insert(path.to_path_buf(), areas);
-    }
 }
 
 /// A stretch of a sample and the name of what sounds there.
@@ -176,14 +170,8 @@ fn area_names(areas: &[Area], tune_cents: i32, key: NoteKey) -> Vec<NamedArea> {
         }
     }
     let (secs, named) = pitch_detect::sounding_time(&areas);
-    let follows = |key: &chords::SpellingKey| {
-        let pitch_classes = key
-            .intervals
-            .iter()
-            .map(|step| 1 << ((key.tonic + step) % 12));
-        chords::names_follow_key(&secs, named, pitch_classes.sum())
-    };
-    let spelling = (spelling_key(key).filter(follows)).map_or(Spelling::Sharps, Spelling::Key);
+    let key = spelling_key(key).filter(|key| chords::names_follow_key(&secs, named, *key));
+    let spelling = key.map_or(Spelling::Sharps, Spelling::Key);
     let named = areas.into_iter().map(|area| NamedArea {
         from: area.from,
         to: area.to,
@@ -196,11 +184,7 @@ fn reading_name(reading: Reading, spelling: Spelling) -> String {
     match reading {
         // Not `note_name_in_key`: that writes a note outside the scale in sharps, beside chords
         // in the key's flats.
-        Reading::Note(note) => {
-            let name = spelling.spell(note);
-            let octave = (i32::from(note) - i32::from(name.accidental)).div_euclid(12) - 1;
-            format!("{name}{octave}")
-        }
+        Reading::Note(note) => spelling.spell(note).with_octave(note),
         Reading::Chord { root, kind, bass } => {
             let chord = chords::Chord {
                 root,

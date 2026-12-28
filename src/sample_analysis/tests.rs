@@ -1,11 +1,17 @@
 use super::*;
 use crate::computer_keyboard::{KeyboardScale, DEFAULT_KEY};
 use crate::{InstrumentKind, SlimphonicApp};
-use pitch_detect::Reading;
 use std::time::{Duration, Instant};
 use test_tmp::TestDir;
 
 const RATE: u32 = 48_000;
+
+impl SampleAnalyses {
+    pub(crate) fn set(&mut self, path: &Path, areas: &[Area]) {
+        let areas = Analysis::Areas(areas.into());
+        self.files.insert(path.to_path_buf(), areas);
+    }
+}
 
 /// A second of A3 with five partials.
 fn tone(dir: &TestDir, name: &str) -> PathBuf {
@@ -44,11 +50,6 @@ fn a_wanted_file_gets_its_areas_once() {
     assert_eq!(names(&table), ["…"]);
     settle(&mut table);
     assert_eq!(names(&table), ["A3"]);
-    let Analysis::Areas(areas) = table.of(&path) else {
-        panic!("no areas");
-    };
-    let readings: Vec<_> = areas.iter().map(|area| area.reading.clone()).collect();
-    assert_eq!(readings, [Reading::Note(57)]);
     table.want(&wanted, None);
     assert!(table.running.is_none(), "no second job");
 }
