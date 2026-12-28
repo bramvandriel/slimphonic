@@ -17,6 +17,9 @@ mod indent;
 mod lane_draw;
 mod lane_gestures;
 mod lane_selection;
+mod note_strips;
+#[cfg(test)]
+mod note_strips_tests;
 pub(crate) mod os_drop;
 pub(in crate::ui) mod piano_roll_windows;
 mod reorder;
@@ -538,6 +541,10 @@ impl SlimphonicApp {
                 view,
                 visuals: &visuals,
                 libs: &libs,
+                note_names: note_strips::NoteNames {
+                    analyses: &self.sample_files.analyses,
+                    key: self.key,
+                },
                 selection: &self.selection,
                 ab_listened: self.tracks_view.ab.listened,
                 row_visuals: &row_visuals,

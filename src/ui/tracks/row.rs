@@ -95,6 +95,7 @@ pub(super) struct RowCtx<'a> {
     pub view: TimelineView,
     pub visuals: &'a egui::Visuals,
     pub libs: &'a ClipLibraries<'a>,
+    pub note_names: super::note_strips::NoteNames<'a>,
     pub selection: &'a crate::Selection,
     /// The Reference heard instead of the song, whose A/B button is lit.
     pub ab_listened: Option<u64>,
@@ -877,6 +878,8 @@ fn draw_lane_contents(
     draw_lane(
         ui.painter(),
         lane_rect,
+        row.press_area(lane_rect),
+        row.note_names,
         row.meter,
         row.total_bars.ceil() as u32,
         row.grid_division,

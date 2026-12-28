@@ -293,7 +293,10 @@ pub(super) fn draw_timeline_overlays(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_lane(
     painter: &egui::Painter,
+    // Where the clips are, and the whole lane: that and the note strip under it.
     rect: egui::Rect,
+    lane: egui::Rect,
+    note_names: note_strips::NoteNames,
     meter: TimeSignature,
     total_bars: u32,
     grid_division: u32,
@@ -316,21 +319,25 @@ pub(super) fn draw_lane(
     // A frozen track's clips are locked: drawn in the inactive look.
     frozen: bool,
 ) {
+    let lane_painter = painter.with_clip_rect(lane);
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
     if !lane_background_transparent {
-        painter.rect_filled(rect, theme::CLIP_RADIUS, visuals.extreme_bg_color);
+        lane_painter.rect_filled(lane, theme::CLIP_RADIUS, visuals.extreme_bg_color);
     }
     draw_beat_grid(
-        &painter,
-        rect,
+        &lane_painter,
+        lane,
         &view,
         total_bars,
         meter,
         grid_division,
         visuals,
     );
-    draw_timeline_overlays(&painter, rect, view, overlays);
+    draw_timeline_overlays(&lane_painter, lane, view, overlays);
+    if lane.bottom() > rect.bottom() {
+        note_strips::draw_note_strips(&lane_painter, rect, lane, view, clips, note_names);
+    }
 
     for inst in midi_instances {
         if !midi_library.iter().any(|c| c.id == inst.midi_id) {
@@ -380,7 +387,7 @@ pub(super) fn draw_lane(
     if frozen {
         // The pane's own fill over the clips, the way a bypassed slot greys.
         let pane = crate::ui::widgets::inactive_look(visuals).pill;
-        painter.rect_filled(rect, theme::CLIP_RADIUS, pane.gamma_multiply(0.6));
+        lane_painter.rect_filled(lane, theme::CLIP_RADIUS, pane.gamma_multiply(0.6));
     }
 
     // The selected placements: outlined in the piano roll's "selected"
@@ -434,8 +441,8 @@ pub(super) fn draw_lane(
         }
     }
 
-    draw_section_lines(&painter, rect, view, overlays.sections);
-    draw_playhead(&painter, rect, playhead_beats, view, playing);
+    draw_section_lines(&lane_painter, lane, view, overlays.sections);
+    draw_playhead(&lane_painter, lane, playhead_beats, view, playing);
 }
 
 /// What a lane's sample clips are drawn from, read-only, as `draw_lane` and `draw_sample_clips` get it.
@@ -895,6 +902,38 @@ pub(crate) struct ClipFrames<'a> {
 /// The bare strip above and below a clip's waveform in its box.
 pub(super) const WAVEFORM_INSET: f32 = 2.0;
 
+/// Where a placed clip's own beats lie in the song, for its waveform and its note names. Clip
+/// beats are beats at the tempo of the clip's start; the lane draws their seconds through the
+/// map, so a change under the clip bends them.
+pub(super) struct ClipBeats<'a> {
+    map: &'a crate::tempo_map::TempoMap,
+    start_secs: f64,
+    pub bpm: f64,
+    trim_start: f32,
+}
+
+impl<'a> ClipBeats<'a> {
+    pub fn new(map: &'a crate::tempo_map::TempoMap, start_beat: f32, trim_start: f32) -> Self {
+        Self {
+            map,
+            start_secs: map.seconds_at(f64::from(start_beat)),
+            bpm: map.bpm_at(f64::from(start_beat)),
+            trim_start,
+        }
+    }
+
+    pub fn song_beat(&self, clip_beat: f32) -> f32 {
+        let beats = f64::from(clip_beat - self.trim_start);
+        let secs = crate::time::seconds_at_beat(beats, self.bpm);
+        self.map.beat_at(self.start_secs + secs) as f32
+    }
+
+    fn clip_beat(&self, song_beat: f64) -> f64 {
+        let secs = self.map.seconds_at(song_beat) - self.start_secs;
+        f64::from(self.trim_start) + crate::time::beat_at_seconds(secs, self.bpm)
+    }
+}
+
 /// Draws a placed sample clip's waveform (a library overview, or a
 /// growing take's own live buckets -- both share this) into `clip_rect`,
 /// clipped to `lane_rect`'s own visible columns
@@ -941,20 +980,10 @@ pub(super) fn draw_clip_waveform(
     if vis_right <= vis_left || buckets.is_empty() {
         return;
     }
-    // Clip beats are beats at the tempo of the clip's start; the lane draws their seconds
-    // through the map, so a change under the clip bends them.
-    let (start_secs, bpm) = (
-        map.seconds_at(f64::from(start_beat)),
-        map.bpm_at(f64::from(start_beat)),
-    );
-    let drawn_beat = |clip_beat: f32| {
-        let secs = crate::time::seconds_at_beat(f64::from(clip_beat - trim_start), bpm);
-        map.beat_at(start_secs + secs) as f32
-    };
+    let beats = ClipBeats::new(map, start_beat, trim_start);
     let local_beat_at = |x: f32| {
-        let secs = map.seconds_at(view.x_to_beat_f64(lane_rect, x)) - start_secs;
-        let beats = f64::from(trim_start) + crate::time::beat_at_seconds(secs, bpm);
-        beats.clamp(f64::from(content_start_beat), f64::from(content_end_beat))
+        let beat = beats.clip_beat(view.x_to_beat_f64(lane_rect, x));
+        beat.clamp(f64::from(content_start_beat), f64::from(content_end_beat))
     };
     let clip_beat_at = |x: f32| local_beat_at(x) as f32;
     let first_beat = clip_beat_at(vis_left);
@@ -964,7 +993,7 @@ pub(super) fn draw_clip_waveform(
     }
     // Only where the content plays: a box cropped past the sample's end stays bare
     // there, the waveform at its true playtime instead of spread over the box.
-    let content_x = |beat: f32| view.beat_to_x(lane_rect, drawn_beat(beat));
+    let content_x = |beat: f32| view.beat_to_x(lane_rect, beats.song_beat(beat));
     let wave_rect = egui::Rect::from_min_max(
         egui::pos2(
             content_x(first_beat).max(vis_left),

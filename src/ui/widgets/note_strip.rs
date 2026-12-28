@@ -9,7 +9,7 @@ pub(crate) const NOTE_STRIP_HEIGHT: f32 = 13.0;
 const NAME_GAP: f32 = 3.0;
 /// A narrower area is left out, or its separators would draw as a fence; a narrower gap between
 /// two areas gets one separator (an area stops a little before the next onset).
-const NARROWEST: f32 = 4.0;
+pub(crate) const NARROWEST: f32 = 4.0;
 
 /// What a strip shows; without names it is empty and has no frame.
 #[derive(Clone, Default)]
@@ -37,6 +37,8 @@ pub(crate) fn paint_note_strip(
     let inside = egui::StrokeKind::Inside;
     painter.rect_stroke(behind, theme::CLIP_RADIUS, line, inside);
 
+    // A name starts and fits in the part in view.
+    let rect = egui::Rect::from_x_y_ranges(painter.clip_rect().x_range(), rect.y_range());
     let mut spans: Vec<_> = (strip.names.iter())
         .map(|area| (x_of(area.from), x_of(area.to), area.name.as_str()))
         .filter(|(from, to, _)| to - from >= NARROWEST && *to > rect.left() && *from < rect.right())

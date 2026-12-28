@@ -568,7 +568,10 @@ conversation, not ad hoc descriptions like "the left panel":
   no strip, no connectors, no rope into its Bus. An Expanded Samples, Recording or Reference
   row is taller by `RowLayout::strip_height`, the room under its clips for the names of their
   notes and chords (none above unfolded layers); a press there is the lane's
-  (`RowCtx::press_area`). Pan/
+  (`RowCtx::press_area`), and the lane's background, grid and playhead run through it. The names
+  stand in a frame that shows from behind the clip (`ui/tracks/note_strips.rs`), once the file is
+  analysed and only for a clip with something named; where two clips overlap the strip is empty,
+  unless both read the same name there. Pan/
   volume knobs, an IN/OUT connector pair (two stacked circles as tall as the
   knobs; ropes run from a source's OUT to a target's IN, Master has IN only;
   a drag from either circle pulls a cable from OUT past 16 px, except a drag
