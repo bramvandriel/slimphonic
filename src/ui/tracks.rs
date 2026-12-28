@@ -617,7 +617,7 @@ impl SlimphonicApp {
                 actions: &mut actions,
             };
 
-            // A draggable indicator of where the view sits in the song. The lowest of the three
+            // A draggable indicator of where the view sits in the song. The lower of the two
             // bottom panels (added first), so it is pinned to the pane's floor.
             #[cfg_attr(not(test), allow(unused_variables))] // the layout probe's
             let footer_rect = egui::Panel::bottom("tracks_scrollbar_panel")

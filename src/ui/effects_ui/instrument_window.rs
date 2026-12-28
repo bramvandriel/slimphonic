@@ -315,7 +315,6 @@ fn draw_instrument_window(
         names: sample.map_or(Vec::new(), |path| analyses.names(&path, 0, key)),
         tone: super::super::tracks::dark(super::super::tracks::track_color(track)),
         fill: egui::Color32::TRANSPARENT,
-        text: theme::palette().daw_accent,
     };
 
     // The editor window's own parameter undo, over the panel it

@@ -109,6 +109,8 @@ fn a_note_strip_writes_each_name_where_its_area_starts_and_only_where_it_fits() 
         for shape in &shapes {
             match shape {
                 egui::Shape::Text(t) if t.pos.y > plot.bottom() => {
+                    let color = t.galley.job.sections[0].format.color;
+                    assert_eq!(color, theme::palette().clip_text);
                     texts.push((t.galley.text(), t.pos.x - 3.0))
                 }
                 egui::Shape::LineSegment { points, stroke } if stroke.color == tone => {

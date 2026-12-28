@@ -118,7 +118,6 @@ fn named_clips(
                 names,
                 tone: colour,
                 fill: ground.blend(dark(colour)),
-                text: colour,
             },
         })
     });

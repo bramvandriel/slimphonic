@@ -86,19 +86,20 @@ fn frames(app: &SlimphonicApp, shapes: &[egui::Shape]) -> usize {
 }
 
 #[test]
-fn a_lanes_names_stand_on_an_opaque_frame_in_the_tracks_colour_and_the_sample_editors_do_not() {
+fn a_lanes_names_stand_on_an_opaque_frame_and_the_sample_editors_do_not() {
     let (mut app, _dir) = song(&[0.0], &[(0.0, 4.0, A3)]);
     let colour = track_color(&app.tracks[0]);
     app.playhead_beats = 2.0;
     let (shapes, row, _) = drawn(&mut app);
     let frame = shapes.iter().position(is_frame(&app)).expect("the frame");
-    let egui::Shape::Rect(drawn) = &shapes[frame] else {
+    let egui::Shape::Rect(shape) = &shapes[frame] else {
         unreachable!()
     };
-    assert!(drawn.fill.is_opaque());
-    assert_eq!(drawn.stroke.color, colour);
-    let is_name = |s: &&egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == "A3" && t.galley.job.sections[0].format.color == colour);
-    assert!(shapes.iter().any(|s| is_name(&s)), "in the track's colour");
+    assert!(shape.fill.is_opaque());
+    assert_eq!(shape.stroke.color, colour);
+    let near_white = theme::palette().clip_text;
+    let is_name = |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == "A3" && t.galley.job.sections[0].format.color == near_white);
+    assert!(shapes.iter().any(is_name), "in near-white");
     // What crosses the band is under the frame: the playhead too.
     let playhead = theme::palette().playhead;
     let is_playhead = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { points, stroke } if stroke.color == playhead && points[1].y == row.bottom());
@@ -107,11 +108,7 @@ fn a_lanes_names_stand_on_an_opaque_frame_in_the_tracks_colour_and_the_sample_ed
     let id = app.tracks[0].sample_instances[0].id;
     let editor = app.sample_editor_for(id).unwrap();
     let strip = app.sample_editor_view(&editor).unwrap().note_strip;
-    let accent = theme::palette().daw_accent;
-    assert_eq!(
-        (strip.fill, strip.text),
-        (egui::Color32::TRANSPARENT, accent)
-    );
+    assert_eq!(strip.fill, egui::Color32::TRANSPARENT);
 }
 
 #[test]
@@ -159,7 +156,7 @@ fn each_name_stands_where_the_clip_plays_its_area() {
 }
 
 #[test]
-fn names_are_spelt_as_the_piano_roll_spells_them_under_either_note_names_setting() {
+fn a_name_in_the_scale_is_spelt_as_in_the_piano_roll_under_either_note_names_setting() {
     use crate::computer_keyboard::{KeyboardScale, NoteSpelling};
     use crate::midi_clip::{note_name_in_key, pitch_class_name_in_key};
     let (kind, bass) = (Kind::Major, None);

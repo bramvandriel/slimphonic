@@ -565,7 +565,7 @@ conversation, not ad hoc descriptions like "the left panel":
   row is taller by `RowLayout::strip_height`, the room under its clips for the names of their
   notes and chords (none above unfolded layers); a press there is the lane's
   (`RowCtx::press_area`), and the lane's background, grid and playhead run through it. The names,
-  in the track's colour, stand in a frame that shows from behind the clip, filled so that nothing of
+  near-white as in every note strip, stand in a frame that shows from behind the clip, filled so that nothing of
   the lane shows through it (`ui/tracks/note_strips.rs`), once the file is
   analysed and only for a clip with something named; where two clips overlap the strip is empty,
   unless both read the same name there. Pan/

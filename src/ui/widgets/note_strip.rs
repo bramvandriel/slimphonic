@@ -19,8 +19,6 @@ pub(crate) struct NoteStrip {
     pub(crate) tone: egui::Color32,
     /// The frame's inside; transparent leaves what is behind it.
     pub(crate) fill: egui::Color32,
-    /// The names' colour.
-    pub(crate) text: egui::Color32,
 }
 
 /// Draws `strip` in `rect`, which starts at the clip's bottom edge; `x_of` places an area's
@@ -61,14 +59,15 @@ pub(crate) fn paint_note_strip(
         let room = if joined { next } else { to }.min(rect.right()) - start;
         // A chord that does not fit goes without its bass.
         let short = name.split('/').next().unwrap_or(name);
-        let laid_out = |text: &str| {
-            painter.layout_no_wrap(text.to_owned(), crate::fonts::small_font(), strip.text)
-        };
+        // Near-white in every strip: it reads on any track's dark fill and without one.
+        let color = theme::palette().clip_text;
+        let laid_out =
+            |text: &str| painter.layout_no_wrap(text.to_owned(), crate::fonts::small_font(), color);
         let mut texts = [name, short].into_iter().map(laid_out);
         if let Some(text) = texts.find(|t| t.size().x <= room) {
             let left = egui::pos2(start, rect.center().y);
             let at = egui::Align2::LEFT_CENTER.anchor_size(left, text.size());
-            painter.galley(at.min, text, strip.text);
+            painter.galley(at.min, text, color);
         }
     }
 }

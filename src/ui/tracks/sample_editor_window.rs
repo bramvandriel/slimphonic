@@ -230,7 +230,6 @@ impl SlimphonicApp {
                 names: names.collect(),
                 tone: dark(track_color(track)),
                 fill: egui::Color32::TRANSPARENT,
-                text: theme::palette().daw_accent,
             },
             edits,
             clip_edits: inst.edits,
