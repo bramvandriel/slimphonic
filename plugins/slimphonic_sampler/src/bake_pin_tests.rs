@@ -1,15 +1,10 @@
 //! Tests: what a derive build holds (asset, band copies, time map) pinned bit for bit, a row per
 //! kind of request. Per system: the maths library rounds the last bit differently.
-// LINUX-CHECK: the two rows with Keep onsets on hold no Linux value (`NO_PIN`): a fresh reader
-// checks what this code builds for them (ratio 1500; ratio 853 with tune -300), then pins it.
 
 use super::*;
 use crate::derive::*;
 use crate::slice_play_tests::{hash, pin};
 use sample_asset::{NormalizeMode, SampleEdits};
-
-/// A row with no pinned value on this system: built, not compared.
-const NO_PIN: u64 = 0;
 
 #[test]
 fn every_kind_of_build_holds_its_pinned_bits() {
@@ -36,9 +31,9 @@ fn every_kind_of_build_holds_its_pinned_bits() {
         ((false, false, false, 2), (one, false, None, None, false), pin(0xad1d_4098_587d_30c7, 0xcdee_1c34_8d0d_a80c)),
         ((true, false, true, 2), (one, false, None, None, false), pin(0xaeec_b66a_2079_af66, 0xeb43_55e2_1da8_0cdd)),
         ((false, false, false, 0), (853, false, None, None, false), pin(0x4ca2_8f8c_1c91_d2d5, 0xb3de_83b8_db2d_bc0b)),
-        ((false, false, false, 0), (1500, true, None, None, false), pin(NO_PIN, 0x75b9_5ec0_4a01_4f61)),
+        ((false, false, false, 0), (1500, true, None, None, false), pin(0xbc7d_fba3_3c38_137f, 0x75b9_5ec0_4a01_4f61)),
         ((false, false, false, 0), (one, false, Some(700), None, false), pin(0x4ba8_7e24_5e5c_ceb6, 0x22ee_d9e1_83ca_120f)),
-        ((false, true, true, 1), (853, true, Some(-300), None, false), pin(NO_PIN, 0x89c2_64a6_5bc8_e568)),
+        ((false, true, true, 1), (853, true, Some(-300), None, false), pin(0xdb79_bc52_d63b_8277, 0x89c2_64a6_5bc8_e568)),
         ((false, false, false, 0), (one, false, None, band, false), pin(0xf4b9_d423_b3f5_6a5c, 0xbc74_02a2_412a_21d0)),
         ((false, false, false, 0), (one, false, None, None, true), pin(0xdaf9_e8e6_402d_1817, 0x919f_ad9e_1aed_a41b)),
         ((false, false, false, 0), (853, false, None, band, true), pin(0xad12_d3d3_99b4_1da5, 0x9509_c577_e3c2_6717)),
@@ -69,8 +64,6 @@ fn every_kind_of_build_holds_its_pinned_bits() {
         let knots = built.map.iter().flat_map(|m| m.knots());
         all.extend(knots.flat_map(|k| [k.0 as f32, k.1 as f32]));
         all.push(built.sample_frames as f32);
-        if pinned != NO_PIN {
-            assert_eq!(hash(&all), pinned, "{request:?}: {:#018x}", hash(&all));
-        }
+        assert_eq!(hash(&all), pinned, "{request:?}: {:#018x}", hash(&all));
     }
 }

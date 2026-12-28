@@ -29,10 +29,8 @@ Before each commit: `scripts/ritual.sh --auto`.
 
 1. Read the last CI run. (The licence files are new since 2026-12-28.) Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
 2. The move of the Sampler's bake into `crates/sample_asset` (`9597861a`) changed no sound: on Linux the
-   14 rows of `bake_pin_tests.rs` with Keep onsets off hold the values recorded on `9597861a~1`. Open:
-   the two rows with Keep onsets on (ratio 1500; ratio 853 with tune -300) differ from that commit by
-   design, since kept onsets now land on the even positions. Pin this code's Linux values for them once
-   a fresh reader has checked them.
+   14 rows of `bake_pin_tests.rs` with Keep onsets off hold the values recorded on `9597861a~1`;
+   the two rows with Keep onsets on are pinned to this code's, checked by a fresh reader.
 3. The Linux builds of `winds`, `sampler`, `drumkit`, `piano`, `wummsgeber` and `zuiver` are from this
    code. `delay`, `limiter`, `parametric_eq`, `reverb` and `saturation` were not rebuilt: built at one
    checkout path, their sources then and now give the same bytes.
@@ -43,7 +41,7 @@ Before each commit: `scripts/ritual.sh --auto`.
 
 ### The Linux checks
 
-26 `LINUX-CHECK:` markers in 20 files (after `//`); the marker has the full instruction.
+25 `LINUX-CHECK:` markers in 19 files (after `//`); the marker has the full instruction.
 
 | Area | File | Check |
 |---|---|---|
@@ -62,7 +60,6 @@ Before each commit: `scripts/ritual.sh --auto`.
 | Online libraries | `src/online_libraries/child/view.rs` (4) | tabs keep their page; two tabs preload; Splice's sign-in and compact view; downloads and their rows |
 | | `src/app_online_libraries.rs`, `src/ui/online_libraries_ui.rs` | reopened within a minute the page is there; it fills the window after a library is switched off |
 | Catalogue | `src/web_catalog/manifest.rs` | sign and publish `linux.json` (see "Not in this repository") |
-| Builds | `plugins/slimphonic_sampler/src/bake_pin_tests.rs` | step 2 above: the two rows still open |
 
 ### New from the night of 27 December to the 28th
 
