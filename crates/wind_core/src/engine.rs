@@ -27,18 +27,48 @@ use std::sync::Arc;
 
 /// Notes sounding at once; the next takes the quietest.
 pub const MAX_NOTES: usize = 16;
-/// The players of the largest section: the key's own root, then its neighbours. The steps are the
-/// owner's design: 1 the key's own recording, 2 the nearer neighbour with it, 3 both neighbours.
-const PLAYERS: usize = 3;
-/// Per player its detune in cents, the first as a note without a section plays (by ear, the
-/// owner's to change).
-const DETUNE_CENTS: [f64; PLAYERS] = [0.0, -6.0, 7.0];
-/// For a note of one, two and three players, each one's left and right gains at the centre's power:
-/// a pair is balanced 0.15 either way, three have the neighbours at 0.3 (by ear, the owner's too).
-const GAINS: [[[f32; 2]; PLAYERS]; PLAYERS] = [
-    [[1.0, 1.0]; PLAYERS],
-    [[1.0776, 0.9159], [0.9159, 1.0776], [1.0, 1.0]],
-    [[1.0, 1.0], [1.1586, 0.811], [0.811, 1.1586]],
+/// The recordings of a section: the key's own root, then its neighbours.
+const RECORDINGS: usize = 3;
+/// The players of the largest section: one per recording, then a double of each (`player %
+/// RECORDINGS` is its original). The steps are the owner's design: 1 the key's own recording, 2
+/// the nearer neighbour with it, 3 both neighbours, 4 to 6 the doubles of the three in turn.
+const PLAYERS: usize = 2 * RECORDINGS;
+/// Per player its detune in cents, the first as a note without a section plays: no two alike, a
+/// double on the other side of its original, the mean near 0 (to tune by ear, the owner's to change).
+const DETUNE_CENTS: [f64; PLAYERS] = [0.0, -6.0, 7.0, 4.0, 2.0, -4.0];
+/// By how many players sound, each one's left and right gains at the centre's power; the comment
+/// says where they stand, -1 left to 1 right, the farther side at 1 less that (by ear, the
+/// owner's too). A key that lacks a neighbour takes the row of the players it has.
+const GAINS: [&[[f32; 2]]; PLAYERS] = [
+    &[[1.0, 1.0]],
+    // -0.15, 0.15
+    &[[1.0776, 0.9159], [0.9159, 1.0776]],
+    // 0, -0.3, 0.3
+    &[[1.0, 1.0], [1.1586, 0.811], [0.811, 1.1586]],
+    // -0.15, -0.45, 0.15, 0.45
+    &[
+        [1.0776, 0.9159],
+        [1.2392, 0.6815],
+        [0.9159, 1.0776],
+        [0.6815, 1.2392],
+    ],
+    // 0, -0.26, 0.26, -0.52, 0.52
+    &[
+        [1.0, 1.0],
+        [1.1368, 0.8412],
+        [0.8412, 1.1368],
+        [1.2749, 0.612],
+        [0.612, 1.2749],
+    ],
+    // -0.12, -0.36, 0.12, 0.36, 0.6, -0.6
+    &[
+        [1.0617, 0.9343],
+        [1.1912, 0.7623],
+        [0.9343, 1.0617],
+        [0.7623, 1.1912],
+        [0.5252, 1.3131],
+        [1.3131, 0.5252],
+    ],
 ];
 /// A neighbour more semitones than this from the key is left out: the recording's formants shift
 /// with it and its top aliases. Every set but the horn already stays within it.
@@ -107,19 +137,18 @@ struct Pending {
 }
 
 /// What every key's players play: its nearest root, then the roots beside that one (at either end
-/// of the set the two on the inner side) that lie within `MAX_SHIFT`, each a recording of its own.
+/// of the set the two on the inner side) that lie within `MAX_SHIFT`, each a recording of its own;
+/// then the same again for their doubles.
 pub(crate) fn section_plan(set: &SoundSet, rate: f64) -> Box<[[Option<KeyPlan>; PLAYERS]]> {
     let count = set.roots.len();
     let players = |(key, own): (usize, KeyPlan)| {
-        let first = (own.root.saturating_sub(1)).min(count.saturating_sub(PLAYERS));
+        let first = (own.root.saturating_sub(1)).min(count.saturating_sub(RECORDINGS));
         let near = |r: usize| set.roots[r].midi.abs_diff(key as u8) <= MAX_SHIFT;
-        let mut beside = (first..count.min(first + PLAYERS)).filter(|&r| r != own.root && near(r));
+        let mut beside =
+            (first..count.min(first + RECORDINGS)).filter(|&r| r != own.root && near(r));
+        let roots = [Some(own.root), beside.next(), beside.next()];
         std::array::from_fn(|p| {
-            let root = if p == 0 {
-                return Some(own);
-            } else {
-                beside.next()?
-            };
+            let root = roots[p % RECORDINGS]?;
             let ratio = keymap::ratio(set, key as u8, root, DETUNE_CENTS[p], rate);
             Some(KeyPlan { root, ratio })
         })
@@ -273,7 +302,7 @@ impl Engine {
         }
     }
 
-    /// How many players a note is, 1 to 3 (`section_plan`); for the notes that start from now on.
+    /// How many players a note is, 1 to 6 (`section_plan`); for the notes that start from now on.
     pub fn set_section(&mut self, players: usize) {
         self.section = players;
     }
@@ -489,10 +518,9 @@ impl Engine {
         let away =
             |p: usize| players[p].map_or(u8::MAX, |k| self.set.roots[k.root].midi.abs_diff(key));
         let plays = match self.section {
-            0 | 1 => player == 0,
             // The nearer neighbour, the lower one at a tie.
             2 => player == 0 || player == 1 + usize::from(away(2) < away(1)),
-            _ => true,
+            step => player < step.max(1),
         };
         let plan = players[player].filter(|_| plays)?;
         Some((plan.root, plan.ratio * self.tune_ratio))
@@ -550,14 +578,22 @@ impl Engine {
         true
     }
 
-    /// Every player of the note on `from` fades out while the same player of `to` enters in phase
-    /// with it, or with the first one when `from` lacks that player (its root lies too far), or
-    /// attacks when there is no note. `glided`: the old note is matched as its grains sound.
+    /// Every player of the note on `from` fades out while the players of `to` enter in phase with
+    /// it, or attack when there is no note. Each follows the same player of `from`; when `from`
+    /// lacks that one (step 2's neighbour changes sides, a root lies too far) a double follows its
+    /// original, then a neighbour the other neighbour, and the first player is the last resort.
+    /// `glided`: the old note is matched as its grains sound.
     fn cross_fade(&mut self, from: u8, to: u8, now: u64, transition: Transition, glided: bool) {
         let period = self.law.period_frames(f64::from(to));
         let slurs = std::array::from_fn(|p| {
-            let i = (self.line_voice(from, p)).or_else(|| self.line_voice(from, 0))?;
             let (root, step) = self.part(to, p)?;
+            let original = p % RECORDINGS;
+            let other = (RECORDINGS - original) % RECORDINGS;
+            let mut follows = [p, original, other, 0].into_iter();
+            let i = follows.find_map(|q| self.line_voice(from, q))?;
+            // The old voice fades by its own successor's match, or by this one's without one.
+            let followed = self.voices[i].player;
+            let leads = followed == p || self.part(to, followed).is_none();
             let new = (root, step, period);
             let channel = (self.breath, self.bend_ratio());
             let old = &mut self.voices[i];
@@ -568,7 +604,7 @@ impl Engine {
             };
             // Two waves that do not agree add in power, and the fade follows suit.
             let power = like < POOR_MATCH;
-            if glided && old.player == p {
+            if glided && leads {
                 old.power = power;
             }
             Some(Slur {
@@ -642,7 +678,7 @@ impl Engine {
         let sections = players > 1 || self.voices.iter().any(|v| v.active && v.player > 0);
         let room = 2 * MAX_NOTES * if sections { PLAYERS } else { 1 };
         let sounding = (0..).zip(parts).filter_map(|(p, part)| Some((p, part?)));
-        for ((player, (root, step)), gains) in sounding.zip(GAINS[players.max(1) - 1]) {
+        for ((player, (root, step)), gains) in sounding.zip(GAINS[players - 1]) {
             // A slot that is free, else the one nearest silence, never another of this note's.
             let voices = &self.voices[..room];
             let slot = voices.iter().position(|v| !v.active).unwrap_or_else(|| {
@@ -654,7 +690,7 @@ impl Engine {
             // Detuned players add in power.
             let gain = (1.0 / players as f32).sqrt();
             // Every player drifts, sways and enters by draws of its own.
-            let strikes = strikes ^ (player as u32) << 30;
+            let strikes = strikes ^ (player as u32 % 4) << 30 ^ (player as u32 / 4) << 29;
             let entry = self.law.frames(entry_ms(key, strikes));
             let start = Start {
                 key,

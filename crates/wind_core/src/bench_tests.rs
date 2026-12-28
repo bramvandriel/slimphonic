@@ -108,7 +108,7 @@ fn bench_wind_engine() {
             family,
             Play::Held,
         );
-        for (what, section) in [("8 held", 1), ("8 held, section", 3)] {
+        for (what, section) in [("8 held", 1), ("8 held, section", 6)] {
             row(
                 &format!("{name} {what}"),
                 &set,

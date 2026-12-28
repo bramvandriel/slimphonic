@@ -548,7 +548,7 @@ fn rendering_and_events_allocate_nothing_in_every_play_mode() {
         (Play::MonoGlide, Family::Saxophone),
         (Play::MonoGlide, Family::Trumpet),
     ] {
-        let mut e = section(3, play);
+        let mut e = section(6, play);
         e.set_glide_secs(0.06);
         e.set_family(family);
         e.set_vibrato(1.0, 5.0);
@@ -1231,7 +1231,7 @@ fn section(players: usize, play: Play) -> Engine {
 }
 
 #[test]
-fn a_section_plays_its_own_root_and_two_neighbours_never_one_twice() {
+fn a_section_plays_its_own_root_and_two_neighbours_then_a_double_of_each() {
     let roots = |midis: &[u8]| {
         let root = |&m: &u8| (m, PERIOD, 0, LEVELS[0]);
         set_of(0.0, midis.iter().map(root).collect::<Vec<_>>())
@@ -1252,36 +1252,48 @@ fn a_section_plays_its_own_root_and_two_neighbours_never_one_twice() {
         (&horn, 65, [Some(1), Some(0), Some(2)], 1),
         (&horn, 77, [Some(3), Some(2), None], 1),
     ] {
-        let plan = section_plan(set, f64::from(RATE));
-        assert_eq!(plan[key].map(|p| p.map(|p| p.root)), expected, "{key}");
+        let players = [0, 1, 2, 3, 4, 5];
+        let plan = section_plan(set, f64::from(RATE))[key].map(|p| p.map(|p| p.root));
+        // A double plays its original's recording, and goes with it.
+        assert_eq!(plan, players.map(|p| expected[p % 3]), "{key}");
         let mut e = Engine::new(set.clone(), f64::from(RATE));
-        for (step, plays) in [
-            (1, [true, false, false]),
-            (2, [true, second == 1, second == 2]),
-            (3, [true; 3]),
-        ] {
+        for step in 1..=6 {
             e.set_section(step);
-            let played = [0, 1, 2].map(|p| e.part(key as u8, p).map(|(root, _)| root));
-            let wanted = [0, 1, 2].map(|p| expected[p].filter(|_| plays[p]));
+            let played = players.map(|p| e.part(key as u8, p).map(|(root, _)| root));
+            let plays = |p| {
+                if step == 2 {
+                    p == 0 || p == second
+                } else {
+                    p < step
+                }
+            };
+            let wanted = players.map(|p| plan[p].filter(|_| plays(p)));
             assert_eq!(played, wanted, "{key} at step {step}");
         }
     }
 }
 
 #[test]
-fn a_section_is_balanced_left_and_right_at_every_step_and_with_a_neighbour_missing() {
-    // The key's other neighbour lies too far, so step 3 has two players there.
+fn a_section_is_balanced_and_wider_at_every_step_and_balanced_with_a_neighbour_missing() {
+    // The key's other neighbour lies too far, so steps 3 to 6 have two to four players there.
     let missing = [48, 55, 75].map(|m| (m, PERIOD, 0, LEVELS[0]));
-    for step in 1..=3 {
-        for mut e in [
-            section(1, Play::Chords),
-            Engine::new(set_of(0.0, missing), f64::from(RATE)),
+    let mut width = f64::NEG_INFINITY;
+    for step in 1..=6 {
+        for (full, mut e) in [
+            (true, section(1, Play::Chords)),
+            (false, Engine::new(set_of(0.0, missing), f64::from(RATE))),
         ] {
             e.set_section(step);
             let [l, r] = play(&mut e, &[(0, Ev::On(55, 40.0))], 400_000, &[256]);
             // Over many beats: a side player with none opposite would lean 1.5 dB.
             let lean = db(&l[20_000..]) - db(&r[20_000..]);
             assert!(lean.abs() < 0.5, "step {step}: {lean} dB");
+            if full && step > 1 {
+                let side: Vec<_> = l.iter().zip(&r).map(|(l, r)| l - r).collect();
+                let wider = db(&side[20_000..]);
+                assert!(wider > width, "step {step}: {wider} after {width} dB");
+                width = wider;
+            }
         }
     }
 }
@@ -1295,7 +1307,8 @@ fn a_sections_added_players_enter_10_to_30_ms_after_the_first_the_same_in_every_
     };
     let one = render(1, &[256]);
     // (the step, the first player's left gain, its share of the power taken)
-    for (step, first) in [(2, 1.0776 * 0.5f32.sqrt()), (3, 3f32.sqrt().recip())] {
+    for (step, gain) in [(2, 1.0776), (3, 1.0), (4, 1.0776), (5, 1.0), (6, 1.0617)] {
+        let first = gain * (1.0 / step as f32).sqrt();
         let more = render(step, &[256]);
         assert!(more[0][..777].iter().all(|&v| v == 0.0) && more[0][778] != 0.0);
         // The first player alone until the next one enters.
@@ -1307,7 +1320,7 @@ fn a_sections_added_players_enter_10_to_30_ms_after_the_first_the_same_in_every_
 }
 
 #[test]
-fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
+fn whatever_ends_or_moves_a_section_note_acts_on_every_player() {
     use Ev::{Choke, Off, On};
     let held = (0, On(48, 100.0));
     // (what ends it, the frame all is silent from): before the added players' entry too.
@@ -1316,12 +1329,12 @@ fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
         ((300, Off(48)), 20_194),
         ((6_000, Choke(48)), 6_090),
     ] {
-        let mut e = section(3, Play::Chords);
+        let mut e = section(6, Play::Chords);
         play(&mut e, &[held, end], silent + 100, &[256]);
         assert!(e.is_silent(), "{end:?}");
     }
     for line in [Play::Mono, Play::MonoGlide] {
-        let mut e = section(3, line);
+        let mut e = section(6, line);
         e.set_glide_secs(0.02);
         play(&mut e, &[held, (6_000, On(60, 100.0))], 12_000, &[256]);
         assert!(!e.is_sounding(48) && e.is_sounding(60), "{line:?}");
@@ -1333,7 +1346,7 @@ fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
     let [l, r] = play(&mut e, &[(0, On(60, 100.0))], 400, &[256]);
     assert!(l != r);
     // The seventeenth note takes one note, whole.
-    let mut e = section(3, Play::Chords);
+    let mut e = section(6, Play::Chords);
     let note = |k: u8| (0, On(k, 20.0 + 5.0 * f64::from(k - 48)));
     let notes: Vec<_> = (48..65).map(note).collect();
     play(&mut e, &notes, 3_000, &[256]);
@@ -1348,15 +1361,46 @@ fn a_section_note_is_as_loud_as_one_player_whatever_its_roots_levels() {
         Engine::new(set_of(0.0, uneven()), f64::from(RATE))
     }];
     for (set, key) in [(0, 48), (0, 57), (0, 67), (1, 48), (1, 55)] {
-        let [one, two, three] = [1, 2, 3].map(|players| {
+        let [one, more @ ..] = [1, 2, 3, 4, 5, 6].map(|players| {
             let mut e = sets[set]();
             e.set_section(players);
-            let [l, r] = play(&mut e, &[(0, Ev::On(key, 40.0))], 200_000, &[256]);
+            // A double beats slowly with its original: a long note.
+            let [l, r] = play(&mut e, &[(0, Ev::On(key, 40.0))], 800_000, &[256]);
             db(&[&l[20_000..], &r[20_000..]].concat())
         });
-        for more in [two, three] {
+        for more in more {
             assert!((more - one).abs() < 1.5, "{set} {key}: {more}, {one} dB");
         }
+    }
+}
+
+#[test]
+fn a_slur_whose_neighbour_changes_sides_goes_on_with_the_old_players_beat() {
+    // Step 2's added player is the root above for 52 and the one below for 54. Low notes at about
+    // their keys' pitch, so a beat takes a second or more.
+    let roots = [(48, 400), (51, 300), (55, 240), (60, 200)];
+    let roots = roots.map(|(midi, period)| (midi, period, 0, [-24.0, -12.0]));
+    let set = set_of(0.0, roots);
+    let level = |x: &[f32], at: usize| db(&x[at..at + 2_400]);
+    for glide in [0.0, 0.02] {
+        let render = |events: &[(usize, Ev)]| {
+            let mut e = Engine::new(set.clone(), f64::from(RATE));
+            e.set_play(Play::MonoGlide);
+            e.set_section(2);
+            e.set_glide_secs(glide);
+            let [left, _] = play(&mut e, events, 150_000, &[256]);
+            left
+        };
+        let on = (0, Ev::On(52, 100.0));
+        let held = render(&[on]);
+        let by_level = |a: &usize, b: &usize| level(&held, *a).total_cmp(&level(&held, *b));
+        let windows = || (20_000..120_000).step_by(480);
+        // Slurred where the two players cancel most: a pair entering in phase would be at its peak.
+        let quiet = windows().min_by(by_level).expect("a beat");
+        let peak = level(&held, windows().max_by(by_level).expect("a beat"));
+        let slurred = render(&[on, (quiet, Ev::On(54, 100.0))]);
+        let after = level(&slurred, quiet + 3_600);
+        assert!(after < peak - 6.0, "glide {glide}: {after}, {peak} dB");
     }
 }
 
