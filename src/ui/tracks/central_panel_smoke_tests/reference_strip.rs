@@ -606,6 +606,52 @@ fn drop_file_at(app: &mut SlimphonicApp, ctx: &egui::Context, wav: &Wav, at: egu
 }
 
 #[test]
+fn a_press_in_the_note_strip_under_an_expanded_lane_takes_the_clip_above_it() {
+    for (track, reference) in [(0, false), (1, true)] {
+        let (mut app, ctx, wav) = song(0);
+        app.tracks[track].height.state = HeightState::Expanded;
+        app.refresh_track_layout();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let rows = [&probe.rows, &probe.reference_rows][usize::from(reference)];
+        let (row, lane) = rows[0];
+        // The strip is there before anything was found in the sample, and as tall after.
+        let strip = crate::ui::widgets::NOTE_STRIP_HEIGHT;
+        let standard = app.tracks_view.track_layout_config.standard_height;
+        assert_eq!(lane, row.with_min_x(lane.left()).with_max_y(lane.bottom()));
+        assert_eq!(
+            (lane.height(), row.height()),
+            (76.0, 2.0 * standard + strip)
+        );
+        let found = pitch_detect::Area {
+            from: 0.0,
+            to: 0.5,
+            reading: pitch_detect::Reading::Note(57),
+            certainty: 1.0,
+        };
+        app.sample_files.analyses.set(&wav.0, &[found]);
+        let before = app.tracks_view.track_layout.clone();
+        app.refresh_track_layout();
+        assert_eq!(app.tracks_view.track_layout, before);
+
+        let clip = app.tracks[track].sample_instances[0].id;
+        let beat = |b| view_of(&app).beat_to_x(lane, b);
+        let [on, beside] = [2.0, 6.0].map(|b| egui::pos2(beat(b), row.bottom() - 2.0));
+        // Beside it first: a clicked clip is loaded, and the next click on empty lane stamps it.
+        for (at, found) in [(beside, None), (on, Some(clip))] {
+            click(&mut app, &ctx, at);
+            let selected = app.clip_selection.focus().map(|sel| sel.instance_id);
+            assert_eq!(selected, found);
+        }
+        drop_file_at(&mut app, &ctx, &wav, on);
+        let clips = app.tracks[track].sample_instances.len();
+        assert_eq!(clips, 1, "dropped onto the clip, not beside it");
+        app.eraser_stroke = Some((on, on));
+        layout_at(&mut app, &ctx, 1200.0);
+        assert!(app.tracks[track].sample_instances.is_empty(), "erased");
+    }
+}
+
+#[test]
 fn dragging_an_audio_file_shows_the_drop_line_when_no_reference_exists() {
     let (mut app, ctx, wav) = song(0);
     app.tracks.retain(|t| !t.kind.is_outside_mix());

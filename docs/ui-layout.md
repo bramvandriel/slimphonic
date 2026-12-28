@@ -563,7 +563,9 @@ conversation, not ad hoc descriptions like "the left panel":
   pass, `track_layout::compute` (each track's `HeightState`, sizes from
   `settings::TrackLayoutConfig`), computed once per frame into
   `SlimphonicApp::track_layout`; no drawing code works out a row's y
-  itself. This is why an Automation track still reserves a same-height
+  itself. An Expanded Samples, Recording or Reference row is taller by `RowLayout::strip_height`,
+  the room under its clips for the names of their notes and chords (none above unfolded layers);
+  a press there is the lane's (`RowCtx::press_area`). This is why an Automation track still reserves a same-height
   empty mixer row rather than being skipped outright; so does a `Midi` track (`!makes_audio()`):
   no strip, no connectors, no rope into its Bus. Pan/
   volume knobs, an IN/OUT connector pair (two stacked circles as tall as the

@@ -604,6 +604,7 @@ impl SlimphonicApp {
                 eraser_click,
                 eraser_first_frame,
                 row_height: config.standard_height,
+                strip_height: 0.0,
                 lane_clips: LaneClips::Heard,
                 in_flight: self.tracks_view.in_flight.as_ref(),
                 layout_config: config,

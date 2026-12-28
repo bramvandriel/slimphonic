@@ -16,6 +16,7 @@
 
 use crate::settings::TrackLayoutConfig;
 use crate::track_hierarchy::{self, HierarchyNode};
+use crate::ui::widgets::NOTE_STRIP_HEIGHT;
 use eframe::egui;
 
 /// How tall a track is drawn (plan 2.1).
@@ -118,6 +119,9 @@ pub(crate) struct RowLayout {
     pub(crate) height: f32,
     /// The part of `height` under the lane that its layer rows take.
     pub(crate) layers_height: f32,
+    /// The part of `height` between the lane's clips and its layer rows that the names of the
+    /// clips' notes and chords take: 0 on a row that shows none.
+    pub(crate) strip_height: f32,
     /// The rows a press selects this track over: the drawn row, or for a
     /// Collapsed line a band at least the config's click height, centred
     /// on it (plan 2.5).
@@ -300,7 +304,13 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
             } else {
                 0.0
             };
-            let height = height_px(state, multiple, config) + layers_height;
+            // By the row alone, never by what was found in its clips: the height must not jump
+            // when an analysis lands. Above unfolded layers the lane holds no clip to name.
+            let named = state == HeightState::Expanded
+                && node.node_kind().supports_sample_clips()
+                && !(open && rows > 0);
+            let strip_height = if named { NOTE_STRIP_HEIGHT } else { 0.0 };
+            let height = height_px(state, multiple, config) + strip_height + layers_height;
             let click = if state == HeightState::Collapsed {
                 let band = height.max(config.collapsed_click_height);
                 let centre = *y + height / 2.0;
@@ -315,6 +325,7 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
                 y: *y,
                 height,
                 layers_height,
+                strip_height,
                 click,
             };
             if state != HeightState::Hidden {
@@ -587,6 +598,7 @@ pub(crate) mod tests {
         height: TrackHeight,
         folded: bool,
         before_fold: Option<TrackHeight>,
+        layers: (usize, bool),
     }
 
     impl HierarchyNode for Row {
@@ -617,6 +629,9 @@ pub(crate) mod tests {
         fn height_before_fold(&self) -> Option<TrackHeight> {
             self.before_fold
         }
+        fn layers(&self) -> (usize, bool) {
+            self.layers
+        }
     }
 
     fn row(id: u64, kind: TrackKind, parent: Option<u64>) -> Row {
@@ -628,6 +643,7 @@ pub(crate) mod tests {
             height: TrackHeight::STANDARD,
             folded: false,
             before_fold: None,
+            layers: (0, false),
         }
     }
 
@@ -719,6 +735,34 @@ pub(crate) mod tests {
             vec![Standard, Expanded, Expanded, Collapsed, Standard, Hidden]
         );
         assert_stacked(&layout);
+    }
+
+    #[test]
+    fn only_an_expanded_row_that_shows_sample_clips_grows_by_the_note_strip() {
+        use TrackKind::*;
+        for kind in [
+            Instrument, Bus, Sample, Recording, Automation, Group, Midi, Reference,
+        ] {
+            for state in [Hidden, Collapsed, Standard, Expanded] {
+                for layers in [(0, false), (0, true), (2, false), (2, true)] {
+                    let mut track = Row {
+                        layers,
+                        ..row(1, kind, None)
+                    };
+                    track.height.state = state;
+                    let layout = compute(&[track], &config());
+                    let got = layout.rows()[0];
+                    let grows = state == Expanded
+                        && matches!(kind, Sample | Recording | Reference)
+                        && layers != (2, true);
+                    let strip = if grows { NOTE_STRIP_HEIGHT } else { 0.0 };
+                    let case = format!("{kind:?} {state:?} {layers:?}");
+                    assert_eq!(got.strip_height, strip, "{case}");
+                    let without = height_px(state, None, &config()) + got.layers_height;
+                    assert_eq!(got.height, without + strip, "{case}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1243,8 +1287,9 @@ pub(crate) mod tests {
         set(&mut rows, 1, Expanded);
         let layout = compute(&rows, &config());
         assert_eq!(layout.row(1).unwrap().state, Expanded);
-        assert_eq!(layout.row(1).unwrap().height, layout.row(0).unwrap().height);
-        assert!(layout.row(1).unwrap().height > 38.0);
+        // The song row here is an Instrument's, without the note strip.
+        let song_row = layout.row(0).unwrap().height;
+        assert_eq!(layout.row(1).unwrap().height, song_row + NOTE_STRIP_HEIGHT);
         set(&mut rows, 2, Collapsed);
         let layout = compute(&rows, &config());
         assert_eq!(layout.row(1).unwrap().height, config().collapsed_height);

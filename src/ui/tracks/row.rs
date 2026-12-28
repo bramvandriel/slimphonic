@@ -53,6 +53,11 @@ impl RowCtx<'_> {
         self.row_visuals.get(&id).copied().unwrap_or_default()
     }
 
+    /// Where a press is the lane's: its clip area `lane_rect` and the note strip under it.
+    pub(super) fn press_area(&self, lane_rect: egui::Rect) -> egui::Rect {
+        lane_rect.with_max_y(lane_rect.bottom() + self.strip_height)
+    }
+
     /// Whether another installation holds this track's Lane.
     pub(super) fn lane_held(&self, track_id: u64) -> bool {
         self.save
@@ -183,6 +188,8 @@ pub(super) struct RowCtx<'a> {
     pub eraser_first_frame: bool,
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
+    /// The bottom part of `row_height` that is the note strip (`RowLayout::strip_height`).
+    pub strip_height: f32,
     /// Which of the track's sample clips the lane part being drawn and handled shows and finds.
     pub lane_clips: super::lane_gestures::LaneClips,
     /// Dropped clips on their way to a layer row: not found there, drawn once on their way.
@@ -290,8 +297,8 @@ pub(super) fn draw_row_background(
 
 /// A Standard or Expanded row's header and lane. The header keeps its
 /// Standard place at the top of the row (plan 2.4/2.5: nothing in it
-/// moves when the row expands); the lane spans the whole row, its clips
-/// scaled to it. Returns the lane's rect.
+/// moves when the row expands); the lane spans the whole row but its note
+/// strip, its clips scaled to it. Returns the lane's rect.
 pub(super) fn draw_row_content(
     ui: &mut egui::Ui,
     i: usize,
@@ -575,8 +582,11 @@ pub(super) fn draw_track_lane(
     // The row's full height: a filled rectangle a few px
     // short leaves a visible seam between rows.
     let lane_size = egui::vec2(ui.available_width(), row.row_height);
-    let (lane_rect, lane_response) =
+    let (press_area, lane_response) =
         ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
+    // The clips keep above the note strip; a press in the strip is still the lane's, and finds
+    // the clip above it as a press just below a clip's box does.
+    let lane_rect = press_area.with_max_y(press_area.bottom() - row.strip_height);
     if track.is_frozen() || row.lane_held(track.id) {
         // The one gate for every gesture on a frozen or held lane: nothing is
         // grabbed, trimmed, erased or opened; the Status bar says why.
@@ -1379,7 +1389,7 @@ pub(super) fn draw_row_drop_targets(
             .find(|(_, rect)| rect.contains(pos))
             .map_or(own, |(k, rect)| (LaneClips::Layer(k), rect));
         row.lane_clips = mode;
-        let over = (track.kind.supports_sample_clips() && part.contains(pos))
+        let over = (track.kind.supports_sample_clips() && row.press_area(part).contains(pos))
             .then(|| super::lane_gestures::lane_hit(track, row, part, pos))
             .flatten()
             .map(|(id, _)| id);

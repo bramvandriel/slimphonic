@@ -62,6 +62,7 @@ pub(super) fn draw_segment_rows(
             egui::pos2(rect.right(), rect.bottom() - layout.layers_height),
         );
         row.row_height = lane_part.height();
+        row.strip_height = layout.strip_height;
         // Unfolded layers: the lane above the rows is empty, every clip is on its row.
         row.lane_clips = if layout.state != HeightState::Collapsed && track.view.layers_unfolded() {
             LaneClips::Empty

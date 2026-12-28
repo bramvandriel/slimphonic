@@ -818,13 +818,14 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
     if lane_kind == ClipKind::Automation {
         return;
     }
+    let area = row.press_area(lane_rect);
     // A press that starts on a handle resets it and erases nothing, this sweep through.
-    if row.eraser_first_frame && lane_rect.contains(b) && handle_reset(track, lane_rect, row, b) {
+    if row.eraser_first_frame && area.contains(b) && handle_reset(track, lane_rect, row, b) {
         row.actions.eraser_suppressed = true;
         return;
     }
     for pos in crate::app_eraser::stroke_samples(a, b) {
-        if !lane_rect.contains(pos) {
+        if !area.contains(pos) {
             continue;
         }
         if let Some((instance_id, _)) = lane_hit(track, row, lane_rect, pos) {

@@ -112,8 +112,8 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
 
 #[test]
 fn height_buttons_stay_put_as_a_row_expands_minus_nearest_its_fixed_edge() {
-    use InstrumentKind::{Bus, Reference};
-    for (kind, minus_on_top) in [(Bus, true), (Reference, false)] {
+    use InstrumentKind::{Bus, Reference, Sample};
+    for (kind, minus_on_top) in [(Bus, true), (Sample, true), (Reference, false)] {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let i = app.add_track(kind);
         app.click_track(i, crate::track_selection::ClickMods::Plain);
