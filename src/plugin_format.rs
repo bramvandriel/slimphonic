@@ -417,7 +417,9 @@ static CLAP: FormatSpec = FormatSpec {
     invalidate_scan: clap_host::invalidate_scan_cache,
     #[cfg(test)]
     scan_dirs: |roots, safety| {
-        scanned_libraries(PluginFormat::Clap, clap_host::scan_libraries(roots, safety))
+        let known = &mut crate::plugin_library::KnownLibraries::read(None);
+        let scan = clap_host::scan_libraries(roots, safety, known);
+        scanned_libraries(PluginFormat::Clap, scan)
     },
     plugins_in_file: |path| clap_host::plugins_in_file(path).map(scanned),
     bundle_binary_extension: Some(|_| Some("clap")),
@@ -470,7 +472,9 @@ static VST3: FormatSpec = FormatSpec {
     invalidate_scan: vst3_host::invalidate_scan_cache,
     #[cfg(test)]
     scan_dirs: |roots, safety| {
-        scanned_libraries(PluginFormat::Vst3, vst3_host::scan_libraries(roots, safety))
+        let known = &mut crate::plugin_library::KnownLibraries::read(None);
+        let scan = vst3_host::scan_libraries(roots, safety, known);
+        scanned_libraries(PluginFormat::Vst3, scan)
     },
     plugins_in_file: |path| vst3_host::plugins_in_file(&vst3_binary(path)?).map(scanned),
     bundle_binary_extension: Some(|os| crate::plugin_library::bundle_binary(os).extension),

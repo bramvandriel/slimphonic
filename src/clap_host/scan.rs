@@ -6,8 +6,9 @@ use crate::plugin_category::EffectGroup;
 use crate::plugin_format::{
     each_once, listed_folders, HostedKind, InFileId, PluginFormat, ScannedPlugin,
 };
-use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
+use crate::plugin_library::{KnownLibraries, LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 /// The bundled plugins' directories (their `.clap` binaries are committed
@@ -92,8 +93,9 @@ fn roots_for(os: Os, clap_path: Option<&std::ffi::OsStr>, dirs: &UserDirs) -> Ve
 }
 
 /// Enough about one plugin (one `.clap` file can bundle several) to list
-/// it in the Plugins tab and, on drop, load it for real.
-#[derive(Clone, Default)]
+/// it in the Plugins tab and, on drop, load it for real. Serialized for the saved scan only
+/// (`plugin_library::KnownLibraries`), which no other build reads.
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ClapPluginInfo {
     pub path: PathBuf,
     pub plugin_id: String,
@@ -305,7 +307,7 @@ unsafe fn descriptor_features(features: *const *const c_char) -> Vec<String> {
 
 /// Cached process-wide: many tests construct a `SlimphonicApp`, each of
 /// which would otherwise rescan. Clearable, so a rescan sees new files.
-static SCAN_CACHE: ScanCache<ClapPluginInfo> = ScanCache::new();
+static SCAN_CACHE: ScanCache<ClapPluginInfo> = ScanCache::new(Some("plugin-scan-clap.json"));
 
 /// Every plugin under `scan_roots()`, cached until `invalidate_scan_cache`: what a test
 /// that needs a real plugin looks through (the app scans through `scan_plugins_safely`).
@@ -318,10 +320,10 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
 /// not be loaded again; it is listed as failed), its `arm` held around each load. A scan with
 /// a skip list is never cached (`ScanCache`).
 pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<ClapPluginInfo> {
-    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&scan_roots(), safety))
+    SCAN_CACHE.get_or_scan_changed(safety, |known| scan_libraries(&scan_roots(), safety, known))
 }
 
-/// Forgets the cached scan; the next `scan_plugins` walks the disk again.
+/// Forgets the cached and the saved scan; the next `scan_plugins` opens every file again.
 pub fn invalidate_scan_cache() {
     SCAN_CACHE.invalidate();
 }
@@ -342,7 +344,7 @@ fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
     files
 }
 
-/// Walks exactly `roots` and their subfolders (no cache, no environment).
+/// Walks exactly `roots` and their subfolders (no environment), opening what is not `known`.
 /// An unloadable file is listed as failed with its reason. Deduped on the
 /// spec-unique plugin id, first root wins (a bundled directory and
 /// `~/.clap`, symlinked by `tools/install_clap_plugins.sh`, can list the
@@ -350,11 +352,12 @@ fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
 pub(crate) fn scan_libraries(
     roots: &[PathBuf],
     safety: &ScanSafety,
+    known: &mut KnownLibraries<ClapPluginInfo>,
 ) -> LibraryScan<ClapPluginInfo> {
     let mut scan = LibraryScan::default();
     for dir in roots {
         for path in clap_files_in(dir) {
-            scan.record(&path, safety.load(&path, plugins_in_file));
+            scan.record(&path, known.load(safety, &path, plugins_in_file));
         }
     }
     let mut seen_ids = std::collections::HashSet::new();
@@ -368,7 +371,7 @@ pub(crate) fn scan_libraries(
 /// `scan_libraries`' plugins alone.
 #[cfg(test)]
 pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<ClapPluginInfo> {
-    scan_libraries(roots, safety).plugins
+    scan_libraries(roots, safety, &mut KnownLibraries::read(None)).plugins
 }
 
 /// Every plugin exported by one `.clap` file, or why it could not be

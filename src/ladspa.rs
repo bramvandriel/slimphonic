@@ -165,7 +165,7 @@ impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
     }
 }
 
-static SCAN_CACHE: ScanCache<LadspaPluginInfo> = ScanCache::new();
+static SCAN_CACHE: ScanCache<LadspaPluginInfo> = ScanCache::new(None);
 
 /// Every plugin `scan_libraries_cached` found: the tests' scan.
 #[cfg(test)]

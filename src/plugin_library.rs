@@ -8,7 +8,10 @@
 
 use crate::lock::LockIgnorePoison;
 use crate::platform::dylib::Library;
+use crate::platform::fs::{write_atomic, Durability};
 use crate::platform::os::Os;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// `dlopen` with `RTLD_NOW`: with the default lazy binding a plugin's
@@ -41,23 +44,48 @@ impl std::ops::Deref for LeakedLibrary {
     }
 }
 
+/// When a file was last written and how large it is: a change of either means another file. For
+/// a bundle it is taken of the binary inside, since the folder's own time does not move when
+/// that is replaced.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct FileStamp {
+    modified_ns: u64,
+    size: u64,
+}
+
+impl FileStamp {
+    fn of(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?;
+        let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(FileStamp {
+            modified_ns: modified.as_nanos().try_into().ok()?,
+            size: meta.len(),
+        })
+    }
+}
+
 /// Paths of plugin libraries this process has kept open (CLAP and VST3: never closed), so
-/// an install can tell a mapped file from an idle one.
-static KEPT_OPEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// an install can tell a mapped file from an idle one, each with its stamp when opened.
+static KEPT_OPEN: std::sync::Mutex<Vec<(std::path::PathBuf, Option<FileStamp>)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Records that `path` is open for the rest of the process.
 pub(crate) fn note_kept_open(path: &std::path::Path) {
     use crate::lock::LockIgnorePoison;
     let mut open = KEPT_OPEN.lock_ignore_poison();
-    if !open.iter().any(|p| p == path) {
-        open.push(path.to_path_buf());
+    if !open.iter().any(|(p, _)| p == path) {
+        open.push((path.to_path_buf(), FileStamp::of(path)));
     }
 }
 
 /// Whether `note_kept_open` saw `path`.
 pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
     use crate::lock::LockIgnorePoison;
-    KEPT_OPEN.lock_ignore_poison().iter().any(|p| p == path)
+    KEPT_OPEN
+        .lock_ignore_poison()
+        .iter()
+        .any(|(p, _)| p == path)
 }
 
 /// The module entry lock's state: which thread holds it and how often (it is reentrant).
@@ -300,18 +328,161 @@ impl<T> LibraryScan<T> {
     }
 }
 
+/// What opening one library file gave, a failure too, so a broken plugin is not opened again
+/// every start.
+#[derive(Serialize, Deserialize)]
+struct KnownLibrary<T> {
+    stamp: FileStamp,
+    listed: Result<Vec<T>, String>,
+}
+
+/// The file a format's scan results are kept in between runs. Derived data: anything wrong
+/// with it only means a full scan.
+#[derive(Serialize, Deserialize)]
+struct SavedScan<T> {
+    /// The executable that wrote it. Another build may read plugins or this file differently.
+    app: FileStamp,
+    libraries: BTreeMap<String, KnownLibrary<T>>,
+}
+
+fn app_stamp() -> Option<FileStamp> {
+    FileStamp::of(&std::env::current_exe().ok()?)
+}
+
+/// The libraries saved in `file`: none when there is no file or another build wrote it, an error
+/// when it cannot be read.
+fn read_saved<T: DeserializeOwned>(
+    file: &std::path::Path,
+) -> std::io::Result<BTreeMap<String, KnownLibrary<T>>> {
+    let bytes = match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        read => read?,
+    };
+    let scan: SavedScan<T> = serde_json::from_slice(&bytes)?;
+    let ours = Some(scan.app) == app_stamp();
+    Ok(if ours {
+        scan.libraries
+    } else {
+        BTreeMap::new()
+    })
+}
+
+/// The libraries one scan need not open, and what it saves for the next run.
+pub(crate) struct KnownLibraries<T> {
+    file: Option<std::path::PathBuf>,
+    saved: BTreeMap<String, KnownLibrary<T>>,
+    /// Those this scan came across: a removed one is not saved again.
+    current: BTreeMap<String, KnownLibrary<T>>,
+    opened: usize,
+}
+
+impl<T: Clone + Serialize + DeserializeOwned> KnownLibraries<T> {
+    /// What `file` holds; nothing without one, or with one that cannot be used (logged when it
+    /// cannot be read).
+    pub(crate) fn read(file: Option<std::path::PathBuf>) -> Self {
+        let saved = file.as_deref().map_or(Ok(BTreeMap::new()), read_saved);
+        KnownLibraries {
+            saved: saved.unwrap_or_else(|why| {
+                eprintln!("plugin scan: every file is opened: the saved scan is damaged or another build's: {why}");
+                BTreeMap::new()
+            }),
+            file,
+            current: BTreeMap::new(),
+            opened: 0,
+        }
+    }
+
+    /// `safety.load(path, open)`, or what that gave earlier while the file is unchanged.
+    pub(crate) fn load(
+        &mut self,
+        safety: &ScanSafety,
+        path: &std::path::Path,
+        open: impl FnOnce(&std::path::Path) -> Result<Vec<T>, String>,
+    ) -> Result<Vec<T>, String> {
+        let key = path.to_str().filter(|_| !is_skipped(path, safety.skip));
+        let (Some(key), Some(stamp)) = (key, FileStamp::of(path)) else {
+            return safety.load(path, open);
+        };
+        if let Some(known) = self.saved.remove(key).filter(|known| known.stamp == stamp) {
+            self.current.insert(key.to_string(), known);
+        }
+        // Also when two roots reach the same file.
+        if let Some(known) = self.current.get(key) {
+            return known.listed.clone();
+        }
+        self.opened += 1;
+        let listed = safety.load(path, open);
+        // A library this process already had open answers as the file it was opened from,
+        // whatever has replaced that since.
+        let open_libraries = KEPT_OPEN.lock_ignore_poison();
+        let opened_as = open_libraries.iter().find(|(p, _)| p == path);
+        let known = KnownLibrary {
+            stamp: opened_as.and_then(|(_, stamp)| *stamp).unwrap_or(stamp),
+            listed: listed.clone(),
+        };
+        self.current.insert(key.to_string(), known);
+        listed
+    }
+
+    /// Saves what this scan came across, when that is not what the file holds.
+    fn write(self) {
+        let (Some(file), Some(app)) = (self.file, app_stamp()) else {
+            return;
+        };
+        let (found, opened) = (self.current.len(), self.opened);
+        eprintln!("plugin scan: {found} files, {opened} opened");
+        if opened == 0 && self.saved.is_empty() {
+            return;
+        }
+        let libraries = self.current;
+        let written = serde_json::to_vec(&SavedScan { app, libraries })
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| {
+                std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+                write_atomic(&file, &bytes, Durability::Unsynced)
+            });
+        if let Err(e) = written {
+            eprintln!("plugin scan: not saved: {e}");
+        }
+    }
+}
+
 /// A format's scan, kept for the process: many tests build a `SlimphonicApp`, and a VST3
-/// bundle without a moduleinfo is loaded to be listed. In memory only, so a new
-/// classification rule needs no version; `invalidate` makes the next scan walk the disk.
+/// bundle without a moduleinfo is loaded to be listed. With a `saved_as` file name what each
+/// library held is kept between runs too (`KnownLibraries`). `invalidate` makes the next scan
+/// walk the disk and open every library.
 pub(crate) struct ScanCache<T> {
     cached: std::sync::Mutex<Option<LibraryScan<T>>>,
+    saved_as: Option<&'static str>,
+}
+
+impl<T: Clone + Serialize + DeserializeOwned> ScanCache<T> {
+    /// `get_or_scan` whose `scan` opens only the libraries that changed since the last run.
+    // LINUX-CHECK: start twice; the second start lists the same plugins and opens none (the "plugin scan: N files, 0 opened" log lines); replace one plugin file and start: only that one is scanned.
+    pub(crate) fn get_or_scan_changed(
+        &self,
+        safety: &ScanSafety,
+        scan: impl FnOnce(&mut KnownLibraries<T>) -> LibraryScan<T>,
+    ) -> LibraryScan<T> {
+        self.get_or_scan(safety, || {
+            let mut known = KnownLibraries::read(self.saved_file());
+            let found = scan(&mut known);
+            known.write();
+            found
+        })
+    }
 }
 
 impl<T: Clone> ScanCache<T> {
-    pub(crate) const fn new() -> Self {
+    pub(crate) const fn new(saved_as: Option<&'static str>) -> Self {
         ScanCache {
             cached: std::sync::Mutex::new(None),
+            saved_as,
         }
+    }
+
+    fn saved_file(&self) -> Option<std::path::PathBuf> {
+        Some(crate::settings::state_dir()?.join(self.saved_as?))
     }
 
     /// The cached scan, made by `scan` first when there is none. A scan under a skip list is
@@ -333,6 +504,12 @@ impl<T: Clone> ScanCache<T> {
 
     pub(crate) fn invalidate(&self) {
         *self.cached.lock_ignore_poison() = None;
+        match self.saved_file().map(std::fs::remove_file) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("plugin scan: the saved scan could not be deleted: {e}");
+            }
+            _ => {}
+        }
     }
 }
 
@@ -903,7 +1080,8 @@ mod bundle_tests {
 #[cfg(test)]
 mod scan_cache_tests {
     use super::*;
-    use std::cell::Cell;
+    use crate::clap_host::ClapPluginInfo;
+    use std::cell::{Cell, RefCell};
 
     fn counted(runs: &Cell<u32>) -> LibraryScan<u32> {
         runs.set(runs.get() + 1);
@@ -912,7 +1090,7 @@ mod scan_cache_tests {
 
     #[test]
     fn a_scan_with_a_skip_list_is_never_cached() {
-        let cache = ScanCache::new();
+        let cache = ScanCache::new(None);
         let runs = Cell::new(0);
         let skip = [std::path::PathBuf::from("/quarantined")];
         let skipping = ScanSafety {
@@ -931,9 +1109,168 @@ mod scan_cache_tests {
         );
     }
 
+    /// Each row changes something, then starts the app again: which libraries that start opens.
+    /// It must list what a scan that knows nothing lists, in the same order.
+    #[test]
+    fn a_start_opens_only_the_libraries_that_changed() {
+        crate::settings::with_temp_config_home(|| {
+            let root = test_tmp::TestDir::new("slimphonic_saved_scan");
+            let put = |name: &str, text: &str, secs: u64| {
+                let path = root.file(name, text);
+                let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                file.set_modified(time).unwrap();
+            };
+            let cache = || ScanCache::<ClapPluginInfo>::new(Some("scan.json"));
+            let file = cache().saved_file().unwrap();
+            let damage = |change: &dyn Fn(String) -> String| {
+                let text = std::fs::read_to_string(&file).unwrap();
+                std::fs::write(&file, change(text)).unwrap();
+            };
+            let opened = RefCell::new(Vec::new());
+            let open = |path: &std::path::Path| {
+                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                opened.borrow_mut().push(name);
+                let text = std::fs::read_to_string(path).unwrap();
+                if text.starts_with("broken") {
+                    return Err(text);
+                }
+                Ok(vec![ClapPluginInfo {
+                    path: path.to_path_buf(),
+                    name: text,
+                    features: vec!["reverb".into()],
+                    ..Default::default()
+                }])
+            };
+            let skip = RefCell::new(Vec::new());
+            let a = root.join("a.clap");
+            type Row<'a> = (&'a str, &'a dyn Fn(), &'a [&'a str]);
+            let rows: &[Row] = &[
+                ("the first start", &|| (), &["a", "bad"]),
+                ("nothing changed", &|| (), &[]),
+                ("another size", &|| put("a.clap", "A two", 1), &["a"]),
+                ("another time", &|| put("a.clap", "A two", 2), &["a"]),
+                ("a new file", &|| put("b.clap", "B", 1), &["b"]),
+                ("a mended file", &|| put("bad.clap", "good", 1), &["bad"]),
+                ("broken again", &|| put("bad.clap", "broken", 1), &["bad"]),
+                (
+                    "a removed file",
+                    &|| std::fs::remove_file(root.join("b.clap")).unwrap(),
+                    &[],
+                ),
+                ("the same file back", &|| put("b.clap", "B", 1), &["b"]),
+                ("quarantined", &|| skip.borrow_mut().push(a.clone()), &[]),
+                ("released", &|| skip.borrow_mut().clear(), &["a"]),
+                ("invalidated", &|| cache().invalidate(), &["a", "b", "bad"]),
+                ("empty", &|| damage(&|_| String::new()), &["a", "b", "bad"]),
+                (
+                    "cut short",
+                    &|| damage(&|t| t[..t.len() / 2].into()),
+                    &["a", "b", "bad"],
+                ),
+                (
+                    "another shape",
+                    &|| damage(&|t| t.replace("\"listed\":", "\"list\":")),
+                    &["a", "b", "bad"],
+                ),
+                (
+                    "another build's",
+                    &|| damage(&|t| t.replacen("\"size\":", "\"size\":1", 1)),
+                    &["a", "b", "bad"],
+                ),
+                ("nothing changed since", &|| (), &[]),
+                (
+                    "replaced while this process has it open",
+                    &|| {
+                        note_kept_open(&a);
+                        put("a.clap", "A three", 3);
+                    },
+                    &["a"],
+                ),
+                ("so the next start opens it", &|| (), &["a"]),
+            ];
+            put("a.clap", "A", 1);
+            put("bad.clap", "broken", 1);
+            for (what, change, expected) in rows {
+                change();
+                let damaged = ["empty", "cut short", "another shape"].contains(what);
+                let read = read_saved::<ClapPluginInfo>(&file);
+                assert_eq!(read.is_err(), damaged, "a warning: {what}");
+                let skipped = skip.borrow().clone();
+                let safety = ScanSafety {
+                    skip: &skipped,
+                    arm: ScanSafety::NONE.arm,
+                };
+                let scan = |known: &mut KnownLibraries<ClapPluginInfo>| {
+                    let mut scan = LibraryScan::default();
+                    for path in plugins_under(root.path(), "clap") {
+                        scan.record(&path, known.load(&safety, &path, open));
+                    }
+                    scan
+                };
+                let found = cache().get_or_scan_changed(&safety, scan);
+                let mut names = opened.take();
+                names.sort();
+                assert_eq!(names, *expected, "opened: {what}");
+                let full = scan(&mut KnownLibraries::read(None));
+                opened.take();
+                let listed = |scan: &LibraryScan<_>| serde_json::to_string(&scan.plugins).unwrap();
+                assert_eq!(listed(&found), listed(&full), "{what}");
+                assert_eq!(found.failed, full.failed, "{what}");
+            }
+        });
+    }
+
+    /// Both formats' scans ask the binary inside a bundle whether it changed, not the bundle.
+    #[test]
+    fn a_bundle_is_opened_again_only_when_its_binary_changed() {
+        let root = test_tmp::TestDir::new("slimphonic_saved_bundle");
+        let roots = [root.path().to_path_buf()];
+        let opened = Cell::new(0);
+        let arm = |_: &std::path::Path| {
+            opened.set(opened.get() + 1);
+            None
+        };
+        let safety = ScanSafety {
+            skip: &[],
+            arm: &arm,
+        };
+        let saved = |format: &str| Some(root.join(format!("{format}.json")));
+        let clap = || {
+            let mut known = KnownLibraries::read(saved("clap"));
+            crate::clap_host::scan_libraries(&roots, &safety, &mut known);
+            known.write();
+        };
+        let vst3 = || {
+            let mut known = KnownLibraries::read(saved("vst3"));
+            crate::vst3_host::scan_libraries(&roots, &safety, &mut known);
+            known.write();
+        };
+        let layout = bundle_binary(Os::CURRENT);
+        let formats = [
+            ("clap", Some("clap"), &clap as &dyn Fn()),
+            ("vst3", layout.extension, &vst3),
+        ];
+        for (format, ext, scan) in formats {
+            let inside = root.join(format!("X.{format}")).join(layout.subdir);
+            std::fs::create_dir_all(&inside).unwrap();
+            let binary = inside.join("X").with_extension(ext.unwrap_or(""));
+            let rows = [
+                ("the first start", &binary, "one", 1),
+                ("a file beside it", &inside.join("X.txt"), "text", 0),
+                ("the binary", &binary, "another", 1),
+            ];
+            for (what, file, text, expected) in rows {
+                std::fs::write(file, text).unwrap();
+                scan();
+                assert_eq!(opened.take(), expected, "{format}: {what}");
+            }
+        }
+    }
+
     #[test]
     fn invalidate_makes_the_next_get_scan_again() {
-        let cache = ScanCache::new();
+        let cache = ScanCache::new(None);
         let runs = Cell::new(0);
         cache.get_or_scan(&ScanSafety::NONE, || counted(&runs));
         cache.invalidate();

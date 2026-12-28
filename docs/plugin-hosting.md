@@ -648,7 +648,18 @@ summing in travel), never the raw value.
   `PerLibrary<T>`, what a format makes once per library under that lock: CLAP
   `init` + factory (`clap_host::open_library`), VST3 `ModuleEntry` + factory +
   host context (`module::open_module`), an LV2 library's descriptors next;
-  `note_kept_open`/`is_kept_open`, "is it loaded" for CLAP and VST3 alike)
+  `note_kept_open`/`is_kept_open`, "is it loaded" for CLAP and VST3 alike;
+  `ScanCache`, a format's scan kept for the process, and between runs for CLAP and VST3:
+  `KnownLibraries` saves what opening each library gave, a failure too, in
+  `settings::state_dir()/plugin-scan-{clap,vst3}.json`. Every start walks the folders and opens
+  only a file whose path, modified time or size differs (for a bundle the binary inside, not the
+  folder, and not its `moduleinfo.json`). Accepted limits, until a Rescan: a file replaced by
+  one of the same size and modified time is not noticed, and a library that failed for a reason
+  outside its file (a missing system library) stays failed. Derived data: a missing, damaged or
+  other build's file (it carries the executable's own time and size, so every relink of the app
+  is one full scan) is a full scan, a damaged one logged, and `invalidate`
+  deletes it, so every rescan opens everything. A quarantined library is never answered from it.
+  One log line per scan: "plugin scan: N files, M opened")
 - `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted plugin hooks
   into, both formats; see `src/clap_host/CLAUDE.md`)
 - `fd_waker.rs` (the process-wide thread that wakes the GUI for a ready fd)

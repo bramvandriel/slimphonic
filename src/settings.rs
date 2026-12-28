@@ -784,7 +784,7 @@ pub(crate) fn settings_dir() -> Option<PathBuf> {
 }
 
 /// Where the app keeps state that is not configuration: the hidden folders of projects never
-/// saved. Under the same test redirect as `settings_dir()`.
+/// saved, the saved plugin scans. Under the same test redirect as `settings_dir()`.
 pub(crate) fn state_dir() -> Option<PathBuf> {
     #[cfg(test)]
     {

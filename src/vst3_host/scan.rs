@@ -5,8 +5,9 @@ use crate::platform::os::Os;
 use crate::plugin_format::{
     each_once, listed_folders, HostedKind, InFileId, PluginFormat, ScannedPlugin,
 };
-use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
+use crate::plugin_library::{KnownLibraries, LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 /// `$VST3_PATH` (colon-separated) first, then the user folder and the system folders; each
@@ -73,8 +74,9 @@ fn roots_for(os: Os, vst3_path: Option<&std::ffi::OsStr>, dirs: &UserDirs) -> Ve
     each_once(roots)
 }
 
-/// One discovered VST3 class, enough to list and instantiate it.
-#[derive(Clone)]
+/// One discovered VST3 class, enough to list and instantiate it. Serialized for the saved scan
+/// only (see `ClapPluginInfo`).
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Vst3PluginInfo {
     pub so_path: PathBuf,
     pub class_id: TUid,
@@ -151,7 +153,7 @@ pub(super) fn is_instrument_class(
 pub(super) const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
 
 /// Every audio-module class under `scan_roots()`, cached until `invalidate_scan_cache`.
-static SCAN_CACHE: ScanCache<Vst3PluginInfo> = ScanCache::new();
+static SCAN_CACHE: ScanCache<Vst3PluginInfo> = ScanCache::new(Some("plugin-scan-vst3.json"));
 
 /// Every class under `scan_roots()`, cached; the tests' scan (see the CLAP twin).
 #[cfg(test)]
@@ -161,15 +163,16 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
 
 /// `scan_plugins` under `safety`; with a skip list never cached (`ScanCache`).
 pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<Vst3PluginInfo> {
-    SCAN_CACHE.get_or_scan(safety, || scan_libraries(&scan_roots(), safety))
+    SCAN_CACHE.get_or_scan_changed(safety, |known| scan_libraries(&scan_roots(), safety, known))
 }
 
-/// Forgets the cached scan; the next `scan_plugins` walks the disk again.
+/// Forgets the cached and the saved scan; the next `scan_plugins` opens every binary again.
 pub fn invalidate_scan_cache() {
     SCAN_CACHE.invalidate();
 }
 
-/// Walks exactly `roots` and their subfolders (no cache, no environment). A bundle with a usable
+/// Walks exactly `roots` and their subfolders (no environment); a `known` binary is not opened,
+/// nor its moduleinfo read. A bundle with a usable
 /// moduleinfo is listed from it without loading anything; any other is loaded
 /// (`plugins_in_file`). An unloadable bundle (or binary, in a bundle holding several) is listed
 /// as failed with its reason, as is a bundle without a Linux binary; an unusable moduleinfo is
@@ -178,6 +181,7 @@ pub fn invalidate_scan_cache() {
 pub(crate) fn scan_libraries(
     roots: &[PathBuf],
     safety: &ScanSafety,
+    known: &mut KnownLibraries<Vst3PluginInfo>,
 ) -> LibraryScan<Vst3PluginInfo> {
     let mut scan = LibraryScan::default();
     let mut warnings = crate::load_safety::LoadWarnings::default();
@@ -196,7 +200,7 @@ pub(crate) fn scan_libraries(
             // A moduleinfo describes the module; with several binaries it is unclear whose.
             let described = binaries.len() == 1;
             for so_path in &binaries {
-                let listed = safety.load(so_path, |so| {
+                let listed = known.load(safety, so_path, |so| {
                     if described {
                         match module_info::plugins_in_bundle(&bundle, so) {
                             Ok(Some(plugins)) => return Ok(plugins),
@@ -225,7 +229,7 @@ pub(crate) fn scan_libraries(
 /// `scan_libraries`' plugins alone.
 #[cfg(test)]
 pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
-    scan_libraries(roots, safety).plugins
+    scan_libraries(roots, safety, &mut KnownLibraries::read(None)).plugins
 }
 
 /// Whether this process already has `so_path` open (never replace it).
@@ -368,7 +372,8 @@ mod scan_dirs_tests {
         // No binary inside, so the scan reports it instead of loading anything.
         let bundle = root.join("Vendor/Empty.vst3");
         std::fs::create_dir_all(&bundle).unwrap();
-        let scan = scan_libraries(&[root.path().to_path_buf()], &ScanSafety::NONE);
+        let known = &mut KnownLibraries::read(None);
+        let scan = scan_libraries(&[root.path().to_path_buf()], &ScanSafety::NONE, known);
         let failed: Vec<_> = scan.failed.iter().map(|f| &f.path).collect();
         assert_eq!(failed, [&bundle]);
     }
