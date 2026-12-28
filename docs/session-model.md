@@ -291,9 +291,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   editor, a piano roll, an automation editor, a Sample editor (`editor_window.rs`'s
   `EditorWindow { Instrument, Effect, PianoRoll, Automation, Sample, Bus }`, which the
   window placement also keys by, plus a `WebInspector` placement key the
-  policy never opens). At most one is open, and it stays open until a second
+  policy never opens). At most one is open beside the pinned ones, and it stays open until a second
   one opens (`open_editor(which)` is the one opener, for every kind: it
-  closes any other first, plugin editors by a hide, piano rolls by
+  closes any other unpinned one first, plugin editors by a hide, piano rolls by
   `close_piano_roll`, automation editors by `close_automation_editor`; every
   Browser, clip-menu, lane, `create_*_clip` and slot path goes through it),
   until Escape (in the main window, unless a text field has the keyboard, or

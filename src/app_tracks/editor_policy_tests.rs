@@ -1,5 +1,5 @@
-//! The editor-window rule: at most one open, of any kind, and it stays open until Escape or
-//! another editor opening. No click and no focus change closes it.
+//! The editor-window rule: at most one open beside the pinned ones, of any kind, and it stays
+//! open until Escape or another editor opening. No click and no focus change closes it.
 
 use super::*;
 
@@ -499,9 +499,14 @@ fn the_close_button_unpins_first_and_closes_second_focusing_the_main_window() {
             let _ = app.draw_effect_windows(ctx);
             app.apply_editor_close_policy(ctx, false);
         });
-        output.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .contains(&egui::ViewportCommand::Focus)
+        let focused = |id: &egui::ViewportId| {
+            let commands = &output.viewport_output[id].commands;
+            commands.contains(&egui::ViewportCommand::Focus)
+        };
+        let root = egui::ViewportId::ROOT;
+        let others = output.viewport_output.keys().filter(|id| **id != root);
+        assert_eq!(others.filter(|id| focused(id)).count(), 0);
+        focused(&root)
     };
     let escape = || ctx.data_mut(|d| d.insert_temp(EditorEscape::id(), true));
     let instrument = EditorWindow::Instrument(app.tracks[a].id);
@@ -517,6 +522,20 @@ fn the_close_button_unpins_first_and_closes_second_focusing_the_main_window() {
         app.open_editor(window);
         escape();
         assert!(frame(&mut app, false), "{window:?}: Escape too");
+    }
+    // Beside a pinned window that stays open the main window gets the focus all the same.
+    let effect = EditorWindow::Effect(slot.id);
+    for (window, pinned) in [(instrument, effect), (effect, instrument)] {
+        for by_escape in [false, true] {
+            app.close_all_editors();
+            pin(&mut app, pinned);
+            app.open_editor(window);
+            if by_escape {
+                escape();
+            }
+            assert!(frame(&mut app, !by_escape), "{window:?} {by_escape}");
+            assert_eq!(app.open_editor_windows(), [pinned], "{by_escape}");
+        }
     }
 }
 

@@ -1002,7 +1002,7 @@ impl SlimphonicApp {
 
     /// The one way an editor window opens (Browser pick, track name button,
     /// MIDI and audio effects slot, clip menu, double-click on a lane, ...): every
-    /// other editor of any kind is closed first, and the one open stays open
+    /// other unpinned editor of any kind is closed first, and the one opened stays open
     /// until another opens, Escape, or the user closes it. A plugin editor is
     /// only hidden, so it reopens as it was until `destroy_long_hidden_editors`
     /// frees it. (`WebInspector` is a placement key only: nothing to open.)
@@ -1247,7 +1247,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Closes the one open window `window`: a plugin editor is hidden, not destroyed, and a
+    /// Closes the open window `window`: a plugin editor is hidden, not destroyed, and a
     /// typed name is committed first; a piano roll closes through `close_piano_roll`.
     fn close_window(&mut self, window: EditorWindow) {
         let now = self.ui_time;
