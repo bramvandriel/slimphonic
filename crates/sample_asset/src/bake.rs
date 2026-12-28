@@ -69,18 +69,19 @@ pub fn bake(
     // the pitch moves, the length does not. Past `RATIO_RANGE` the stretch is clamped and
     // so is the pitch (the length stays right).
     let stretch_ratio = request.ratio * (f64::from(tune) / 1200.0).exp2();
-    let mut onsets = Vec::new();
     let mut stretched = if request.quick {
         stretch_quick(&input, stretch_ratio, abort)?
     } else {
+        let mut onsets = Vec::new();
         if request.keep_onsets {
             let mono = onsets::mono_of(&samples, channels);
             onsets = onsets::detect(&mono, sample_rate, &onsets::Config::DEFAULT);
         }
         stretch_offline(&input, stretch_ratio, &onsets, abort)?
     };
+    let kept = std::mem::take(&mut stretched.onsets);
     // A note says the stretch kept none of them.
-    let onsets = stretched.notes.is_empty().then_some(onsets);
+    let onsets = stretched.notes.is_empty().then_some(kept);
     if tune != 0 {
         // A build overtaken during the stretch is dropped, never handed on without its tune.
         if abort() {

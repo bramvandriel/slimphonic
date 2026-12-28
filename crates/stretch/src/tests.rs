@@ -307,6 +307,49 @@ fn a_click_train_at_120_stretched_to_100_lands_every_click_within_1_ms() {
 }
 
 #[test]
+fn unevenly_spread_onsets_land_where_an_even_stretch_puts_them() {
+    let dense = |from: usize| (0..16).map(move |i| from + i * 12_000);
+    let dense_first: Vec<usize> = dense(6000).chain([240_000, 336_000]).collect();
+    let dense_last: Vec<usize> = [48_000, 144_000]
+        .into_iter()
+        .chain(dense(198_000))
+        .collect();
+    // Each list with the onsets given up at 0.5, 0.8, 1.2 and 2.0.
+    let none: [&[usize]; 4] = [&[]; 4];
+    let rows: [(&[usize], [&[usize]; 4]); 4] = [
+        (&dense_first, none),
+        (&dense_last, none),
+        // 70 ms apart: 10 ms between the guards, too little to shorten.
+        (&[96_000, 99_360, 200_000], [&[99_360], &[99_360], &[], &[]]),
+        // In the first 5 ms and the last 20 ms, where halving leaves the end no room.
+        (&[40, 100_000, 383_200], [&[383_200], &[], &[], &[]]),
+    ];
+    for (onsets, given_up) in rows {
+        let mut x = vec![0.0f32; 384_000];
+        for &o in onsets {
+            for i in 0..32 {
+                x[o + i] = 0.8 * (1.0 - i as f32 / 32.0);
+            }
+        }
+        for (ratio, given_up) in [0.5, 0.8, 1.2, 2.0].into_iter().zip(given_up) {
+            let r = offline(&x, ratio, onsets);
+            assert_eq!(r.samples.len(), (384_000.0 * ratio).round() as usize);
+            let mut kept = onsets.to_vec();
+            kept.retain(|o| !given_up.contains(o));
+            assert_eq!(r.onsets, kept, "ratio {ratio}");
+            for o in kept {
+                let want = ratio * o as f64;
+                let mapped = r.map.map_frame(o as f64);
+                let heard = peak_near(&r.samples, want, 1000).0 as f64;
+                for at in [mapped, heard] {
+                    assert!((at - want).abs() <= 48.0, "{o} x {ratio}: {at}, not {want}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn each_click_keeps_its_peak_within_1_db() {
     let (x, onsets) = click_train();
     let r = offline(&x, 1.2, &onsets);
