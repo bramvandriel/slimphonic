@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=3 preferred=1 name="Notes In"
 note_ports out 0
-params 10
+params 9
   #0 id=0 name="Instrument" module="" min=0.0 max=10.0 flags=0x1
   #1 id=1 name="Breath" module="" min=0.0 max=1.0 flags=0x20
   #2 id=2 name="Level" module="" min=-24.0 max=6.0 flags=0x20
@@ -18,6 +18,5 @@ params 10
   #6 id=6 name="Vibrato" module="" min=0.0 max=1.0 flags=0x20
   #7 id=7 name="Vibrato rate" module="" min=3.0 max=8.0 flags=0x20
   #8 id=8 name="Section" module="" min=0.0 max=1.0 flags=0x21
-  #9 id=9 name="Bloom" module="" min=0.0 max=1.0 flags=0x20
 process(silence) 4
 process(silence) after reset 4

@@ -18,7 +18,7 @@
 use crate::life::entry_ms;
 use crate::transition::{Family, Transition};
 use crate::voice::{Law, Own, Slide, Slur, Start, Voice};
-use note_expression::{balance_gains, Kind, NoteStack};
+use note_expression::{Kind, NoteStack};
 use piano_core::frame_queue::{FrameQueue, Overflow};
 use piano_core::grid::{self, GRID};
 use piano_core::keymap::{self, KeyPlan};
@@ -29,10 +29,13 @@ use std::sync::Arc;
 pub const MAX_NOTES: usize = 16;
 /// The players of a section note: the key's own root, then its neighbours.
 const PLAYERS: usize = 3;
-/// Per player its detune in cents and its pan (-1..1), the first as a note without a section
-/// plays (tuned by ear, the owner's to change).
+/// Per player its detune in cents and its left and right gains (a balance of 0.3 to either side at
+/// the centre's power), the first as a note without a section plays (by ear, the owner's to change).
 const DETUNE_CENTS: [f64; PLAYERS] = [0.0, -6.0, 7.0];
-const PANS: [f32; PLAYERS] = [0.0, -0.3, 0.3];
+const GAINS: [[f32; 2]; PLAYERS] = [[1.0, 1.0], [1.1586, 0.811], [0.811, 1.1586]];
+/// A neighbour more semitones than this from the key is left out: the recording's formants shift
+/// with it and its top aliases. Every set but the horn already stays within it.
+const MAX_SHIFT: u8 = 9;
 /// A note struck, no player of it slurred.
 const ATTACK: [Option<Slur>; PLAYERS] = [None; PLAYERS];
 /// The bend's range in semitones either way.
@@ -97,12 +100,13 @@ struct Pending {
 }
 
 /// What every key's players play: its nearest root, then the roots beside that one (at either end
-/// of the set the two on the inner side), each a recording of its own.
+/// of the set the two on the inner side) that lie within `MAX_SHIFT`, each a recording of its own.
 pub(crate) fn section_plan(set: &SoundSet, rate: f64) -> Box<[[Option<KeyPlan>; PLAYERS]]> {
     let count = set.roots.len();
     let players = |(key, own): (usize, KeyPlan)| {
         let first = (own.root.saturating_sub(1)).min(count.saturating_sub(PLAYERS));
-        let mut beside = (first..count.min(first + PLAYERS)).filter(|&r| r != own.root);
+        let near = |r: usize| set.roots[r].midi.abs_diff(key as u8) <= MAX_SHIFT;
+        let mut beside = (first..count.min(first + PLAYERS)).filter(|&r| r != own.root && near(r));
         std::array::from_fn(|p| {
             let root = if p == 0 {
                 return Some(own);
@@ -264,13 +268,6 @@ impl Engine {
     /// Whether a note is three players (`section_plan`); for the notes that start from now on.
     pub fn set_section(&mut self, on: bool) {
         self.section = on;
-    }
-
-    /// How dark (0..1) a note struck from now on starts before it opens.
-    pub fn set_bloom(&mut self, bloom: f64) {
-        if !bloom.is_nan() {
-            self.law.bloom = bloom.clamp(0.0, 1.0);
-        }
     }
 
     /// Whether nothing sounds and nothing will without a new event: the plugin's sleep decision.
@@ -537,33 +534,36 @@ impl Engine {
     }
 
     /// Every player of the note on `from` fades out while the same player of `to` enters in phase
-    /// with it, or attacks when there is none. `glided`: the old note is matched as its grains sound.
+    /// with it, or with the first one when `from` lacks that player (its root lies too far), or
+    /// attacks when there is no note. `glided`: the old note is matched as its grains sound.
     fn cross_fade(&mut self, from: u8, to: u8, now: u64, transition: Transition, glided: bool) {
         let period = self.law.period_frames(f64::from(to));
         let slurs = std::array::from_fn(|p| {
-            let i = self.line_voice(from, p)?;
-            let slur = self.part(to, p).map(|(root, step)| {
-                let new = (root, step, period);
-                let channel = (self.breath, self.bend_ratio());
-                let old = &mut self.voices[i];
-                let (pos, like) = if glided {
-                    old.phase_match_rendered(&self.set, &self.law, channel, now, new)
-                } else {
-                    (old.phase_match(&self.set, new, now), 1.0)
-                };
-                // Two waves that do not agree add in power, and the fade follows suit.
-                let power = like < POOR_MATCH;
-                old.power = if glided { power } else { old.power };
-                Slur {
-                    pos,
-                    slide: Slide::default(),
-                    transition,
-                    power,
-                }
-            });
-            self.voices[i].steal(self.law.slur_step);
-            slur
+            let i = (self.line_voice(from, p)).or_else(|| self.line_voice(from, 0))?;
+            let (root, step) = self.part(to, p)?;
+            let new = (root, step, period);
+            let channel = (self.breath, self.bend_ratio());
+            let old = &mut self.voices[i];
+            let (pos, like) = if glided {
+                old.phase_match_rendered(&self.set, &self.law, channel, now, new)
+            } else {
+                (old.phase_match(&self.set, new, now), 1.0)
+            };
+            // Two waves that do not agree add in power, and the fade follows suit.
+            let power = like < POOR_MATCH;
+            if glided && old.player == p {
+                old.power = power;
+            }
+            Some(Slur {
+                pos,
+                slide: Slide::default(),
+                transition,
+                power,
+            })
         });
+        for old in (self.voices.iter_mut()).filter(|v| v.counts_on(from) && !v.releasing()) {
+            old.steal(self.law.slur_step);
+        }
         self.start(to, now, slurs);
     }
 
@@ -633,9 +633,8 @@ impl Engine {
                     .min_by(|&a, &b| voices[a].level().total_cmp(&voices[b].level()))
                     .unwrap_or(0)
             });
-            // Detuned players add in power: each by 1 / sqrt(their count), at any pan's own power.
-            let (l, r) = balance_gains(PANS[player]);
-            let gain = (2.0 / ((l * l + r * r) * players as f32)).sqrt();
+            // Detuned players add in power.
+            let gain = (1.0 / players as f32).sqrt();
             // Every player drifts, sways and enters by draws of its own.
             let strikes = strikes ^ (player as u32) << 30;
             let entry = self.law.frames(entry_ms(key, strikes));
@@ -649,7 +648,7 @@ impl Engine {
                 now,
                 slur: slurs[player],
                 player,
-                gains: [l * gain, r * gain],
+                gains: GAINS[player].map(|g| g * gain),
                 delay: if player == 0 { 0 } else { entry },
                 like: parts[0].map_or(root, |(first, _)| first),
             };

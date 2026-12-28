@@ -4,7 +4,7 @@
 //! is the tilt's corner, where its shelf power terms are exactly 0.5.
 
 use crate::engine::section_plan;
-use crate::life::{entry_ms, Drift, Vibrato};
+use crate::life::{Drift, Vibrato};
 use crate::transition::Transition;
 use crate::voice::{equal_power, Law, Voice};
 use crate::{Engine, Family, Play, DRIFT_CENTS, DRIFT_DB};
@@ -548,11 +548,9 @@ fn rendering_and_events_allocate_nothing_in_every_play_mode() {
         (Play::MonoGlide, Family::Saxophone),
         (Play::MonoGlide, Family::Trumpet),
     ] {
-        let mut e = engine(0.5);
+        let mut e = section(true, play);
         e.set_glide_secs(0.06);
-        e.set_play(play);
         e.set_family(family);
-        e.set_section(true);
         e.set_vibrato(1.0, 5.0);
         let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
         let before = (thread_alloc_count(), thread_free_count());
@@ -1222,9 +1220,11 @@ fn the_phase_search_picks_the_place_that_reading_every_point_picks_on_every_set(
     }
 }
 
-/// A section on `pitched`'s three roots, or that engine as it is.
+/// `pitched`'s tones on roots near enough to each other for a section, on or off.
 fn section(on: bool, play: Play) -> Engine {
-    let mut e = pitched();
+    let roots = [(48, 96), (51, 80), (55, 64), (60, 48), (67, 32)];
+    let roots = roots.map(|(midi, period)| (midi, period, 0, [-24.0, -12.0]));
+    let mut e = Engine::new(set_of(0.3, roots), f64::from(RATE));
     e.set_play(play);
     e.set_section(on);
     e
@@ -1236,14 +1236,18 @@ fn a_section_plays_its_own_root_and_two_neighbours_never_one_twice() {
         let root = |&m: &u8| (m, PERIOD, 0, LEVELS[0]);
         set_of(0.0, midis.iter().map(root).collect::<Vec<_>>())
     };
-    let four = roots(&[48, 55, 60, 72]);
-    let pair = roots(&[48, 60]);
+    let four = roots(&[48, 52, 55, 60]);
+    let pair = roots(&[48, 55]);
+    // The horn's top: a neighbour more than 9 semitones from the key is left out.
+    let horn = roots(&[57, 60, 74, 77]);
     for (set, key, expected) in [
-        (&four, 56, [Some(1), Some(0), Some(2)]),
+        (&four, 56, [Some(2), Some(1), Some(3)]),
         (&four, 48, [Some(0), Some(1), Some(2)]),
-        (&four, 72, [Some(3), Some(1), Some(2)]),
+        (&four, 60, [Some(3), Some(1), Some(2)]),
         (&pair, 48, [Some(0), Some(1), None]),
-        (&pair, 60, [Some(1), Some(0), None]),
+        (&pair, 55, [Some(1), Some(0), None]),
+        (&horn, 65, [Some(1), Some(0), Some(2)]),
+        (&horn, 77, [Some(3), Some(2), None]),
     ] {
         let plan = section_plan(set, f64::from(RATE));
         assert_eq!(plan[key].map(|p| p.map(|p| p.root)), expected, "{key}");
@@ -1252,9 +1256,6 @@ fn a_section_plays_its_own_root_and_two_neighbours_never_one_twice() {
 
 #[test]
 fn a_sections_added_players_enter_10_to_30_ms_after_the_first_the_same_in_every_render() {
-    for strikes in 0..200 {
-        assert!((10.0..=30.0).contains(&entry_ms(60, strikes)));
-    }
     let events = [(777, Ev::On(60, 100.0))];
     let render = |on, cuts: &[usize]| play(&mut section(on, Play::Chords), &events, 9_000, cuts);
     let (one, three) = (render(false, &[256]), render(true, &[256]));
@@ -1287,6 +1288,12 @@ fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
         play(&mut e, &[held, (6_000, On(60, 100.0))], 12_000, &[256]);
         assert!(!e.is_sounding(48) && e.is_sounding(60), "{line:?}");
     }
+    // A player the old note lacked slurs in with the rest at once; the first alone is centred.
+    let mut e = section(false, Play::MonoGlide);
+    play(&mut e, &[held], 6_000, &[256]);
+    e.set_section(true);
+    let [l, r] = play(&mut e, &[(0, On(60, 100.0))], 400, &[256]);
+    assert!(l != r);
     // The seventeenth note takes one note, whole.
     let mut e = section(true, Play::Chords);
     let note = |k: u8| (0, On(k, 20.0 + 5.0 * f64::from(k - 48)));
@@ -1297,9 +1304,12 @@ fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
 
 #[test]
 fn a_section_note_is_as_loud_as_one_player_whatever_its_roots_levels() {
-    // Three equal roots, then two whose soft takes are 6 dB apart.
-    let sets: [fn() -> Engine; 2] = [|| section(false, Play::Chords), || engine(0.0)];
-    for (set, key) in [(0, 48), (0, 57), (0, 72), (1, 48), (1, 72)] {
+    // Equal roots, then two whose soft takes are 6 dB apart.
+    let uneven = || [(48, PERIOD, 0, LEVELS[0]), (55, PERIOD, 0, LEVELS[1])];
+    let sets: [&dyn Fn() -> Engine; 2] = [&|| section(false, Play::Chords), &|| {
+        Engine::new(set_of(0.0, uneven()), f64::from(RATE))
+    }];
+    for (set, key) in [(0, 48), (0, 57), (0, 67), (1, 48), (1, 55)] {
         let [off, on] = [false, true].map(|on| {
             let mut e = sets[set]();
             e.set_section(on);
@@ -1308,22 +1318,6 @@ fn a_section_note_is_as_loud_as_one_player_whatever_its_roots_levels() {
         });
         assert!((on - off).abs() < 1.5, "{set} {key}: {on} against {off} dB");
     }
-}
-
-#[test]
-fn bloom_darkens_the_start_of_a_note_alone_and_never_its_level() {
-    let out = [0.0, 1.0].map(|bloom| {
-        let mut e = engine(0.5);
-        e.set_bloom(bloom);
-        play(&mut e, &[(0, Ev::On(48, 127.0))], 24_000, &[256])[0].clone()
-    });
-    let bright = |x: &[f32]| 20.0 * (harmonic(x, 2) / harmonic(x, 1)).log10();
-    let moved = |of: &dyn Fn(&[f32]) -> f64, from: usize| {
-        of(&out[1][from..from + 1_920]) - of(&out[0][from..from + 1_920])
-    };
-    assert!(moved(&bright, 480) < -1.5, "{}", moved(&bright, 480));
-    assert!(moved(&db, 480).abs() < 0.5, "{}", moved(&db, 480));
-    assert!(moved(&bright, 14_400).abs() < 0.01 && moved(&db, 14_400).abs() < 0.01);
 }
 
 #[test]

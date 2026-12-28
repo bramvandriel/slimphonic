@@ -28,10 +28,6 @@ const RELEASE_FLOOR: f32 = 0.001;
 const SLUR_SECS: f64 = 0.04;
 /// A glide is a short, hidden lip slur, never a portamento.
 pub const MAX_GLIDE_SECS: f64 = 0.06;
-/// Bloom at 1 starts a note this many dB darker above 2 kHz, at its own level, and it has opened
-/// this long after its start (tuned by ear, the owner's to change).
-const BLOOM_DB: f64 = 12.0;
-const BLOOM_SECS: f64 = 0.15;
 /// What the vibrato reaches at full depth and full breath: cents, dB and tilt gain.
 const VIBRATO_CENTS: f64 = 25.0;
 const VIBRATO_DB: f64 = 1.0;
@@ -65,8 +61,6 @@ pub(crate) struct Law {
     /// The vibrato knob (0..1) and its rate in Hz.
     pub(crate) vibrato: f64,
     pub(crate) vibrato_hz: f64,
-    /// The Bloom knob (0..1).
-    pub(crate) bloom: f64,
 }
 
 /// What a key keeps of its own while held, so a return to it loses nothing.
@@ -145,7 +139,6 @@ impl Law {
             glide_cells: 0,
             vibrato: 0.0,
             vibrato_hz: 5.5,
-            bloom: 0.0,
         }
     }
 
@@ -267,8 +260,6 @@ pub(crate) struct Voice {
     step: f64,
     /// The frame it enters on: a section's added player waits for it, silent.
     born: u64,
-    /// The Bloom it was struck with; none in a slur, which has no attack.
-    bloom: f64,
     strike: f32,
     own: Own,
     dynamic: f32,
@@ -311,7 +302,6 @@ impl Voice {
             pos: 0.0,
             step: 0.0,
             born: 0,
-            bloom: 0.0,
             strike: 0.0,
             own: Own {
                 velocity: 0.0,
@@ -357,7 +347,6 @@ impl Voice {
             pos: s.slur.map_or(f64::from(set.pre_roll_frames), |s| s.pos),
             step: s.step,
             born: s.now + s.slur.map_or(s.delay, |_| 0),
-            bloom: s.slur.map_or(law.bloom, |_| 0.0),
             power: s.slur.is_some_and(|s| s.power),
             strike,
             dynamic,
@@ -459,11 +448,7 @@ impl Voice {
         }
         let x = position(&law.centres, f64::from(self.dynamic) * 127.0, 0.0);
         let (a, mixed) = law.blend(self.root, x);
-        // Bloom opens the tilt of the take that attacks alone, by a figure of its own: in some
-        // roots the measured gap between the takes is nothing, or the loud one is the darker.
-        let t = (elapsed as f64 / (BLOOM_SECS * law.rate)).min(1.0);
-        let shut = self.bloom * (1.0 - t * t * (3.0 - 2.0 * t));
-        let tilt_db = tilt_db(x, self.take, &root.gaps) - BLOOM_DB * shut;
+        let tilt_db = tilt_db(x, self.take, &root.gaps);
         let alone = a / law.levels[self.root].amp[self.take]
             * f64::from(root.samples[self.take].level_keep(tilt_db));
         let (cents, db) = self.drift.at(elapsed, law.rate);
