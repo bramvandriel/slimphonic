@@ -296,6 +296,8 @@ pub(crate) struct ResolvedClip {
     pub r_out: f32,
     /// Indices into the resolved list of the clips above this one that overlap it.
     pub above: Vec<usize>,
+    /// Whether one of those covers it whole (`covers`).
+    pub covered: bool,
 }
 
 struct Span {
@@ -461,6 +463,7 @@ pub(crate) fn resolve_clips(inputs: &[ClipInput], mix: &MixSettings) -> Vec<Reso
             r_in: 0.0,
             r_out: 0.0,
             above: Vec::new(),
+            covered: spans[k + 1..].iter().any(|top| covers(top, &spans[k])),
         });
     }
 

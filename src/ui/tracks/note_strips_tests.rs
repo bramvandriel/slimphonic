@@ -123,27 +123,29 @@ fn each_name_stands_where_the_clip_plays_its_area() {
     }
 }
 
-/// The upper clip, from beat `at`, plays the same part of the file as the lower one under it.
+/// Both clips, the lower first, play the file as if from beat 4 up to beat 12.
 #[test]
 fn an_overlap_is_named_once_when_both_clips_read_the_same_and_left_empty_otherwise() {
     let areas = [(0.0, 2.0, E4), (2.0, 4.0, A3)];
     let up = 300;
-    for (at, tunes, expected) in [
-        (8.0, [up, up], &[("G4", 4.0), ("C4", 8.0)][..]),
-        (8.0, [0, up], &[("E4", 4.0)][..]),
-        // Covered whole: only the upper clip counts.
-        (4.0, [0, up], &[("G4", 4.0), ("C4", 8.0)][..]),
+    for (bpm, starts, tunes, expected) in [
+        (120.0, [4.0, 8.0], [up, up], &[("G4", 4.0), ("C4", 8.0)][..]),
+        (120.0, [4.0, 8.0], [0, up], &[("E4", 4.0)][..]),
+        // Covered whole: only the upper clip counts, also where the ends round apart.
+        (120.0, [4.0, 4.0], [0, up], &[("G4", 4.0), ("C4", 8.0)][..]),
+        (150.0, [8.0, 4.5], [0, up], &[("G4", 4.5), ("C4", 9.0)][..]),
     ] {
-        let (mut app, _dir) = song(&[4.0, at], &areas);
+        let (mut app, _dir) = song(&starts, &areas);
+        app.tempo_bpm = bpm;
         let clips = &mut app.tracks[0].sample_instances;
-        clips[1].placement.trim_start = at - 4.0;
-        clips[1].placement.length = PlacementLength::Pinned(12.0 - at);
         for (clip, tune) in clips.iter_mut().zip(tunes) {
+            clip.placement.trim_start = clip.start_beat - 4.0;
+            clip.placement.length = PlacementLength::Pinned(12.0 - clip.start_beat);
             clip.edits = tuned(tune, true, false);
         }
         let (_, _, names) = drawn(&mut app);
         let names: Vec<_> = names.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-        assert_eq!(names, expected, "at {at}, {tunes:?}");
+        assert_eq!(names, expected, "{bpm} {starts:?} {tunes:?}");
     }
 }
 

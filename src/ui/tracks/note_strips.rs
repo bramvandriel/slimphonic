@@ -76,9 +76,7 @@ fn named_clips(
         let inst = clips.instances.iter().find(|c| c.id == r.id)?;
         let sample = clips.library.iter().find(|c| c.id == inst.sample_id)?;
         let clip_rect = instance_box(inst, clips.library, clips.map, view, rect);
-        let mut above = r.above.iter().map(|&j| &clips.resolved[j]);
-        let covered = above.any(|a| a.start_beat <= r.start_beat && a.end_beat >= r.end_beat);
-        if covered || !clip_rect.x_range().intersects(rect.x_range()) {
+        if r.covered || !clip_rect.x_range().intersects(rect.x_range()) {
             return None;
         }
         let x = |beat: f32| view.beat_to_x(rect, beat);
