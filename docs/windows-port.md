@@ -259,17 +259,8 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
   a `hide`. So does lighting the keyboard pill (`set_key_grab`), whose click took the focus out of
   the plugin.
 
-An experiment, off by default: with `SLIMPHONIC_GUI_FLOAT=1` the companion is no child of the
-wrapper but a window of its own, owned by the wrapper and kept over its plugin area by `sync_rect`
-(debug line `companion ...: floats over ...`). It is there for one question: with Serum 2 (Direct2D
-on Direct3D 11) in-process, a reopened wrapper's bar stays white and a second instance stops the
-main window's picture; does that come from a plugin's window inside our OpenGL window? Answered on
-2026-12-27: no, the hidden start below was the trigger. What does not work with it: a taken key
-(Space, a note) waits for the wrapper's next frame, as the hook wakes the companion instead; the
-plugin does not get its focus back after Alt+Tab or when the keyboard pill is lit (no
-`focus_keeper`, and the wrapper is not the companion's root); the wrapper's title looks inactive
-while the plugin has the focus; the editor trails the wrapper by a frame in a drag. The Online
-libraries' page floats too, and cannot hand the keyboard back to its window.
+A plugin's window inside our OpenGL window was not the cause of the white windows below: a companion
+floating over its wrapper was tried (2026-12-27), and cost key handling and focus.
 
 Never create a window of ours invisible to show it later: they draw with OpenGL. Wrappers and their
 bar's overlay did so from `7e830433` (25 December) on, to hide that winit shows a new window before
