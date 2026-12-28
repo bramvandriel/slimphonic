@@ -114,6 +114,9 @@ fn docked() -> (HWND, EmbeddedPluginGui, HWND, HWND) {
     let companion = EmbeddedPluginGui::create("", WS_EX_TOOLWINDOW, WS_POPUP, 0).unwrap();
     assert!(companion.set_parent(wrapper as isize));
     let plugin = hidden(companion.window_id() as HWND, 0);
+    // Not judged: with no window in the foreground (an unattended, locked machine), Windows refuses
+    // the first activation call a process makes and grants the later ones.
+    unsafe { SetFocus(wrapper) };
     (wrapper, companion, plugin, hidden(plugin, 0))
 }
 
