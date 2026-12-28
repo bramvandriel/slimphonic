@@ -4548,12 +4548,45 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   lines (`9e837b5f`), three groups of controls (`68ef08a9`), Keep length off (`f1e86c98`), the fade
   handles (`c76cb3eb`), the ticks and the count of the kept onsets (`7076da7e`: `Baked::onsets`, kept
   per render key in `ClipAudio::onsets`).
-- **Known limit, a clip stretched with Keep onsets is drawn as if stretched evenly.** Since 2026-12-28
-  each kept onset lands where an even stretch puts it (a hit in the first 25 ms may be held from the
-  first frame instead), so the zoomed-out waveform (`draw_clip_waveform` in
-  `ui/tracks/lane_draw.rs` reads the overview by `source_secs_per_beat`) and the note names
-  (`NamedArea::placed` in `sample_analysis.rs`) are right at every kept onset and off only inside a gap
-  between two. Cure, if that ever shows: keep the
+- **Shipped, Keep onsets keeps the beat** (2026-12-28; `git log -- crates/stretch crates/onsets`). Bram:
+  "With 'keep onsets', the timing of a looped beat sample with faster and slower sections destroys the
+  timing ... Industrial Beat is a good example of that effect.", then "now improve onset detection and
+  handling, by default so the sampler and sample editor all benefit. Build your option 1: each onset
+  lands (roughly) where an even stretch would put it".
+  - `guarded_map` (`crates/stretch/src/lib.rs`) puts each kept onset at its even position and gives every
+    gap between two kept attacks (10 ms before the onset to 50 ms after) its own ratio. `onsets::detect`
+    also finds a hit on the first frame, when it is loud enough.
+  - Distance from the even position, in ms, over every onset found, the ones given up included:
+
+    | Material | Ratio | Found | Kept | Worst kept | Worst of all |
+    |---|---|---|---|---|---|
+    | 18 made onsets, uneven | 1.2, 0.8, 0.5 | 18 | 18 | 0.00 | 0.00 |
+    | 25 made onsets 40 ms apart | 1.2, 0.8 | 25 | 13 | 0.00 | 8.00 |
+    | the same | 0.5 | 25 | 7 | 0.00 | 20.00 |
+    | Industrial Beat | 1.2, 0.8 | 5 | 5 | 0.08 | 0.08 |
+    | the same | 0.5 | 5 | 3 | 0.19 | 15.83 |
+    | Electro 1 97bpm | 1.2 | 10 | 9 | 0.01 | 8.06 |
+    | the same | 0.8 | 10 | 9 | 2.25 | 8.06 |
+    | the same | 0.5 | 10 | 7 | 5.62 | 21.49 |
+
+  - Accepted limits: at half or double speed only some attacks stay kept; of two close hits the later
+    gives way, however strong it is; at large ratios there may be a dip before a hit (not listened to);
+    a first hit within 25 ms that does not fit is held from the first frame, off by its time x
+    |ratio - 1|; a hit within Min length of Play Start takes no place in the Slicer's ranking and gets
+    no slice of its own.
+  - To confirm by Bram: "onsets not kept: the stretch is too extreme", the managing session's wording,
+    which replaced "onsets not kept: too many for this stretch".
+- **Later, not built: onsets the user can move** (option 2; other DAWs call them warp markers), picked up
+  and dragged in the Sample editor. It needs a saved list per clip with a target position for each,
+  drags on the ticks, snap, undo and a new render per move. `stretch_offline` already takes the caller's
+  onsets, but `guarded_map` works out their even positions itself and would have to take the targets;
+  nothing stores a clip's own onsets today (`ClipEdits::keep_onsets` is a switch).
+- **Known limit, a clip stretched with Keep onsets is drawn as if stretched evenly.** The zoomed-out
+  waveform (`draw_clip_waveform` in `ui/tracks/lane_draw.rs` reads the overview by
+  `source_secs_per_beat`) and the note names (`NamedArea::placed` in `sample_analysis.rs`) are right at
+  the kept onsets, as closely as "Worst kept" above, and off only inside a gap between two: by at most
+  50 ms x |ratio - 1|, where a kept attack ends (10 ms at 0.8, 25 ms at 0.5), a held first hit's own
+  offset on top. Cure, if that ever shows: keep the
   render's `TimeMap` (`crates/stretch/src/lib.rs`, `map_frame` and `unmap_frame`; `Baked::map` holds it)
   per render key beside `ClipAudio::onsets` (`app_clip_audio.rs`), and place the overview's columns, the
   names and the ticks through it. A clip without one draws as today.
@@ -4673,6 +4706,9 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   W the Welcome practice notes on the saw voice (read `ae73b0ce` first: it changed how they play after
   the plan was written). P1 can be briefed from this; the rules, the voice's design and the units need
   one more review before S.
+- **Open for Bram:** on 2026-12-28 he asked whether the built-in voice can still be built, so that the
+  Welcome screen's notes follow their length. S and W would do that; until then every Welcome note is a
+  fixed half second (`test_tone` in `ui/welcome_dialog.rs`) and a clip on no track is silent. Not decided.
 
 ## The remembered plugin scan (2026-12-28)
 
@@ -4684,6 +4720,8 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   app only. A start, and the rescan after an install, open only what is new or changed. A file that
   failed is not remembered, since the cause can lie outside it: every scan tries it again. Only the
   Manage plugins Rescan forgets what is saved and opens everything. LADSPA is not saved.
+- **Open, cause unknown:** on the Windows machine the first start opened 28 CLAP and 24 VST3 files, the
+  second none and one ("plugin scan: 24 files, 1 opened"), with no failure line in the log.
 - **Left, unit 2, for Linux too** (Bram, 2026-12-28: "Linux queue, text OK (Recommended)"): new or changed
   plugin files are opened and closed in the existing probe child (`web_catalog/probe.rs`,
   `SLIMPHONIC_PROBE`) first. One that faults or gives an error, in its shut-down code too, is shown to the
@@ -4691,12 +4729,12 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   editor. The approved text: "This plugin did not open and close cleanly when Slimphonic checked it, so
   it runs with Crash protection. You can turn that off on its Generic tab."
 
-## Comparing the two pitch detectors on the Starter Pack (2026-12-28, not built)
+## Comparing the two pitch detectors on the Starter Pack (2026-12-28, scored; one shared function not built)
 
 - **The ask** (Bram, 2026-12-28): "with single notes, the root detector in Sampler seemed more robust on
   real samples than our current chord & notes detector. I want to test this further later on, but maybe
   you can also use our own sample library (Slim Starter Pack) with known pitches to test both algorithms
-  and see which one is best". Put off the same day: "drop C for now and write that down in a plan".
+  and see which one is best". Put off the same day, then run that day after all.
 - **The two:** the root detector is `pitch_detect::detect_root` (YIN, `crates/pitch_detect/src/lib.rs`);
   the notes and chords come from `pitch_detect::analyse` (`harmony.rs` beside it), which calls
   `detect_root` on each area it cuts and keeps only a certain reading (`Detected::is_certain`: confidence
@@ -4709,7 +4747,30 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   "Bassoon F2.wav", "Keys Celesta C5.wav"), some of them drums, cymbals and vocals. `crates/wav_meta`
   reads the root note of a `smpl` or `acid` chunk; whether the pack's files carry one, and whether it
   agrees with the name, is not checked.
-- **The plan:** a scratch scorer, never committed (the lean-tests rule in `CLAUDE.md`: "no committed
-  `#[ignore]`d listening, scoring or diagnostic harness"). It runs both over every file whose name ends in
-  a note name and reports per folder, for each: right, wrong by an octave, wrong otherwise, no answer.
-  Then decide from the figures.
+- **The result** (2026-12-28, a scratch scorer, not committed: the lean-tests rule in `CLAUDE.md`): the 45
+  files with a note in the name in Vocals, Synths and Brass & Winds, 27 single notes and 18 chords. Only
+  8 of the 45 are recordings.
+
+  | | Detect, raw | Detect with the certainty bar | `analyse` |
+  |---|---|---|---|
+  | exactly right | 25 | 22 | 34 |
+  | right note, wrong octave | 10 | 0 | 0 |
+  | wrong note | 4 | 0 | 5 |
+  | no answer | 6 | 23 | 6 |
+  | single notes exactly right, of 27 | 24 | 22 | 23 |
+
+  By note name alone the folded raw answer is right on 26 of the 27 single notes, `analyse` on 23. With
+  the certainty bar the two never disagree. `analyse` gets 11 of the 18 chord files right and fails all
+  six major-seventh and minor-seventh ones: it has no such shapes (a unit of its own, not built).
+- **Left, for Linux, one "root of this sample" function** (Bram asked "should we drop the separate
+  detector of Sampler, and work with one crate across our DAW, the new note/chord-detector?", then: "Put
+  it in the linux handover yes, do not build today"). Both already live in `crates/pitch_detect`, so
+  what is left to share is the choice between their answers.
+  - Today Detect reads the play region with the raw `detect_root`: an uncertain answer is used too, with
+    "(low confidence)" in the Status bar. Detect and a sample load both fold the root by whole octaves
+    into A3..F5 (`fold_root` in `app_samples.rs`, called through `apply_detected_root`).
+  - The unit: one function, used by Detect: `analyse`'s main note when it has one, else today's folded
+    raw answer, so a sample that gets a root today still gets one. No "main note" exists in the code
+    yet: define it first (which area counts, and what a chord gives).
+  - Before building: a test on real recordings with known pitches, since the pack has only those 8.
+  - Bram decides by ear whether Detect keeps folding into A3..F5 when the detector is certain.

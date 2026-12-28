@@ -37,10 +37,16 @@ Before each commit: `scripts/ritual.sh --auto`.
    `normalize_mode_from_param` for `NormalizeMode::from_index`, called with `edits.3 as f32` since it
    takes an `f32`; add the `mod bake_pin_tests;` line to that commit's `lib.rs`), and record the 16 Linux hashes. On master pin them beside the Windows
    ones through `slice_play_tests::pin` (made `pub(crate)`) and lift the `cfg(all(test, windows))` gate
-   on the module in the plugin's `lib.rs` to `cfg(test)`. A hash that differs is a finding, not a new pin.
+   on the module in the plugin's `lib.rs` to `cfg(test)`. The 14 rows with Keep onsets off prove the
+   move: one of those that differs is a finding, not a new pin. The two rows with Keep onsets on (ratio
+   1500; ratio 853 with tune -300) differ from that commit by design, since kept onsets now land on the
+   even positions: record those two on master as Linux's own values, and pin them once a fresh reader
+   has checked them.
 3. `scripts/ritual.sh rebuild-clap sampler` and `scripts/ritual.sh rebuild-clap drumkit`, then
    `scripts/ritual.sh --plugin sampler --plugin drumkit`, and commit both: the code they share changed
-   after their Linux builds. If the Section commit is on master (`git log -- plugins/slimphonic_winds`),
+   after their Linux builds, and the Sampler's sound did too (Keep onsets, the hit on the first frame,
+   the Slicer's ranking: "One sample editor").
+   If the Section commit is on master (`git log -- plugins/slimphonic_winds`),
    do the same for `winds`. For the others only tests, comments and functions they do not call
    changed: no rebuild needed.
 4. Run the offline benchmarks `CLAUDE.md` asks for after a change to DSP or the audio path, none of
@@ -87,6 +93,9 @@ has the full instruction.
 - Slim Wind Instruments has a Section switch: three players per key ("Slim Winds: the first listen").
 - The Sample editor has the clip's fade handles, and ticks and counts the onsets Keep onsets kept
   (`ui/tracks/sample_editor_window.rs`; `Baked::onsets`, `ClipAudio::onsets`).
+- Keep onsets keeps the beat: each kept onset lands where an even stretch puts it, in the Sampler and
+  in clips. Known limit, no task: the zoomed-out waveform and the note names of such a clip are drawn
+  as if stretched evenly, so they are off inside a gap between two onsets only ("One sample editor").
 - A row's round height buttons stay where they are as it expands, clear of the Tracks list's scrollbar
   (`ui/tracks/header.rs`).
 - A dragged sample never makes a Reference track; only + Add does ("Reference Mastering").
@@ -107,18 +116,17 @@ has the full instruction.
 
 Entries 1 to 7 are described in `docs/design-notes.md`.
 
-1. A clip stretched with Keep onsets: its zoomed-out waveform and its note names are placed as if it
-   were stretched evenly ("One sample editor").
-2. Notes and chords: the handles reach through the strip (4c), the analysis saved with the song (2b),
+1. Notes and chords: the handles reach through the strip (4c), the analysis saved with the song (2b),
    and Bram's answer on the flats under By key ("Notes and chords shown on samples").
-3. "Clip plays on {track}" and a sound for a MIDI clip on no track: five units, none built ("What a MIDI
+2. "Clip plays on {track}" and a sound for a MIDI clip on no track: five units, none built ("What a MIDI
    clip plays on").
-4. One header for the piano roll, the automation editor and the Sample editor; an undo history per
+3. One header for the piano roll, the automation editor and the Sample editor; an undo history per
    sample clip ("One sample editor").
-5. New or changed plugin files opened and closed in a child process first ("The remembered plugin
+4. New or changed plugin files opened and closed in a child process first ("The remembered plugin
    scan", unit 2).
-6. The two pitch detectors scored on the Starter Pack ("Comparing the two pitch detectors on the Starter
-   Pack").
+5. One "root of this sample" function for the Sampler's Detect and the note names ("Comparing the two
+   pitch detectors on the Starter Pack").
+6. Later: onsets the user can pick up and move in the Sample editor ("One sample editor").
 7. The Section switch on the Slim Wind Instruments' panel ("Slim Winds: the first listen").
 8. Tests that scan this machine's real plugin folders, and so open third-party plugins:
    `SlimphonicApp::for_test()` (`main.rs`) and the rescan tests in `app_web_catalog/tests.rs`. They need
@@ -134,7 +142,8 @@ Entries 1 to 7 are described in `docs/design-notes.md`.
      must appear docked, with a `[gui] companion ...: docked into ...` line, and again after Generic and
      back and after close and reopen; click a text field in it, type and paste, click the bar and back,
      Alt+Tab away and back;
-   - why windows created invisible turned white is not known ("Docked plugin editors on Windows").
+   - why windows created invisible turned white is not known ("Docked plugin editors on Windows");
+   - why the second start opened one VST3 file of 24 again is not known ("The remembered plugin scan").
 
 ### Not in this repository
 
@@ -147,7 +156,15 @@ Entries 1 to 7 are described in `docs/design-notes.md`.
 ### Still Bram's to give
 
 - A text: the remark at the next start after a sandbox child had to be ended by force ("Plugin sandbox on
-  Windows"). The texts built on a proposal are all accepted (2026-12-28).
+  Windows"). The texts built on a proposal are accepted (2026-12-28), except a later one to confirm:
+  "onsets not kept: the stretch is too extreme" ("One sample editor").
+- A choice: "Note names" (Default, By key) sits in the Top menu's keyboard-layout popup
+  (`ui/widgets/popups.rs`), where he could not find it (2026-12-28). An idea, not decided: a row in the
+  Settings menu that writes the same setting.
+- A choice: whether to build the saw voice for the Welcome screen and unplaced clips (units S and W,
+  "What a MIDI clip plays on"). He asked on 2026-12-28 whether it still can be; not decided.
+- A choice by ear: whether Detect keeps folding a root it is certain of into A3..F5 ("Comparing the two
+  pitch detectors on the Starter Pack").
 - A listen: whether Section sounds like a section or like a chorus, and a Triadic track under a Winds
   track for the "Synth" idea, which stays an idea ("Slim Winds: the first listen").
 

@@ -2,8 +2,10 @@
 //! kind of request. Windows only: the maths library rounds the last bit differently elsewhere.
 // LINUX-CHECK: record the Linux hashes on the code of 9597861a~1 (with its `EditToggles`), pin them
 // beside the Windows ones through `slice_play_tests::pin(linux, windows)` (make it `pub(crate)`),
-// and see them hold here: recorded on this code they prove nothing about the move to
-// `sample_asset::bake`.
+// and see the 14 rows with Keep onsets off hold here: recorded on this code they prove nothing about
+// the move to `sample_asset::bake`. The two rows with Keep onsets on differ from that commit by design
+// (kept onsets land on the even positions since): record those two on this code, and let a fresh
+// reader check them before they are pinned.
 
 use super::*;
 use crate::derive::*;
