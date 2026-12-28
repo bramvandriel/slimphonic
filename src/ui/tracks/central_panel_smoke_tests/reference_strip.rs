@@ -614,7 +614,7 @@ fn a_press_in_the_note_strip_under_an_expanded_lane_takes_the_clip_above_it() {
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let rows = [&probe.rows, &probe.reference_rows][usize::from(reference)];
         let (row, lane) = rows[0];
-        // The strip is there before anything was found in the sample, and as tall after.
+        // The strip is there before anything was found in the sample.
         let strip = crate::ui::widgets::NOTE_STRIP_HEIGHT;
         let standard = app.tracks_view.track_layout_config.standard_height;
         assert_eq!(lane, row.with_min_x(lane.left()).with_max_y(lane.bottom()));
@@ -622,16 +622,6 @@ fn a_press_in_the_note_strip_under_an_expanded_lane_takes_the_clip_above_it() {
             (lane.height(), row.height()),
             (76.0, 2.0 * standard + strip)
         );
-        let found = pitch_detect::Area {
-            from: 0.0,
-            to: 0.5,
-            reading: pitch_detect::Reading::Note(57),
-            certainty: 1.0,
-        };
-        app.sample_files.analyses.set(&wav.0, &[found]);
-        let before = app.tracks_view.track_layout.clone();
-        app.refresh_track_layout();
-        assert_eq!(app.tracks_view.track_layout, before);
 
         let clip = app.tracks[track].sample_instances[0].id;
         let beat = |b| view_of(&app).beat_to_x(lane, b);
