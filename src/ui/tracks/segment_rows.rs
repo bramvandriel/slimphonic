@@ -113,7 +113,7 @@ pub(super) fn draw_segment_rows(
                         layout.state,
                         row.layout_config.standard_height,
                         true,
-                        segment.stays_put(),
+                        segment,
                     ) {
                         row.actions.height_step = Some((track.id, step));
                     }

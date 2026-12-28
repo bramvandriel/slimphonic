@@ -63,23 +63,6 @@ pub(crate) enum Segment {
     Reference,
 }
 
-/// The edge of a row that keeps its place when the row changes height.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum StaysPut {
-    Top,
-    Bottom,
-}
-
-impl Segment {
-    /// The list grows downwards; the strip stands on the pane's floor and grows upwards.
-    pub(crate) fn stays_put(self) -> StaysPut {
-        match self {
-            Segment::Main => StaysPut::Top,
-            Segment::Reference => StaysPut::Bottom,
-        }
-    }
-}
-
 /// What the layout needs to know about one track beyond its hierarchy.
 pub(crate) trait LayoutNode: HierarchyNode {
     /// Whether this track is drawn in the pinned reference strip.
@@ -407,7 +390,7 @@ impl HeightState {
         }
     }
 
-    /// The +/- buttons a selected row in this state shows, left to right:
+    /// The +/- buttons a selected row in this state shows:
     /// minus and plus at Standard, minus only at Expanded, none on a
     /// Collapsed line (a second click expands it) or a Hidden row.
     pub(crate) fn height_buttons(self) -> &'static [HeightStep] {

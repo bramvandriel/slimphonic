@@ -3,7 +3,7 @@
 use super::row::{fold_on_double_click, selection_click, start_track_drag, RowCtx};
 use super::*;
 use crate::project::pieces::PieceName;
-use crate::track_layout::StaysPut;
+use crate::track_layout::Segment;
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::automation_targets_ui::why_of;
 use crate::ui::icons;
@@ -33,19 +33,6 @@ pub(super) const HEIGHT_BUTTON_DIAMETER: f32 = crate::ui::widgets::KnobSize::S.p
 /// Between the two circles, and from them to the lane's edge.
 pub(super) const HEIGHT_BUTTON_GAP: f32 = 2.0;
 const HEIGHT_BUTTON_MARGIN: f32 = 4.0;
-
-/// The rect of a height button for a row whose lane ends at `right` and
-/// whose Standard band is centred on `centre_y`, in the `upper` slot or the
-/// lower. Each step has its own, so minus stays put when plus is gone (Expanded).
-pub(super) fn height_button_rect(right: f32, centre_y: f32, upper: bool) -> egui::Rect {
-    let d = HEIGHT_BUTTON_DIAMETER;
-    let offset = (d + HEIGHT_BUTTON_GAP) / 2.0;
-    let dy = if upper { -offset } else { offset };
-    egui::Rect::from_center_size(
-        egui::pos2(right - HEIGHT_BUTTON_MARGIN - d / 2.0, centre_y + dy),
-        egui::vec2(d, d),
-    )
-}
 
 /// A height button's hover text.
 pub(super) fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'static str {
@@ -583,7 +570,7 @@ impl RowId {
 
 /// The +/- height buttons on a selected Standard or Expanded row
 /// (`HeightState::height_buttons`), at the lane's right edge on the
-/// Standard band (`standard_height` tall) at the row's `stays_put` edge; no "+"
+/// Standard band (`standard_height` tall) at the edge that stays put; no "+"
 /// on a row that cannot grow (the tempo row stops at Standard). Drawn after the lane, so a
 /// hovered button takes the press (click and drag both) and the lane under it
 /// never sees it. Returns the step pressed; the caller applies it (a track row
@@ -596,25 +583,29 @@ pub(super) fn draw_height_buttons(
     state: HeightState,
     standard_height: f32,
     can_grow: bool,
-    stays_put: StaysPut,
+    segment: Segment,
 ) -> Option<HeightStep> {
-    let half_band = standard_height.min(rect.height()) / 2.0;
-    let centre_y = match stays_put {
-        StaysPut::Top => rect.top() + half_band,
-        StaysPut::Bottom => rect.bottom() - half_band,
+    // The edge that stays put, and the way into the row from it: the list grows downwards, the
+    // strip stands on the pane's floor and grows upwards.
+    let (edge, inward) = match segment {
+        Segment::Main => (rect.top(), 1.0),
+        Segment::Reference => (rect.bottom(), -1.0),
     };
+    let half_band = standard_height.min(rect.height()) / 2.0;
+    let d = HEIGHT_BUTTON_DIAMETER;
+    let offset = (d + HEIGHT_BUTTON_GAP) / 2.0;
+    let x = rect.right() - HEIGHT_BUTTON_MARGIN - d / 2.0;
     let mut pressed = None;
     for &step in state.height_buttons() {
         if step == HeightStep::Larger && !can_grow {
             continue;
         }
-        let upper = (step == HeightStep::Smaller) == (stays_put == StaysPut::Top);
-        let button = height_button_rect(rect.right(), centre_y, upper);
-        let glyph = if step == HeightStep::Larger {
-            "+"
-        } else {
-            "\u{2212}"
+        let (glyph, depth) = match step {
+            HeightStep::Smaller => ("\u{2212}", half_band - offset),
+            HeightStep::Larger => ("+", half_band + offset),
         };
+        let centre = egui::pos2(x, edge + inward * depth);
+        let button = egui::Rect::from_center_size(centre, egui::vec2(d, d));
         let response = round_step_button(
             ui,
             button,

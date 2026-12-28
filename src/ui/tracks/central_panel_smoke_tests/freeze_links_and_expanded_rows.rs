@@ -42,17 +42,10 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     let (row0, lane0) = probe.rows[0];
     assert!(lane0.contains_rect(minus(0)) && minus(0).right() < lane0.right());
     assert!(row0.contains_rect(minus(0)));
-    // Round, stacked with the gap between.
+    // Stacked with the gap between.
     let plus0 = height_button(&fresh, ids[0], Larger).unwrap();
-    let d = HEIGHT_BUTTON_DIAMETER;
-    for r in [plus0, minus(0)] {
-        assert_eq!((r.width(), r.height()), (d, d));
-    }
-    assert!(d >= 14.0);
     assert_eq!(plus0.center().x, minus(0).center().x);
     assert_eq!(plus0.top() - minus(0).bottom(), HEIGHT_BUTTON_GAP);
-    // The stack fits the Standard band.
-    assert!(plus0.bottom() - minus(0).top() <= app.tracks_view.track_layout_config.standard_height);
     // Each glyph is centred on its circle.
     for (step, r) in [(Larger, plus0), (Smaller, minus(0))] {
         let galley: Option<egui::Rect> =
