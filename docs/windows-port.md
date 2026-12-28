@@ -8,25 +8,123 @@ errors and zero (non-dead-code) warnings and fails on either.
 
 ## Next session
 
-- Rebuild Winds and Reverb first: `scripts\rebuild-clap.ps1 winds`, then `scripts\rebuild-clap.ps1
-  reverb`, and commit both `.clap` files. Their sources changed after the committed Windows builds
-  (the trombone, two trumpet mutes, release and slur fades; Shimmer); no other plugin is stale.
-  Until then expect the app's Winds hosting, contract and panel-probe tests to fail (Instrument now
-  goes up to 10, the old build stops at 7). Do not update the golden.
-- Run `cargo test` in the app, `crates/wind_core`, `plugins/slimphonic_winds` and
-  `plugins/slimphonic_reverb`: that code has not run on Windows.
-- Check docked plugin editors with `$env:SLIMPHONIC_GUI_DEBUG=1`: the new rule in
-  `embedded_gui/windows.rs` never ran. A companion is shown only once docked; after 2 s without
-  docking the wrapper turns to the Generic tab and the Status bar warns "Could not show ...".
-  Use third-party plugins with their own window, one instrument and one effect, in CLAP and in VST3
-  (e.g. Surge XT and Surge XT Effects): the Slim plugins have none. Click a text field
-  in the editor, type and paste, click the bar and back, Alt+Tab away and back: the focus rule
-  ("Docked plugin editors on Windows") has only run on hidden test windows. The debug log has a
-  line per focus change.
-  Each must appear docked, with a `[gui] companion ...: docked into ...` line. Switch to Generic
-  and back, then close and reopen: it must show every time.
-- WINDOWS: / MACOS: `slimphonic <path>` already opens a song; registering `.slimphonic` so a
-  double-click runs it is the installer's job (Linux: `packaging/linux`).
+The hand-over of 2026-12-28: development goes back to Linux. A session there has only what is in
+git. What each plan decided, and enough about its open units to brief them, is in
+`docs/design-notes.md` (the last four entries).
+
+### State
+
+- `master` was `f42bea35` when this was written, and pushed. On Windows 8367 tests passed.
+- One test fails there on an unattended, locked machine only:
+  `the_keyboard_follows_a_mouse_press_into_the_plugin_and_back` (`embedded_gui/windows_tests.rs`). With
+  no window in the foreground Windows refuses the first activation call (`SetFocus`) a process makes
+  and grants the later ones, so the test fails when its own call is the first. The cure is one first
+  call that is not judged; `git log -- src/embedded_gui/windows_tests.rs` says whether it is merged.
+- As the log reads, the last work on Linux is `a6ddb864` (2026-12-25, just after midnight), and
+  everything from `046760a7` on was written on Windows. Nobody has used that work on Linux. The daily
+  CI builds and tests `master` on Ubuntu, which proves neither windows nor sound. The tag
+  `linux-last-good` (2026-11-07) is older than much of the Linux work: it is the point to go back to,
+  not the point to compare with.
+
+### First on Linux
+
+1. Read the last CI run. Make `THIRD-PARTY-LICENSES.txt` anew (`scripts/ritual.sh licenses`): the export
+   encoders joined, and the ritual compares the file. Then run the full ritual (`scripts/ritual.sh`),
+   smoke runs included.
+2. `scripts/ritual.sh rebuild-clap sampler` and `rebuild-clap drumkit`, and commit both: the code they
+   share (`crates/sample_asset`, its `bake.rs` new) changed after their Linux builds. For the 22 others
+   only tests, comments and functions they do not call changed: no rebuild needed.
+3. Record the Linux hashes in `plugins/slimphonic_sampler/src/bake_pin_tests.rs`, on the old code its
+   marker names.
+4. Do the checks below, and delete each marker that passes.
+
+### The Linux checks
+
+27 `// LINUX-CHECK:` markers in 21 files; the marker has the full instruction.
+
+| Area | File | Check |
+|---|---|---|
+| Closing | `src/clap_host/library.rs`, `src/vst3_host/module.rs` | after a third-party CLAP (`deinit`) and VST3 (`ModuleExit`) plugin was used, the app exits by itself and the next start reports no crash |
+| Plugin windows | `src/ui/effects_ui/native_gui_service.rs` | the X11 key grab: Space and letters reach Slimphonic, digits the plugin; a held note ends when another program gets the focus |
+| | `src/ui/effects_ui/instrument_window.rs` | hold A in a docked editor, click [X], release: the note ends |
+| | `src/ui/wrapper_overlay.rs` | two monitors: the Size picker's list stands under its pill |
+| Crash protection | `src/platform/channel.rs`, `src/platform/shm.rs` | a protected plugin loads, plays, and without a dropout |
+| | `src/platform/doorbell.rs` | `cargo test plugin_sandbox` passes |
+| | `src/plugin_sandbox/link.rs`, `src/plugin_sandbox/wire.rs` | its settings survive save and reopen; an export with it finishes |
+| Recording and songs | `src/audio_backend/pulse_input.rs` | the Welcome screen names the default microphone and Test plays it back, on both backends; "No input device" with every input off |
+| | `src/app_project_io.rs` | opening another song with Record armed; a broken project after an unsaved recording |
+| Export | `src/encoders.rs` (4) | all four formats play with title and artist; `flac -t`; the `.deb` without libsndfile; no encoder symbol in `nm -D` |
+| Idle | `src/gui_wake.rs` | the meters move while playing; near 0 % CPU when idle |
+| Online libraries | `src/online_libraries/child/view.rs` (4) | tabs keep their page; two tabs preload; Splice's sign-in and compact view; downloads and their rows |
+| | `src/app_online_libraries.rs`, `src/ui/online_libraries_ui.rs` | reopened within a minute the page is there; it fills the window after a library is switched off |
+| Catalogue | `src/web_catalog/manifest.rs` | sign and publish `linux.json` (see "Not in this repository") |
+| Builds | `crates/sample_asset/src/bake.rs`, `plugins/slimphonic_sampler/src/bake_pin_tests.rs` | steps 2 and 3 above |
+| | `scripts/ritual.sh` | `rebuild-clap sampler` gives the same bytes with `CARGO_INCREMENTAL=1` as with 0 |
+
+### New in the night of 27 to 28 December
+
+- A crash-protected plugin opens its wrapper and its own window with one click, returns the focus, and
+  a maximised window keeps its size (`plugin_sandbox/gui.rs`, `app_tracks.rs`,
+  `embedded_gui/windows.rs`).
+- Notes and chords in a strip in the Sampler, the Sample editor and under the clips of Expanded rows,
+  which are taller for it (`sample_analysis.rs`, `ui/widgets/note_strip.rs`, `ui/tracks/note_strips.rs`,
+  `RowLayout::strip_height` in `track_layout.rs`).
+- The Sample editor has the clip's fade handles, and ticks and counts the onsets Keep onsets kept
+  (`ui/tracks/sample_editor_window.rs`; `Baked::onsets`, `ClipAudio::onsets`).
+- A row's round height buttons stay where they are as it expands (`ui/tracks/header.rs`).
+- Knobs and value fields turn on a drag in both directions (`drag_amount`,
+  `ui/widgets/drag_field.rs`).
+- The piano roll's selection box has its stretch handles in Paint and Cut too (`piano_roll.rs`).
+- The Welcome screen has a Playback and a Recording row (`ui/welcome_dialog.rs`).
+- The Tracks pane opens on 7.7 bars (`TracksView::HOME_VISIBLE_BARS`, `app_state/tracks_view.rs`).
+- No window of ours is created invisible: the rule stands on `WindowPlacements::place`
+  (`ui/window_placement.rs`), and `wrapper_waits` there holds a wrapper back behind a dialog.
+- Closing calls CLAP `deinit` beside VST3's module exit (`plugin_library.rs`, `PerLibrary::end_idle`).
+- A smoke run ends with `[smoke] exit done` (`main.rs`) and leaves a crash record as a normal run does
+  (`app_smoke.rs`, `crash_record.rs`).
+- A WAV with an unusable ACID tempo loads without a warning (`crates/wav_meta`).
+
+### The queue, in order
+
+Entries 1 to 5 are in `docs/design-notes.md` in full.
+
+1. A clip stretched with Keep onsets: its zoomed-out waveform and its note names are placed as if it
+   were stretched evenly ("One sample editor").
+2. A Sensitivity for Keep onsets: not built, Bram picks one of four options ("One sample editor").
+3. Notes and chords: the handles reach through the strip (4c), the analysis saved with the song (2b),
+   and whether the strip follows the "Note names" setting ("Notes and chords shown on samples").
+4. "Clip plays on {track}" and a sound for a MIDI clip on no track: five units, none built ("What a MIDI
+   clip plays on").
+5. One header for the piano roll, the automation editor and the Sample editor; an undo history per
+   sample clip ("One sample editor").
+6. On Windows only:
+   - a plugin wrapper placed as it is created: it can show at a wrong spot for an instant;
+   - a remembered plugin scan: a file on disk keyed by path, size and modified time, and a probe child
+     that opens the new or changed libraries;
+   - a clean shut-down of the sandbox child, which is killed today;
+   - extra outputs, two monitors, and an installer, which also registers `.slimphonic` (`slimphonic
+     <path>` already opens a song; Linux has `packaging/linux`);
+   - why windows created invisible turned white is not known ("Docked plugin editors on Windows").
+
+### Not in this repository
+
+- `plans/` stays on the Windows machine, the three live ones being `20261226.SampleNotesAndChords.md`,
+  `20261226.SampleEditor.md` and `20261227.ClipPlaysOn.md`. Copy the folder by hand if it is wanted.
+- The catalogue repo has `linux.json` with 28 picks on its branch `picks-28`, pushed but not signed. Bram
+  signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
+
+### Texts for Bram to confirm
+
+Built on a proposal:
+
+| Text | Where |
+|---|---|
+| "Drag to turn a knob." | Welcome screen, the practice line |
+| "Playback", "Recording" | Welcome screen, the two headings under Get ready |
+| "{n} onsets", "1 onset" | Sample editor, after the stretch readout |
+| "onsets not kept: too many for this stretch" | the same place |
+| "…" while a file waits for its analysis | the note strip in the Sampler and the Sample editor |
+| "?" where a pitch has no certain name (Bram preferred it to "X") | every note strip |
 
 ## The cross-check of 2026-12-20
 
@@ -45,7 +143,8 @@ Slim Piano and Slim Wind Instruments find their `sounds/` as decision 6 says; re
 Windows: there (in the plugin crates, which use std's) `canonicalize` returns a `\\?\` path, which `join` handles, and no part of it
 is built with `/`.
 
-All 24 plugins have a Windows `.clap`, rebuilt from master 999705f2 on 2026-12-22 (day 3, below).
+All 24 plugins have a Windows `.clap`, rebuilt without incremental compilation in `048c0c50` on
+2026-12-27.
 
 What remains for Windows, none of it checkable from Linux: every `// WINDOWS:` row below, the
 Link shim's compile and `tools/piano_set_builder` on MSVC.
@@ -185,7 +284,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 |---|---|---|---|
 | `platform/rt` | `SCHED_FIFO`, RealtimeKit, `RLIMIT_RTTIME`, PipeWire raise (`platform/rt/linux.rs`) | filled in (`platform/rt/windows.rs`): MMCSS "Pro Audio", see "Real-time priority on Windows" below | `platform/rt/windows/tests.rs` (no test calls MMCSS) |
 | `platform/clock` | `clock_gettime(CLOCK_MONOTONIC)` | nothing: the `Instant` arm already serves | `src/platform/mod.rs` audits |
-| `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | a WASAPI-backed cpal device, device names; capture input is filled in (`wasapi_input.rs`) | `audio_backend::fake` |
+| `audio_backend` (`mod.rs`, `cpal.rs`, `jack/`, `no_inputs.rs`, `pulse_input.rs`, `pulse_volume.rs`) | cpal (ALSA) and JACK (cfg-gated Linux, `default_backend` pushes it only there); libpulse capture and volume; `NoInputs` when no capture exists | filled in: cpal over WASAPI, capture input (`wasapi_input.rs`), and an installed low-latency driver picked in Settings > Audio… (`asio.rs`, playback only, its first two outputs) | `audio_backend::fake` |
 | Extra audio outputs (`AudioBackend::outputs`, `set_extra_outputs`; External Hardware Output Buses) | JACK: one port per slot (`audio_backend/jack/output.rs`); cpal lists none, so `set_extra_outputs` returns `ExtraOutputsError::Unsupported` and the Audio Output Bus says what the system needs (`extra_outputs_need`) | WASAPI has no per-port routing: the Windows session's call is a multichannel device (or an aggregate) that lists its channels as ports, or none (the Bus then says it needs a driver that offers them) | `extra_outputs_reach_the_process_zeroed_and_tagged_by_slot` (`engine_backend_tests.rs`), `outputs_lists_playback_ports_grouped_by_client` (`jack/tests.rs`) |
 | MIDI out (`midi/note_sender.rs`, `midi_sync/sender.rs`) | `midir` over ALSA seq, ports by stable id | nothing: `midir` works on Windows (WinMM) | `notes_cc_and_program_change_reach_a_fake_port_in_order` |
 | `embedded_gui` (`embedded_gui.rs`, `clap_host/gui.rs`, `vst3_host`) | X11 embedding | filled in for CLAP and VST3 (`embedded_gui/windows.rs`), see "Docked plugin editors on Windows" below | `a_gui_is_negotiated_in_this_systems_window_api`, `a_view_is_asked_for_this_systems_platform_type`, `the_hook_takes_the_grabbed_keys_of_the_docked_window_and_nothing_else`; no test opens a window |
@@ -360,8 +459,8 @@ Linux and Windows ones, though this build does not remap the home folder out of 
 
 1. Install the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`) and the Visual
    Studio build tools.
-2. Rebuild the plugins whose source is newer than their committed Windows `.clap` ("Next
-   session"): `scripts\rebuild-clap.ps1 <plugin>`, into
+2. Rebuild the plugins whose source is newer than their committed Windows `.clap`:
+   `scripts\rebuild-clap.ps1 <plugin>`, into
    `plugins/<crate>/x86_64-pc-windows-msvc/<name>.clap` (a renamed `.dll`;
    `plugin_library::bundled_clap` picks the folder).
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
