@@ -200,13 +200,13 @@
     <p>Here you build Slimphonic from its source code. That sounds harder than it is: your
       computer does the work.</p>
     <ol>
-      <li>Open a terminal and install <a href="https://rustup.rs">Rust</a>. Press Enter when it
-        asks something, and open a new terminal when it is done.
-        <pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre></li>
-      <li>Install what the build needs. On systems with <code>apt</code>:
-        <pre>sudo apt install git g++ pkg-config libasound2-dev libxkbcommon-dev \
+      <li>Open a terminal and install what the build needs. On systems with <code>apt</code>:
+        <pre>sudo apt install curl git g++ pkg-config libasound2-dev libxkbcommon-dev \
   libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
   libxcb-xfixes0-dev libgl1-mesa-dev libpulse-dev</pre></li>
+      <li>Install <a href="https://rustup.rs">Rust</a>. Press Enter when it asks something, and
+        open a new terminal when it is done.
+        <pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre></li>
       <li>Download, build and start Slimphonic:
         <pre>git clone --depth 1 https://github.com/bramvandriel/slimphonic
 cd slimphonic
