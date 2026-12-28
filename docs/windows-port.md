@@ -424,14 +424,15 @@ with `SetParent` against floating, egui_glow's GL error checks, the keyboard foc
 driver's state (a restart).
 
 **The fault came back on 2026-12-28, open.** An optimised build of master `f51171ba`, which has the rule
-above, turned white again: the rule removed a trigger, not the cause. Keep it. Observed, twice within
-fifteen minutes, with Serum 2 (VST3) on a track:
+above, turned white again, so the rule alone does not prevent it; whether this is the same cause is not
+known. Keep the rule. Observed, twice within fifteen minutes, with Serum 2 (VST3) on a track:
 - First: the tester maximised that track's MIDI editor; Windows closed the app as hung (event 1002,
   16:57:44). Second: the MIDI editor opened white, the main window no longer redrew, and what enlarging the
   white window exposed was black. The process still answered: GUI thread waiting for messages, CPU near zero.
 - The log ends the same way both times: the Serum 2 wrapper docked and open, then `closed by the app,
-  opening Some(PianoRoll(..))`, `companion ..: hidden`, `wrapper "..": visible false`. The next window of
-  ours is the white one. In the first run a bundled instrument's wrapper was opened and closed in between.
+  opening Some(PianoRoll(..))`, `companion ..: hidden`, `wrapper "..": visible false`. In the second run
+  the next window of ours, the MIDI editor, was white; the first run was reported as the same white wrapper
+  and ended in the hang. In the first run a bundled instrument's wrapper was opened and closed in between.
 - In the white run the wrapper was hidden and minimised (`WS_MINIMIZE`); the companion was a hidden `WS_POPUP`
   owned by the main window, with one `VSTGUI...` child. `d3d11.dll`, `dxgi.dll` and `dcomp.dll` were loaded
   beside `opengl32.dll`.
