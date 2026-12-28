@@ -4548,11 +4548,12 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   lines (`9e837b5f`), three groups of controls (`68ef08a9`), Keep length off (`f1e86c98`), the fade
   handles (`c76cb3eb`), the ticks and the count of the kept onsets (`7076da7e`: `Baked::onsets`, kept
   per render key in `ClipAudio::onsets`).
-- **Left, a clip stretched with Keep onsets is drawn as if stretched evenly.** The stretcher keeps the
-  attacks and stretches the gaps, so the zoomed-out waveform (`draw_clip_waveform` in
+- **Known limit, a clip stretched with Keep onsets is drawn as if stretched evenly.** Since 2026-12-28
+  each kept onset lands where an even stretch puts it (a hit in the first 25 ms may be held from the
+  first frame instead), so the zoomed-out waveform (`draw_clip_waveform` in
   `ui/tracks/lane_draw.rs` reads the overview by `source_secs_per_beat`) and the note names
-  (`NamedArea::placed` in `sample_analysis.rs`) stand beside what sounds; only the onset ticks, and the
-  waveform zoomed in far enough to draw from the render's own frames, are right. Cure: keep the
+  (`NamedArea::placed` in `sample_analysis.rs`) are right at every kept onset and off only inside a gap
+  between two. Cure, if that ever shows: keep the
   render's `TimeMap` (`crates/stretch/src/lib.rs`, `map_frame` and `unmap_frame`; `Baked::map` holds it)
   per render key beside `ClipAudio::onsets` (`app_clip_audio.rs`), and place the overview's columns, the
   names and the ticks through it. A clip without one draws as today.

@@ -356,8 +356,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   playhead is at or past `frame`, saying whether there were any (the Sampler keeps its
   mirrored build until they are gone).
 - `onsets` — `detect(mono, rate, &Config)` returns onset frames: spectral flux,
-  an adaptive threshold, then a search back to the attack's start. The Sampler's marker
-  snap and onset guard use it. `detect_ranked(mono, &Config)` is its sibling, not its
+  an adaptive threshold, then a search back to the attack's start. A hit on the first frame counts
+  (the first window is measured against silence, when it is loud enough to be a hit). The Sampler's
+  marker snap and Keep onsets (`sample_asset::bake`) use it. `detect_ranked(mono, &Config)` is its sibling, not its
   base (`detect`'s attack search and spacing keep the earlier of two, so its result cannot
   be rebuilt from a ranked list): every candidate onset, ascending by frame, each a
   `RankedOnset { frame, strength }` with strength `(flux - median) / max_flux` in 0..1. The
@@ -484,7 +485,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
     at most `MAX_SLICES` (64) slices over the play region with their keys and the counts dropped
     (`over_max`, `keys_over_127`). Sensitivity is a rank, not a threshold:
     `passing_onsets` keeps the `round(n ^ s)` strongest of the `n` onsets in the play
-    region (0 the strongest alone, 1 all), the one rule `resolve` and the panel's dimmed
+    region (0 the strongest alone, 1 all; one within Min length of Play Start, whose slice is
+    there anyway, passes without a place in the rank), the one rule `resolve` and the panel's dimmed
     marks share. Only active slices get keys, in order from the base key (a slice switched
     off keeps its place, has none, and the automatic base key counts the active ones): the
     one place a key is given a slice. The edit rules are methods: an edited proposal (moved,
@@ -501,7 +503,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   Stretch (MIT, `LICENSE-SIGNALSMITH`): `Stretcher` streams, `stretch_buffer` does
   a buffer, `stretch_offline` a whole sample with each onset's attack kept
   unstretched and a `TimeMap` (input to output frames, both ways) for the markers
-  and loop; it polls an abort hook per STFT interval; `stretch_quick` renders a
+  and loop; it polls an abort hook per STFT interval. Each kept onset lands where an even stretch
+  puts it, every gap between two guards (10 ms before to 50 ms after) at its own ratio
+  (`guarded_map`); one whose guard touches the one before, or leaves a gap a ratio outside
+  `RATIO_RANGE`, is given up (`Stretched::onsets` lists the kept), except a first hit within 25 ms,
+  held from frame 0 and off by its time x |ratio - 1|. `stretch_quick` renders a
   clip's first, rougher version from decimated mono slices. `Stretcher` is time only: no pitch
   shift (see `pitch` below). `Stretcher::new` allocates; `process` and `flush` allocate nothing, so a
   `Stretcher` built off the audio thread may stream on it. `stretch_buffer`,

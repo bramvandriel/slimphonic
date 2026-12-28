@@ -848,25 +848,31 @@ pub struct Stretched {
     pub map: TimeMap,
     /// The onsets whose attacks were kept, in input frames.
     pub onsets: Vec<usize>,
-    /// Why the result differs from what was asked for, if it does.
-    pub notes: Vec<&'static str>,
 }
 
 /// Shortest gap worth stretching between two guards; closer ones touch, and the later is given up.
 const MIN_GAP_FRAMES: usize = 16;
 
-/// The input `[start, end)` around an onset that plays at ratio 1.
+/// The input `[start, end)` around an onset that plays at ratio 1, from output frame `out`.
 struct Guard {
     start: usize,
     end: usize,
     onset: usize,
+    out: f64,
+}
+
+impl Guard {
+    /// The knot where the guard ends.
+    fn end_knot(&self) -> (f64, f64) {
+        (self.end as f64, self.out + (self.end - self.start) as f64)
+    }
 }
 
 /// The guards of the onsets kept, and the map that plays each at ratio 1 with its onset where an
 /// even stretch puts it, each gap between them at its own ratio. An onset gets no guard when its
 /// guard would touch the one before, or leave the gap before it (the last one: after it) a ratio
-/// outside `RATIO_RANGE`. A guard from the sample's first frame stays there, its onset at most
-/// 10 ms * |ratio - 1| off: a first beat keeps its attack.
+/// outside `RATIO_RANGE`. The first is held from the sample's first frame instead when it lies at
+/// `t` in the first 25 ms: a first beat keeps its attack, `t * |ratio - 1|` off.
 fn guarded_map(onsets: &[usize], n_in: usize, n_out: usize, rate: u32) -> (Vec<Guard>, TimeMap) {
     let before = (rate as usize / 100).max(1);
     let after = (rate as usize / 20).max(1);
@@ -876,37 +882,34 @@ fn guarded_map(onsets: &[usize], n_in: usize, n_out: usize, rate: u32) -> (Vec<G
         from == to || gap >= MIN_GAP_FRAMES as f64 && RATIO_RANGE.contains(&((to.1 - from.1) / gap))
     };
     let mut guards: Vec<Guard> = Vec::new();
-    let mut knots = vec![(0.0, 0.0)];
     for &onset in onsets.iter().filter(|&&o| o < n_in) {
+        let start = onset.saturating_sub(before);
+        let onset_out = (onset as f64 * end.1 / end.0).round();
         let mut g = Guard {
-            start: onset.saturating_sub(before),
+            start,
             // Near the sample's end half of what is left stays a gap, to take up the stretch.
             end: onset + after.min((n_in - onset).div_ceil(2)),
             onset,
+            out: onset_out - (onset - start) as f64,
         };
-        let mut start = (0.0, 0.0);
-        if g.start < MIN_GAP_FRAMES {
-            g.start = 0;
-        } else {
-            let onset_out = (onset as f64 * end.1 / end.0).round();
-            start = (g.start as f64, onset_out - (onset - g.start) as f64);
+        let from = guards.last().map_or((0.0, 0.0), Guard::end_knot);
+        let mut kept = fits(from, (start as f64, g.out));
+        if !kept && guards.is_empty() && onset < after / 2 {
+            (g.start, g.out, kept) = (0, 0.0, true);
         }
-        if fits(knots[knots.len() - 1], start) {
-            if g.start > 0 {
-                knots.push(start);
-            }
-            let len = (g.end - g.start) as f64;
-            knots.push((start.0 + len, start.1 + len));
+        if kept {
             guards.push(g);
         }
     }
-    while !fits(knots[knots.len() - 1], end) {
-        let Some(g) = guards.pop() else { break };
-        knots.truncate(knots.len() - if g.start > 0 { 2 } else { 1 });
+    while guards.last().is_some_and(|g| !fits(g.end_knot(), end)) {
+        guards.pop();
     }
-    if knots[knots.len() - 1] != end {
-        knots.push(end);
+    let mut knots = vec![(0.0, 0.0)];
+    for g in &guards {
+        knots.extend([(g.start as f64, g.out), g.end_knot()]);
     }
+    knots.push(end);
+    knots.dedup();
     (guards, TimeMap { knots })
 }
 
@@ -934,7 +937,6 @@ pub fn stretch_quick(
             },
             map: TimeMap::identity(frames, n_out),
             onsets: Vec::new(),
-            notes: Vec::new(),
         });
     }
     let rate = input.sample_rate.max(1) as f64;
@@ -1023,7 +1025,6 @@ pub fn stretch_quick(
         samples: out,
         map: TimeMap::identity(frames, n_out),
         onsets: Vec::new(),
-        notes: Vec::new(),
     })
 }
 
@@ -1053,46 +1054,39 @@ pub fn stretch_offline(
             },
             map: TimeMap::identity(frames, n_out),
             onsets: onsets.to_vec(),
-            notes: Vec::new(),
         });
     }
     let (guards, map) = guarded_map(onsets, frames, n_out, input.sample_rate);
-    let mut notes = Vec::new();
-    if guards.is_empty() && onsets.iter().any(|&o| o < frames) {
-        notes.push("too many onsets: stretched plainly");
-    }
-    let onsets: Vec<usize> = guards.iter().map(|g| g.onset).collect();
-    let gain = guard_gain(&onsets, frames, input.sample_rate);
+    let gain = guard_gain(&guards, frames, input.sample_rate);
     let mut rendered = render(input, frames, n_out, &map, &gain, abort)?;
     for g in &guards {
-        let (a, b) = (g.start, g.end);
-        let at = map.map_frame(a as f64).round() as usize;
+        let (a, b, at) = (g.start, g.end, g.out as usize);
         restore_guard(input, &mut rendered, a, b, at, a > 0, b < frames);
     }
     Some(Stretched {
         samples: rendered,
         map,
-        onsets,
-        notes,
+        onsets: guards.iter().map(|g| g.onset).collect(),
     })
 }
 
 /// Per-frame gain on what the stretcher hears: silent over each onset's
 /// attack (10 ms before to 15 ms after; the original plays there, and a
-/// stretched copy would smear around it), easing back in over 5 ms outside.
+/// stretched copy would smear around it), easing back in over 5 ms outside,
+/// in a short guard early enough to be back before the original fades out.
 /// The rest of a guard stays audible so a pad or bass under a hit keeps its
-/// level. Empty without onsets, the kept ones.
-fn guard_gain(onsets: &[usize], frames: usize, rate: u32) -> Vec<f32> {
-    if onsets.is_empty() {
+/// level. Empty without guards.
+fn guard_gain(guards: &[Guard], frames: usize, rate: u32) -> Vec<f32> {
+    if guards.is_empty() {
         return Vec::new();
     }
     let ramp = (rate as usize * 5 / 1000).max(1);
     let mut gain = vec![1.0f32; frames];
-    for &o in onsets {
-        let (a, b) = (
-            o.saturating_sub(rate as usize / 100),
-            (o + rate as usize * 3 / 200).min(frames),
-        );
+    for g in guards {
+        let a = g.onset.saturating_sub(rate as usize / 100);
+        let b = (g.onset + rate as usize * 3 / 200)
+            .min(g.end.saturating_sub(2 * ramp))
+            .max(a);
         gain[a..b].fill(0.0);
         for i in 0..ramp {
             let w = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32 + 0.5) / ramp as f32).cos();

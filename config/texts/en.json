@@ -649,7 +649,7 @@
     "missing": "The file is missing: {name}",
     "reverse_too_long": "Reverse works on samples shorter than one minute.",
     "keep_length_to_tempo": "A clip stretched to the song's tempo keeps its length.",
-    "onsets_dropped": "onsets not kept: too many for this stretch"
+    "onsets_dropped": "onsets not kept: the stretch is too extreme"
   },
   "slicer": {
     "method": {

@@ -316,13 +316,16 @@ fn unevenly_spread_onsets_land_where_an_even_stretch_puts_them() {
         .collect();
     // Each list with the onsets given up at 0.5, 0.8, 1.2 and 2.0.
     let none: [&[usize]; 4] = [&[]; 4];
-    let rows: [(&[usize], [&[usize]; 4]); 4] = [
+    let rows: [(&[usize], [&[usize]; 4]); 6] = [
         (&dense_first, none),
         (&dense_last, none),
         // 70 ms apart: 10 ms between the guards, too little to shorten.
         (&[96_000, 99_360, 200_000], [&[99_360], &[99_360], &[], &[]]),
         // In the first 5 ms and the last 20 ms, where halving leaves the end no room.
         (&[40, 100_000, 383_200], [&[383_200], &[], &[], &[]]),
+        // Just past the 10 ms a guard starts early: held from the first frame where it must.
+        (&[600], none),
+        (&[538], none),
     ];
     for (onsets, given_up) in rows {
         let mut x = vec![0.0f32; 384_000];
@@ -341,12 +344,29 @@ fn unevenly_spread_onsets_land_where_an_even_stretch_puts_them() {
                 let want = ratio * o as f64;
                 let mapped = r.map.map_frame(o as f64);
                 let heard = peak_near(&r.samples, want, 1000).0 as f64;
+                // A guard held from the first frame plays its onset at the source's own time.
+                let held = o < 1200 && mapped == o as f64;
+                let most = if held {
+                    (o as f64 - want).abs() + 1.0
+                } else {
+                    48.0
+                };
                 for at in [mapped, heard] {
-                    assert!((at - want).abs() <= 48.0, "{o} x {ratio}: {at}, not {want}");
+                    assert!((at - want).abs() <= most, "{o} x {ratio}: {at}, not {want}");
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_kept_hit_near_the_end_leaves_the_tail_its_level() {
+    let x = sine(220.0, 2.0, 0.0);
+    let r = offline(&x, 1.2, &[95_040]);
+    assert_eq!(r.onsets, [95_040]);
+    let tail = |s: &[f32]| rms(&s[s.len() - 672..]).powi(2);
+    let d = db(tail(&r.samples) / tail(&x));
+    assert!(d.abs() < 3.0, "the tail is {d} dB off");
 }
 
 #[test]
@@ -459,7 +479,6 @@ fn map_and_unmap_round_trip() {
 fn without_onsets_the_map_is_linear() {
     let r = offline(&noise(20_000), 1.5, &[]);
     assert_eq!(r.map.knots(), &[(0.0, 0.0), (20_000.0, 30_000.0)]);
-    assert!(r.notes.is_empty());
     assert_eq!(r.map.map_frame(1000.0), 1500.0);
 }
 
@@ -469,7 +488,7 @@ fn a_ratio_that_leaves_no_onset_a_gap_falls_back_to_a_plain_stretch() {
     let onsets: Vec<usize> = (0..48).map(|i| i * 1000).collect();
     // At the end of `RATIO_RANGE` a gap beside a guard always needs more.
     let r = offline(&x, 0.125, &onsets);
-    assert!(!r.notes.is_empty() && r.onsets.is_empty());
+    assert!(r.onsets.is_empty());
     assert_eq!(r.map.knots().len(), 2);
     assert_eq!(r.samples.len(), 6000);
 }

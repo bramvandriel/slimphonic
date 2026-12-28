@@ -331,8 +331,8 @@ conversation, not ad hoc descriptions like "the left panel":
   a clip stretched to the song's tempo), over Fine (cents) with Keep onsets (greyed where it has no
   effect); both knobs set the clip's one tune. Each control changes this placed clip alone as one undo
   step; then a line saying what was done to its time and, where Keep onsets does something, how many
-  onsets the full render kept (each a tick at the bottom of the waveform, where its attack sounds) or
-  that there were too many to keep any. Space plays or stops the song, and the undo keys
+  onsets the full render kept (each a tick at the bottom of the waveform, where its attack sounds: the
+  place an even stretch gives it) or that the stretch was too extreme to keep any. Space plays or stops the song, and the undo keys
   take the song's own steps. It closes with its clip or track, on an undo past the clip's creation and on
   Freeze.
   The **sections lane** (`ui/tracks/sections_lane.rs`, plan `20261210.Sections.md`) is one row between the
