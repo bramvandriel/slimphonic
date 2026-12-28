@@ -200,7 +200,7 @@ fn sensitivity_counts_the_onsets_inside_the_play_region_only() {
         .iter()
         .filter(|o| (start..end).contains(&o.position))
         .collect();
-    let passing = t.passing_onsets(&break_, start, end);
+    let passing = t.passing_onsets(&break_, SECS, start, end);
     let kept = (inside.len() as f32).sqrt().round() as usize;
     assert_eq!(passing.iter().filter(|&&p| p).count(), kept);
     for (o, passes) in break_.iter().zip(&passing) {
@@ -230,10 +230,19 @@ fn equally_strong_onsets_pass_earlier_first() {
     ];
     let t = table(SliceMethod::Onsets);
     assert_eq!(
-        t.passing_onsets(&onsets, 0.0, 1.0),
+        t.passing_onsets(&onsets, SECS, 0.0, 1.0),
         [false, true, true, false],
         "two of four, the earliest"
     );
+}
+
+#[test]
+fn a_hit_on_play_start_takes_no_place_from_the_others_and_gives_no_second_slice() {
+    // Min length 50 ms is 0.005 of the sample.
+    let onsets = [onset(0.004, 1.0), onset(0.3, 0.4), onset(0.5, 0.6)];
+    let mut t = table(SliceMethod::Onsets);
+    with_knobs(&mut t, |k| k.sensitivity = 0.0);
+    assert!(close(&starts(&whole(&t, &onsets)), &[0.0, 0.5]));
 }
 
 #[test]

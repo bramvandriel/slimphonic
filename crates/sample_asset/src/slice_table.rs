@@ -435,23 +435,34 @@ impl SliceTable {
     /// A rank, not a strength threshold: detected strengths bunch (a break's hits near 1,
     /// the noise between them near 0), so a threshold left most of the knob's travel doing
     /// nothing; this way 0 keeps the strongest, 1 every onset, and each quarter of the travel
-    /// multiplies the count by the same factor. The one rule `resolve` cuts by and the panel
-    /// dims the other onsets' marks by.
+    /// multiplies the count by the same factor. An onset within Min length of Play Start, whose
+    /// slice is there anyway, passes and takes no place in the rank. The one rule `resolve` cuts
+    /// by and the panel dims the other onsets' marks by.
     pub fn passing_onsets(
         &self,
         onsets: &[OnsetPoint],
+        sample_secs: f32,
         play_start: f32,
         play_end: f32,
     ) -> Vec<bool> {
-        let (start, end) = play_bounds(play_start, play_end);
-        self.passing_in(onsets, start, end)
+        Region::new(sample_secs, play_start, play_end)
+            .map_or_else(|| vec![false; onsets.len()], |r| self.passing_in(onsets, r))
     }
 
-    fn passing_in(&self, onsets: &[OnsetPoint], start: f64, end: f64) -> Vec<bool> {
-        let inside = |o: &OnsetPoint| {
-            o.strength.is_finite() && (start..end).contains(&f64::from(o.position))
-        };
-        let mut ranked: Vec<usize> = (0..onsets.len()).filter(|&i| inside(&onsets[i])).collect();
+    /// Min length as a fraction of the sample.
+    fn min_length(&self, region: Region) -> f64 {
+        f64::from(self.knobs.min_length_ms) / 1000.0 / region.secs
+    }
+
+    fn passing_in(&self, onsets: &[OnsetPoint], region: Region) -> Vec<bool> {
+        let inside =
+            |o: &OnsetPoint| o.strength.is_finite() && region.contains(f64::from(o.position));
+        let clear = region.start + self.min_length(region);
+        let on_start = |o: &OnsetPoint| inside(o) && f64::from(o.position) < clear;
+        let mut passing: Vec<bool> = onsets.iter().map(on_start).collect();
+        let mut ranked: Vec<usize> = (0..onsets.len())
+            .filter(|&i| inside(&onsets[i]) && !passing[i])
+            .collect();
         ranked.sort_by(|&a, &b| {
             let (a, b) = (&onsets[a], &onsets[b]);
             b.strength
@@ -460,7 +471,6 @@ impl SliceTable {
         });
         let n = ranked.len();
         let kept = (n as f64).powf(f64::from(self.knobs.sensitivity)).round() as usize;
-        let mut passing = vec![false; onsets.len()];
         for &i in ranked.iter().take(kept.clamp(n.min(1), n)) {
             passing[i] = true;
         }
@@ -521,7 +531,7 @@ impl SliceTable {
                 steps(self.knobs.grid.quarters() * quarter_secs / region.secs)
             }
             SliceMethod::Onsets => {
-                let min_length = f64::from(self.knobs.min_length_ms) / 1000.0 / region.secs;
+                let min_length = self.min_length(region);
                 (self.onset_points(onsets, region, min_length), min_length, 0)
             }
             SliceMethod::Manual => (
@@ -543,7 +553,7 @@ impl SliceTable {
         region: Region,
         min_length: f64,
     ) -> Vec<Computed> {
-        let passing = self.passing_in(onsets, region.start, region.end);
+        let passing = self.passing_in(onsets, region);
         let mut candidates: Vec<Computed> = onsets
             .iter()
             .zip(passing)

@@ -424,9 +424,8 @@ pub(super) fn draw_on_waveform(
         wave.region(ui, s.played_start, s.slice.end, fill);
     }
     if view.table.method() == SliceMethod::Onsets {
-        let passing = view
-            .table
-            .passing_onsets(onsets, view.play_start, view.play_end);
+        let (start, end) = (view.play_start, view.play_end);
+        let passing = (view.table).passing_onsets(onsets, view.sample_secs, start, end);
         let full = wave.rect.height() * STRENGTH_MARK_SHARE;
         for (onset, passes) in onsets.iter().zip(passing) {
             let color = theme::palette().onset_tick;
