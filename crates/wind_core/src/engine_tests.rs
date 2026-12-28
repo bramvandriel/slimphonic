@@ -3,7 +3,8 @@
 //! 127. The roots have different levels (soft, loud) so a law shared by all roots shows. 2 kHz
 //! is the tilt's corner, where its shelf power terms are exactly 0.5.
 
-use crate::life::{Drift, Vibrato};
+use crate::engine::section_plan;
+use crate::life::{entry_ms, Drift, Vibrato};
 use crate::transition::Transition;
 use crate::voice::{equal_power, Law, Voice};
 use crate::{Engine, Family, Play, DRIFT_CENTS, DRIFT_DB};
@@ -551,6 +552,7 @@ fn rendering_and_events_allocate_nothing_in_every_play_mode() {
         e.set_glide_secs(0.06);
         e.set_play(play);
         e.set_family(family);
+        e.set_section(true);
         e.set_vibrato(1.0, 5.0);
         let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
         let before = (thread_alloc_count(), thread_free_count());
@@ -1218,6 +1220,110 @@ fn the_phase_search_picks_the_place_that_reading_every_point_picks_on_every_set(
             assert_eq!(picked, start + fine * rate, "{} {}", set.name, r.midi);
         }
     }
+}
+
+/// A section on `pitched`'s three roots, or that engine as it is.
+fn section(on: bool, play: Play) -> Engine {
+    let mut e = pitched();
+    e.set_play(play);
+    e.set_section(on);
+    e
+}
+
+#[test]
+fn a_section_plays_its_own_root_and_two_neighbours_never_one_twice() {
+    let roots = |midis: &[u8]| {
+        let root = |&m: &u8| (m, PERIOD, 0, LEVELS[0]);
+        set_of(0.0, midis.iter().map(root).collect::<Vec<_>>())
+    };
+    let four = roots(&[48, 55, 60, 72]);
+    let pair = roots(&[48, 60]);
+    for (set, key, expected) in [
+        (&four, 56, [Some(1), Some(0), Some(2)]),
+        (&four, 48, [Some(0), Some(1), Some(2)]),
+        (&four, 72, [Some(3), Some(1), Some(2)]),
+        (&pair, 48, [Some(0), Some(1), None]),
+        (&pair, 60, [Some(1), Some(0), None]),
+    ] {
+        let plan = section_plan(set, f64::from(RATE));
+        assert_eq!(plan[key].map(|p| p.map(|p| p.root)), expected, "{key}");
+    }
+}
+
+#[test]
+fn a_sections_added_players_enter_10_to_30_ms_after_the_first_the_same_in_every_render() {
+    for strikes in 0..200 {
+        assert!((10.0..=30.0).contains(&entry_ms(60, strikes)));
+    }
+    let events = [(777, Ev::On(60, 100.0))];
+    let render = |on, cuts: &[usize]| play(&mut section(on, Play::Chords), &events, 9_000, cuts);
+    let (one, three) = (render(false, &[256]), render(true, &[256]));
+    assert!(three[0][..777].iter().all(|&v| v == 0.0) && three[0][778] != 0.0);
+    // The first player alone, a third of the power, until the next one enters.
+    let first = 3f32.sqrt().recip();
+    let added = |i: &usize| (three[0][*i] - one[0][*i] * first).abs() > 1e-6;
+    let entry = (777..9_000).find(added).expect("an added player") - 777;
+    assert!((480..=1_440).contains(&entry), "{entry} frames");
+    assert!(render(true, &[7, 64, 33, 250, 31]) == three);
+}
+
+#[test]
+fn whatever_ends_or_moves_a_section_note_acts_on_all_three_players() {
+    use Ev::{Choke, Off, On};
+    let held = (0, On(48, 100.0));
+    // (what ends it, the frame all is silent from): before the added players' entry too.
+    for (end, silent) in [
+        ((6_000, Off(48)), 25_894),
+        ((300, Off(48)), 20_194),
+        ((6_000, Choke(48)), 6_090),
+    ] {
+        let mut e = section(true, Play::Chords);
+        play(&mut e, &[held, end], silent + 100, &[256]);
+        assert!(e.is_silent(), "{end:?}");
+    }
+    for line in [Play::Mono, Play::MonoGlide] {
+        let mut e = section(true, line);
+        e.set_glide_secs(0.02);
+        play(&mut e, &[held, (6_000, On(60, 100.0))], 12_000, &[256]);
+        assert!(!e.is_sounding(48) && e.is_sounding(60), "{line:?}");
+    }
+    // The seventeenth note takes one note, whole.
+    let mut e = section(true, Play::Chords);
+    let note = |k: u8| (0, On(k, 20.0 + 5.0 * f64::from(k - 48)));
+    let notes: Vec<_> = (48..65).map(note).collect();
+    play(&mut e, &notes, 3_000, &[256]);
+    assert!(!e.is_sounding(48) && (49..65).all(|k| e.is_sounding(k)));
+}
+
+#[test]
+fn a_section_note_is_as_loud_as_one_player_whatever_its_roots_levels() {
+    // Three equal roots, then two whose soft takes are 6 dB apart.
+    let sets: [fn() -> Engine; 2] = [|| section(false, Play::Chords), || engine(0.0)];
+    for (set, key) in [(0, 48), (0, 57), (0, 72), (1, 48), (1, 72)] {
+        let [off, on] = [false, true].map(|on| {
+            let mut e = sets[set]();
+            e.set_section(on);
+            let [l, r] = play(&mut e, &[(0, Ev::On(key, 40.0))], 200_000, &[256]);
+            db(&[&l[20_000..], &r[20_000..]].concat())
+        });
+        assert!((on - off).abs() < 1.5, "{set} {key}: {on} against {off} dB");
+    }
+}
+
+#[test]
+fn bloom_darkens_the_start_of_a_note_alone_and_never_its_level() {
+    let out = [0.0, 1.0].map(|bloom| {
+        let mut e = engine(0.5);
+        e.set_bloom(bloom);
+        play(&mut e, &[(0, Ev::On(48, 127.0))], 24_000, &[256])[0].clone()
+    });
+    let bright = |x: &[f32]| 20.0 * (harmonic(x, 2) / harmonic(x, 1)).log10();
+    let moved = |of: &dyn Fn(&[f32]) -> f64, from: usize| {
+        of(&out[1][from..from + 1_920]) - of(&out[0][from..from + 1_920])
+    };
+    assert!(moved(&bright, 480) < -1.5, "{}", moved(&bright, 480));
+    assert!(moved(&db, 480).abs() < 0.5, "{}", moved(&db, 480));
+    assert!(moved(&bright, 14_400).abs() < 0.01 && moved(&db, 14_400).abs() < 0.01);
 }
 
 #[test]

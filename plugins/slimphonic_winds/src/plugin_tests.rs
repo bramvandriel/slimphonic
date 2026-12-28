@@ -64,12 +64,18 @@ fn a_note_starts_on_its_own_frame() {
 /// the block cut at their frames.
 #[test]
 fn mid_block_events_match_a_block_split_at_their_frames() {
-    let setup = [TimedEvent::On(0, 60, 0.8)];
+    let setup = [
+        param(0, PARAM_SECTION, 1.0),
+        param(0, PARAM_BLOOM, 0.7),
+        TimedEvent::On(0, 60, 0.8),
+    ];
     let events = [
+        param(10, PARAM_SECTION, 0.0),
         TimedEvent::On(20, 72, 0.5),
         wheel(40, 127),
         TimedEvent::Midi(60, 0xE0, 0, 127),
         param(80, PARAM_INSTRUMENT, 1.0),
+        param(90, PARAM_SECTION, 1.0),
         TimedEvent::On(100, 48, 0.9),
         TimedEvent::Expression(110, 48, clap_abi::CLAP_NOTE_EXPRESSION_PRESSURE, 0.7),
         param(120, PARAM_LEVEL, -12.0),
@@ -81,6 +87,9 @@ fn mid_block_events_match_a_block_split_at_their_frames() {
     let (whole, split) = whole_and_split(new_winds, &setup, &events);
     assert!(whole.0.iter().any(|s| s.abs() > 0.001));
     assert_eq!(whole, split);
+    for on in &setup[..2] {
+        assert_ne!(play(&[*on, setup[2]]), play(&setup[2..]), "both are heard");
+    }
 }
 
 #[test]
@@ -374,6 +383,8 @@ fn every_parameter_has_its_range_default_and_name_and_round_trips_through_state(
         ("Glide", 0.0, 60.0, 15.0),
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
+        ("Section", 0.0, 1.0, 0.0),
+        ("Bloom", 0.0, 1.0, 0.0),
     ];
     assert_eq!(
         PARAM_SPECS[PARAM_INSTRUMENT].labels(),

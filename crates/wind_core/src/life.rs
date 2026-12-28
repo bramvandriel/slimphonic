@@ -57,6 +57,15 @@ impl Drift {
     }
 }
 
+/// An added player's entry in ms after the first, between these (by ear, the owner's to change).
+const ENTRY_MS: (f64, f64) = (10.0, 30.0);
+
+/// The entry of one added player, seeded by the key and its strike count as the drift is.
+pub(crate) fn entry_ms(key: u8, strikes: u32) -> f64 {
+    let mut rng = XorShift64Star::new(seed(&[TAG ^ 2, u64::from(key), u64::from(strikes)]));
+    ENTRY_MS.0 + (ENTRY_MS.1 - ENTRY_MS.0) * (rng.next_bipolar() * 0.5 + 0.5)
+}
+
 /// The vibrato's wave enters between these seconds into a note (about 0.4 s in).
 const ONSET_SECS: (f64, f64) = (0.25, 0.55);
 /// How far a note's own rate and start phase stray from the knob's and zero.

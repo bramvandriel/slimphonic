@@ -39,7 +39,7 @@ pub fn plan(set: &SoundSet, host_rate: f64) -> [KeyPlan; 128] {
 /// The frames of `root`'s file advanced per output frame at `host_rate` to sound `key`, plus
 /// `extra_cents` (a unison's detune): the semitones from the root, the tuner's stretch at the
 /// key less the root's own deviation, the extra cents, over the file's rate against the host's.
-pub(crate) fn ratio(set: &SoundSet, key: u8, root: usize, extra_cents: f64, host_rate: f64) -> f64 {
+pub fn ratio(set: &SoundSet, key: u8, root: usize, extra_cents: f64, host_rate: f64) -> f64 {
     let r = &set.roots[root];
     let semitones = f64::from(key) - f64::from(r.midi)
         + (stretch_cents(set, f64::from(key)) - f64::from(r.cents)) / 100.0

@@ -28,6 +28,10 @@ const RELEASE_FLOOR: f32 = 0.001;
 const SLUR_SECS: f64 = 0.04;
 /// A glide is a short, hidden lip slur, never a portamento.
 pub const MAX_GLIDE_SECS: f64 = 0.06;
+/// Bloom at 1 starts a note this many dB darker above 2 kHz, at its own level, and it has opened
+/// this long after its start (tuned by ear, the owner's to change).
+const BLOOM_DB: f64 = 12.0;
+const BLOOM_SECS: f64 = 0.15;
 /// What the vibrato reaches at full depth and full breath: cents, dB and tilt gain.
 const VIBRATO_CENTS: f64 = 25.0;
 const VIBRATO_DB: f64 = 1.0;
@@ -61,6 +65,8 @@ pub(crate) struct Law {
     /// The vibrato knob (0..1) and its rate in Hz.
     pub(crate) vibrato: f64,
     pub(crate) vibrato_hz: f64,
+    /// The Bloom knob (0..1).
+    pub(crate) bloom: f64,
 }
 
 /// What a key keeps of its own while held, so a return to it loses nothing.
@@ -139,6 +145,7 @@ impl Law {
             glide_cells: 0,
             vibrato: 0.0,
             vibrato_hz: 5.5,
+            bloom: 0.0,
         }
     }
 
@@ -214,6 +221,12 @@ pub(crate) struct Start {
     pub own: Own,
     pub now: u64,
     pub slur: Option<Slur>,
+    /// Which player of a section this is (0 the first, or the only one), its left and right gains,
+    /// its entry in frames after `now` when struck, and the first one's root: the level it plays at.
+    pub player: usize,
+    pub gains: [f32; 2],
+    pub delay: u64,
+    pub like: usize,
 }
 
 /// How a slurred note enters: in its steady part (both takes joined, in phase), rising over the
@@ -224,6 +237,7 @@ pub(crate) struct Slur {
     pub pos: f64,
     pub slide: Slide,
     pub transition: Transition,
+    pub power: bool,
 }
 
 /// A pitch offset in semitones that moves by `rate` per grid cell for `cells` cells: one line
@@ -241,14 +255,20 @@ pub(crate) struct Voice {
     /// Faded out for a newer note: no longer counts against the polyphony.
     pub stolen: bool,
     pub key: u8,
+    /// The players of one note share it.
     pub age: u64,
+    pub player: usize,
+    gains: [f32; 2],
     amp: f32,
     root: usize,
     /// The take that plays the attack.
     take: usize,
     pos: f64,
     step: f64,
+    /// The frame it enters on: a section's added player waits for it, silent.
     born: u64,
+    /// The Bloom it was struck with; none in a slur, which has no attack.
+    bloom: f64,
     strike: f32,
     own: Own,
     dynamic: f32,
@@ -283,12 +303,15 @@ impl Voice {
             stolen: false,
             key: 0,
             age: 0,
+            player: 0,
+            gains: [1.0; 2],
             amp: 0.0,
             root: 0,
             take: 0,
             pos: 0.0,
             step: 0.0,
             born: 0,
+            bloom: 0.0,
             strike: 0.0,
             own: Own {
                 velocity: 0.0,
@@ -320,17 +343,22 @@ impl Voice {
         let dynamic = dynamic(strike, breath);
         let x = position(&law.centres, f64::from(dynamic) * 127.0, 0.0);
         // The take that supplies at least half the amplitude of the mix plays the attack.
-        let (_, share) = law.blend(s.root, x);
+        let (own, share) = law.blend(s.root, x);
+        let even = (law.blend(s.like, x).0 / own) as f32;
         let amp = law.levels[s.root].amp;
         *self = Self {
             active: true,
             key: s.key,
             age: s.age,
+            player: s.player,
+            gains: s.gains.map(|g| g * even),
             root: s.root,
             take: usize::from(share[1] * amp[1] >= share[0] * amp[0]),
             pos: s.slur.map_or(f64::from(set.pre_roll_frames), |s| s.pos),
             step: s.step,
-            born: s.now,
+            born: s.now + s.slur.map_or(s.delay, |_| 0),
+            bloom: s.slur.map_or(law.bloom, |_| 0.0),
+            power: s.slur.is_some_and(|s| s.power),
             strike,
             dynamic,
             join: f32::from(s.slur.is_some()),
@@ -423,17 +451,22 @@ impl Voice {
         }
         // Deeper with more breath, and gone until about 0.4 s in.
         let vib = law.vibrato * (0.5 + 0.5 * f64::from(breath));
-        let vib = vib * self.vibrato.step(now - self.born, law.vibrato_hz, law.rate);
+        let elapsed = now.saturating_sub(self.born);
+        let vib = vib * self.vibrato.step(elapsed, law.vibrato_hz, law.rate);
         let root = &set.roots[self.root];
         if self.join > 0.0 || self.pos >= root.settled.unwrap_or(0) as f64 {
             self.join = (self.join + law.join_step).min(1.0);
         }
         let x = position(&law.centres, f64::from(self.dynamic) * 127.0, 0.0);
         let (a, mixed) = law.blend(self.root, x);
-        let tilt_db = tilt_db(x, self.take, &root.gaps);
+        // Bloom opens the tilt of the take that attacks alone, by a figure of its own: in some
+        // roots the measured gap between the takes is nothing, or the loud one is the darker.
+        let t = (elapsed as f64 / (BLOOM_SECS * law.rate)).min(1.0);
+        let shut = self.bloom * (1.0 - t * t * (3.0 - 2.0 * t));
+        let tilt_db = tilt_db(x, self.take, &root.gaps) - BLOOM_DB * shut;
         let alone = a / law.levels[self.root].amp[self.take]
             * f64::from(root.samples[self.take].level_keep(tilt_db));
-        let (cents, db) = self.drift.at(now - self.born, law.rate);
+        let (cents, db) = self.drift.at(elapsed, law.rate);
         let (dip, lift, semis) = self.transition.at(now);
         let (cents, db) = (cents + VIBRATO_CENTS * vib, db + VIBRATO_DB * vib + dip);
         let (j, drift_gain) = (f64::from(self.join), db_to_gain_f64(db));
@@ -484,6 +517,7 @@ impl Voice {
         let used = [0, 1].map(|t| self.from.w[t] != 0.0 || self.to.w[t] != 0.0);
         let tune = f64::from(self.own.expressions.tune_ratio());
         self.own.expressions.begin_playing();
+        let [pl, pr] = self.gains;
         for i in 0..left.len() {
             if self.fade_step != 0.0 {
                 self.fade -= self.fade_step;
@@ -496,6 +530,10 @@ impl Voice {
             if self.decay < RELEASE_FLOOR {
                 self.active = false;
                 return;
+            }
+            // A waiting player falls with its note all the same, so the players end together.
+            if now + (i as u64) < self.born {
+                continue;
             }
             if self.rise < 1.0 {
                 self.rise = (self.rise + self.rise_step).min(1.0);
@@ -544,9 +582,10 @@ impl Voice {
                 self.tilt.reset();
             }
             let (gl, gr) = if self.own.expressions.gains_are_unity() {
-                (1.0, 1.0)
+                (pl, pr)
             } else {
-                self.own.expressions.next_gains()
+                let (gl, gr) = self.own.expressions.next_gains();
+                (gl * pl, gr * pr)
             };
             let level = self.fade * self.rise;
             let level = if self.power {

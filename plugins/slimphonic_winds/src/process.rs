@@ -14,7 +14,7 @@
 //!   both controllers back to 0.
 //! - Play, Glide, Vibrato and Vibrato rate go to every engine (`wind_core::Engine`'s setters).
 //! - Level is the plugin's output gain, a 10 ms one-pole glide per sample.
-//! - Tune shapes notes that start afterwards.
+//! - Tune, Section and Bloom shape notes that start afterwards.
 
 use crate::loader::Loader;
 use crate::params::*;
@@ -167,6 +167,12 @@ impl AudioState {
             PARAM_VIBRATO | PARAM_VIBRATO_RATE => {
                 for engine in self.engines.iter_mut().flatten() {
                     engine.set_vibrato(self.p[PARAM_VIBRATO], self.p[PARAM_VIBRATO_RATE]);
+                }
+            }
+            PARAM_SECTION | PARAM_BLOOM => {
+                for engine in self.engines.iter_mut().flatten() {
+                    engine.set_section(self.p[PARAM_SECTION] == 1.0);
+                    engine.set_bloom(self.p[PARAM_BLOOM]);
                 }
             }
             _ => {}

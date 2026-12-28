@@ -15,9 +15,10 @@
 //! first (a note ending where another starts does not overlap it), and in a line only the highest
 //! note-on sounds, the others being held keys the line returns to.
 
+use crate::life::entry_ms;
 use crate::transition::{Family, Transition};
 use crate::voice::{Law, Own, Slide, Slur, Start, Voice};
-use note_expression::{Kind, NoteStack};
+use note_expression::{balance_gains, Kind, NoteStack};
 use piano_core::frame_queue::{FrameQueue, Overflow};
 use piano_core::grid::{self, GRID};
 use piano_core::keymap::{self, KeyPlan};
@@ -26,6 +27,14 @@ use std::sync::Arc;
 
 /// Notes sounding at once; the next takes the quietest.
 pub const MAX_NOTES: usize = 16;
+/// The players of a section note: the key's own root, then its neighbours.
+const PLAYERS: usize = 3;
+/// Per player its detune in cents and its pan (-1..1), the first as a note without a section
+/// plays (tuned by ear, the owner's to change).
+const DETUNE_CENTS: [f64; PLAYERS] = [0.0, -6.0, 7.0];
+const PANS: [f32; PLAYERS] = [0.0, -0.3, 0.3];
+/// A note struck, no player of it slurred.
+const ATTACK: [Option<Slur>; PLAYERS] = [None; PLAYERS];
 /// The bend's range in semitones either way.
 pub const MAX_BEND: f64 = 2.0;
 /// Tune's range in cents either way.
@@ -87,13 +96,35 @@ struct Pending {
     transition: Transition,
 }
 
+/// What every key's players play: its nearest root, then the roots beside that one (at either end
+/// of the set the two on the inner side), each a recording of its own.
+pub(crate) fn section_plan(set: &SoundSet, rate: f64) -> Box<[[Option<KeyPlan>; PLAYERS]]> {
+    let count = set.roots.len();
+    let players = |(key, own): (usize, KeyPlan)| {
+        let first = (own.root.saturating_sub(1)).min(count.saturating_sub(PLAYERS));
+        let mut beside = (first..count.min(first + PLAYERS)).filter(|&r| r != own.root);
+        std::array::from_fn(|p| {
+            let root = if p == 0 {
+                return Some(own);
+            } else {
+                beside.next()?
+            };
+            let ratio = keymap::ratio(set, key as u8, root, DETUNE_CENTS[p], rate);
+            Some(KeyPlan { root, ratio })
+        })
+    };
+    (0..).zip(keymap::plan(set, rate)).map(players).collect()
+}
+
 pub struct Engine {
     set: Arc<SoundSet>,
-    plan: [KeyPlan; 128],
+    /// Per key, what each player of a section plays; the first alone without one.
+    plan: Box<[[Option<KeyPlan>; PLAYERS]]>,
+    section: bool,
     /// The lowest and highest root: the keys that sound.
     range: (u8, u8),
     law: Law,
-    /// Room for the notes and as many again that are fading out.
+    /// A voice per player: room for the notes and as many again that are fading out.
     voices: Box<[Voice]>,
     events: FrameQueue<Event, EVENTS>,
     /// The events due on the frame being applied, in the order they apply.
@@ -124,11 +155,12 @@ impl Engine {
         let midis = set.roots.iter().map(|r| r.midi);
         let law = Law::new(&set, sample_rate);
         Self {
-            plan: keymap::plan(&set, sample_rate),
+            plan: section_plan(&set, sample_rate),
+            section: false,
             range: (midis.clone().min().unwrap_or(0), midis.max().unwrap_or(0)),
             held: vec![law.own(0.0); 128].into_boxed_slice(),
             law,
-            voices: vec![Voice::idle(); 2 * MAX_NOTES].into_boxed_slice(),
+            voices: vec![Voice::idle(); 2 * MAX_NOTES * PLAYERS].into_boxed_slice(),
             events: FrameQueue::new(Overflow::Drop),
             batch: Vec::with_capacity(EVENTS),
             play: Play::Chords,
@@ -226,6 +258,18 @@ impl Engine {
         if !depth.is_nan() && !hz.is_nan() {
             self.law.vibrato = depth.clamp(0.0, 1.0);
             self.law.vibrato_hz = hz.clamp(0.1, 20.0);
+        }
+    }
+
+    /// Whether a note is three players (`section_plan`); for the notes that start from now on.
+    pub fn set_section(&mut self, on: bool) {
+        self.section = on;
+    }
+
+    /// How dark (0..1) a note struck from now on starts before it opens.
+    pub fn set_bloom(&mut self, bloom: f64) {
+        if !bloom.is_nan() {
+            self.law.bloom = bloom.clamp(0.0, 1.0);
         }
     }
 
@@ -346,7 +390,7 @@ impl Engine {
         if let (Some(to), true) = (to, struck.is_some() || restart) {
             // An attack ends the slur still gliding: its new note never enters.
             self.pending = None;
-            self.start(to, now, None);
+            self.start(to, now, ATTACK);
         }
     }
 
@@ -368,7 +412,7 @@ impl Engine {
                 if self.lines() {
                     self.frame.struck = Some(key);
                 } else {
-                    self.start(key, now, None);
+                    self.start(key, now, ATTACK);
                 }
             }
             Event::On { .. } => {}
@@ -396,8 +440,8 @@ impl Engine {
             }
             Event::Express { key, kind, value } => {
                 self.held[usize::from(key & 0x7F)].express(kind, value);
-                let newest = self.voices.iter_mut().filter(|v| v.counts_on(key));
-                if let Some(v) = newest.max_by_key(|v| v.age) {
+                // One note, its players: a key struck again stole the older one.
+                for v in self.voices.iter_mut().filter(|v| v.counts_on(key)) {
                     v.express(kind, value);
                 }
             }
@@ -429,24 +473,24 @@ impl Engine {
         }
     }
 
-    /// The newest note on `key` that is not letting go: the one the line sounds.
-    fn line_voice(&self, key: u8) -> Option<usize> {
-        let on_key = (self.voices.iter().enumerate()).filter(|(_, v)| v.counts_on(key));
-        on_key
-            .filter(|(_, v)| !v.releasing())
-            .max_by_key(|(_, v)| v.age)
-            .map(|(i, _)| i)
+    /// The voice of `player` in the note on `key` that is not letting go: the one the line sounds.
+    fn line_voice(&self, key: u8, player: usize) -> Option<usize> {
+        (self.voices.iter()).position(|v| v.counts_on(key) && v.player == player && !v.releasing())
+    }
+
+    /// The root `player` plays `key` with and its step, if a note struck now has that player.
+    fn part(&self, key: u8, player: usize) -> Option<(usize, f64)> {
+        let plan = self.plan[usize::from(key)][player].filter(|_| player == 0 || self.section)?;
+        Some((plan.root, plan.ratio * self.tune_ratio))
     }
 
     /// Moves the line from the note sounding on `from` to `to` with no attack: `to` enters in
     /// its steady part, in phase with `from`, and the two cross-fade on one gliding pitch.
     /// False when nothing sounds on `from` to slur from.
     fn slur(&mut self, from: u8, to: u8, now: u64) -> bool {
-        let Some(i) = self.line_voice(from) else {
+        let Some(i) = self.line_voice(from, 0) else {
             return false;
         };
-        let plan = self.plan[usize::from(to)];
-        let step = plan.ratio * self.tune_ratio;
         let transition = Transition::new(
             self.family,
             from,
@@ -455,24 +499,28 @@ impl Engine {
             now,
             &self.law,
         );
-        let old = &mut self.voices[i];
-        old.set_transition(transition);
+        let semitones = self.voices[i].slide();
         // Where `to` must start so both sound the same pitch, and how the line then moves. Passing
         // partials step the pitch themselves, so no glide runs under them; the trombone never
         // glides between positions.
-        let gap = f64::from(from) + old.slide() - f64::from(to);
+        let gap = f64::from(from) + semitones - f64::from(to);
         let cells = if transition.steps() || transition.no_glide {
             0
         } else {
             self.law.glide_cells
         };
-        if cells > 0 {
-            // The old note glides the whole way by grains; the new one enters then, unbent.
+        // The old note glides the whole way by grains and the new one enters then, unbent; or it
+        // moves over one grid cell: a jump in one frame ticks.
+        let over = cells.max(1);
+        for old in (self.voices.iter_mut()).filter(|v| v.counts_on(from) && !v.releasing()) {
+            old.set_transition(transition);
             old.set_slide(Slide {
-                semitones: old.slide(),
-                rate: -gap / f64::from(cells),
-                cells,
+                semitones,
+                rate: -gap / f64::from(over),
+                cells: over,
             });
+        }
+        if cells > 0 {
             let at = now + self.law.glide_cells_frames();
             self.pending = Some(Pending {
                 at,
@@ -482,24 +530,41 @@ impl Engine {
             });
             return true;
         }
-        // Over one grid cell: a jump in one frame ticks.
-        old.set_slide(Slide {
-            semitones: old.slide(),
-            rate: -gap,
-            cells: 1,
-        });
         // A jump ends the glide still running: its end would strike the new key again.
         self.pending = None;
-        old.steal(self.law.slur_step);
-        let period = self.law.period_frames(f64::from(to));
-        let pos = old.phase_match(&self.set, (plan.root, step, period), now);
-        let slur = Slur {
-            pos,
-            slide: Slide::default(),
-            transition,
-        };
-        self.start(to, now, Some(slur));
+        self.cross_fade(from, to, now, transition, false);
         true
+    }
+
+    /// Every player of the note on `from` fades out while the same player of `to` enters in phase
+    /// with it, or attacks when there is none. `glided`: the old note is matched as its grains sound.
+    fn cross_fade(&mut self, from: u8, to: u8, now: u64, transition: Transition, glided: bool) {
+        let period = self.law.period_frames(f64::from(to));
+        let slurs = std::array::from_fn(|p| {
+            let i = self.line_voice(from, p)?;
+            let slur = self.part(to, p).map(|(root, step)| {
+                let new = (root, step, period);
+                let channel = (self.breath, self.bend_ratio());
+                let old = &mut self.voices[i];
+                let (pos, like) = if glided {
+                    old.phase_match_rendered(&self.set, &self.law, channel, now, new)
+                } else {
+                    (old.phase_match(&self.set, new, now), 1.0)
+                };
+                // Two waves that do not agree add in power, and the fade follows suit.
+                let power = like < POOR_MATCH;
+                old.power = if glided { power } else { old.power };
+                Slur {
+                    pos,
+                    slide: Slide::default(),
+                    transition,
+                    power,
+                }
+            });
+            self.voices[i].steal(self.law.slur_step);
+            slur
+        });
+        self.start(to, now, slurs);
     }
 
     /// The end of a glide: the old note, now at the new note's pitch, fades out over the
@@ -514,7 +579,7 @@ impl Engine {
         match self.stack.top() {
             Some(held) if held != p.to => {
                 if !self.slur(p.from, held, now) {
-                    self.start(held, now, None);
+                    self.start(held, now, ATTACK);
                 }
                 return;
             }
@@ -524,85 +589,73 @@ impl Engine {
             }
             Some(_) => {}
         }
-        let Some(i) = self.line_voice(p.from) else {
-            self.start(p.to, now, None);
-            return;
-        };
-        let plan = self.plan[usize::from(p.to)];
-        let rate = plan.ratio * self.tune_ratio;
-        let period = self.law.period_frames(f64::from(p.to));
-        let (pos, like) = self.voices[i].phase_match_rendered(
-            &self.set,
-            &self.law,
-            (self.breath, self.bend_ratio()),
-            now,
-            (plan.root, rate, period),
-        );
-        self.voices[i].steal(self.law.slur_step);
-        // Two waves that do not agree add in power, not amplitude, so the fade follows suit.
-        let power = like < POOR_MATCH;
-        self.voices[i].power = power;
-        let slur = Slur {
-            pos,
-            slide: Slide::default(),
-            transition: p.transition,
-        };
-        let new = self.start(p.to, now, Some(slur));
-        self.voices[new].power = power;
+        self.cross_fade(p.from, p.to, now, p.transition, true);
     }
 
-    /// Starts a note and says which voice it took.
-    fn start(&mut self, key: u8, now: u64, slur: Option<Slur>) -> usize {
+    /// Starts a note, each of its players slurred or (`None`) struck.
+    fn start(&mut self, key: u8, now: u64, slurs: [Option<Slur>; PLAYERS]) {
         // A note after silence starts on the bend, with no glide in from where it last was.
         if self.voices.iter().all(|v| !v.active) {
             self.bend_now = self.bend;
         }
         self.steal_key(key);
         let step = self.law.steal_step;
-        if self.voices.iter().filter(|v| v.counted()).count() >= MAX_NOTES {
-            let quietest = self
-                .voices
-                .iter_mut()
-                .filter(|v| v.counted())
+        // A note counts, and is judged, by its first player; it goes with all of them.
+        let notes = || (self.voices.iter()).filter(|v| v.counted() && v.player == 0);
+        if notes().count() >= MAX_NOTES {
+            let quietest = notes()
                 .min_by(|a, b| {
                     // A note already letting go goes before a held one.
                     (!a.releasing())
                         .cmp(&!b.releasing())
                         .then(a.level().total_cmp(&b.level()))
                         .then(a.age.cmp(&b.age))
-                });
-            if let Some(v) = quietest {
+                })
+                .map(|v| v.age);
+            for v in (self.voices.iter_mut()).filter(|v| v.counted() && Some(v.age) == quietest) {
                 v.steal(step);
             }
         }
-        // A slot that is free, else the one nearest silence.
-        let slot = self
-            .voices
-            .iter()
-            .position(|v| !v.active)
-            .unwrap_or_else(|| {
-                let level = |i: &usize| self.voices[*i].level();
-                (0..self.voices.len())
-                    .min_by(|a, b| level(a).total_cmp(&level(b)))
-                    .unwrap_or(0)
-            });
-        let plan = self.plan[usize::from(key)];
         let strikes = self.strikes[usize::from(key)];
         self.strikes[usize::from(key)] = strikes.wrapping_add(1);
         self.next_age += 1;
-        let start = Start {
-            key,
-            age: self.next_age,
-            root: plan.root,
-            step: plan.ratio * self.tune_ratio,
-            strikes,
-            own: self.held[usize::from(key)],
-            now,
-            slur,
-        };
-        let (breath, bend) = (self.breath, self.bend_ratio());
-        self.voices[slot].start(start, &self.set, &self.law, breath, bend);
-        slot
+        let parts: [_; PLAYERS] = std::array::from_fn(|p| self.part(key, p));
+        let players = parts.iter().flatten().count();
+        // Without a section a note has the slots it always had, so it steals as it always did.
+        let sections = players > 1 || self.voices.iter().any(|v| v.active && v.player > 0);
+        let room = 2 * MAX_NOTES * if sections { PLAYERS } else { 1 };
+        for (player, (root, step)) in (0..).zip(parts).filter_map(|(p, part)| Some((p, part?))) {
+            // A slot that is free, else the one nearest silence, never another of this note's.
+            let voices = &self.voices[..room];
+            let slot = voices.iter().position(|v| !v.active).unwrap_or_else(|| {
+                (0..room)
+                    .filter(|&i| voices[i].age != self.next_age)
+                    .min_by(|&a, &b| voices[a].level().total_cmp(&voices[b].level()))
+                    .unwrap_or(0)
+            });
+            // Detuned players add in power: each by 1 / sqrt(their count), at any pan's own power.
+            let (l, r) = balance_gains(PANS[player]);
+            let gain = (2.0 / ((l * l + r * r) * players as f32)).sqrt();
+            // Every player drifts, sways and enters by draws of its own.
+            let strikes = strikes ^ (player as u32) << 30;
+            let entry = self.law.frames(entry_ms(key, strikes));
+            let start = Start {
+                key,
+                age: self.next_age,
+                root,
+                step,
+                strikes,
+                own: self.held[usize::from(key)],
+                now,
+                slur: slurs[player],
+                player,
+                gains: [l * gain, r * gain],
+                delay: if player == 0 { 0 } else { entry },
+                like: parts[0].map_or(root, |(first, _)| first),
+            };
+            let (breath, bend) = (self.breath, self.bend_ratio());
+            self.voices[slot].start(start, &self.set, &self.law, breath, bend);
+        }
     }
 
     /// Writes the next frames, replacing what the buffers held; the shorter sets how many.
