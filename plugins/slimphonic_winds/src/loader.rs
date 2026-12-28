@@ -6,8 +6,9 @@
 //! and `process` neither allocates nor frees. A set that is missing silences that instrument and
 //! is reported.
 
-use crate::params::{FAMILIES, INSTRUMENT_COUNT};
+use crate::params::{FAMILIES, INSTRUMENT_COUNT, TRIM_DB};
 use clap_abi::{ClapHost, ClapHostLog, CLAP_EXT_LOG, CLAP_LOG_ERROR, CLAP_LOG_INFO};
+use decibel::db_to_gain_f64;
 pub(crate) use piano_core::shared::LoadFailure;
 use piano_core::SoundSet;
 use rt_handoff::Mailbox;
@@ -51,6 +52,14 @@ pub(crate) fn load_set_in(sounds: &Path, instrument: usize) -> SetResult {
         );
     }
     Ok(set)
+}
+
+/// An engine that plays `set` as `instrument`: its slurs and its gain.
+pub(crate) fn engine(set: Arc<SoundSet>, rate: f64, instrument: usize) -> Engine {
+    let mut engine = Engine::new(set, rate);
+    engine.set_family(FAMILIES[instrument]);
+    engine.set_gain(db_to_gain_f64(TRIM_DB[instrument]) as f32);
+    engine
 }
 
 /// The set of `instrument`: beside the `.clap` for real, the synthetic one in tests.
@@ -268,11 +277,8 @@ impl Loader {
                 }
                 let generation = self.generation();
                 let rate = f64::from_bits(self.rate.load(Ordering::Relaxed));
-                let engine = load_set(usize::from(want)).map(|set| {
-                    let mut engine = Engine::new(set, rate);
-                    engine.set_family(FAMILIES[usize::from(want)]);
-                    engine
-                });
+                let instrument = usize::from(want);
+                let engine = load_set(instrument).map(|set| engine(set, rate, instrument));
                 let (engine, failure) = match engine {
                     Ok(engine) => (Some(engine), None),
                     Err(failure) => (None, Some(failure)),

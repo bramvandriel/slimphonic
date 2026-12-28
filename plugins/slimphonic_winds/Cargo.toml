@@ -25,6 +25,12 @@ alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
 test_tmp = { path = "../../crates/test_tmp" }
 wav_writer = { path = "../../crates/wav_writer" }
+loudness = { path = "../../crates/loudness" }
+
+# The loudness test decodes the committed sets and renders seconds of each; unoptimised
+# that takes far longer.
+[profile.test]
+opt-level = 2
 
 [profile.release]
 opt-level = 2

@@ -75,6 +75,12 @@ pub(crate) const KEY_RANGES: [(u8, u8); INSTRUMENT_COUNT] = [
     (58, 81),
 ];
 
+/// Per instrument the gain in dB, part of its engine's notes (Level reads 0 on each): one
+/// phrase is about as loud on all, the muted trumpets about 4.5 LU under the open one.
+/// The tuba's is set on its low register, where bass lines are: higher up it is louder.
+pub(crate) const TRIM_DB: [f64; INSTRUMENT_COUNT] =
+    [-2.0, -2.0, -2.0, -3.5, -7.0, 5.0, 5.5, 2.5, 0.5, 0.5, 6.5];
+
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     // Not automatable: a set is decoded on a worker, so a change never lands on its beat.
     ParamSpec::choice("Instrument", &INSTRUMENT_NAMES, 0).with_flags(CLAP_PARAM_IS_STEPPED),

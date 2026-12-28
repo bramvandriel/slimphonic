@@ -439,11 +439,47 @@ fn the_playable_keys_are_the_chosen_instruments_lowest_to_highest_root() {
     }
 }
 
+fn committed_set(instrument: usize) -> std::sync::Arc<piano_core::SoundSet> {
+    let sounds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sounds");
+    load_set_in(&sounds, instrument).expect("the committed set loads")
+}
+
+/// The integrated loudness (LUFS) of a 10 s phrase in the middle of `instrument`'s keys.
+fn phrase_loudness(instrument: usize) -> f64 {
+    const STEPS: [u8; 18] = [0, 2, 4, 7, 5, 4, 2, 0, 7, 9, 12, 11, 9, 7, 4, 5, 2, 0];
+    const VELOCITIES: [u8; 18] = [7, 6, 8, 9, 5, 6, 7, 8, 5, 7, 9, 6, 5, 8, 6, 7, 5, 8];
+    const TENTHS: [usize; 18] = [6, 3, 5, 10, 3, 3, 4, 8, 6, 5, 10, 3, 3, 7, 5, 4, 5, 10];
+    let (lowest, highest) = KEY_RANGES[instrument];
+    let octave = ((f64::from(lowest + highest) / 2.0 - 6.0) / 12.0).round() as u8;
+    let mut engine = crate::loader::engine(committed_set(instrument), 48_000.0, instrument);
+    let mut meter = loudness::LoudnessMeter::new(48_000, 2);
+    for ((step, velocity), tenths) in STEPS.into_iter().zip(VELOCITIES).zip(TENTHS) {
+        let (mut l, mut r) = (vec![0.0f32; tenths * 4800], vec![0.0f32; tenths * 4800]);
+        engine.note_on(12 * octave + step, f64::from(velocity) * 12.7, 0);
+        engine.render(&mut l, &mut r);
+        engine.note_off(12 * octave + step, 0);
+        let frames: Vec<f32> = l.iter().zip(&r).flat_map(|(&l, &r)| [l, r]).collect();
+        meter.push_interleaved(&frames);
+    }
+    meter.integrated_lufs()
+}
+
+#[test]
+fn the_instruments_are_equally_loud_and_the_muted_trumpets_a_step_under_the_open_one() {
+    let loudness: [f64; INSTRUMENT_COUNT] = std::array::from_fn(phrase_loudness);
+    let (open, mutes) = loudness.split_at(9);
+    let loudest = open.iter().copied().fold(f64::MIN, f64::max);
+    let quietest = open.iter().copied().fold(f64::MAX, f64::min);
+    assert!(loudest - quietest <= 3.0, "{loudness:.1?}");
+    for mute in mutes {
+        assert!((3.0..=6.0).contains(&(open[0] - mute)), "{loudness:.1?}");
+    }
+}
+
 #[test]
 fn the_key_ranges_are_the_committed_sets_lowest_and_highest_root() {
-    let sounds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sounds");
     for (instrument, range) in KEY_RANGES.into_iter().enumerate() {
-        let set = load_set_in(&sounds, instrument).expect("the committed set loads");
+        let set = committed_set(instrument);
         let roots = set.roots.iter().map(|r| r.midi);
         let found = (roots.clone().min().unwrap_or(255), roots.max().unwrap_or(0));
         assert_eq!(found, range, "{}", SET_DIRS[instrument]);

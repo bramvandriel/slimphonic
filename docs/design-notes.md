@@ -4470,6 +4470,27 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   partials beat at about 1.5 to 3.3 Hz at A4). 4 to 6 he judged artificial (above).
 - **An idea, not decided:** a "Synth" amount that mixes two detuned saws (`chaos_osc`, `biquad`) under
   the recordings, about 150 to 200 lines. First Bram tries a Triadic track under a Winds track.
+- **Equal loudness** (Bram, 2026-12-28: "they do not sound as loud / differences are too large to not
+  notice"; "Mutes: they can be 3 to 6 dB lower than their open trumpet counterpart; try to close the gap
+  a bit but not entirely"): `TRIM_DB` (`params.rs`), a gain per instrument in its engine, so Level reads
+  0.0 dB on each and the engine ringing out after a switch keeps its own. Measured as integrated loudness
+  (BS.1770, `crates/loudness`; dB(A) was not the target, its curve takes too much off a tuba) of one 10 s
+  phrase through the plugin at 48 kHz, the same notes moved by octaves into each middle. The common point
+  is the median of the eleven values before (-22.4 LUFS). The tuba's trim is set on its low register: at
+  the phrase's keys (48 to 60) it is 3 to 5 LU louder than at 36 to 46, where bass lines are and where,
+  untrimmed there, it read 2 to 5 LU under the horn and bassoon. Over all roots and three chord shapes
+  the worst four-note chord at full velocity was the trumpet at +6.0 dBTP and is now the tuba at +5.5
+  (root 58), then the trombone at +4.9. Shorter phrases (8 notes) read up to 4 LU differently.
+
+  | | Trumpet | Sax | Clarinet | Flute | Bassoon | Oboe | Horn | Tuba | Trombone | Straight | Harmon |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | LUFS before | -20.6 | -20.5 | -20.6 | -19.0 | -15.5 | -27.5 | -28.1 | -22.4 | -23.0 | -27.5 | -33.4 |
+  | Trim, dB | -2.0 | -2.0 | -2.0 | -3.5 | -7.0 | +5.0 | +5.5 | +2.5 | +0.5 | +0.5 | +6.5 |
+  | LUFS after | -22.6 | -22.5 | -22.6 | -22.5 | -22.5 | -22.5 | -22.6 | -19.9 | -22.5 | -27.0 | -26.9 |
+
+  Not evened: the spread inside an instrument (held notes over its range; flute up to 32 LU, its low keys;
+  trumpet 23 LU at velocity 0.4). It is in the VSCO recordings themselves (flute C4 to A6 -54 to -26 dB
+  soft), not a fault; evening it needs per-key gains.
 
 ## 20261221. Drag and drop in one shape (`plans/20261221.DragAndDrop.md`, 2026-12-21 to 12-22)
 

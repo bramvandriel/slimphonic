@@ -16,7 +16,7 @@
 //! - Level is the plugin's output gain, a 10 ms one-pole glide per sample.
 //! - Tune and Section shape notes that start afterwards.
 
-use crate::loader::Loader;
+use crate::loader::{self, Loader};
 use crate::params::*;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_SLEEP};
@@ -101,11 +101,7 @@ impl AudioState {
         set: Option<Arc<SoundSet>>,
     ) {
         self.engines = [
-            set.map(|set| {
-                let mut engine = Engine::new(set, sample_rate);
-                engine.set_family(FAMILIES[instrument]);
-                engine
-            }),
+            set.map(|set| loader::engine(set, sample_rate, instrument)),
             None,
         ];
         self.loader

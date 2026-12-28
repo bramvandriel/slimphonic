@@ -186,6 +186,8 @@ pub struct Engine {
     bend: f64,
     bend_now: f64,
     tune_ratio: f64,
+    /// Every note's gain, the caller's balance between instruments.
+    gain: f32,
     pending: Option<Pending>,
 }
 
@@ -215,6 +217,7 @@ impl Engine {
             bend: 0.0,
             bend_now: 0.0,
             tune_ratio: 1.0,
+            gain: 1.0,
             pending: None,
             set,
         }
@@ -292,6 +295,11 @@ impl Engine {
     /// Whose transition a slur gets (rule 7b); `Plain` is the plain slur. From the next slur on.
     pub fn set_family(&mut self, family: Family) {
         self.family = family;
+    }
+
+    /// Scales the notes that start from now on (1: the set's own level).
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
     }
 
     /// The vibrato's depth (0..1, 0 is none) and rate in Hz, for every sounding and new note.
@@ -688,7 +696,7 @@ impl Engine {
                     .unwrap_or(0)
             });
             // Detuned players add in power.
-            let gain = (1.0 / players as f32).sqrt();
+            let gain = (1.0 / players as f32).sqrt() * self.gain;
             // Every player drifts, sways and enters by draws of its own.
             let strikes = strikes ^ (player as u32 % 4) << 30 ^ (player as u32 / 4) << 29;
             let entry = self.law.frames(entry_ms(key, strikes));
