@@ -1340,7 +1340,7 @@ name): one labelled row of pills per instrument family (Trumpet: Open, Straight,
 family, so a new one is one line; a family without an instrument draws no row), each pill one Instrument value and only the chosen
 one lit, every instrument pill one width (measured over all planned names, so the rows
 stay columns when instruments arrive), the credits behind the (i) mark at the end of the first row, a rule under the rows
-(`widgets::selector_rule`, the Piano's too), five knobs (Breath, Vibrato, Vibrato rate, Level, and Section, the players on each key, 1 to 6, its number in the
+(`widgets::selector_rule`, the Piano's too), five knobs (Breath, Vibrato, Vibrato rate, Level, and Section, the players on each key, 1 to 3, its number in the
 knob's centre) and, as a sixth column under the caption "Play", one tri-state one-line pill twice a knob's face wide, centred on the knob faces (`control_cycle_pill`:
 "Mono" unlit for Chords, lit for Mono, "Glide" bright; one hover) and the key strip with only
 the chosen instrument's keys lit. Texts: `winds.*` in the texts file. A failed set load replaces the knobs with one line.

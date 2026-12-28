@@ -4456,6 +4456,9 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   doubled the same recording anyway. Then "Add 4 to 6 as plain unison": a double is the same recording as
   its original at +4, +2 and -4 cents, with its own entry, drift and vibrato; a missing neighbour takes its
   double with it.
+- **Section stops at 3 for now** (Bram, 2026-12-28, after listening): "for now limit the Section to 3. Too
+  many artefacts and 'artificial vibes' beyond 3. Keep the code though; maybe we'll come up with something
+  better later". The plugin's parameter ends at 3; 4 to 6 stay in `wind_core`, tested and benched.
 - **Bloom is not in** (Bram, 2026-12-28: "Section only"): it had to be built on the tone tilt, and made a
   trumpet note's first 50 ms only 0.1 to 0.5 dB darker.
 - **Older songs** (Bram, 2026-12-28: "Accept (Recommended)"): the changed control list makes the plugin
@@ -4463,8 +4466,8 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   it as a warning.
 - **The panel** (Bram, 2026-12-28) has Section as its fifth knob, and one Trumpet row (Open, Straight,
   Harmon) in place of a Trumpet pill under Brass and a "Trumpet mute" row.
-- **Open for Bram's ear:** whether Section sounds like a section or like a chorus (computed: partials beat
-  at about 1.5 to 3.3 Hz at A4).
+- **Open for Bram's ear:** whether Section at 2 and 3 sounds like a section or like a chorus (computed:
+  partials beat at about 1.5 to 3.3 Hz at A4). 4 to 6 he judged artificial (above).
 - **An idea, not decided:** a "Synth" amount that mixes two detuned saws (`chaos_osc`, `biquad`) under
   the recordings, about 150 to 200 lines. First Bram tries a Triadic track under a Winds track.
 

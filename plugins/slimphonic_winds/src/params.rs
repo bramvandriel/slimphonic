@@ -85,7 +85,8 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Glide", 0.0, 60.0, 15.0),
     ParamSpec::new("Vibrato", 0.0, 1.0, 0.0),
     ParamSpec::new("Vibrato rate", 3.0, 8.0, 5.5),
-    ParamSpec::new("Section", 1.0, 6.0, 1.0).stepped(),
+    // The engine goes on to 6 (a detuned double of each player), which sounded artificial.
+    ParamSpec::new("Section", 1.0, 3.0, 1.0).stepped(),
 ];
 
 /// The instrument an Instrument value picks (a NaN is the trumpet, an out-of-range value the

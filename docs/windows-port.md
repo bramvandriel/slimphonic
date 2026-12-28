@@ -72,8 +72,8 @@ Before each commit: `scripts/ritual.sh --auto`.
   which are taller for it (`sample_analysis.rs`, `ui/widgets/note_strip.rs`, `ui/tracks/note_strips.rs`,
   `RowLayout::strip_height` in `track_layout.rs`). The names follow the "Note names" setting and are
   near-white everywhere; on the Tracks lanes they stand on an opaque fill in the track's darkened colour.
-- Slim Wind Instruments has a Section knob, 1 to 6 players per key: 2 and 3 add the neighbouring
-  recordings, 4 to 6 a detuned unison double of each player, ever wider. Its panel has one Trumpet row
+- Slim Wind Instruments has a Section knob, 1 to 3 players per key: 2 and 3 add the neighbouring
+  recordings. Its panel has one Trumpet row
   (Open, Straight, Harmon) ("Slim Winds: the first listen").
 - The Sample editor has the clip's fade handles, and ticks and counts the onsets Keep onsets kept
   (`ui/tracks/sample_editor_window.rs`; `Baked::onsets`, `ClipAudio::onsets`).
@@ -115,6 +115,8 @@ Entries 1 to 6 are described in `docs/design-notes.md`.
    `SlimphonicApp::for_test()` (`main.rs`) and the rescan tests in `app_web_catalog/tests.rs`. They need
    the scan roots (`scan_roots` of each format) redirected to a temp folder.
 8. On Windows only:
+   - rebuild the Windows `winds.clap` (`scripts\rebuild-clap.ps1 winds`): its Section still goes to 6,
+     and its contract test is red until then;
    - a clean shut-down of the sandbox child, which is killed today: it gets 4 seconds ("Plugin sandbox
      on Windows");
    - extra outputs, two monitors, and an installer, which also registers `.slimphonic` (`slimphonic
@@ -152,9 +154,8 @@ Entries 1 to 6 are described in `docs/design-notes.md`.
   "What a MIDI clip plays on"). He asked on 2026-12-28 whether it still can be; not decided.
 - A choice by ear: whether Detect keeps folding a root it is certain of into A3..F5 ("Comparing the two
   pitch detectors on the Starter Pack").
-- A listen to the Section knob ("Slim Winds: the first listen"): steps 2 and 3 against 4 to 6, a section
-  or a chorus; the doubles' detunes (+4, +2 and -4 cents) and the 0.6 width at 6, both set by
-  calculation, not by ear; slurs in Mono glide; the horn, where some keys have fewer players.
+- A listen to the Section knob ("Slim Winds: the first listen"): steps 2 and 3, a section or a chorus;
+  slurs in Mono glide; the horn, where some keys have fewer players.
 - A listen: a Triadic track under a Winds track for the "Synth" idea, which stays an idea (same entry).
 
 ## The cross-check of 2026-12-20

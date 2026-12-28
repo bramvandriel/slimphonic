@@ -155,9 +155,9 @@ fn section_turns_in_whole_steps_as_one_undo_step_on_the_knobs_one_line() {
         seen.push(section.value.get());
         egui::Rect::NOTHING
     });
-    let whole = |v: &f32| (1.0..=6.0).contains(v) && v.fract() == 0.0;
+    let whole = |v: &f32| (1.0..=3.0).contains(v) && v.fract() == 0.0;
     assert!(seen.iter().all(whole), "{seen:?}");
-    assert_eq!(section.value.get(), 6.0);
+    assert_eq!(section.value.get(), 3.0);
     assert!(undo.undo(&h.controls, None));
     assert_eq!(section.value.get(), 1.0);
 }
