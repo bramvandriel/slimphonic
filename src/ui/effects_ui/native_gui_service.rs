@@ -246,6 +246,7 @@ pub(super) fn schedule_native_gui_service(
 /// A plugin wrapper viewport's builder: its title plus the app id that lets
 /// `EmbeddedPluginGui::try_dock` find its X11 window
 /// (`embedded_gui::wrapper_app_id`). Both wrappers start from this.
+/// Created visible: see `WindowPlacements::place`.
 pub(in crate::ui) fn plugin_wrapper_builder(
     viewport_id: egui::ViewportId,
     title: impl Into<String>,

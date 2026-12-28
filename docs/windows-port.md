@@ -259,8 +259,7 @@ companion; the main window owns the wrapper. Proven by experiment (2026-12-23):
   a `hide`. So does lighting the keyboard pill (`set_key_grab`), whose click took the focus out of
   the plugin.
 
-A plugin's window inside our OpenGL window was not the cause of the white windows below: a companion
-floating over its wrapper was tried (2026-12-27), and cost key handling and focus.
+A floating companion instead of a docked one was tried and cost key handling and focus.
 
 Never create a window of ours invisible to show it later: they draw with OpenGL. Wrappers and their
 bar's overlay did so from `7e830433` (25 December) on, to hide that winit shows a new window before

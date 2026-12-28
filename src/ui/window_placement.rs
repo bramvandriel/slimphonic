@@ -454,7 +454,7 @@ fn visible_state(ctx: &egui::Context, of: egui::ViewportId) -> (egui::Id, Option
 }
 
 /// Whether a wrapper is not to be drawn yet: it has no window, and one created now would have to
-/// be hidden at once (a modal dialog shows).
+/// be hidden at once, as a modal dialog shows (why: `WindowPlacements::place`).
 pub(crate) fn wrapper_waits(ctx: &egui::Context, of: egui::ViewportId, editor_open: bool) -> bool {
     visible_state(ctx, of).1.is_none() && !wrapper_wanted_visible(ctx, editor_open)
 }
