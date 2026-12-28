@@ -335,8 +335,15 @@ pub(super) fn draw_lane(
         visuals,
     );
     draw_timeline_overlays(&lane_painter, lane, view, overlays);
+    let draw_lines = |painter: &egui::Painter| {
+        draw_section_lines(painter, lane, view, overlays.sections);
+        draw_playhead(painter, lane, playhead_beats, view, playing);
+    };
     if lane.bottom() > rect.bottom() {
-        note_strips::draw_note_strips(&lane_painter, rect, lane, view, clips, note_names);
+        // The band has its lines now: the names' frames cover them.
+        draw_lines(&painter.with_clip_rect(lane.with_min_y(rect.bottom())));
+        let ground = visuals.extreme_bg_color;
+        note_strips::draw_note_strips(&lane_painter, rect, lane, view, clips, note_names, ground);
     }
 
     for inst in midi_instances {
@@ -441,8 +448,7 @@ pub(super) fn draw_lane(
         }
     }
 
-    draw_section_lines(&lane_painter, lane, view, overlays.sections);
-    draw_playhead(&lane_painter, lane, playhead_beats, view, playing);
+    draw_lines(&painter);
 }
 
 /// What a lane's sample clips are drawn from, read-only, as `draw_lane` and `draw_sample_clips` get it.

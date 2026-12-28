@@ -23,7 +23,8 @@ struct Named {
     strip: NoteStrip,
 }
 
-/// Draws the names of `clips` in `strip`, the band under their lane `rect`.
+/// Draws the names of `clips` in `strip`, the band under their lane `rect`, each clip's frame
+/// opaque on `ground`, the lane's background: nothing of the lane shows through it.
 pub(super) fn draw_note_strips(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -31,8 +32,9 @@ pub(super) fn draw_note_strips(
     view: TimelineView,
     clips: &SampleClips,
     names: NoteNames,
+    ground: egui::Color32,
 ) {
-    let named = named_clips(rect, view, clips, names);
+    let named = named_clips(rect, view, clips, names, ground);
     for (i, clip) in named.iter().enumerate() {
         // Where two clips overlap neither writes, unless both read one name all along: then the
         // lower one, whose area runs on through the overlap, writes it for both.
@@ -68,8 +70,9 @@ fn named_clips(
     view: TimelineView,
     clips: &SampleClips,
     NoteNames { analyses, key }: NoteNames,
+    ground: egui::Color32,
 ) -> Vec<Named> {
-    let tone = dark(clips.track_bg_color);
+    let colour = clips.track_bg_color;
     // Of a whole file, so built once for all the pieces it was cut into.
     let mut built = std::collections::HashMap::new();
     let heard = clips.resolved.iter().filter_map(|r| {
@@ -109,7 +112,13 @@ fn named_clips(
         Some(Named {
             clip_rect,
             heard,
-            strip: NoteStrip { names, tone },
+            // As a clip's box where a fade cuts it: dark, outlined in the track's colour.
+            strip: NoteStrip {
+                names,
+                tone: colour,
+                fill: ground.blend(dark(colour)),
+                text: colour,
+            },
         })
     });
     heard.collect()

@@ -95,6 +95,7 @@ fn a_note_strip_writes_each_name_where_its_area_starts_and_only_where_it_fits() 
         let strip = NoteStrip {
             names: names_in,
             tone,
+            ..Default::default()
         };
         let mut display = SampleDisplay::zoomed_out(10.0);
         (display.visible_secs, display.scroll_secs) = (visible, scroll);

@@ -73,10 +73,45 @@ fn drawn(app: &mut SlimphonicApp) -> (Vec<egui::Shape>, egui::Rect, Vec<(String,
     (shapes, row, names)
 }
 
+/// The names' frames, by their fill.
+fn is_frame(app: &SlimphonicApp) -> impl Fn(&egui::Shape) -> bool {
+    let fill = theme::daw_visuals().extreme_bg_color;
+    let fill = fill.blend(lane_draw::dark(track_color(&app.tracks[0])));
+    move |s| matches!(s, egui::Shape::Rect(r) if r.fill == fill)
+}
+
 fn frames(app: &SlimphonicApp, shapes: &[egui::Shape]) -> usize {
-    let tone = lane_draw::dark(track_color(&app.tracks[0]));
-    let is_frame = |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.stroke.color == tone);
-    shapes.iter().filter(is_frame).count()
+    let is_frame = is_frame(app);
+    shapes.iter().filter(|s| is_frame(s)).count()
+}
+
+#[test]
+fn a_lanes_names_stand_on_an_opaque_frame_in_the_tracks_colour_and_the_sample_editors_do_not() {
+    let (mut app, _dir) = song(&[0.0], &[(0.0, 4.0, A3)]);
+    let colour = track_color(&app.tracks[0]);
+    app.playhead_beats = 2.0;
+    let (shapes, row, _) = drawn(&mut app);
+    let frame = shapes.iter().position(is_frame(&app)).expect("the frame");
+    let egui::Shape::Rect(drawn) = &shapes[frame] else {
+        unreachable!()
+    };
+    assert!(drawn.fill.is_opaque());
+    assert_eq!(drawn.stroke.color, colour);
+    let is_name = |s: &&egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == "A3" && t.galley.job.sections[0].format.color == colour);
+    assert!(shapes.iter().any(|s| is_name(&s)), "in the track's colour");
+    // What crosses the band is under the frame: the playhead too.
+    let playhead = theme::palette().playhead;
+    let is_playhead = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { points, stroke } if stroke.color == playhead && points[1].y == row.bottom());
+    assert!(shapes[..frame].iter().any(is_playhead));
+
+    let id = app.tracks[0].sample_instances[0].id;
+    let editor = app.sample_editor_for(id).unwrap();
+    let strip = app.sample_editor_view(&editor).unwrap().note_strip;
+    let accent = theme::palette().daw_accent;
+    assert_eq!(
+        (strip.fill, strip.text),
+        (egui::Color32::TRANSPARENT, accent)
+    );
 }
 
 #[test]

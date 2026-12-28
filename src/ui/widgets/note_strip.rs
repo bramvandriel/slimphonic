@@ -17,6 +17,10 @@ pub(crate) struct NoteStrip {
     pub(crate) names: Vec<NamedArea>,
     /// The frame's and the separators' colour.
     pub(crate) tone: egui::Color32,
+    /// The frame's inside; transparent leaves what is behind it.
+    pub(crate) fill: egui::Color32,
+    /// The names' colour.
+    pub(crate) text: egui::Color32,
 }
 
 /// Draws `strip` in `rect`, which starts at the clip's bottom edge; `x_of` places an area's
@@ -35,7 +39,7 @@ pub(crate) fn paint_note_strip(
     // From behind the clip, so only the lower corners show.
     let behind = rect.with_min_y(rect.top() - 2.0 * theme::CLIP_RADIUS);
     let inside = egui::StrokeKind::Inside;
-    painter.rect_stroke(behind, theme::CLIP_RADIUS, line, inside);
+    painter.rect(behind, theme::CLIP_RADIUS, strip.fill, line, inside);
 
     // A name starts and fits in the part in view.
     let rect = egui::Rect::from_x_y_ranges(painter.clip_rect().x_range(), rect.y_range());
@@ -57,15 +61,14 @@ pub(crate) fn paint_note_strip(
         let room = if joined { next } else { to }.min(rect.right()) - start;
         // A chord that does not fit goes without its bass.
         let short = name.split('/').next().unwrap_or(name);
-        let accent = theme::palette().daw_accent;
         let laid_out = |text: &str| {
-            painter.layout_no_wrap(text.to_owned(), crate::fonts::small_font(), accent)
+            painter.layout_no_wrap(text.to_owned(), crate::fonts::small_font(), strip.text)
         };
         let mut texts = [name, short].into_iter().map(laid_out);
         if let Some(text) = texts.find(|t| t.size().x <= room) {
             let left = egui::pos2(start, rect.center().y);
             let at = egui::Align2::LEFT_CENTER.anchor_size(left, text.size());
-            painter.galley(at.min, text, accent);
+            painter.galley(at.min, text, strip.text);
         }
     }
 }
