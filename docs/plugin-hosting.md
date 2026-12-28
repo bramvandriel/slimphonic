@@ -988,16 +988,16 @@ captured and inspected.
 
 - **The crash record names the library for you.** When Slimphonic dies of SIGSEGV, SIGBUS,
   SIGILL, SIGFPE or SIGABRT, the next start says where (`crash_record.rs`; the handler is
-  `platform/signals.rs`'s `install_crash_recorder`, installed in the normal GUI run only). The
+  `platform/signals.rs`'s `install_crash_recorder`, installed in the GUI run only, a smoke run included). The
   handler writes `~/.cache/slimphonic/crashes/<pid>.crash`: a header (signal, `si_code`, fault
   address, instruction and stack pointer, thread name), up to 2048 stack words and the text of
   `/proc/self/maps`, and hands the signal on, so the process dies and cores as before. The next
   start prints a Status line ("Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap
   +0x3a1f20), thread x") and a block in the log, then deletes the record. A fault inside libc is
   named "probably", after the first plugin or own-code word on the stack. The offset is
-  file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The smoke run,
-  child modes and tests leave no record, and neither does a SIGKILL. An `exit` called while the
-  app runs (a plugin quitting the process) is recorded too: `install_exit_recorder` registers a
+  file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. Child
+  modes and tests leave no record, and neither does a SIGKILL. An `exit` called while the
+  app runs (a plugin quitting the process) is recorded too, except in a smoke run: `install_exit_recorder` registers a
   glibc `on_exit` hook that, in the run state `Running` (set at install; `Closing` from
   `on_exit`, `Ended` once `run_native` returned ), writes an exit
   record (`signal` 0, `code` the exit status, the stack from the hook up) through the same

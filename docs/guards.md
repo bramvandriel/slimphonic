@@ -110,7 +110,8 @@ a test file must be a `#[cfg(test)] mod x;` file (`cfg(all(test, ..))` counts to
 - The smoke run (`SLIMPHONIC_SMOKE=1`, plays out loud) belongs to the managing session. It plays the
   song once per backend (`SLIMPHONIC_BACKEND=cpal`, then `jack`), each `[smoke]` line naming its
   backend; with no JACK server the jack run is reported as skipped, and `SLIMPHONIC_SMOKE_JACK=1`
-  makes that a failure.
+  makes that a failure. `[smoke] shutdown done` comes before the plugins' exit calls,
+  `[smoke] exit done` after them: a fault at close is placed by which of the two was printed.
 - `clap_host/param_sweep_tests.rs` (`sweeping_every_bundled_parameter_never_restarts_or_changes_latency`) is ignored on purpose, run only in an adversarial review: `cargo test sweeping_ -- --ignored`.
 - The live JACK tests need a running server and are ignored: `SLIMPHONIC_JACK_LIVE=1 cargo test
   --release live_ -- --ignored --test-threads=1`. They are silent (our output is linked to nothing

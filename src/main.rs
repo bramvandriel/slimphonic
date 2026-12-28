@@ -3542,5 +3542,9 @@ fn main() -> eframe::Result<()> {
     vst3_host::exit_modules();
     clap_host::deinit_entries();
     platform::signals::mark_run_ended();
+    if smoke {
+        // Without this line a fault came at or before the plugins' exit, with it in the teardown.
+        eprintln!("[smoke] exit done");
+    }
     result
 }

@@ -266,7 +266,7 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   doubt) is the whole ritual: build, test, clippy with warnings denied (stable only
   locally: CI also runs the `+1.99.1` clippy, for the app and for each crate and plugin), `cargo fmt --check`, licences and the release smoke runs (`SLIMPHONIC_SMOKE=1`,
   which plays a built-in song and prints one `[smoke]` line with the dropout counters, then
-  `[smoke] shutdown done`), plus `--crate`/`--plugin` for each changed crate or plugin. Plain
+  `[smoke] shutdown done` and, after the plugins' exit calls, `[smoke] exit done`), plus `--crate`/`--plugin` for each changed crate or plugin. Plain
   `scripts/ritual.sh` is still the full ritual. All of it clean before a change is done.
   The managing session's `--merge-check` builds its smoke runs with the fast profile, not release.
   CI (`.github/workflows/ci.yml`, daily, also the `+1.99.1` clippy) runs the same for the app and for each

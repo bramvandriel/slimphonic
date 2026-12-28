@@ -46,15 +46,17 @@ pub(crate) fn directory() -> Option<PathBuf> {
     Some(crate::app_log::cache_dir()?.join("crashes"))
 }
 
-/// In the normal GUI run (the same condition as the log), starts recording this run's crash.
+/// In the GUI run, starts recording this run's crash; a smoke run's is reported by the next
+/// normal start.
 pub(crate) fn install_for_gui_run() {
-    if crate::app_smoke::requested() {
-        return;
-    }
     if let Some(dir) = directory() {
         crate::platform::signals::install_crash_recorder(
             &dir.join(format!("{}.crash", std::process::id())),
         );
+        // The smoke guard ends a failed run with an `exit` of its own, which is no plugin's.
+        if crate::app_smoke::requested() {
+            return;
+        }
         let marker = crate::settings::sessions_dir().map(|sessions| {
             crate::app_state::session_marker::file_for(
                 &sessions,

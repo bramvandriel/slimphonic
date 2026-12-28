@@ -259,8 +259,8 @@ impl SmokeRun {
         }
     }
 
-    /// The last line, from `on_exit`; a window closed before the run ended (by the user or the
-    /// window manager) says so first, as no summary came.
+    /// `on_exit`'s last line (`main` prints one more after the plugins' exit); a window closed
+    /// before the run ended (by the user or the window manager) says so first, as no summary came.
     pub(crate) fn report_shutdown(&self) {
         if !self.shared.finished.load(Ordering::SeqCst) && self.stage != Stage::Closing {
             eprintln!("[smoke] FAILED: the window was closed before the run ended");
