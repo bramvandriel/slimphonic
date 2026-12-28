@@ -1,8 +1,7 @@
 //! The Slim Wind Instruments' editor panel, the Slim Piano's shape: one row of pills per
-//! instrument family (Brass, Woodwinds, Harmonica; a family without an instrument draws no row),
-//! and under Brass a row "Trumpet mute" (Straight, Harmon: sounds of their own; the Trumpet pill
-//! stays lit, and it or the lit mute again is the open trumpet),
-//! a rule under them, the credits behind an (i) mark, a row of four knobs and the Play pill
+//! instrument family (Trumpet: open and its two mutes; Brass, Woodwinds, Harmonica; a family
+//! without an instrument draws no row), each pill one Instrument value,
+//! a rule under them, the credits behind an (i) mark, a row of five knobs and the Play pill
 //! (Chords | Mono | Glide, one tri-state one-line pill twice a knob's face wide) and the key strip with only
 //! the instrument's keys lit. Every instrument pill has one width, measured over the names
 //! planned for later, so adding an instrument changes no width. The plugin's
@@ -21,8 +20,9 @@ use crate::texts;
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
 use super::widgets::{
     button_pill, callout, callout_size, control_cycle_pill, db_format, fixed_cell, knob_column,
-    labeled_knob_control_sized, pill_width_tight, playable_strip, selector_rule,
-    text_width_in_font, CalloutKind, CycleValues, KnobFormat, KnobSize, PANEL_ROW_GAP, PILL_HEIGHT,
+    knob_control_ui, knob_control_ui_value_in_centre, pill_width_tight, playable_strip,
+    selector_rule, text_width_in_font, CalloutKind, CycleValues, KnobFormat, KnobSize,
+    PANEL_ROW_GAP, PILL_HEIGHT,
 };
 use crate::effects::{self, find_control as find};
 use crate::{parameters, plugin_log, InstrumentHandle};
@@ -32,25 +32,25 @@ const PLAY_PARAM: &str = "Play";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
+    /// The open trumpet and its mutes, each a sound of its own.
+    Trumpet,
     Brass,
-    /// The trumpet's mutes: sounds of their own, under the Trumpet pill.
-    TrumpetMute,
     Woodwinds,
     Harmonica,
 }
 
 impl Family {
     const ALL: [Family; 4] = [
+        Family::Trumpet,
         Family::Brass,
-        Family::TrumpetMute,
         Family::Woodwinds,
         Family::Harmonica,
     ];
 
     fn label(self) -> &'static str {
         match self {
+            Family::Trumpet => "Trumpet",
             Family::Brass => "Brass",
-            Family::TrumpetMute => "Trumpet mute",
             Family::Woodwinds => "Woodwinds",
             Family::Harmonica => "Harmonica",
         }
@@ -69,8 +69,8 @@ struct Instrument {
 /// The instruments, in the plugin's order: a new one is one line here.
 const INSTRUMENTS: [Instrument; 11] = [
     Instrument {
-        family: Family::Brass,
-        name: "Trumpet",
+        family: Family::Trumpet,
+        name: "Open",
         credit: "Trumpet, open and with straight and Harmon mutes. With thanks to \
                  Versilian Studios (Sam Gossner, Simon Dalzell) and \
                  everyone behind VSCO 2 Community Edition. Sustained notes selected, held at \
@@ -143,26 +143,23 @@ const INSTRUMENTS: [Instrument; 11] = [
     },
     // The trumpet's credit stands for its mutes.
     Instrument {
-        family: Family::TrumpetMute,
+        family: Family::Trumpet,
         name: "Straight",
         credit: "",
     },
     Instrument {
-        family: Family::TrumpetMute,
+        family: Family::Trumpet,
         name: "Harmon",
         credit: "",
     },
 ];
 
-/// The Trumpet's Instrument value.
-const TRUMPET: usize = 0;
-
 /// Every instrument pill's name, planned ones too: the pills share the widest, so the rows
 /// line up as columns and stay as they are when an instrument arrives.
 const PILL_NAMES: [&str; 12] = [
+    "Open",
     "Straight",
     "Harmon",
-    "Trumpet",
     "Horn",
     "Trombone",
     "Tuba",
@@ -190,14 +187,15 @@ const PLAY_STEPS: CycleValues = CycleValues {
 const KNOB: KnobSize = KnobSize::L;
 const COLUMN_WIDTH: f32 = 72.0;
 
-/// A knob of the panel: the parameter it drives, how its value reads and its hover text key.
+/// A knob of the panel: the parameter it drives, how its value reads (whole steps in the knob's
+/// centre) and its hover text key.
 struct KnobSpec {
     param: &'static str,
     format: KnobFormat,
     hover: Option<&'static str>,
 }
 
-const KNOBS: [KnobSpec; 4] = [
+const KNOBS: [KnobSpec; 5] = [
     KnobSpec {
         param: "Breath",
         format: KnobFormat::Percent {
@@ -223,6 +221,11 @@ const KNOBS: [KnobSpec; 4] = [
     KnobSpec {
         param: "Level",
         format: db_format(1),
+        hover: None,
+    },
+    KnobSpec {
+        param: "Section",
+        format: KnobFormat::Steps { suffix: "" },
         hover: None,
     },
 ];
@@ -254,28 +257,6 @@ pub(crate) struct WindsView {
     pub(crate) playable: u128,
     /// The keys the instrument sounds now, for the strip to light.
     pub(crate) sounding: u128,
-}
-
-fn is_mute(value: usize) -> bool {
-    INSTRUMENTS
-        .get(value)
-        .is_some_and(|i| i.family == Family::TrumpetMute)
-}
-
-impl WindsView {
-    /// Whether the pill of `value` is lit: the chosen one, and the Trumpet under its mutes.
-    fn lit(&self, value: usize) -> bool {
-        value == self.instrument || (value == TRUMPET && is_mute(self.instrument))
-    }
-
-    /// What a click on the pill of `value` chooses: the lit mute goes back to the open trumpet.
-    fn choice(&self, value: usize) -> usize {
-        if value == self.instrument && is_mute(value) {
-            TRUMPET
-        } else {
-            value
-        }
-    }
 }
 
 /// What the pills ask for.
@@ -378,10 +359,9 @@ pub(crate) fn draw_view(
         ui.horizontal(|ui| {
             label_cell(ui, row.label);
             for &(value, name) in &row.pills {
-                if button_pill(ui, name, view.lit(value), pill_w).clicked()
-                    && view.choice(value) != view.instrument
-                {
-                    actions.push(WindsAction::SetInstrument(view.choice(value)));
+                let lit = value == view.instrument;
+                if button_pill(ui, name, lit, pill_w).clicked() && !lit {
+                    actions.push(WindsAction::SetInstrument(value));
                 }
             }
             if n == 0 {
@@ -424,21 +404,20 @@ fn draw_knob_row(
     controls: &[effects::EffectControl],
     salt: usize,
 ) {
-    let factor = COLUMN_WIDTH / KNOB.px();
     ui.horizontal(|ui| {
         for spec in KNOBS.iter().filter(|k| view.knobs.contains(&k.param)) {
             let Some(control) = find(controls, spec.param) else {
                 continue;
             };
-            let response = labeled_knob_control_sized(
-                ui,
-                spec.param,
-                (salt, spec.param),
-                control,
-                KNOB,
-                spec.format,
-                factor,
-            );
+            let knob = if spec.format.is_stepped() {
+                knob_control_ui_value_in_centre
+            } else {
+                knob_control_ui
+            };
+            let response = knob_column(ui, spec.param, COLUMN_WIDTH, |ui| {
+                let id = egui::Id::new((salt, spec.param));
+                knob(ui, id, control, KNOB, spec.format)
+            });
             if let Some(key) = spec.hover {
                 response.on_hover_text(texts::text(key));
             }
@@ -497,6 +476,7 @@ fn probe_controls(instrument: usize) -> Vec<effects::EffectControl> {
         (PLAY_PARAM, 0.0, 2.0, 0.0),
         ("Vibrato", 0.0, 1.0, 0.0),
         ("Vibrato rate", 3.0, 8.0, 5.5),
+        ("Section", 1.0, 3.0, 1.0),
     ])
 }
 

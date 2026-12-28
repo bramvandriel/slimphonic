@@ -4445,17 +4445,22 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   ourselves"); `kind_of` is the curated kind, else the scan's.
 - **Section** (Bram, 2026-12-28): "i want a section toggle, that adds two players from neighboring
   notes (different samples, repitched) and your timing proposal, plus the brightness bloom", for the
-  instrument only. Built that day (`git log -- plugins/slimphonic_winds crates/wind_core`): a switch that
-  makes a key three players, its own recording and the two neighbouring roots repitched (a neighbour more
-  than 9 semitones away is left out), these two at -6 and +7 cents, 10 to 30 ms late, panned 0.3 either
-  side, the level kept. About three times the CPU per note when on. Its Linux `.clap` must be rebuilt on
-  Linux.
+  instrument only. Built that day (`git log -- plugins/slimphonic_winds crates/wind_core`), then made a
+  knob, 1 to 3 players on a key: its own recording, at 2 the nearer neighbouring root repitched (the pair
+  panned 0.15 either way), at 3 both (0.3 either side; a neighbour more than 9 semitones away is left out),
+  these at -6 and +7 cents, 10 to 30 ms late, the level kept. The CPU per note grows with the players. Its
+  Linux `.clap` must be rebuilt on Linux.
+- **Section 4 to 6 is not in:** Bram asked for a double of each player from the root's other take ("Doubles
+  from the other take"), never the same recording twice. Horn A1, D5 and F5 and tuba D4 have one take, which
+  serves as both, so 18 of the horn's 45 keys and 7 of the tuba's 29 would need it. Open for Bram: leave the
+  double out there, or keep the knob at 1 to 3.
 - **Bloom is not in** (Bram, 2026-12-28: "Section only"): it had to be built on the tone tilt, and made a
   trumpet note's first 50 ms only 0.1 to 0.5 dB darker.
 - **Older songs** (Bram, 2026-12-28: "Accept (Recommended)"): the changed control list makes the plugin
   refuse a state saved before Section; the host then loads the song's saved parameter values and reports
   it as a warning.
-- **Left, the panel:** it does not show the Section switch yet; the Generic tab does.
+- **The panel** (Bram, 2026-12-28) has Section as its fifth knob, and one Trumpet row (Open, Straight,
+  Harmon) in place of a Trumpet pill under Brass and a "Trumpet mute" row.
 - **Open for Bram's ear:** whether Section sounds like a section or like a chorus (computed: partials beat
   at about 1.5 to 3.3 Hz at A4).
 - **An idea, not decided:** a "Synth" amount that mixes two detuned saws (`chaos_osc`, `biquad`) under

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ui::effects_ui::panel_knob_formats;
-use crate::ui::panel_probe::find_text;
+use crate::ui::panel_probe::{drag_through_undo, find_text, shape_colours, walk};
 use crate::ui::BundledInstrumentKind;
 
 fn handle() -> Arc<InstrumentHandle> {
@@ -72,10 +72,10 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
         rows,
         [
             (
-                "Brass",
-                vec![(0, "Trumpet"), (6, "Horn"), (7, "Tuba"), (8, "Trombone")]
+                "Trumpet",
+                vec![(0, "Open"), (9, "Straight"), (10, "Harmon")]
             ),
-            ("Trumpet mute", vec![(9, "Straight"), (10, "Harmon")]),
+            ("Brass", vec![(6, "Horn"), (7, "Tuba"), (8, "Trombone")]),
             (
                 "Woodwinds",
                 vec![
@@ -92,45 +92,73 @@ fn a_family_with_no_instrument_draws_no_row_and_the_others_one_pill_width() {
     let at = |text| find_text(&shapes, text).unwrap_or_else(|| panic!("{text} not drawn"));
     assert!(find_text(&shapes, "Harmonica").is_none());
     // Pills of one width start at one place, so their centred names share a centre.
-    assert!((at("Trumpet").center().x - at("Sax").center().x).abs() < 0.5);
+    assert!((at("Open").center().x - at("Sax").center().x).abs() < 0.5);
 }
 
 #[test]
-fn an_instrument_pill_sets_the_instrument_parameter() {
+fn each_pill_sets_its_instrument_and_is_then_the_only_one_lit() {
     let ctx = crate::fonts::context();
     let h = handle();
-    let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
-    let actions = click(&ctx, &h, find_text(&shapes, "Sax").unwrap().center());
-    assert_eq!(actions, [WindsAction::SetInstrument(1)]);
+    // A lit pill's label has a colour of its own.
+    let colour = |name: &str| {
+        let mut colour = None;
+        for s in &frame(&ctx, &h, u128::MAX, vec![]).1 {
+            walk(&s.shape, &mut |shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    colour = Some(shape_colours(shape))
+                }
+                _ => {}
+            });
+        }
+        colour.expect("the pill is drawn")
+    };
+    for value in (0..INSTRUMENTS.len()).rev() {
+        let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
+        let pill = find_text(&shapes, INSTRUMENTS[value].name).unwrap();
+        for action in click(&ctx, &h, pill.center()) {
+            apply_winds_action(&h.controls, action);
+        }
+        let chosen = find(&h.controls, INSTRUMENT_PARAM).unwrap().value.get();
+        assert_eq!(chosen, value as f32);
+        frame(&ctx, &h, u128::MAX, vec![egui::Event::PointerGone]);
+        let lit = colour(INSTRUMENTS[value].name);
+        let same = INSTRUMENTS.iter().filter(|i| colour(i.name) == lit);
+        assert_eq!(same.count(), 1, "{value}");
+    }
 }
 
 #[test]
-fn a_mute_keeps_the_trumpet_lit_and_the_trumpet_or_the_lit_mute_opens_it() {
+fn section_turns_in_whole_steps_as_one_undo_step_on_the_knobs_one_line() {
     let ctx = crate::fonts::context();
-    // (the chosen Instrument, the pill clicked, the value it sets, the pills lit)
-    for (chosen, pill, sets, lit) in [
-        (0, "Straight", 9, vec![0]),
-        (0, "Harmon", 10, vec![0]),
-        (9, "Harmon", 10, vec![0, 9]),
-        (9, "Straight", 0, vec![0, 9]),
-        (10, "Trumpet", 0, vec![0, 10]),
-    ] {
-        let h = probe_instrument_handle(
-            crate::BUNDLED_WINDS_ID,
-            "Slim Wind Instruments",
-            probe_controls(chosen),
-        );
-        let view = winds_view(&h.controls, None, u128::MAX);
-        let shown: Vec<usize> = (0..INSTRUMENTS.len()).filter(|&v| view.lit(v)).collect();
-        assert_eq!(shown, lit, "{chosen}");
-        let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
-        let actions = click(&ctx, &h, find_text(&shapes, pill).unwrap().center());
-        assert_eq!(
-            actions,
-            [WindsAction::SetInstrument(sets)],
-            "{chosen} {pill}"
-        );
+    let h = handle();
+    let section = find(&h.controls, "Section").unwrap();
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(&h.controls);
+    let (_, shapes) = frame(&ctx, &h, u128::MAX, vec![]);
+    let mut faces = Vec::new();
+    for s in &shapes {
+        walk(&s.shape, &mut |shape| match shape {
+            egui::Shape::Circle(c) if c.fill == egui::Color32::BLACK => faces.push(c.center),
+            _ => {}
+        });
     }
+    assert_eq!(faces.len(), KNOBS.len());
+    // The Section's number and the Play pill stand on the knobs' line.
+    let [number, play] = ["1", "Mono"].map(|t| find_text(&shapes, t).unwrap().center().y);
+    for y in faces.iter().map(|f| f.y).chain([number, play]) {
+        assert!((y - faces[0].y).abs() < 1.0, "{y} against {}", faces[0].y);
+    }
+    let mut seen = vec![1.0];
+    let up = (faces[4], egui::vec2(0.0, -400.0));
+    drag_through_undo(&h.controls, &mut undo, up, |events| {
+        frame(&ctx, &h, u128::MAX, events);
+        seen.push(section.value.get());
+        egui::Rect::NOTHING
+    });
+    assert!(seen.iter().all(|v| [1.0, 2.0, 3.0].contains(v)), "{seen:?}");
+    assert_eq!(section.value.get(), 3.0);
+    assert!(undo.undo(&h.controls, None));
+    assert_eq!(section.value.get(), 1.0);
 }
 
 #[test]
@@ -185,5 +213,5 @@ fn the_window_holds_the_rows_the_knobs_and_the_strip() {
     let rows = 3.0 * crate::ui::widgets::PILL_HEIGHT;
     let strip = crate::ui::sampler_ui::STRIP_HEIGHT;
     assert!(size.y >= rows + KNOB.px() + strip, "{size:?}");
-    assert!(size.x >= 4.0 * COLUMN_WIDTH, "{size:?}");
+    assert!(size.x >= 6.0 * COLUMN_WIDTH, "{size:?}");
 }
