@@ -220,7 +220,10 @@ pub(super) fn region(
     let mut foot = vec![false; width];
     let cols = (0..width)
         .map(|k| {
-            let beat = f64::from(view.x_to_beat(lane, x0 + k as f32 + 0.5));
+            // The middle of the column's part inside the box: the last one can be a sliver.
+            let left = x0 + k as f32;
+            let mid = (left + (left + 1.0).min(clip_rect.right())) / 2.0;
+            let beat = f64::from(view.x_to_beat(lane, mid));
             if !holds(r, beat) {
                 // The bare tail of a box cropped past its sample: seen only where nothing plays.
                 let played = resolved
