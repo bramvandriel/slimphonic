@@ -334,6 +334,17 @@ impl WindowPlacements {
 
     /// `builder` with `position_for`'s position, if it has one: how an
     /// editor window's viewport builder gets placed.
+    ///
+    /// How a window of ours is built, a wrapper or any other (they all draw with OpenGL):
+    /// - Created visible, with its size and its place in the builder. winit shows a window before
+    ///   it places it, so it may show at a wrong place for an instant: that is no reason to hide it.
+    /// - One that may not show yet is not created yet (`wrapper_waits`).
+    /// - Allowed: hiding a window that exists and showing it again (`sync_wrapper_visible`, for a
+    ///   modal dialog).
+    /// - Forbidden: `with_visible(false)`, to show it later. On Windows, in optimised builds only,
+    ///   once a third-party plugin's editor had been open, every window of ours opened after it
+    ///   stayed white, the main window froze and the graphics driver faulted. The mechanism is
+    ///   unknown (`docs/windows-port.md`, "Docked plugin editors on Windows").
     pub(crate) fn place(
         &mut self,
         builder: egui::ViewportBuilder,
@@ -424,16 +435,6 @@ pub(crate) fn modal_dialog_showing(ctx: &egui::Context) -> bool {
 pub(crate) fn wrapper_wanted_visible(ctx: &egui::Context, editor_open: bool) -> bool {
     editor_open && !modal_dialog_showing(ctx)
 }
-
-// Never create a window of ours invisible to show it later on Windows: they draw with OpenGL.
-// Wrappers and their bar's overlay did so from 7e830433 on (bisected 2026-12-27). In optimised
-// builds only, once a third-party plugin's editor had been open, a reopened wrapper and any window
-// opened after it stayed white, the main window stopped updating, and later the graphics driver
-// faulted. The mechanism is unknown. The cost of creating them visible: winit shows a window before
-// it places it, so a wrapper may show at a wrong place for an instant. One case is left: an
-// instrument editor first opened while a modal dialog shows, or in the frame after
-// (`instrument_window.rs`, `with_visible`). The stable build had it too; untested as a trigger.
-// (`docs/windows-port.md`)
 
 /// Bookkeeping of `sync_wrapper_visible`, per viewport.
 #[derive(Clone, Copy, Debug, Default)]

@@ -1972,6 +1972,7 @@ impl SlimphonicApp {
             400.0
         };
         let size = egui::vec2(440.0, height);
+        // Created visible: see WindowPlacements::place.
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(size);

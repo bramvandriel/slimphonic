@@ -422,8 +422,10 @@ the panel's own knobs were tuned narrower). Instead:
   repainting, `ctx.repaint_causes()` names the file and line of every
   request (only those; a viewport command's shows egui's own
   `context.rs`).
-- **Never create a viewport with `with_visible(false)` to show it later**: on Windows, optimised
-  builds then left our windows white (`docs/windows-port.md`, "Docked plugin editors on Windows").
+- **A new window of ours is created visible**, its size and place in the builder (an editor through
+  `WindowPlacements::place`, a dialog through `place_dialog_in_main_window`); one that may not show
+  yet is created later. Never `with_visible(false)` to show it later: our windows went white on
+  Windows. The rule in full: `WindowPlacements::place`'s comment.
 
 ## 7. Reuse before building — the standing rule
 

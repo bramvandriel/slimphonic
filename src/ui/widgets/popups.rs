@@ -898,6 +898,7 @@ impl BrowseDialog {
         if !self.is_open(ui) {
             return None;
         }
+        // Created visible: see WindowPlacements::place.
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(BROWSE_DIALOG_SIZE)

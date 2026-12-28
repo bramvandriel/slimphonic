@@ -353,6 +353,7 @@ fn overlay_window<R>(
         // The next frame knows the overlay's scale.
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
+    // Created visible: see WindowPlacements::place.
     let builder = egui::ViewportBuilder::default()
         .with_title("")
         .with_decorations(false)

@@ -464,6 +464,7 @@ impl SlimphonicApp {
             query,
             picks_only,
         );
+        // Created visible: see WindowPlacements::place.
         let builder = egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_inner_size(SIZE)

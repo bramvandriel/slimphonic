@@ -190,6 +190,7 @@ pub(crate) fn show_window(
 ) -> (Vec<LibraryEdit>, bool) {
     let viewport_id = egui::ViewportId::from_hash_of(id_salt);
     let size = egui::vec2(440.0, 400.0);
+    // Created visible: see WindowPlacements::place.
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(size);
