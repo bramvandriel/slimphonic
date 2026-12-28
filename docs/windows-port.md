@@ -1,6 +1,7 @@
 # The Windows port: the handbook
 
-Where a Claude Code session on Windows starts. The Linux side prepared the seams (plan
+Where a Claude Code session on Windows starts; "Next session" below is, since 2026-12-28, for the
+session on Linux that takes over. The Linux side prepared the seams (plan
 `plans/20261107.WindowsPrework.md`, local to the Linux checkout; its record is in
 `docs/design-notes.md`); this file says what exists, what Windows fills in, and in what order.
 The prework is complete (W0..W7, 2026-11-07): `scripts/ritual.sh --windows-check` reports zero
@@ -9,8 +10,8 @@ errors and zero (non-dead-code) warnings and fails on either.
 ## Next session
 
 The hand-over of 2026-12-28: development goes back to Linux. A session there has only what is in
-git. What each plan decided, and enough about its open units to brief them, is in
-`docs/design-notes.md` (the last four entries).
+git. What each plan decided and what its open units are is in `docs/design-notes.md` (the last four
+entries); a unit that needs a decision or a design before it can be briefed says so there.
 
 ### State
 
@@ -21,26 +22,38 @@ git. What each plan decided, and enough about its open units to brief them, is i
   and grants the later ones, so the test fails when its own call is the first. The cure is one first
   call that is not judged; `git log -- src/embedded_gui/windows_tests.rs` says whether it is merged.
 - As the log reads, the last work on Linux is `a6ddb864` (2026-12-25, just after midnight), and
-  everything from `046760a7` on was written on Windows. Nobody has used that work on Linux. The daily
+  everything from `046760a7` on (197 commits, that one included) was written on Windows. Nobody has used that work on Linux. The daily
   CI builds and tests `master` on Ubuntu, which proves neither windows nor sound. The tag
   `linux-last-good` (2026-11-07) is older than much of the Linux work: it is the point to go back to,
   not the point to compare with.
 
 ### First on Linux
 
-1. Read the last CI run. Make `THIRD-PARTY-LICENSES.txt` anew (`scripts/ritual.sh licenses`): the export
-   encoders joined, and the ritual compares the file. Then run the full ritual (`scripts/ritual.sh`),
-   smoke runs included.
-2. `scripts/ritual.sh rebuild-clap sampler` and `rebuild-clap drumkit`, and commit both: the code they
-   share (`crates/sample_asset`, its `bake.rs` new) changed after their Linux builds. For the 22 others
-   only tests, comments and functions they do not call changed: no rebuild needed.
-3. Record the Linux hashes in `plugins/slimphonic_sampler/src/bake_pin_tests.rs`, on the old code its
-   marker names.
-4. Do the checks below, and delete each marker that passes.
+Before each commit: `scripts/ritual.sh --auto`.
+
+1. Read the last CI run. Make the licence files anew with `scripts/ritual.sh licenses`, as the export
+   encoders joined: it needs `cargo-about` and the network, and rewrites `THIRD-PARTY-LICENSES.txt` of
+   the app and of every plugin. The ritual compares them, but skips that check without `cargo-about`.
+   Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
+2. Prove that the move of the Sampler's bake into `crates/sample_asset` changed no sound, before its
+   `.clap` is rebuilt. The move is `9597861a`. On `9597861a~1`, in a worktree, copy in
+   `plugins/slimphonic_sampler/src/bake_pin_tests.rs`, adapted to that code's `EditToggles` (its
+   `normalize` is an `Option`), and record the 16 Linux hashes. On master pin them beside the Windows
+   ones through `slice_play_tests::pin` (made `pub(crate)`) and lift the `cfg(all(test, windows))` gate
+   on the module in the plugin's `lib.rs` to `cfg(test)`. A hash that differs is a finding, not a new pin.
+3. `scripts/ritual.sh rebuild-clap sampler` and `scripts/ritual.sh rebuild-clap drumkit`, then
+   `scripts/ritual.sh --plugin sampler --plugin drumkit`, and commit both: the code they share changed
+   after their Linux builds. For the 22 others only tests, comments and functions they do not call
+   changed: no rebuild needed.
+4. Run the offline benchmarks `CLAUDE.md` asks for after a change to DSP or the audio path, none of
+   which has run on Linux for this work: `cargo test --release bench_ -- --ignored --nocapture
+   --test-threads=1`, old against new as it says there.
+5. Do the checks below, and delete each marker that passes.
 
 ### The Linux checks
 
-27 `// LINUX-CHECK:` markers in 21 files; the marker has the full instruction.
+27 `LINUX-CHECK:` markers in 21 files (after `//`, and one after `#` in `scripts/ritual.sh`); the marker
+has the full instruction.
 
 | Area | File | Check |
 |---|---|---|
@@ -86,7 +99,7 @@ git. What each plan decided, and enough about its open units to brief them, is i
 
 ### The queue, in order
 
-Entries 1 to 5 are in `docs/design-notes.md` in full.
+Entries 1 to 5 are described in `docs/design-notes.md`.
 
 1. A clip stretched with Keep onsets: its zoomed-out waveform and its note names are placed as if it
    were stretched evenly ("One sample editor").
@@ -104,14 +117,21 @@ Entries 1 to 5 are in `docs/design-notes.md` in full.
    - a clean shut-down of the sandbox child, which is killed today;
    - extra outputs, two monitors, and an installer, which also registers `.slimphonic` (`slimphonic
      <path>` already opens a song; Linux has `packaging/linux`);
+   - Ableton Link, still a stub there (`build.rs` returns early; the seam table has the defines);
+   - docked editors by hand, not done as far as is recorded: with `SLIMPHONIC_GUI_DEBUG=1`, one
+     third-party instrument and one effect, in CLAP and in VST3 (Surge XT and Surge XT Effects). Each
+     must appear docked, with a `[gui] companion ...: docked into ...` line, and again after Generic and
+     back and after close and reopen; click a text field in it, type and paste, click the bar and back,
+     Alt+Tab away and back;
    - why windows created invisible turned white is not known ("Docked plugin editors on Windows").
 
 ### Not in this repository
 
 - `plans/` stays on the Windows machine, the three live ones being `20261226.SampleNotesAndChords.md`,
   `20261226.SampleEditor.md` and `20261227.ClipPlaysOn.md`. Copy the folder by hand if it is wanted.
-- The catalogue repo has `linux.json` with 28 picks on its branch `picks-28`, pushed but not signed. Bram
-  signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
+- According to the Windows session, not checkable from this repository: the catalogue repo has
+  `linux.json` with 28 picks on its branch `picks-28`, pushed (`d209f50`) but not signed. Run `git fetch`
+  there first. Bram signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
 
 ### Texts for Bram to confirm
 

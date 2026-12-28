@@ -4491,9 +4491,9 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 
 ## Plugin sandbox on Windows (`plans/20261226.WindowsPluginSandbox.md` v3, 2026-12-26 to 12-28)
 
-- **Decided** (Bram): Crash protection follows the same rules as on Linux; a protected plugin's
-  editor is a separate window of its host child, because one embedded in ours lets a stuck plugin
-  freeze the app.
+- **Decided** (Bram, 2026-12-26): Crash protection follows the same rules as on Linux; a protected
+  plugin's editor is a separate window of its host child. The reason is the plan author's: one
+  embedded in ours lets a stuck plugin freeze the app.
 - **Shipped:** U1 shared memory, named-pipe channel, job object (`accb3248`, `0bcbe326`); U2 the
   doorbell on an event (`5d0613a7`, `de603c9b`); U3 the child's main thread (`70e674fd`, `c818176b`,
   `78a0a3ae`); U4 the editor window, protection on (`ea6828fb`, `1306c914`). Then one click opens the
@@ -4507,12 +4507,15 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 
 ## One sample editor for the Sampler and for sample clips (`plans/20261226.SampleEditor.md` v4, 2026-12-26 to 12-28)
 
-- **Decided** (Bram): a double-click on a sample clip opens an editor window; its settings belong to
-  the placed clip, never to the file or to another placement; the Sampler and the editor share one
-  bake (`sample_asset::bake`) and one display (`ui/widgets/sample_display.rs`). Reverse plays a mirror
-  appended to the prepared sound; a sample of a minute or longer has none and cannot be reversed
-  (`REVERSIBLE_MAX_SECS`). Normalize is Off, Peak or RMS over the whole source and is a gain. Keep
-  length is off by default, Keep onsets on; a clip stretched to the song's tempo keeps its length.
+- **Decided** (Bram, 2026-12-26): a double-click on a sample clip opens an editor window; its settings
+  belong to the placed clip, never to the file or to another placement; the Sampler and the editor are
+  two users of shared code. Reverse plays a mirror appended to the prepared sound; a sample of a minute
+  or longer cannot be reversed, by one constant (`REVERSIBLE_MAX_SECS`). Normalize is Off, Peak or RMS
+  over the whole source. The changed sound of the Sampler's Reverse (S8a below) is accepted. 2026-12-27:
+  Keep length off by default, Keep onsets on.
+- **The plan author's design:** one bake (`sample_asset::bake`) and one display
+  (`ui/widgets/sample_display.rs`); Normalize as a gain, so it is instant; a clip stretched to the song's
+  tempo keeps its length whatever the switch says.
 - **Shipped:** S1 to S7: the bake (`9597861a`), Reverse (`d23a5b45`), the edits (`fae27aa7`), the shared
   display (`a1540324`), the window (`7714bbd6`), its controls (`a2ccfce2`, `ebc80c90`), Tune
   (`48679e80`). After first use: opening below the clip (`e77869c9`), 6 dB of headroom and the trim
@@ -4542,23 +4545,48 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   the song) and "Alone" (Ctrl+Space, and only that key: this clip by itself; the automation editor has
   none), the Top menu's Play icon and the same triangle in a clip-shaped outline, the running one lit
   with a Stop square, hovers "Play this clip in the context of the song (Space)" and "Play this clip
-  only, by itself (Ctrl+Space)". Today Space in the Sample editor plays the song from the clip. The
-  piano roll's `toggle_clip_play` and `toggle_clip_preview` are what the other editors widen.
-- **Left, an undo history per sample clip:** the editor's undo keys step the song's history today.
-- **Left, the Sampler's own part:** S8a, its Playback Reverse through the same mirror (only a Slicer
-  build has one today); this changes the sound of Reverse with stretch, tune or notes above the root,
-  which Bram accepted beforehand and judges by ear. S8b, the clean-up it allows, must bring S1, S8a and
-  S8b together below zero production lines.
+  only, by itself (Ctrl+Space)". Today Space in the Sample editor plays the song from the clip.
+  Files: the name rows in `piano_roll.rs` (at `CLIP_NAME_LABEL`), `ui/automation_ui.rs` and
+  `ui/tracks/sample_editor_window.rs`; the keys in `ui/tracks/piano_roll_windows.rs`; `ui/icons.rs`; for
+  "In song" `toggle_clip_play` (`app_clip_play.rs`), widened from a MIDI clip to any clip's range; for
+  "Alone" `toggle_clip_preview` (`app_clip_preview.rs`). **Not ready to brief:** how "Alone" plays a sample
+  clip was left to be costed. The candidate is the Listen tool's `listen_clip_feed` (`app_listen.rs`): it
+  plays the prepared sound with the clip's gain and fades at the track's fader and pan, but without the
+  track's effects, and once, not looped. The rest of the header has no written design.
+- **Left, an undo history per sample clip.** The rule to follow is the other editors': a clip editor
+  keeps its own short history (`edit_history.rs`, `EditHistory`, drawn by `undo_redo_controls` in
+  `ui/widgets/buttons.rs`), and its undo buttons and keys step that instead of the song's, as
+  `SampleEditorAction::Step` in `ui/tracks/sample_editor_window.rs` does today. **Not ready to brief:** no
+  plan covers it. To settle first: where the history lives (a MIDI clip holds its own, but a placed
+  sample clip is copied and is part of the song's undo state), and what the song's undo does with an
+  edit made in the editor.
+- **Left, S8a, the Sampler's Playback Reverse through the same mirror** (only a Slicer build has one
+  today). The mirror is built in both modes and Reverse leaves the baked edits. `LoopedSampleSource`
+  (`crates/sample_asset/src/lib.rs`) gets a window, an origin and a length, applied at every read, with
+  silence outside it: Playback reads `(0, L)`, or `(L, L)` reversed, the Slicer `(0, 2L)`. Markers, loop
+  limits, voices and the playhead stay in `0..L`, so no loop crossfade reads across the seam; the marker
+  and playhead mapping mirrors in `regions.rs` and `playhead.rs`, a sounding voice across a new build in
+  `derive_link.rs`. A sample of a minute or longer has no mirror and plays forward. Reverse stays bit for
+  bit as it was without stretch, tune and band copies; with them it is stretched first and reversed
+  then, as a reversed slice is (accepted by Bram, 2026-12-26; he judges it by ear). A sample then takes
+  three times its size in memory, about five with stereo band copies (accepted the same day).
+- **Left, S8b, the clean-up after S8a.** One comparison of `DeriveRequest` (`derive.rs`) replaces the
+  tuple of `current_key` and the second one in `request_derive` (`derive_link.rs`); `slicer_mode` in the
+  request, `mirrored`, `has_mirror` and `mirror_still_playing` go. The raw-asset fallbacks (`regions.rs`,
+  `render.rs`, `playhead.rs`, `notes.rs`) go only if the first build can always be there: check the
+  failed-build path (`derive_failure_tests.rs`) first. S1, S8a and S8b together must end below zero
+  production lines; stop and report if not.
 
 ## Notes and chords shown on samples (`plans/20261226.SampleNotesAndChords.md` v5.2, 2026-12-26 to 12-28)
 
-- **Decided** (Bram): major, minor, power and dominant 7 chords and single notes; a certain bass that is
-  not the root after a slash ("C/A"), left off where it does not fit; "?" where a pitch has no certain
-  name, nothing on drums and noise; no click, hover or correction. Sharps, unless at least 80 % of the
-  sounding time lies in the project's key or the sample has few named areas. On the lanes only an
-  Expanded Samples, Recording or Reference row, in a frame behind the clip; where two clips overlap
-  the strip stays empty unless both read the same name. The piano roll's naming stays as it is, to be
-  reconsidered once all of this is built.
+- **Decided** (Bram, 2026-12-26): major, minor, power and dominant 7 chords and single notes; "?" where a
+  pitch has no certain name, nothing on drums and noise; no click, hover or correction. Sharps, unless
+  about 80 % of the notes lie in the project's key or the sample has few of them (the author counts
+  sounding time, and "few" is under 8 named areas). On the lanes only an Expanded Samples, Recording or
+  Reference row, in a frame behind the clip; where two clips overlap the strip stays empty unless both
+  read the same name. One table in the song keyed by the sample file, saved with it. The piano roll's
+  naming stays as it is, to be reconsidered once all of this is built. 2026-12-27: a certain bass that is
+  not the root stands after a slash ("C/A"), left off where it does not fit.
 - **Shipped:** the detector (`crates/pitch_detect/src/harmony.rs`, `DETECTOR_VERSION` 6, its known limits
   in the module's doc); the background analysis, one file at a time (`sample_analysis.rs`, `44ca0478`);
   the strip in the Sampler and the Sample editor (`ui/widgets/note_strip.rs`, `06e16e17`, `414004e4`);
@@ -4569,12 +4597,16 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 - **Left, unit 4c:** the clip's gain handle and its two stretch grips reach down through the strip, in
   paint and in grab (`ui/tracks/fade_handles.rs`: `handles_visible`, the gain grab), so they are easier to
   take; a press elsewhere in the strip already takes the clip above it.
-- **Left, unit 2b, saving:** one table in the song keyed by the sample file, read by clips and Samplers
-  alike, so a song opened on another computer shows its names at once. Today the table is analysed
-  again at every open. A bad entry costs one load warning and a new analysis, never the clip or the
+- **Left, unit 2b, saving:** the one table (Bram, 2026-12-26), read by clips and Samplers alike, so a
+  song opened on another computer shows its names at once. Today every file is analysed again at every
+  open. A bad entry costs one load warning and a new analysis, never the clip or the
   song; another `DETECTOR_VERSION` or file size analyses again in silence; a missing file keeps its saved
-  names; a landing result neither marks the song changed nor takes a lock in a shared song. First
-  settle which saved piece holds the table and how an entry follows a path that Save rewrites.
+  names; a landing result neither marks the song changed nor takes a lock in a shared song; an entry
+  nothing uses is dropped at save. Files: `sample_analysis.rs` (the table), `project.rs` and
+  `project/pieces.rs` (the saved form), `app_project_io.rs` and its `piece_build.rs` (save and load),
+  `app_pieces_watch.rs` (the changed mark and the locks), `load_safety.rs` (the warning). **Not ready to
+  brief:** first a fact check must settle which saved piece holds the table, with its lock, and how an
+  entry follows a path that Save rewrites.
 - **Left, one assembly:** `ui/tracks/note_strips.rs` and `ui/tracks/sample_editor_window.rs` each build a
   clip's names (tune, ratio, mirror); the next unit in either makes it one function.
 - **Open for Bram:** the strip spells by the project's key and ignores the "Note names" choice each
@@ -4584,21 +4616,31 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 
 - **The ask** (Bram): the piano roll's Instrument selector becomes a line of text; and a clip opened from
   the Browser that is on no track must be heard (a user wrote notes in one and heard nothing).
-- **Decided** (Bram): no dialog. A placed clip reads "Clip plays on {track}". An unplaced one has a
+- **Decided** (Bram, 2026-12-27): no dialog. A placed clip reads "Clip plays on {track}". An unplaced one has a
   warning sign, a label and a dropdown: silent, then "Test tone" (the default: the Welcome screen's saw,
   from one shared function, through the Master), then every track that takes notes. The choice lasts for
   the session, carries over to the next unplaced clip and is never saved. The other texts were
   proposals: ask him.
-- **Rules:** a placed clip plays on the track of the placement it was opened from, else the first that
-  places it (`ClipTime::resolve`). One function resolves the target; added notes, the key column and its
-  lights, Listen, Space and Ctrl+Space all follow it, in the piano roll and in a generator's window.
-  Typed notes follow it only while Record is off, so a take loses none. A play stops when its target
-  changes. An unplaced clip is silent in an export. The saw is one engine `TrackHandle` outside
-  `app.tracks`, with an in-process 16-voice `Instrument`, no hidden track.
-- **Units, in order:** P1 the label, with the selector and `MidiClip::preview_track_id` removed
-  (`piano_roll.rs`, `ui/tracks/piano_roll_windows.rs`, `app_clip_preview.rs`); S the saw voice, first used
+- **Rules** (the plan author's, reviewed once): a placed clip plays on the track of the placement it was
+  opened from, else the first that places it (`ClipTime::resolve`). One function resolves the target;
+  added notes, the key column and its lights, Listen, Space and Ctrl+Space all follow it, in the piano
+  roll and in a generator's window. On an unplaced clip Space and Ctrl+Space both use the clip-alone
+  loop (`ClipPlay`, `step_midi_only`); `ClipPreview` does not learn the saw. Typed notes follow the target
+  only while Record is off, so a take loses none. A play stops when its target changes. New and Open
+  return the choice to the test tone; a chosen track that is gone reads as the test tone too. An unplaced
+  clip is silent in an export.
+- **The voice** (the author's design): one engine `TrackHandle` that `app.tracks` does not know, no hidden
+  track, with an in-process `Instrument` of 16 voices on `chaos_osc::analog::AnalogOsc`, the oldest taken
+  when all sound. One note peaks where the Welcome test tone does at preview gain 0 dB, so the voice makes
+  up the track pan law's 3 dB. A fixed event array, no allocation; notes honour their frame offset.
+  `AudioEngine::set_track_order` (`audio.rs`) replaces the whole list, so it must append the saw's handle,
+  or a reorder or an undo drops it.
+- **Units, in order:** P1 the label, with the selector and `MidiClip::preview_track_id`
+  (`src/midi_clip.rs`, about line 392) removed (`piano_roll.rs`, `ui/tracks/piano_roll_windows.rs`,
+  `app_clip_preview.rs`); S the saw voice, first used
   by the Welcome screen's piano keys (`audio.rs`, `ui/welcome_dialog.rs`; benchmark at the merge); P2a the
   unplaced clip's target, sign, label and dropdown (`app_clip_play.rs`, `app_clip_preview.rs`,
   `app_midi.rs`, `ui/schrittmacher_ui.rs`); P2b typed and played notes (`live_routes` in `app_tracks.rs`);
   W the Welcome practice notes on the saw voice (read `ae73b0ce` first: it changed how they play after
-  the plan was written). Sections 5, 6 and 8 of the plan wanted one more review before S.
+  the plan was written). P1 can be briefed from this; the rules, the voice's design and the units need
+  one more review before S.
