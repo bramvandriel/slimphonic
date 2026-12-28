@@ -710,7 +710,7 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 
 #[cfg(test)]
 mod alloc_tests;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod bake_pin_tests;
 #[cfg(test)]
 mod dense_note_tests;

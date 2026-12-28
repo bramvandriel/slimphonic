@@ -100,7 +100,7 @@ pub(crate) fn playback_render_hash(plugin: &TestPlugin, keys: [i16; 4]) -> u64 {
 }
 
 /// Per system: the platform's C maths library rounds the last bit differently.
-fn pin(linux: u64, windows: u64) -> u64 {
+pub(crate) fn pin(linux: u64, windows: u64) -> u64 {
     if cfg!(windows) {
         windows
     } else {
