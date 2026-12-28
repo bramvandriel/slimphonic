@@ -1,5 +1,5 @@
-//! The welcome screen: getting ready, how to start, the window in six steps, the computer
-//! keyboard as a piano, and a knob and notes to practise on.
+//! The welcome screen: getting ready, how to start, and one of three topics at a time: the
+//! window in six steps, a knob and notes to practise on, and the computer keyboard as a piano.
 //! Shown at start (`new_with`) until switched off, and by Settings > Welcome screen…. A read-only
 //! view in, an action out.
 
@@ -10,13 +10,15 @@ use chaos_osc::analog::{AnalogOsc, AnalogSettings};
 use chaos_osc::basic::BasicWave;
 use eframe::egui::{self, emath::GuiRounding};
 
-use super::pace::{keep_moving, Pace};
+use super::icons;
+use super::pace::{keep_moving, repaint_delay_for, Pace};
 use super::top_bar::AUDIO_SETTINGS_POPUP;
 use super::widgets::{
-    checkbox_ui, dropdown, dropdown_width_for, key_colours, knob_popup_open, knob_ui, modal_window,
-    piano_strip_hinted, pill, pill_width, widget_state_scope, DropdownOpts, KeyLabels, KnobFormat,
-    KnobSize, WidgetState, CLICK_PLAYS, DIALOG_ORDER,
+    checkbox_ui, dropdown, dropdown_width_for, glyph_pill, key_colours, knob_popup_open, knob_ui,
+    modal_window, piano_strip_hinted, pill, pill_width, widget_state_scope, DropdownOpts,
+    KeyLabels, KnobFormat, KnobSize, WidgetState, CLICK_PLAYS, DIALOG_ORDER,
 };
+use crate::app_follow::ease_out;
 use crate::app_inputs::{connect_error, silence_text, CONNECTION_LOST};
 use crate::app_project_io::shipped_songs;
 use crate::audio::AudioBuffer;
@@ -42,10 +44,25 @@ const LINE_SPACING: f32 = 1.0;
 const CHROME: f32 = 160.0;
 const PILL_HEIGHT: f32 = 28.0;
 const MAP_HEIGHT: f32 = 150.0;
-const PIANO_HEIGHT: f32 = 64.0;
-/// The practice notes' three rows, from the E down.
-const PRACTICE_HEIGHT: f32 = 42.0;
-const PRACTICE_TOP: u8 = 64;
+const PIANO_HEIGHT: f32 = 110.0;
+/// The practice notes' five rows, from the F down, and the air above and below them.
+const PRACTICE_HEIGHT: f32 = 70.0;
+const PRACTICE_TOP: u8 = 65;
+const PRACTICE_AIR: f32 = 16.0;
+/// The topics under the two boxes, one shown at a time, and how long a change slides.
+const TOPICS: [&str; 3] = [
+    "welcome.topics.around",
+    "welcome.topics.create",
+    "welcome.topics.notes",
+];
+const AROUND: usize = 0;
+const CREATE: usize = 1;
+const NOTES: usize = 2;
+const SLIDE_SECONDS: f64 = 0.2;
+/// The idle time before the first topic nudges aside, how long that takes and how far it goes.
+const IDLE_SECONDS: f64 = 10.0;
+const NUDGE_SECONDS: f64 = 0.5;
+const NUDGE: f32 = 14.0;
 /// Every button's text but the dropdown's: the widest sets the width of all.
 const BUTTONS: [&str; 9] = [
     "welcome.test",
@@ -87,6 +104,28 @@ pub(crate) struct WelcomeDialog {
     /// The letter keys held down.
     pub keys: HeldKeys,
     pub practice: Practice,
+    /// The topic shown, an index into `TOPICS`.
+    topic: usize,
+    /// While a change slides: the topic left, and when it began (egui's clock).
+    slide: Option<(usize, f64)>,
+    /// The tallest topic drawn (the first one, drawn first), so nothing under them moves.
+    topic_height: f32,
+    /// Since when nothing has happened, for the nudge; `None` once the topic was changed.
+    quiet_since: Option<f64>,
+}
+
+impl WelcomeDialog {
+    /// Shows topic `to`; leaving one stops its loop and lets its keys go.
+    fn show_topic(&mut self, to: usize, time: f64) {
+        if to == self.topic || to >= TOPICS.len() {
+            return;
+        }
+        self.slide = Some((self.topic, time));
+        self.topic = to;
+        self.quiet_since = None;
+        self.practice.playing = None;
+        self.keys.release_all();
+    }
 }
 
 /// The practice area's knob and notes, connected to nothing.
@@ -229,12 +268,16 @@ const PRACTICE_KNOB: &str = "welcome_practice_knob";
 fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<WelcomeAction> {
     // An open dropdown, the practice knob's value box and a drag take Escape themselves; egui
     // has already ended the drag here.
-    let escape = !now.asking
+    let quiet = !now.asking
         && !egui::Popup::is_any_open(ctx)
-        && !knob_popup_open(ctx, egui::Id::new(PRACTICE_KNOB))
-        && ctx.drag_stopped_id().is_none()
-        && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        && !knob_popup_open(ctx, egui::Id::new(PRACTICE_KNOB));
+    let pressed = |key| quiet && ctx.input(|i| i.key_pressed(key));
+    let escape = ctx.drag_stopped_id().is_none() && pressed(egui::Key::Escape);
     let mut action = escape.then_some(WelcomeAction::Close);
+    // Left and Right: the topic before or after. A focused text field moves its cursor.
+    let typing = ctx.egui_wants_keyboard_input();
+    let arrow = |key| isize::from(!typing && pressed(key));
+    let step = arrow(egui::Key::ArrowRight) - arrow(egui::Key::ArrowLeft);
     let margin = egui::Margin {
         left: 26,
         right: 26,
@@ -268,13 +311,13 @@ fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<We
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     panes(ui, dialog, now, &mut action);
-                    ui.add_space(12.0);
-                    how(ui);
-                    rule(ui);
-                    let played = keyboard(ui, dialog.keys.sounding(), now.layout);
-                    action = played.or(action.take());
-                    rule(ui);
-                    practice(ui, &mut dialog.practice);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    let to = tabs(ui, dialog.topic);
+                    let to = to.unwrap_or(dialog.topic.saturating_add_signed(step));
+                    dialog.show_topic(to, ui.input(|i| i.time));
+                    ui.add_space(8.0);
+                    action = topics(ui, dialog, now).or(action.take());
                 });
             ui.add_space(10.0);
             ui.separator();
@@ -284,11 +327,115 @@ fn draw(ctx: &egui::Context, dialog: &mut WelcomeDialog, now: &Now) -> Option<We
     action
 }
 
-/// The line between two sections.
-fn rule(ui: &mut egui::Ui) {
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(8.0);
+/// "New here?", the topics' tabs and the arrows to the one before and after, over a line with
+/// the accent standing on it under the chosen tab: the topic asked for.
+fn tabs(ui: &mut egui::Ui, chosen: usize) -> Option<usize> {
+    let mut to = None;
+    let mut under = egui::Rangef::NOTHING;
+    ui.horizontal(|ui| {
+        ui.label(heading(ui, texts::text("welcome.new_here")));
+        ui.add_space(24.0);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, key) in TOPICS.into_iter().enumerate() {
+            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+            let text = texts::text(key).to_string();
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text, font, egui::Color32::PLACEHOLDER);
+            let size = egui::vec2(galley.size().x + 28.0, PILL_HEIGHT);
+            let (rect, tab) = ui.allocate_exact_size(size, egui::Sense::click());
+            let color = if i == chosen || tab.hovered() {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            let at = rect.center() - galley.size() / 2.0;
+            ui.painter().galley(at, galley, color);
+            if tab.clicked() {
+                to = Some(i);
+            }
+            if i == chosen {
+                under = rect.x_range();
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let before = chosen.wrapping_sub(1);
+            for (glyph, i) in [(icons::NEXT, chosen + 1), (icons::PREVIOUS, before)] {
+                if glyph_pill(ui, glyph, i < TOPICS.len()).clicked() {
+                    to = Some(i);
+                }
+            }
+        });
+    });
+    let line = ui.separator().rect.center().y;
+    let accent = egui::Rect::from_x_y_ranges(under, line - 2.0..=line);
+    ui.painter().rect_filled(accent, 0.0, palette().daw_accent);
+    to
+}
+
+/// The two topics that may be on screen and how far each stands aside: a change slides the one
+/// left out as this one slides in; after `IDLE_SECONDS` without input, and then as often, the
+/// first goes left and back once, unless a topic was changed or something is asked or recorded.
+fn offsets(ui: &egui::Ui, dialog: &mut WelcomeDialog, asking: bool) -> [(usize, f32); 2] {
+    let (time, frame, active) = ui.input(|i| (i.time, i.predicted_dt, !i.events.is_empty()));
+    dialog
+        .slide
+        .take_if(|(_, since)| time - *since >= SLIDE_SECONDS);
+    if let Some((from, since)) = dialog.slide {
+        keep_moving(ui.ctx(), Pace::Motion);
+        let done = ease_out(time - since, SLIDE_SECONDS);
+        let side = if dialog.topic > from { WIDTH } else { -WIDTH };
+        return [(from, -side * done), (dialog.topic, side * (1.0 - done))];
+    }
+    let mut aside = 0.0;
+    if let Some(quiet_since) = dialog.quiet_since {
+        let busy = asking || dialog.recording.is_some() || egui::Popup::is_any_open(ui.ctx());
+        let reset = active || busy || quiet_since > time; // the latter on the first frame
+        let mut since = if reset { time } else { quiet_since };
+        let into = time - since - IDLE_SECONDS;
+        if (0.0..NUDGE_SECONDS).contains(&into) {
+            keep_moving(ui.ctx(), Pace::Motion);
+            aside = -NUDGE * ease_out(into.min(NUDGE_SECONDS - into), NUDGE_SECONDS / 2.0);
+        } else {
+            if into > 0.0 {
+                since = time;
+            }
+            let wait = std::time::Duration::from_secs_f64(since + IDLE_SECONDS - time);
+            let wait = repaint_delay_for(wait, frame);
+            ui.ctx().request_repaint_after(wait);
+        }
+        dialog.quiet_since = Some(since);
+    }
+    [(dialog.topic, aside), (dialog.topic + 1, WIDTH + aside)]
+}
+
+/// The chosen topic, in an area as high as the tallest drawn; only a topic at rest takes input.
+fn topics(ui: &mut egui::Ui, dialog: &mut WelcomeDialog, now: &Now) -> Option<WelcomeAction> {
+    let size = egui::vec2(WIDTH, ui.ctx().content_rect().height());
+    let area = egui::Rect::from_min_size(ui.cursor().min, size);
+    let clip = area.intersect(ui.clip_rect());
+    let mut played = None;
+    for (topic, dx) in offsets(ui, dialog, now.asking) {
+        if dx.abs() >= WIDTH {
+            continue;
+        }
+        let builder = egui::UiBuilder::new().id_salt(("welcome_topic", topic));
+        let mut child = ui.new_child(builder.max_rect(area.translate(egui::vec2(dx, 0.0))));
+        child.set_clip_rect(clip);
+        if dialog.slide.is_some() || topic != dialog.topic {
+            child.visuals_mut().disabled_alpha = 1.0;
+            child.disable();
+        }
+        match topic {
+            AROUND => how(&mut child),
+            CREATE => practice(&mut child, &mut dialog.practice),
+            _ => played = keyboard(&mut child, dialog.keys.sounding(), now.layout),
+        }
+        dialog.topic_height = dialog.topic_height.max(child.min_rect().height());
+    }
+    ui.allocate_space(egui::vec2(WIDTH, dialog.topic_height));
+    played
 }
 
 fn line_height(ui: &egui::Ui) -> f32 {
@@ -704,33 +851,13 @@ fn keyboard(ui: &mut egui::Ui, sounding: u128, layout: KeyboardLayout) -> Option
 fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
     let scheme = crate::controls::current();
     let delete = capitalized(&scheme.describe(Intention::DeleteItem));
-    let title = texts::text("welcome.practice");
-    ui.label(heading(ui, title));
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.vertical(|ui| {
-            ui.set_width(MAP_WIDTH);
-            let fine = scheme.fine_key().label();
-            let text = texts::fill("welcome.practice_knob", &[("fine", &fine)]);
-            ui.label(words(ui, text));
-            ui.add_space(8.0);
-            let percent = KnobFormat::Percent {
-                hundred_percent_at: 100.0,
-            };
-            knob_ui(
-                ui,
-                egui::Id::new(PRACTICE_KNOB),
-                &mut practice.knob,
-                0.0,
-                100.0,
-                KnobSize::L,
-                50.0,
-                percent,
-                None,
-                Some(palette().daw_accent),
-            );
-        });
-        ui.vertical(|ui| {
+    let left = ui.cursor().min;
+    // The notes first: the knob is then laid level with their grid.
+    let row = ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(MAP_WIDTH + GAP);
+        let notes = ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = PRACTICE_AIR;
             let size = egui::vec2(WIDTH - MAP_WIDTH - GAP, PRACTICE_HEIGHT);
             ui.set_width(size.x);
             let text = texts::fill(
@@ -742,14 +869,38 @@ fn practice(ui: &mut egui::Ui, practice: &mut Practice) {
                 ],
             );
             ui.label(words(ui, text));
-            ui.add_space(8.0);
             let playhead = practice
                 .playing
                 .map(|(_, beat)| beat as f32 % PRACTICE_BEATS);
+            let top = ui.cursor().top();
             draw_practice_grid(ui, &mut practice.clip, PRACTICE_TOP, size, playhead);
             ui.label(words(ui, texts::text("welcome.practice_space")));
+            top
         });
+        notes.inner
     });
+    let rect = egui::Rect::from_min_size(left, egui::vec2(MAP_WIDTH, row.response.rect.height()));
+    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let fine = scheme.fine_key().label();
+    let text = texts::fill("welcome.practice_knob", &[("fine", &fine)]);
+    column.label(words(&column, text));
+    let level = row.inner + (PRACTICE_HEIGHT - KnobSize::L.px()) / 2.0;
+    column.add_space(level - column.cursor().top());
+    let percent = KnobFormat::Percent {
+        hundred_percent_at: 100.0,
+    };
+    knob_ui(
+        &mut column,
+        egui::Id::new(PRACTICE_KNOB),
+        &mut practice.knob,
+        0.0,
+        100.0,
+        KnobSize::L,
+        50.0,
+        percent,
+        None,
+        Some(palette().daw_accent),
+    );
 }
 
 /// "Show this when Slimphonic starts" left, Close right.
@@ -814,6 +965,10 @@ impl SlimphonicApp {
             pack_arrived: false,
             keys: HeldKeys::default(),
             practice: Practice::default(),
+            topic: AROUND,
+            slide: None,
+            topic_height: 0.0,
+            quiet_since: Some(f64::MAX),
         });
     }
 
@@ -839,8 +994,8 @@ impl SlimphonicApp {
     }
 
     /// Once a frame while the screen is open: the letter keys play the piano, Space starts and
-    /// stops the practice notes. The main window's own keys rest under a modal, so no track
-    /// hears them.
+    /// stops the practice notes, each only on the topic that shows it. The main window's own
+    /// keys rest under a modal, so no track hears them.
     fn play_welcome_keys(&mut self, ctx: &egui::Context, asking: bool) {
         let layout = self.keyboard_layout();
         let Some(dialog) = &mut self.dialogs.welcome else {
@@ -852,17 +1007,20 @@ impl SlimphonicApp {
             dialog.keys.release_all();
         }
         let mut play = None;
+        let topic = dialog.slide.is_none().then_some(dialog.topic);
         for fed in &feed.events {
             if !fed.pressed {
                 dialog.keys.release(fed.key, feed.time);
             } else if !fed.repeat && !fed.chord {
-                if fed.key == egui::Key::Space && !asking {
+                if fed.key == egui::Key::Space && !asking && topic == Some(CREATE) {
                     let playing = &mut dialog.practice.playing;
                     *playing = playing.is_none().then_some((feed.time, 0.0));
                 }
-                let note = note_for_physical_key(fed.key, layout);
-                if let KeyPress::Start(note) = dialog.keys.press(fed.key, note) {
-                    play = Some(note);
+                if topic == Some(NOTES) {
+                    let note = note_for_physical_key(fed.key, layout);
+                    if let KeyPress::Start(note) = dialog.keys.press(fed.key, note) {
+                        play = Some(note);
+                    }
                 }
             }
         }
@@ -964,9 +1122,8 @@ impl SlimphonicApp {
             return;
         };
         let action = draw(ctx, dialog, &now);
-        // The piano plays along; any other button ends the loop.
-        use WelcomeAction::{Play, ShowAtStart};
-        if !matches!(action, None | Some(ShowAtStart(_) | Play(_))) {
+        // Any button ends the loop.
+        if !matches!(action, None | Some(WelcomeAction::ShowAtStart(_))) {
             dialog.practice.playing = None;
         }
         // Before the action, so a click outside the settings closes them whatever it does.

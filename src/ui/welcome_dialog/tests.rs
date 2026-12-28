@@ -17,6 +17,10 @@ fn full() -> WelcomeDialog {
         pack_arrived: false,
         keys: HeldKeys::default(),
         practice: Practice::default(),
+        topic: AROUND,
+        slide: None,
+        topic_height: 0.0,
+        quiet_since: Some(f64::MAX),
     }
 }
 
@@ -144,21 +148,154 @@ fn every_button_has_one_width() {
 }
 
 #[test]
-fn the_practice_texts_start_level_over_their_controls_and_all_fits_at_900() {
+fn the_practice_grid_shows_five_bare_rows_with_air_and_the_knob_level_with_them() {
     let (mut dialog, screen) = (full(), Screen::sized(egui::vec2(1280.0, 900.0)));
+    dialog.topic = CREATE;
     let mut show = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
     let texts = painted(&screen, &mut show).0;
     let at = |start: &str| texts.iter().find(|t| t.0.starts_with(start)).unwrap().1;
     let (knob_text, notes_text) = (at("Drag to turn"), at("Drag a note"));
     assert_eq!(knob_text.top(), notes_text.top());
+    // The rows the grid's clip shows whole, as wide as the column: no key column.
+    let width = WIDTH - MAP_WIDTH - GAP;
+    let mut rows = Vec::new();
+    for clipped in &screen.frame(Vec::new(), &mut show).shapes {
+        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| match shape {
+            egui::Shape::Rect(r)
+                if r.rect.size() == egui::vec2(width, 14.0)
+                    && clipped.clip_rect.contains_rect(r.rect) =>
+            {
+                rows.push(r.rect)
+            }
+            _ => {}
+        });
+    }
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    let grid = rows.iter().fold(rows[0], |all, row| all.union(*row));
     let knob = screen.ctx.read_response(egui::Id::new(PRACTICE_KNOB));
     let knob = knob.unwrap().rect;
-    // The first note's own name.
-    let note = texts.iter().find(|t| t.0 == "D").unwrap().1;
-    let foot = at(texts::text("welcome.close")).top();
+    assert!((knob.center().y - grid.center().y).abs() <= 1.0, "{knob:?}");
     let space = at(texts::text("welcome.practice_space"));
-    assert!(knob_text.bottom() < knob.top() && knob.bottom().max(space.bottom()) < foot);
-    assert!(notes_text.bottom() < note.top() && note.bottom() < space.top());
+    assert!((grid.top() - notes_text.bottom() - PRACTICE_AIR).abs() <= 1.0);
+    assert!((space.top() - grid.bottom() - PRACTICE_AIR).abs() <= 1.0);
+}
+
+fn turn_to(app: &mut SlimphonicApp, topic: usize) {
+    app.dialogs.welcome.as_mut().unwrap().topic = topic;
+}
+
+#[test]
+fn each_tab_triangle_and_arrow_key_shows_its_topic_and_nothing_under_them_moves() {
+    let (screen, mut dialog) = (Screen::sized(egui::vec2(1280.0, 900.0)), full());
+    let tab = |i: usize| Ok(texts::text(TOPICS[i]));
+    let (left, right) = (Err(egui::Key::ArrowLeft), Err(egui::Key::ArrowRight));
+    let (previous, next) = (Ok(icons::PREVIOUS), Ok(icons::NEXT));
+    let marks = [STEPS[0], "welcome.practice_space", "welcome.keyboard"];
+    let mut under = None;
+    for (step, (act, topic)) in [
+        (left, AROUND),
+        (next, CREATE),
+        (right, NOTES),
+        (next, NOTES),
+        (previous, CREATE),
+        (left, AROUND),
+        (tab(NOTES), NOTES),
+        (tab(AROUND), AROUND),
+        (tab(CREATE), CREATE),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut show = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
+        screen.settle(&mut show);
+        match act {
+            Ok(label) => screen.click_text(label, &mut show),
+            Err(arrow) => drop(screen.frame(vec![key(arrow)], &mut show)),
+        }
+        (0..20).for_each(|_| drop(screen.frame(Vec::new(), &mut show)));
+        let texts = shown(&screen, &mut show);
+        let at = ["welcome.new_here", "welcome.close"]
+            .map(|key| screen.centre_of(texts::text(key), &mut show));
+        assert_eq!(*under.get_or_insert(at), at, "step {step}");
+        assert_eq!(dialog.topic, topic, "step {step}");
+        let there = marks.map(|key| has(&texts, key));
+        assert_eq!(there, [0, 1, 2].map(|i| i == topic), "step {step}");
+    }
+    // The knob's value box keeps the arrows.
+    let knob = egui::Id::new(PRACTICE_KNOB);
+    screen
+        .ctx
+        .data_mut(|d| d.insert_temp(knob.with("editing"), true));
+    let mut show = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(PACK)));
+    screen.frame(vec![key(egui::Key::ArrowRight)], &mut show);
+    assert_eq!(dialog.topic, CREATE);
+}
+
+#[test]
+fn space_and_letters_act_only_on_their_own_topic_and_leaving_stops_both() {
+    crate::settings::with_temp_config_home(|| {
+        for topic in [AROUND, CREATE, NOTES] {
+            let (mut app, _driver, _mic, screen) = mic_rig();
+            turn_to(&mut app, topic);
+            let keys = |app: &mut SlimphonicApp, down| {
+                let events = [egui::Key::Space, egui::Key::A].map(|k| physical(k, down));
+                screen.frame(events.into(), &mut |ui| app.draw_welcome(ui.ctx()));
+                let dialog = app.dialogs.welcome.as_ref().unwrap();
+                let playing = dialog.practice.playing.is_some();
+                (playing, dialog.keys.sounding() != 0)
+            };
+            let texts = shown(&screen, &mut |ui| app.draw_welcome(ui.ctx())).concat();
+            assert!(topic != NOTES || texts.contains("(D minor)"), "{texts}");
+            let own = (topic == CREATE, topic == NOTES);
+            assert_eq!(keys(&mut app, true), own, "{topic}");
+            let time = screen.ctx.input(|i| i.time);
+            let dialog = app.dialogs.welcome.as_mut().unwrap();
+            dialog.show_topic((topic + 1) % TOPICS.len(), time);
+            assert!(dialog.practice.playing.is_none() && dialog.keys.sounding() == 0);
+            keys(&mut app, false);
+            assert_eq!(keys(&mut app, true), (false, false), "{topic}: sliding");
+        }
+    });
+}
+
+#[test]
+fn the_first_topic_nudges_after_ten_idle_seconds_until_the_topic_changes() {
+    let (ctx, mut dialog) = (egui::Context::default(), full());
+    let frame = |dialog: &mut WelcomeDialog, time, asking, events| {
+        let input = egui::RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut shown = [(0, 0.0); 2];
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            shown = offsets(ui, dialog, asking);
+        });
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (shown, delay.as_secs_f64())
+    };
+    let delay = [0.0, 0.1, 0.2, 1.0].map(|time| frame(&mut dialog, time, false, vec![]).1)[3];
+    assert!(delay > 8.0, "no frames while idle: {delay}");
+    let input = vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))];
+    for (time, asking, events, aside) in [
+        (9.9, false, vec![], false),
+        (10.25, false, vec![], true),
+        (10.6, false, vec![], false),
+        (15.0, false, input, false),
+        (20.85, false, vec![], false),
+        (24.9, true, vec![], false),
+        (25.25, false, vec![], false),
+    ] {
+        let by = if aside { NUDGE } else { 0.0 };
+        let shown = frame(&mut dialog, time, asking, events).0;
+        assert_eq!(shown, [(AROUND, -by), (CREATE, WIDTH - by)], "{time}");
+    }
+    // Another topic and back: no more, at the time the next nudge was due.
+    dialog.show_topic(CREATE, 30.0);
+    dialog.show_topic(AROUND, 31.0);
+    frame(&mut dialog, 32.0, false, vec![]);
+    let shown = frame(&mut dialog, 35.15, false, vec![]).0;
+    assert_eq!(shown[0], (AROUND, 0.0), "after a change");
 }
 
 #[test]
@@ -308,7 +445,8 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
     app.open_welcome();
     let screen = Screen::sized(egui::vec2(900.0, 1400.0));
     let knob = egui::Id::new(PRACTICE_KNOB);
-    // Its texts name the control scheme's keys and the song's key.
+    turn_to(&mut app, CREATE);
+    // Its texts name the control scheme's keys.
     let mut cubase = Controls::preset_with(Preset::Cubase, true);
     cubase.set_fine(Modifier::Shift);
     let (grid, copy) = (cubase.grid().label(), cubase.copy().label());
@@ -316,7 +454,6 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
         let mut draw = |ui: &mut egui::Ui| app.draw_welcome(ui.ctx());
         let texts = with_scheme(cubase, || shown(&screen, &mut draw)).join("\n");
         for sentence in [
-            "(D minor)".to_string(),
             "Hold Shift to turn in small steps.".to_string(),
             format!("Hold {copy} and drag to create a copy. Hold {grid} to stop snapping to grid. Shift+right-click deletes notes and clips."),
         ] {
@@ -338,6 +475,7 @@ fn without_an_engine_the_practice_area_draws_and_its_value_box_takes_escape_firs
 #[test]
 fn escape_during_a_practice_drag_leaves_the_screen_open() {
     let (mut dialog, now) = (full(), now(None));
+    dialog.topic = CREATE;
     let screen = Screen::sized(egui::vec2(900.0, 1400.0));
     // What it gave, and where the first note starts.
     let mut frame = |events| {
@@ -416,8 +554,13 @@ fn the_packs_name_and_the_row_under_it_stay_put_until_it_is_there() {
 
 #[test]
 fn every_text_has_one_size_and_the_samples_row_goes_once_the_pack_is_there() {
-    for (pack, drawn) in [(PACK, true), (Some(StarterPackView::Listed), false)] {
+    for (pack, drawn, topic) in [
+        (PACK, true, AROUND),
+        (PACK, true, CREATE),
+        (Some(StarterPackView::Listed), false, NOTES),
+    ] {
         let (mut dialog, screen) = (full(), Screen::sized(egui::vec2(900.0, 1200.0)));
+        dialog.topic = topic;
         let mut draw = |ui: &mut egui::Ui| drop(draw(ui.ctx(), &mut dialog, &now(pack)));
         assert_eq!(has(&shown(&screen, &mut draw), "welcome.samples"), drawn);
         for clipped in &screen.frame(Vec::new(), &mut draw).shapes {
@@ -642,6 +785,7 @@ fn physical(key: egui::Key, pressed: bool) -> egui::Event {
 fn a_letter_or_a_click_plays_its_note_once_and_a_repeat_or_a_recording_nothing() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, driver, _mic, _) = mic_rig();
+        turn_to(&mut app, NOTES);
         let screen = Screen::sized(egui::vec2(900.0, 1200.0));
         // Half a second of the tone, in D minor.
         let plays = |note| {
@@ -681,6 +825,7 @@ fn a_stretch_of_the_loop_starts_the_notes_in_it_once() {
 #[test]
 fn space_moves_a_playhead_over_the_practice_notes_until_space_or_a_button() {
     let (mut app, driver, _mic, _) = mic_rig();
+    turn_to(&mut app, CREATE);
     let screen = Screen::sized(egui::vec2(900.0, 1400.0));
     // Where the playhead is drawn after Space goes down or up.
     let space = |app: &mut SlimphonicApp, down| {

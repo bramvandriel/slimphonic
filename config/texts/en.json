@@ -343,7 +343,12 @@
     "audio_settings": "audio settings",
     "keyboard": "Your computer keyboard plays notes",
     "keyboard_about": "A to Z play notes, all in the song's 'key' ({key}), so nothing sounds wrong. Try it: type your name!",
-    "practice": "Try it here",
+    "new_here": "New here?",
+    "topics": {
+      "around": "Getting around",
+      "create": "Creating music",
+      "notes": "Playing notes"
+    },
     "practice_knob": "Drag to turn a knob. Hold {fine} to turn in small steps. Double-click to reset. Right-click to type a value.",
     "practice_notes_and_clips": "Drag a note or clip to move it. Hold {copy} and drag to create a copy. Hold {grid} to stop snapping to grid. {delete} deletes notes and clips.",
     "practice_space": "Oh, and never forget: press Space to start and stop playback!"

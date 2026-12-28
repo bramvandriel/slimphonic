@@ -142,7 +142,7 @@ fn undo_redo_buttons(
 }
 
 /// One small DAW pill showing `glyph`, the face of the Top menu's undo/redo pair.
-fn glyph_pill(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Response {
+pub(crate) fn glyph_pill(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Response {
     let size = egui::vec2(
         UNDO_REDO_MIN_SIZE.x.max(ui.spacing().interact_size.y),
         ui.spacing().interact_size.y,

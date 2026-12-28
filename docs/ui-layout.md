@@ -28,13 +28,21 @@ conversation, not ad hoc descriptions like "the left panel":
   published: its state in the row's line and one button; no row once it is there), Plugins (Find…, where the
   catalogue is available). Start: the first song in `assets/songs/demo`, a Choose dropdown of
   `templates`, Start empty; the first two are inactive while their folder is empty. Every button has one width, the widest's. Under them
-  the window map (the Tracks pane in two parts, Tracks and Clips) with six steps (1 to 3 down the first column, 4 to 6 down the second; the hovered step lights its area), a line, "Your computer keyboard
-  plays notes" (names the song's key; a piano without labels over the notes the letter keys play in the song's scale; a letter
-  or a click sounds the Test tone, the Triadic Synth's Saw at full Chaos, at that pitch, silent while the input's Test records), a
-  line, "Try it here" (two texts side by side, under them a knob bound to nothing and two bars, three rows
-  high, of the piano roll's own note grid, `piano_roll::draw_practice_grid`, never marking the song changed; Space starts and stops a loop over them at the
-  song's tempo, each note sounding the Test tone at its pitch, and any button but the piano's keys and the
-  foot's checkbox stops it; the texts name the control scheme's keys), and a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
+  a line, "New here?" with three tabs and two triangle buttons (the topic before and after, greyed at the ends) over
+  another line, and one topic, opening on the first and never saved. A tab, a triangle or the Left and Right keys
+  (not while a value box, a dropdown or a question has them) change it: the old one slides out and the new one in,
+  0.2 s, neither taking input meanwhile. The area is as high as the tallest topic, so nothing under it moves. While
+  the first topic has not been left, 10 s without input nudge it 14 pt left and back (the next topic peeks in at the
+  right), and again every 10 s; an idle screen asks for no other frames. **Getting around**: the window map (the Tracks
+  pane in two parts, Tracks and Clips) with six steps (1 to 3 down the first column, 4 to 6 down the second; the
+  hovered step lights its area). **Creating music**: two texts side by side, under them a knob bound to nothing and,
+  level with it, two bars, five rows high and without a key column, of the piano roll's own note grid
+  (`piano_roll::draw_practice_grid`, never marking the song changed); Space starts and stops a loop over them at the
+  song's tempo, each note sounding the Test tone at its pitch, and leaving the topic or any button but the foot's
+  checkbox stops it; the texts name the control scheme's keys. **Playing notes**: "Your computer keyboard plays
+  notes" (names the song's key; a piano without labels over the notes the letter keys play in the song's scale; a
+  letter, only on this topic, or a click sounds the Test tone, the Triadic Synth's Saw at full Chaos, at that pitch,
+  silent while the input's Test records). Then a foot with "Show this when Slimphonic starts" (`show_welcome` in `settings.json`) and Close
   (Escape), which also shows the starter pack in the Browser when it finished downloading while
   the screen was open. The middle scrolls
   when the window is too low. It opens at start unless that box is off, a crashed session is

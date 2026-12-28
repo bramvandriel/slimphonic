@@ -1167,6 +1167,8 @@ struct NoteGridCtx<'a> {
     sounding: &'a mut Vec<u8>,
     release_at: &'a mut f64,
     transport_playing: bool,
+    /// The piano keys at the left; without them the grid is bare and takes the whole width.
+    key_column: bool,
 }
 
 /// The scrolling note grid: key column, row backgrounds, beat grid, loop
@@ -1211,16 +1213,18 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         sounding,
         release_at,
         transport_playing,
+        key_column,
     } = ctx;
     let content_height = axis.content_height();
     let (full_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, content_height),
         egui::Sense::hover(),
     );
+    let keys_width = if key_column { KEY_COL_WIDTH } else { 0.0 };
     let keys_rect =
-        egui::Rect::from_min_size(full_rect.min, egui::vec2(KEY_COL_WIDTH, content_height));
+        egui::Rect::from_min_size(full_rect.min, egui::vec2(keys_width, content_height));
     let grid_rect = egui::Rect::from_min_max(
-        egui::pos2(full_rect.left() + KEY_COL_WIDTH, full_rect.top()),
+        egui::pos2(keys_rect.right(), full_rect.top()),
         full_rect.max,
     );
     #[cfg(test)]
@@ -1254,6 +1258,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
             egui::pos2(keys_rect.right(), top),
             egui::pos2(full_rect.right(), bottom),
         );
+        if !key_column {
+            let fill = crate::ui::widgets::row_background(note, &visuals);
+            painter.rect_filled(grid_row_rect, 0.0, fill);
+            continue;
+        }
         let name = note_name_override(note, note_name_overrides);
         draw_key_row(
             painter,
@@ -1265,13 +1274,15 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
             name,
         );
     }
-    painter.line_segment(
-        [
-            egui::pos2(keys_rect.right(), full_rect.top()),
-            egui::pos2(keys_rect.right(), full_rect.bottom()),
-        ],
-        egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)), // line, not a border: the key edge divider
-    );
+    if key_column {
+        painter.line_segment(
+            [
+                egui::pos2(keys_rect.right(), full_rect.top()),
+                egui::pos2(keys_rect.right(), full_rect.bottom()),
+            ],
+            egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)), // line, not a border: the key edge divider
+        );
+    }
 
     // Everything from here is confined to the note area.
     let grid_painter = painter.with_clip_rect(grid_rect);
@@ -3486,7 +3497,7 @@ fn initial_bottom_note(notes_empty: bool, named: &[u8], root_octave: u8) -> Opti
 pub const PRACTICE_BEATS: f32 = 8.0;
 
 /// The bare note grid over two bars of `clip`, silent and without the panel around it: the
-/// welcome screen's practice area. `size` holds the key column and the rows from `top_pitch`
+/// welcome screen's practice area, with no key column. `size` holds the rows from `top_pitch`
 /// down. The notes stay inside: the panel scrolls after one that leaves, this does not.
 pub fn draw_practice_grid(
     ui: &mut egui::Ui,
@@ -3551,6 +3562,7 @@ pub fn draw_practice_grid(
                     sounding: &mut Vec::new(),
                     release_at: &mut 0.0,
                     transport_playing: false,
+                    key_column: false,
                 },
             );
         });
@@ -3974,6 +3986,7 @@ pub fn draw_panel(
                         sounding: &mut sounding,
                         release_at: &mut release_at,
                         transport_playing: editor_time.transport_playing,
+                        key_column: true,
                     },
                 )
             });

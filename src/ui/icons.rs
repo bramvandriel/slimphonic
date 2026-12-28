@@ -36,6 +36,9 @@ pub(crate) const UP_DIR: &str = "⬆";
 pub(crate) const BACK: &str = "⬅";
 /// The Online libraries window's Forward button.
 pub(crate) const FORWARD: &str = "➡";
+/// The welcome screen's topic before and after this one.
+pub(crate) const PREVIOUS: &str = "◀";
+pub(crate) const NEXT: &str = "▶";
 /// A drum kit: the Drum Kit's kit picker.
 pub(crate) const DRUM_KIT: &str = "▣";
 /// The web catalogue's editor's pick.
@@ -488,7 +491,9 @@ fn metronome_shapes(
 mod tests {
     use super::*;
 
-    const ALL: [&str; 27] = [
+    const ALL: [&str; 29] = [
+        PREVIOUS,
+        NEXT,
         SAMPLE,
         INSTRUMENT,
         EFFECT,
