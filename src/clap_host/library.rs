@@ -93,7 +93,7 @@ pub(super) fn open_library(path: &std::path::Path) -> Result<Arc<ClapLibrary>, O
 
 /// `clap_entry.deinit` for every entered library no instance is alive of, so a plugin frees its
 /// shared resources while the process is whole. Main thread, as the process ends.
-// LINUX-CHECK: a CLAP library's deinit runs at app close
+// LINUX-CHECK: close the app after using a third-party CLAP plugin: it exits by itself, and the next start reports no crash.
 pub(crate) fn deinit_entries() {
     deinit_idle(&LIBRARIES);
 }

@@ -39,7 +39,7 @@ pub(super) unsafe fn open_module(so_path: &std::path::Path) -> Result<Vst3Module
 }
 
 /// Exits every entered module no instance is alive of. Main thread, as the process ends.
-// LINUX-CHECK: a VST3 module's ModuleExit runs at app close
+// LINUX-CHECK: close the app after using a third-party VST3 plugin: it exits by itself, and the next start reports no crash.
 pub(crate) fn exit_modules() {
     exit_idle(&MODULES);
 }
