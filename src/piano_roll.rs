@@ -1637,8 +1637,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         }
     }
 
-    // Only the primary button starts a move/resize/box-select (not under Listen), and in Cut a
-    // cut line (as the right button does there); a middle-button drag is reserved for panning.
+    // Only the primary button starts a move/resize/box-select (not under Listen), and in Cut, off
+    // the box's handles, a cut line (as the right button does anywhere there); a middle-button
+    // drag is reserved for panning.
     let primary_drag =
         mode.edits() && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
     let secondary_cut_drag =

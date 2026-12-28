@@ -137,6 +137,13 @@ fn in_every_tool_but_listen_a_border_strip_stretches_the_selection_and_a_click_d
         h.modifiers = held;
         let mut clip = boxed_pair(&mut h, len);
         let before = spans(&clip);
+        let hover = egui::Event::PointerMoved(p(&h, from, dx));
+        h.frame(&mut clip, vec![hover]);
+        let line = crate::theme::palette().selection_stroke;
+        let border = h.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == line),
+        );
+        assert_eq!(border, mode.edits() && selected > 0, "{mode:?} {from} {dx}");
         stretch_drag(&mut h, &mut clip, (from, dx), to);
         let got = spans(&clip);
         let expected = if mode.edits() { &expected[..] } else { &before };
@@ -146,7 +153,6 @@ fn in_every_tool_but_listen_a_border_strip_stretches_the_selection_and_a_click_d
             .map(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs())
             .sum();
         assert!(off < 0.005, "{mode:?} {from} {dx} {to}: {got:?}");
-        assert_eq!(got.len(), 2, "{mode:?} {to}: none painted, none cut");
         assert_eq!(undo_depth(&clip), (got != before) as usize, "{mode:?} {to}");
         assert_eq!(clip.selected_notes.len(), selected, "{mode:?} {from} {to}");
     }

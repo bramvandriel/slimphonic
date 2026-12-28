@@ -72,15 +72,14 @@ fn the_knob_points_at_the_heard_value_and_returns_to_the_set_value_after() {
     assert_eq!(later, at_base, "back at the set value");
 }
 
-#[test]
-fn a_drag_on_a_heard_knob_starts_from_the_set_value_and_leaves_the_stamp() {
+/// Drags the knob 20 points up by button `by`, calling `each` after every frame.
+fn drag_up(control: &crate::effects::EffectControl, by: egui::PointerButton, each: impl Fn()) {
     let ctx = crate::fonts::context();
-    let control = control_with_heard_100();
-    let center = with_shown_block(10, || pointer_end(&ctx, &control, Vec::new()).1).center();
+    let center = with_shown_block(10, || pointer_end(&ctx, control, Vec::new()).1).center();
     let up = center - egui::vec2(0.0, 20.0);
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
-        button: egui::PointerButton::Primary,
+        button: by,
         pressed,
         modifiers: Default::default(),
     };
@@ -90,8 +89,15 @@ fn a_drag_on_a_heard_knob_starts_from_the_set_value_and_leaves_the_stamp() {
         vec![egui::Event::PointerMoved(up)],
         vec![button(up, false)],
     ] {
-        with_shown_block(10, || pointer_end(&ctx, &control, events));
+        with_shown_block(10, || pointer_end(&ctx, control, events));
+        each();
     }
+}
+
+#[test]
+fn a_drag_on_a_heard_knob_starts_from_the_set_value_and_leaves_the_stamp() {
+    let control = control_with_heard_100();
+    drag_up(&control, egui::PointerButton::Primary, || ());
     let value = control.value.get();
     // Up from the base 0 is a few units; up from the heard 100 would stay at 100.
     assert!(value > 0.0 && value < 50.0, "got {value}");
@@ -100,6 +106,15 @@ fn a_drag_on_a_heard_knob_starts_from_the_set_value_and_leaves_the_stamp() {
         Some(100.0),
         "the stamp is the audio pass's"
     );
+}
+
+#[test]
+fn a_middle_drag_across_a_knob_leaves_its_value_and_its_automation() {
+    let control = control_with_heard_100();
+    drag_up(&control, egui::PointerButton::Middle, || {
+        assert!(!control.is_automation_overridden());
+    });
+    assert_eq!(control.value.get(), 0.0);
 }
 
 // The other entry points: each draws the knob through `frame`, whose pointer ends are the

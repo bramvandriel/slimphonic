@@ -375,7 +375,8 @@ pub(crate) fn commit_control_edit(
     before: f32,
     after: f32,
 ) {
-    if resp.drag_started() {
+    // The primary button only: a middle drag pans what is under the widget.
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         control.set_user_controlled(true);
     }
     if resp.changed() {
@@ -383,7 +384,8 @@ pub(crate) fn commit_control_edit(
     } else if after != before {
         control.value.set(after);
     }
-    if resp.drag_stopped() {
+    // Any button's release ends egui's drag, so this asks the flag, not the button.
+    if resp.drag_stopped() && control.is_user_controlled() {
         control.set_user_controlled(false);
     }
 }

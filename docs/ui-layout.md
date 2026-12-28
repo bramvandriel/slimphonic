@@ -539,7 +539,7 @@ conversation, not ad hoc descriptions like "the left panel":
   cut note's shorter part (of equal halves, the right). With the control scheme's cut-repeat
   modifier held (Alt, or Ctrl where Alt is reserved) the note is cut there and on every grid line
   after it to its end, with either button, nothing deleted. A drag with either button, from a note
-  or empty space, draws a vertical cut line at the press's snapped beat over the rows between press
+  or empty space (except the primary button on a selection box handle), draws a vertical cut line at the press's snapped beat over the rows between press
   and pointer; on release every note on those rows the beat falls inside is cut, the right button
   dropping each shorter part (`edit_ops::line_cut_targets`); Escape drops the line. Every Cut
   gesture is one undo step, none when nothing was cut, and rings nothing. Hovering a note shows the
