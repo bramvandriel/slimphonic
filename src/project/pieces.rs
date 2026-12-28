@@ -1200,7 +1200,7 @@ fn unique<T>(
 /// Whether `path` is a regular file (or, with `dir`, a real directory), judged without
 /// following a symlink. Missing is a quiet no; anything else that is not one (a symlink, a
 /// socket) is skipped with one warning, so a link cannot pull in a file from outside the song.
-fn is_real(path: &Path, dir: bool, warnings: &mut LoadWarnings) -> bool {
+pub(crate) fn is_real(path: &Path, dir: bool, warnings: &mut LoadWarnings) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -1244,7 +1244,11 @@ pub fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
 }
 
 /// `read_piece` with its own limit: a piece's companion may be a plugin state, far bigger.
-fn read_limited(path: &Path, limit: u64, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
+pub(crate) fn read_limited(
+    path: &Path,
+    limit: u64,
+    warnings: &mut LoadWarnings,
+) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     let read = std::fs::File::open(path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes));
@@ -1351,8 +1355,9 @@ pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
 }
 
 /// Every file of the song in `dir`, relative to it and sorted: the pieces, the companion files
-/// their manifests name that exist, and the write-once files in `samples/`. Locks, people,
-/// versions and anything else are not the song's (a package adds its kept versions itself:
+/// their manifests name that exist, and the files in `samples/` (write-once, but for the note
+/// names' `notes.json`). Locks, people, versions and the rest are not the song's (a package adds
+/// its kept versions itself:
 /// `app_versions::kept_version_files`). The package, versions, Clean Up and Save As all ask
 /// this one list.
 pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {

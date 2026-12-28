@@ -1,17 +1,21 @@
 //! The notes and chords of the song's sample files, found off the GUI thread: one table keyed by
 //! the file's path, filled one file at a time by its own worker. The app states the whole set of
 //! files it wants once a frame (`want`), so nothing here follows loads, undo or renames. The
-//! table is outside the undo state and not saved.
+//! table is outside the undo state; a save keeps it beside the song's samples (`saved`).
 
 use crate::midi_clip::{spelling_key, NoteKey};
 use crate::one_shot::{catch_job, WorkerThread, WORKER_DIED};
 use chords::Spelling;
 use pitch_detect::{Area, Kind, Reading};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub(crate) mod saved;
+#[cfg(test)]
+mod saved_tests;
 #[cfg(test)]
 mod tests;
 
@@ -19,9 +23,19 @@ mod tests;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Analysis {
     Waiting,
-    Areas(Arc<[Area]>),
+    Areas(Analysed),
     /// Not a wanted file, or one that could not be analysed.
     Unknown,
+}
+
+/// A file's areas, with the detector that found them and the size the file had then; also its
+/// entry in the saved table.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Analysed {
+    detector: u32,
+    size: u64,
+    #[serde(with = "saved")]
+    areas: Arc<[Area]>,
 }
 
 #[derive(Clone)]
@@ -30,26 +44,31 @@ struct Request {
     stop: Arc<AtomicBool>,
 }
 
-type Reply = Result<Arc<[Area]>, String>;
+type Reply = Result<Analysed, String>;
 
 #[derive(Default)]
 pub(crate) struct SampleAnalyses {
-    /// Every wanted file; a failed one stays, as `Unknown`, so it is not asked again.
+    /// Every wanted file, a failed one staying as `Unknown` so it is not asked again, and every
+    /// file with areas, wanted or not: a save keeps those the song uses.
     files: HashMap<PathBuf, Analysis>,
     /// The one job in flight, a stopped one included until its reply is in.
     running: Option<Request>,
     worker: Option<WorkerThread<Request, Reply>>,
+    /// The table could not be written, so no save tries until the next open.
+    save_failed: bool,
 }
 
 impl SampleAnalyses {
-    /// States every file still wanted: the others are dropped, a job running for one of them
-    /// stops, and the next waiting file is started, those of `first` before the rest.
+    /// States every file still wanted: the others without areas are dropped, a job running for
+    /// one of them stops, and the next waiting file is started, those of `first` before the rest.
     pub(crate) fn want<'a>(
         &mut self,
         files: &HashSet<&'a Path>,
         first: impl IntoIterator<Item = &'a Path>,
     ) {
-        self.files.retain(|path, _| files.contains(path.as_path()));
+        self.files.retain(|path, analysis| {
+            matches!(analysis, Analysis::Areas(_)) || files.contains(path.as_path())
+        });
         for path in files {
             if !self.files.contains_key(*path) {
                 self.files.insert(path.to_path_buf(), Analysis::Waiting);
@@ -73,6 +92,13 @@ impl SampleAnalyses {
         self.running = Some(job.clone());
         // A dead worker takes no request: `poll` finds it and answers for it.
         self.worker.get_or_insert_with(spawn_worker).send(job);
+    }
+
+    /// Empties the table for another song.
+    pub(crate) fn clear(&mut self) {
+        self.stop_running();
+        self.files.clear();
+        self.save_failed = false;
     }
 
     /// Stops the running job; its file, while wanted, waits for the next one.
@@ -124,7 +150,7 @@ impl SampleAnalyses {
         key: Option<NoteKey>,
     ) -> Vec<NamedArea> {
         match self.of(path) {
-            Analysis::Areas(areas) => area_names(&areas, tune_cents, key),
+            Analysis::Areas(found) => area_names(&found.areas, tune_cents, key),
             Analysis::Waiting => vec![NamedArea {
                 from: f64::NEG_INFINITY,
                 to: f64::INFINITY,
@@ -227,12 +253,18 @@ fn spawn_worker() -> WorkerThread<Request, Reply> {
 
 /// The whole file's areas; `DECODE_CANCELLED` soon after `stop` is set.
 fn analyse_file(path: &Path, stop: &AtomicBool) -> Reply {
+    // Before the decode: a file replaced meanwhile is then seen at the next open.
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     let audio = audio_decode::decode_audio_file_cancellable(path, Some(stop))?;
     let mono = onsets::mono_of(&audio.samples, audio.channels.into());
     let rate = audio.sample_rate;
     // A long file's stereo copy is not held through the analysis.
     drop(audio);
     pitch_detect::analyse(&mono, rate, &|| !stop.load(Ordering::Relaxed))
-        .map(Arc::from)
+        .map(|areas| Analysed {
+            areas: areas.into(),
+            detector: pitch_detect::DETECTOR_VERSION,
+            size,
+        })
         .ok_or_else(|| audio_decode::DECODE_CANCELLED.to_string())
 }

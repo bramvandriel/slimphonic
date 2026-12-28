@@ -4691,16 +4691,15 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 - **Left, unit 4c:** the clip's gain handle and its two stretch grips reach down through the strip, in
   paint and in grab (`ui/tracks/fade_handles.rs`: `handles_visible`, the gain grab), so they are easier to
   take; a press elsewhere in the strip already takes the clip above it.
-- **Left, unit 2b, saving:** the one table (Bram, 2026-12-26), read by clips and Samplers alike, so a
-  song opened on another computer shows its names at once. Today every file is analysed again at every
-  open. A bad entry costs one load warning and a new analysis, never the clip or the
-  song; another `DETECTOR_VERSION` or file size analyses again in silence; a missing file keeps its saved
-  names; a landing result neither marks the song changed nor takes a lock in a shared song; an entry
-  nothing uses is dropped at save. Files: `sample_analysis.rs` (the table), `project.rs` and
-  `project/pieces.rs` (the saved form), `app_project_io.rs` and its `piece_build.rs` (save and load),
-  `app_pieces_watch.rs` (the changed mark and the locks), `load_safety.rs` (the warning). **Not ready to
-  brief:** first a fact check must settle which saved piece holds the table, with its lock, and how an
-  entry follows a path that Save rewrites.
+- **Saved with the song** (`plans/20261228.SavedNoteNames.md`, unit 2b): one file,
+  `samples/notes.json` (`sample_analysis/saved.rs`), keyed by the path as the pieces write it, so a
+  song opened on another computer shows its names at once. It is not a piece: a result would count
+  as an edit and a Sampler has no clip, so it has no lock and nothing marks the song changed. A
+  Manual or Full save writes it, unless somebody else is in the song; an entry follows its file to
+  the copy a save makes, and one nothing uses is dropped. A damaged table or entry costs one load
+  warning and a new analysis; another `DETECTOR_VERSION` or file size analyses again in silence; a
+  missing file keeps its names. Versions hold no table. A song closed without a save keeps nothing
+  new.
 - **Left, one assembly:** `ui/tracks/note_strips.rs` and `ui/tracks/sample_editor_window.rs` each build a
   clip's names (tune, ratio, mirror); the next unit in either makes it one function.
 - **Open for Bram:** under By key the strip writes notes outside the scale in the key's flats (Db, Eb

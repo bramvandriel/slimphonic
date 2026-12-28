@@ -162,6 +162,8 @@ Paths are relative to `src/`.
 | `app_samples/sample_delete_tests.rs` | Test-only: a sample file's Delete refused while the song uses it, and a wastebasket that cannot be written leaving file and history alone, and "Delete for good?" for a file without one. |
 | `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
+| `sample_analysis/saved.rs` | The note names kept with the song, `samples/notes.json`: its form, the load and the save. |
+| `sample_analysis/saved_tests.rs` | Test-only: the saved note names: round trip, a damaged table, a changed or missing file, copies and Save As, a shared song, no changed mark, a failed write, package, version and Clean Up. |
 | `sample_analysis/tests.rs` | Test-only: the note and chord table: one job per file, a dropped file's job stops, a failed file is not asked again, the first file first, what the app wants (an open Sampler's file too), the pause while a take records, the names (tuned, spelt). |
 | `app_samples/slicer_settings_tests.rs` | Test-only: Slicer settings that stick: a sample swap keeps them and clears the points in one undo step, a project load keeps every point, a new Sampler starts from the remembered method and knobs. |
 | `app_slice_kit.rs` | Send to Drum Kit from the Sampler's Slicer: `send_slices_to_drum_kit` writes the slice files on a `OneShot` (`slice_export::export_slices`, the job on the Sampler's `TrackView::kit_send`, a second send ignored meanwhile), `poll_kit_sends` lands it each frame, `make_slice_kit` makes in one undo step a Drum Kit track (`add_plugin_track`: no editor, the selection kept) right under the Sampler's, "<sample stem> kit", one pad per slice in order (`drumkit_ui::load_pad_layers`, the slice's gain and pitch in the layer, "Slice NN", the plugin's key) up to 128, and the slice clip on the pad keys (`place_new_midi_clip`); a failed render makes no track. |
@@ -2266,6 +2268,10 @@ packs, so the `*` stays until the next user Save. `AutosaveState::last_full` is 
 - **Model** (autosave, transport playing): the model and the `.mid` files only. No plugin is
   asked for its state (the last Full write's state files stay), no fsync.
 
+A Manual or Full save also writes the note names of the samples the song uses
+(`samples/notes.json`, unsynced, not through `write_recorded`), except while somebody else is in
+the song. A failure is only logged.
+
 The sample choice (`SamplesChoice`, `SaveState::samples`, `project.json`'s required
 `samples_choice`; a new project starts from `settings.json`'s `samples_choice`, default
 Reference: the key exists, no screen sets it yet) is decided once per save in `save_project_from`
@@ -2660,6 +2666,7 @@ file name without `.slimphonic`, never the working folder's.
 | What | Folder home | Package home |
 |---|---|---|
 | Pieces (`song.json`, `master/`, `tracks/`, `clips/`), `samples/` | the project folder | the working folder, and in the package zip |
+| `samples/notes.json`, the samples' note and chord names: not a piece (no lock, no manifest, not in versions, left by Clean Up) | with `samples/` | with `samples/` |
 | `package.json` `{ "save_serial": n }` | none | the working folder and the package's first entry; `n` counts the package's Saves |
 | Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (only the kept ones are packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a take, finished or not, stays in the machine folder's `takes/` until a Save copies it into the working folder's `samples/`, so Quit without saving keeps a take finished since the last save |
 | The session marker's `package` field | none | the package path |

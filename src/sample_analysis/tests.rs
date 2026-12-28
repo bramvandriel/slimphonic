@@ -8,8 +8,13 @@ const RATE: u32 = 48_000;
 
 impl SampleAnalyses {
     pub(crate) fn set(&mut self, path: &Path, areas: &[Area]) {
-        let areas = Analysis::Areas(areas.into());
-        self.files.insert(path.to_path_buf(), areas);
+        let found = Analysed {
+            areas: areas.into(),
+            detector: pitch_detect::DETECTOR_VERSION,
+            size: std::fs::metadata(path).map_or(0, |m| m.len()),
+        };
+        self.files
+            .insert(path.to_path_buf(), Analysis::Areas(found));
     }
 }
 
@@ -26,7 +31,7 @@ fn tone(dir: &TestDir, name: &str) -> PathBuf {
     path
 }
 
-fn settle(table: &mut SampleAnalyses) {
+pub(super) fn settle(table: &mut SampleAnalyses) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while table.running.is_some() {
         assert!(Instant::now() < deadline, "no reply landed");

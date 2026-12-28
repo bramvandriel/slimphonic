@@ -1567,7 +1567,7 @@ pub fn cleaned_dir(project_dir: &Path) -> PathBuf {
 }
 
 /// The files directly in `<project_dir>/samples/` that aren't in `keep` (absolute,
-/// canonicalized paths).
+/// canonicalized paths), the table of note names apart.
 pub fn unused_samples(
     project_dir: &Path,
     keep: &std::collections::HashSet<PathBuf>,
@@ -1578,7 +1578,7 @@ pub fn unused_samples(
     let mut unused = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || entry.file_name() == crate::sample_analysis::saved::FILE {
             continue;
         }
         let canonical = crate::platform::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());

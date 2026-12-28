@@ -1114,6 +1114,7 @@ impl SlimphonicApp {
         self.last_touched_parameter = None;
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();
+        self.sample_files.analyses.clear();
         self.clear_frozen_state();
         self.clip_audio.clear();
         self.routing
@@ -1700,6 +1701,8 @@ impl SlimphonicApp {
             &mut audit,
             &mut taken_ids,
         );
+        let used: Vec<_> = self.own_sample_paths().collect();
+        self.sample_files.analyses.load(&dir, &used, &mut warnings);
         self.load_tempo_row(tempo_row, &mut taken_ids, &mut warnings, &mut audit);
         self.drop_misplaced_automation(&mut warnings);
         self.unreverse_long_samples(&mut warnings);
@@ -2324,6 +2327,12 @@ impl SlimphonicApp {
         let whole = written?;
         if let Some(failure) = files.take_failure() {
             return Err(failure);
+        }
+        // Before the version and the pack. While somebody else is there nobody writes it.
+        if tier != SaveTier::Model && !self.save.others_here() {
+            let used: Vec<_> = self.own_sample_paths().collect();
+            let analyses = &mut self.sample_files.analyses;
+            analyses.save(&dir, &self.plugin_file_copies, &used);
         }
         if whole && tier != SaveTier::Model && previous.is_none() {
             self.save.saved_at = self.ui_time;
