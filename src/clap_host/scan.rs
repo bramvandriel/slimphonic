@@ -374,8 +374,8 @@ pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<ClapPlugi
 /// Every plugin exported by one `.clap` file, or why it could not be
 /// loaded (the dlopen/dlerror text, or what was wrong with the entry).
 /// Goes through `open_library` (opened and entered once per process) and
-/// never calls `entry.deinit()`: a scan-scoped load that `dlclose`d on
-/// return crashed intermittently inside Vital (see `LeakedLibrary`).
+/// leaves `entry.deinit()` to `deinit_entries`: a scan-scoped load that `dlclose`d
+/// on return crashed intermittently inside Vital (see `LeakedLibrary`).
 pub fn plugins_in_file(path: &std::path::Path) -> Result<Vec<ClapPluginInfo>, String> {
     if path.extension().and_then(|e| e.to_str()) != Some("clap") {
         return Err("not a .clap file".into());

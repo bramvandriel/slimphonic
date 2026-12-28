@@ -9,6 +9,7 @@
 use crate::lock::LockIgnorePoison;
 use crate::platform::dylib::Library;
 use crate::platform::os::Os;
+use std::sync::Arc;
 
 /// `dlopen` with `RTLD_NOW`: with the default lazy binding a plugin's
 /// first call into an external symbol resolves through the dynamic
@@ -177,9 +178,19 @@ impl<T: Clone> PerLibrary<T> {
         Ok(value)
     }
 
-    /// Everything opened, taken out for the caller to end.
-    pub(crate) fn take(&self) -> Vec<(std::path::PathBuf, T)> {
-        std::mem::take(&mut self.opened.lock_ignore_poison())
+    /// Takes everything out, under the module entry lock, and calls `end` on what no instance
+    /// is alive of: each instance holds a clone of its `lib`, so a count of one means none.
+    pub(crate) fn end_idle(&self, lib: fn(&T) -> &Arc<LeakedLibrary>, end: unsafe fn(&T)) {
+        let _entry = lock_module_entry();
+        let opened = std::mem::take(&mut *self.opened.lock_ignore_poison());
+        for (path, value) in opened {
+            if Arc::strong_count(lib(&value)) > 1 {
+                eprintln!("{} still has an instance, not exited", path.display());
+                continue;
+            }
+            // SAFETY: entered once, no instance left, and out of the table: nothing calls it again.
+            unsafe { end(&value) };
+        }
     }
 }
 

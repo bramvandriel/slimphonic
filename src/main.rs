@@ -3445,6 +3445,7 @@ fn main() -> eframe::Result<()> {
     // The plugin probe child: no window, no audio, no settings (`web_catalog/probe.rs`).
     if let Some(code) = web_catalog::probe::child_mode_entry() {
         vst3_host::exit_modules();
+        clap_host::deinit_entries();
         std::process::exit(code);
     }
     // The Online libraries' web child: GTK and WebKit, never loaded in the app itself
@@ -3539,6 +3540,7 @@ fn main() -> eframe::Result<()> {
     // the app's own.
     app_session_marker::remove_own_marker();
     vst3_host::exit_modules();
+    clap_host::deinit_entries();
     platform::signals::mark_run_ended();
     result
 }

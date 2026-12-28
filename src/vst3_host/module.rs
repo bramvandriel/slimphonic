@@ -45,20 +45,13 @@ pub(crate) fn exit_modules() {
 }
 
 fn exit_idle(modules: &crate::plugin_library::PerLibrary<Vst3Module>) {
-    let _entry = crate::plugin_library::lock_module_entry();
-    for (path, module) in modules.take() {
-        if Arc::strong_count(&module.lib) > 1 {
-            eprintln!("VST3: {} still has an instance, not exited", path.display());
-            continue;
-        }
-        // SAFETY: entered once, no instance left, and out of the table: nothing calls it again.
-        unsafe {
-            release(module.factory);
-            if let Some(exit) = module.exit {
-                exit();
-            }
+    unsafe fn end(module: &Vst3Module) {
+        release(module.factory);
+        if let Some(exit) = module.exit {
+            exit();
         }
     }
+    modules.end_idle(|module| &module.lib, end);
 }
 
 /// `open_module`'s first open of `so_path`.

@@ -743,9 +743,9 @@ impl Drop for ClapPluginCore {
         let _entry = crate::plugin_library::lock_module_entry();
         unsafe {
             let plugin = &*self.plugin_ptr;
-            // No `entry.deinit()`: the library is shared and cached,
-            // possibly backing other live instances (deinit-ing it here
-            // caused test-suite segfaults).
+            // No `entry.deinit()` here: the library is shared and cached,
+            // possibly backing other live instances (it caused test-suite
+            // segfaults); `deinit_entries` calls it as the process ends.
             self.host_data
                 .lifecycle
                 .deactivate_if_active(|| (plugin.deactivate)(self.plugin_ptr));

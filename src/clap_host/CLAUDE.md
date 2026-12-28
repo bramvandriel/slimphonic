@@ -34,7 +34,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/host_ext/unoffered.rs` | `UnofferedAsks`: host extensions a plugin asked for that this host does not offer, logged once per instance and id. |
 | `clap_host/ildaeil_tests.rs` | Test-only: Ildaeil's exception to the init path (`library::init_path`), plus a live check against the real Ildaeil. |
 | `clap_host/instrument.rs` | `ClapInstrument`, the audio half of a hosted CLAP instrument, and `instantiate_instrument`. |
-| `clap_host/library.rs` | `ClapLibrary`: one opened, initialized `.clap` per file with its factory; `open_library`, `init_path`, `is_loaded`. |
+| `clap_host/library.rs` | `ClapLibrary`: one opened, initialized `.clap` per file with its factory; `open_library`, `init_path`, `is_loaded`; `deinit_entries`, the `deinit` of each as the process ends (never unloaded). |
 | `clap_host/lifecycle_tests.rs` | Test-only: the plugin lifecycle the spec demands even when a plugin refuses a step, with `fake_plugin`. |
 | `clap_host/live_host_ext_tests.rs` | Test-only, ignored, live (needs Surge XT and Vital installed): `clap.track-info`, `voice-info`, `param-indication` support. |
 | `clap_host/main_thread.rs` | `ClapMainThread`, the main-thread half of a hosted instance: GUI, params, state, latency, presets, context menu. |

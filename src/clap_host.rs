@@ -49,6 +49,7 @@ use events::*;
 use gui::*;
 pub(crate) use host_ext::*;
 pub use instrument::*;
+pub(crate) use library::deinit_entries;
 #[allow(unused_imports)]
 pub use library::is_loaded;
 use library::*;

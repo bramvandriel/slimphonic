@@ -6,12 +6,11 @@ use super::*;
 /// One `.clap` file, opened once per process (never closed), its
 /// `clap_entry.init` called once and its plugin factory asked for once
 /// (`entry.h`: `init` "must only be called once" until a `deinit`, which
-/// this host never calls since the library stays loaded). Shared by the
-/// scan and every instance through `Arc`.
+/// `deinit_entries` calls as the process ends). Shared by the scan and
+/// every instance through `Arc`.
 pub(super) struct ClapLibrary {
+    /// Every instance holds a clone (`ClapPluginCore::_library`).
     pub(super) lib: Arc<LeakedLibrary>,
-    /// For tests that drive a plugin through its entry themselves.
-    #[cfg(test)]
     pub(super) entry: *const ClapPluginEntry,
     /// `get_factory(CLAP_PLUGIN_FACTORY_ID)`; null when the file has none.
     pub(super) factory: *const ClapPluginFactory,
@@ -85,12 +84,25 @@ pub(super) fn open_library(path: &std::path::Path) -> Result<Arc<ClapLibrary>, O
             as *const ClapPluginFactory;
         Ok(Arc::new(ClapLibrary {
             lib,
-            #[cfg(test)]
             entry,
             factory,
             preset_discovery: PresetDiscovery::lazy(entry),
         }))
     })
+}
+
+/// `clap_entry.deinit` for every entered library no instance is alive of, so a plugin frees its
+/// shared resources while the process is whole. Main thread, as the process ends.
+// LINUX-CHECK: a CLAP library's deinit runs at app close
+pub(crate) fn deinit_entries() {
+    deinit_idle(&LIBRARIES);
+}
+
+fn deinit_idle(libraries: &crate::plugin_library::PerLibrary<Arc<ClapLibrary>>) {
+    libraries.end_idle(
+        |library| &library.lib,
+        |library| unsafe { ((*library.entry).deinit)() },
+    );
 }
 
 /// The plugins whose `clap_entry.init` gets their bundle directory rather than their own
@@ -128,4 +140,40 @@ pub(super) fn init_path(path: &std::path::Path) -> std::path::PathBuf {
 /// be replaced in place: the mapped library would SIGBUS.
 pub fn is_loaded(path: &std::path::Path) -> bool {
     crate::plugin_library::is_kept_open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_library_without_an_instance_is_deinited_once() {
+        thread_local!(static DEINITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        unsafe extern "C" fn deinit() {
+            DEINITS.set(DEINITS.get() + 1);
+        }
+        let file = crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");
+        let probe = open_library(&file).unwrap();
+        let entry = unsafe {
+            ClapPluginEntry {
+                deinit,
+                ..*probe.entry
+            }
+        };
+        let libraries = crate::plugin_library::PerLibrary::new();
+        let [_instance, ..] = ["busy.clap", "a.clap", "b.clap"].map(|name| {
+            let library = libraries.get_or_open(name.as_ref(), |_| {
+                Ok::<_, String>(Arc::new(ClapLibrary {
+                    lib: Arc::new(LeakedLibrary::new(crate::platform::dylib::this())),
+                    entry: &entry,
+                    factory: probe.factory,
+                    preset_discovery: probe.preset_discovery.clone(),
+                }))
+            });
+            library.unwrap().lib.clone()
+        });
+        deinit_idle(&libraries);
+        deinit_idle(&libraries);
+        assert_eq!(DEINITS.get(), 2, "a and b once each, busy not");
+    }
 }
