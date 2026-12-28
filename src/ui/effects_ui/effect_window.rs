@@ -109,6 +109,9 @@ pub(super) fn draw_effect_editor_window(
         .bundled_kind()
         .filter(|_| slot.missing.is_none());
     let viewport_id = effect_viewport_id(slot.id);
+    if super::super::window_placement::wrapper_waits(ctx, viewport_id, true) {
+        return EffectWindowOutcome::default();
+    }
     // Checked up front so the default size and the tab strip can be
     // decided before the viewport opens.
     let access = NativeGuiAccess(&**slot, Some(slot.source.path()));

@@ -1029,6 +1029,19 @@ mod wrapper_modal_hide {
     }
 
     #[test]
+    fn a_wrapper_opened_under_a_modal_dialog_is_created_visible_once_it_is_answered() {
+        for (effect, mut app) in [(false, instrument_app()), (true, effect_app())] {
+            let ctx = crate::fonts::context();
+            // The last one is the pass after the answer. A created wrapper sends its state.
+            for modal in [true, true, false] {
+                assert_eq!(frame(&mut app, &ctx, modal, effect), vec![], "no window");
+            }
+            let shown = vec![egui::ViewportCommand::Visible(true)];
+            assert_eq!(frame(&mut app, &ctx, false, effect), shown);
+        }
+    }
+
+    #[test]
     fn a_modal_hide_does_not_start_the_hidden_editor_destroy_clock() {
         let ctx = crate::fonts::context();
         let mut app = instrument_app();

@@ -215,7 +215,7 @@ pub(crate) struct WindowPlacements {
     pub(crate) beside: Option<(EditorWindow, egui::Rect)>,
     remembered: HashMap<EditorWindow, egui::Pos2>,
     open: HashMap<EditorWindow, OpenWindow>,
-    seen: HashSet<EditorWindow>,
+    pub(crate) seen: HashSet<EditorWindow>,
 }
 
 impl WindowPlacements {
@@ -444,6 +444,20 @@ struct VisibleState {
     last_pass: u64,
 }
 
+/// The state and its key; `None` for a wrapper not drawn in the pass before: it has no window.
+fn visible_state(ctx: &egui::Context, of: egui::ViewportId) -> (egui::Id, Option<VisibleState>) {
+    let id = egui::Id::new("wrapper_visible_state").with(of);
+    let pass = root_pass(ctx);
+    let state = ctx.data(|d| d.get_temp::<VisibleState>(id));
+    (id, state.filter(|s| pass.saturating_sub(s.last_pass) <= 1))
+}
+
+/// Whether a wrapper is not to be drawn yet: it has no window, and one created now would have to
+/// be hidden at once (a modal dialog shows).
+pub(crate) fn wrapper_waits(ctx: &egui::Context, of: egui::ViewportId, editor_open: bool) -> bool {
+    visible_state(ctx, of).1.is_none() && !wrapper_wanted_visible(ctx, editor_open)
+}
+
 /// Keeps the viewport's mapped state at `wanted`, sending a command only on
 /// a change (each one also requests a repaint).
 pub(crate) fn sync_wrapper_visible(
@@ -451,14 +465,11 @@ pub(crate) fn sync_wrapper_visible(
     viewport_id: egui::ViewportId,
     wanted: bool,
 ) {
-    let id = egui::Id::new("wrapper_visible_state").with(viewport_id);
-    let (pass, scale) = (root_pass(ctx), ctx.pixels_per_point());
+    let scale = ctx.pixels_per_point();
     let outer = ctx.input(|i| i.viewport().outer_rect);
-    let mut state = ctx
-        .data(|d| d.get_temp::<VisibleState>(id))
-        .filter(|s| pass.saturating_sub(s.last_pass) <= 1)
-        .unwrap_or_default();
-    state.last_pass = pass;
+    let (id, state) = visible_state(ctx, viewport_id);
+    let mut state = state.unwrap_or_default();
+    state.last_pass = root_pass(ctx);
     if state.scale != scale {
         crate::embedded_gui::gui_debug!(
             "wrapper {viewport_id:?}: scale {} -> {scale}, at {outer:?} (points)",

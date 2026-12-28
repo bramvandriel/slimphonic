@@ -152,6 +152,12 @@ fn draw_instrument_window(
         }
         return outcome;
     }
+    let placement_key = EditorWindow::Instrument(track.id);
+    if super::super::window_placement::wrapper_waits(ctx, viewport_id, editor_visible_now) {
+        // An instrument swapped by the dialog keeps its window's spot.
+        window_placements.seen.insert(placement_key);
+        return outcome;
+    }
     // This instrument's own accent is its owning track's color
     // (`plans/2026-PluginLayout.md` section 2) -- computed early,
     // before any of `track`'s individual fields start being
@@ -282,10 +288,6 @@ fn draw_instrument_window(
     // for the Drum Kit's pad drag-and-drop.
     let mut builder = resize.apply(
         plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
-            .with_visible(super::super::window_placement::wrapper_wanted_visible(
-                ctx,
-                editor_visible_now,
-            ))
             .with_drag_and_drop(true),
         default_size,
         floor,
@@ -303,7 +305,6 @@ fn draw_instrument_window(
     // Placed on opening (and on reappearing after being hidden), or
     // where the user last moved this track's editor; keyed by track,
     // so an instrument swap's new viewport keeps the spot.
-    let placement_key = EditorWindow::Instrument(track.id);
     if editor_visible_now {
         builder = window_placements.place(builder, placement_key, viewport_id, default_size.into());
     }
@@ -413,8 +414,7 @@ fn draw_instrument_window(
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
         let ctx = &ui.ctx().clone();
         let edits = EditScope::enter();
-        // `with_visible` only sets the initial state; keep it in
-        // sync, sending only a change: every viewport command also
+        // Sends only a change: every viewport command also
         // requests a repaint, so a per-frame send kept the app
         // repainting at the display's full rate.
         super::super::window_placement::sync_wrapper_visible(
