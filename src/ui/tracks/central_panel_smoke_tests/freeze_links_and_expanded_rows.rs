@@ -40,7 +40,12 @@ fn height_buttons_show_on_selected_rows_and_step_the_whole_selection() {
     // At the lane's right edge.
     let minus = |i: usize| height_button(&fresh, ids[i], Smaller).unwrap();
     let (row0, lane0) = probe.rows[0];
-    assert!(lane0.contains_rect(minus(0)) && minus(0).right() < lane0.right());
+    assert!(lane0.contains_rect(minus(0)));
+    // Clear of the list's scrollbar, which floats over that edge.
+    let bar = fresh.global_style().spacing.scroll;
+    let bar = bar.bar_outer_margin + bar.bar_width;
+    let clear = lane0.right() - minus(0).right();
+    assert!(clear >= bar + header::HEIGHT_BUTTON_MARGIN - 0.01);
     assert!(row0.contains_rect(minus(0)));
     // Stacked with the gap between.
     let plus0 = height_button(&fresh, ids[0], Larger).unwrap();

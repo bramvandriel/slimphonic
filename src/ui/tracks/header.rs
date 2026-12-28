@@ -30,9 +30,10 @@ pub(super) fn tracks_separator_rect(
 /// the lane's right edge, minus nearest the row's edge that stays put, centred
 /// on a Standard band at that edge so they keep their place when it expands.
 pub(super) const HEIGHT_BUTTON_DIAMETER: f32 = crate::ui::widgets::KnobSize::S.px();
-/// Between the two circles, and from them to the lane's edge.
+/// Between the two circles.
 pub(super) const HEIGHT_BUTTON_GAP: f32 = 2.0;
-const HEIGHT_BUTTON_MARGIN: f32 = 4.0;
+/// From the circles to the list's scrollbar, which floats over the lane's right edge.
+pub(super) const HEIGHT_BUTTON_MARGIN: f32 = 4.0;
 
 /// A height button's hover text.
 pub(super) fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'static str {
@@ -594,7 +595,10 @@ pub(super) fn draw_height_buttons(
     let half_band = standard_height.min(rect.height()) / 2.0;
     let d = HEIGHT_BUTTON_DIAMETER;
     let offset = (d + HEIGHT_BUTTON_GAP) / 2.0;
-    let x = rect.right() - HEIGHT_BUTTON_MARGIN - d / 2.0;
+    // The bar at its widest, as the pointer over it makes it.
+    let bar = ui.spacing().scroll;
+    let bar = bar.bar_outer_margin + bar.bar_width;
+    let x = rect.right() - bar - HEIGHT_BUTTON_MARGIN - d / 2.0;
     let mut pressed = None;
     for &step in state.height_buttons() {
         if step == HeightStep::Larger && !can_grow {
