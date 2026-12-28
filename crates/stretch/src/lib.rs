@@ -852,63 +852,54 @@ pub struct Stretched {
     pub notes: Vec<&'static str>,
 }
 
-/// Shortest gap worth stretching between two guards; closer guards merge.
+/// Shortest gap worth stretching between two guards; closer ones touch, and the later is given up.
 const MIN_GAP_FRAMES: usize = 16;
 
-/// The input `[start, end)` around an onset that plays at ratio 1, or around a run of onsets
-/// too close for a gap between them; `onset` is the first.
+/// The input `[start, end)` around an onset that plays at ratio 1.
 struct Guard {
     start: usize,
     end: usize,
     onset: usize,
 }
 
-/// Guards around onsets, clipped and merged.
-fn onset_guards(onsets: &[usize], n_in: usize, rate: u32) -> Vec<Guard> {
+/// The guards of the onsets kept, and the map that plays each at ratio 1 with its onset where an
+/// even stretch puts it, each gap between them at its own ratio. An onset gets no guard when its
+/// guard would touch the one before, or leave the gap before it (the last one: after it) a ratio
+/// outside `RATIO_RANGE`. A guard from the sample's first frame stays there, its onset at most
+/// 10 ms * |ratio - 1| off: a first beat keeps its attack.
+fn guarded_map(onsets: &[usize], n_in: usize, n_out: usize, rate: u32) -> (Vec<Guard>, TimeMap) {
     let before = (rate as usize / 100).max(1);
     let after = (rate as usize / 20).max(1);
-    let mut guards: Vec<Guard> = Vec::new();
-    for &onset in onsets.iter().filter(|&&o| o < n_in) {
-        let start = onset.saturating_sub(before);
-        // Near the sample's end half of what is left stays a gap, to take up the stretch.
-        let end = onset + after.min((n_in - onset).div_ceil(2));
-        match guards.last_mut() {
-            Some(last) if start < last.end + MIN_GAP_FRAMES => last.end = last.end.max(end),
-            _ => guards.push(Guard { start, end, onset }),
-        }
-    }
-    if let Some(first) = guards.first_mut().filter(|g| g.start < MIN_GAP_FRAMES) {
-        first.start = 0;
-    }
-    guards
-}
-
-/// The map that plays each guard at ratio 1 with its onset where an even stretch puts it, each
-/// gap between them at its own ratio. A guard that leaves the gap before it (the last one: after
-/// it) a ratio outside `RATIO_RANGE` is taken out of `guards`. A guard from the sample's first
-/// frame stays there, its onset at most 10 ms * |ratio - 1| off: a first beat keeps its attack.
-fn guarded_map(guards: &mut Vec<Guard>, n_in: usize, n_out: usize) -> TimeMap {
     let end = (n_in as f64, n_out as f64);
     let fits = |from: (f64, f64), to: (f64, f64)| {
-        from == to || RATIO_RANGE.contains(&((to.1 - from.1) / (to.0 - from.0)))
+        let gap = to.0 - from.0;
+        from == to || gap >= MIN_GAP_FRAMES as f64 && RATIO_RANGE.contains(&((to.1 - from.1) / gap))
     };
+    let mut guards: Vec<Guard> = Vec::new();
     let mut knots = vec![(0.0, 0.0)];
-    guards.retain(|g| {
+    for &onset in onsets.iter().filter(|&&o| o < n_in) {
+        let mut g = Guard {
+            start: onset.saturating_sub(before),
+            // Near the sample's end half of what is left stays a gap, to take up the stretch.
+            end: onset + after.min((n_in - onset).div_ceil(2)),
+            onset,
+        };
         let mut start = (0.0, 0.0);
-        if g.start > 0 {
-            let onset_out = (g.onset as f64 * end.1 / end.0).round();
-            start = (g.start as f64, onset_out - (g.onset - g.start) as f64);
+        if g.start < MIN_GAP_FRAMES {
+            g.start = 0;
+        } else {
+            let onset_out = (onset as f64 * end.1 / end.0).round();
+            start = (g.start as f64, onset_out - (onset - g.start) as f64);
         }
-        let kept = fits(knots[knots.len() - 1], start);
-        if kept {
+        if fits(knots[knots.len() - 1], start) {
             if g.start > 0 {
                 knots.push(start);
             }
             let len = (g.end - g.start) as f64;
             knots.push((start.0 + len, start.1 + len));
+            guards.push(g);
         }
-        kept
-    });
+    }
     while !fits(knots[knots.len() - 1], end) {
         let Some(g) = guards.pop() else { break };
         knots.truncate(knots.len() - if g.start > 0 { 2 } else { 1 });
@@ -916,7 +907,7 @@ fn guarded_map(guards: &mut Vec<Guard>, n_in: usize, n_out: usize) -> TimeMap {
     if knots[knots.len() - 1] != end {
         knots.push(end);
     }
-    TimeMap { knots }
+    (guards, TimeMap { knots })
 }
 
 /// A quick, rough stretch to the same length `stretch_offline` gives (`round(frames *
@@ -1065,15 +1056,12 @@ pub fn stretch_offline(
             notes: Vec::new(),
         });
     }
-    let mut guards = onset_guards(onsets, frames, input.sample_rate);
-    let asked = !guards.is_empty();
-    let map = guarded_map(&mut guards, frames, n_out);
-    let mut onsets = onsets.to_vec();
-    onsets.retain(|o| guards.iter().any(|g| (g.start..g.end).contains(o)));
+    let (guards, map) = guarded_map(onsets, frames, n_out, input.sample_rate);
     let mut notes = Vec::new();
-    if asked && guards.is_empty() {
+    if guards.is_empty() && onsets.iter().any(|&o| o < frames) {
         notes.push("too many onsets: stretched plainly");
     }
+    let onsets: Vec<usize> = guards.iter().map(|g| g.onset).collect();
     let gain = guard_gain(&onsets, frames, input.sample_rate);
     let mut rendered = render(input, frames, n_out, &map, &gain, abort)?;
     for g in &guards {

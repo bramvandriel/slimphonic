@@ -34,7 +34,7 @@ pub struct Baked {
     /// Where the source's frames landed in `samples`; `None` when neither stretched nor tuned.
     pub map: Option<TimeMap>,
     /// The onsets whose attacks were kept, in frames of the edited source; `None` when there
-    /// were too many for this stretch and none was.
+    /// were some and this stretch could keep none.
     pub onsets: Option<Vec<usize>>,
 }
 

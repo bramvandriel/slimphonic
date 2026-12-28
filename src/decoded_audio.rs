@@ -142,7 +142,7 @@ pub(crate) enum Quality {
 }
 
 /// Where the attacks Keep onsets kept sound in a full render, in its seconds, forward; `None`
-/// when there were too many for the stretch and it kept none.
+/// when there were some and the stretch could keep none.
 pub(crate) type KeptOnsets = Option<Vec<f32>>;
 
 /// A finished buffer and, always (any one answer may come alone), the measures of the source after
@@ -781,11 +781,10 @@ mod tests {
 
     #[test]
     fn a_full_render_says_where_its_kept_attacks_sound_or_that_it_kept_none() {
-        // 60 ms at each hit plays unstretched, the rest at 1.588; an even 1.5 gives 0.375 first.
-        let apart = [12_000, 18_000, 24_000, 30_000, 60_000];
-        let sound = [0.391, 0.554, 0.718, 0.881, 1.838];
-        let dense: Vec<usize> = (1..24).map(|k| k * 4_000).collect();
-        for (hits, kept) in [(&apart[..], Some(sound)), (&dense[..], None)] {
+        // Each hit sounds where an even stretch puts it, however unevenly they are spread. At an
+        // eighth no gap is left between two hits' unstretched 60 ms, so none is kept.
+        let hits = [12_000, 18_000, 24_000, 30_000, 60_000];
+        for (ratio, keeps) in [(1.5, true), (0.125, false)] {
             let hit = |i: usize| {
                 let since = hits.iter().filter(|&&at| at <= i).max().map(|at| i - at);
                 let level = since.map_or(0.0, |s| (-(s as f32) / 600.0).exp());
@@ -797,11 +796,12 @@ mod tests {
                 samples,
             });
             let mut key = ClipAudioKey::plain(0);
-            key.ratio_q = crate::clip_mix::ratio_q(1.5);
+            key.ratio_q = crate::clip_mix::ratio_q(ratio);
             let full = prepared(&original, 48_000, &key, Quality::Full, &|| false);
             let onsets = full.unwrap().2;
-            assert_eq!(onsets.as_ref().map(Vec::len), kept.map(|k| k.len()));
-            for (at, want) in onsets.iter().flatten().zip(kept.iter().flatten()) {
+            assert_eq!(onsets.as_ref().map(Vec::len), keeps.then_some(hits.len()));
+            for (at, hit) in onsets.iter().flatten().zip(hits) {
+                let want = ratio as f32 * hit as f32 / 48_000.0;
                 assert!((at - want).abs() < 0.003, "{at} {want}");
             }
         }

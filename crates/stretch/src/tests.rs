@@ -350,6 +350,28 @@ fn unevenly_spread_onsets_land_where_an_even_stretch_puts_them() {
 }
 
 #[test]
+fn a_run_of_fast_hits_never_drifts_further_than_one_guard() {
+    let x = vec![0.0f32; 384_000];
+    let onsets: Vec<usize> = (0..25).map(|i| 48_000 + i * 1920).collect();
+    // 40 ms apart, a guard 60 ms long: every other one is absorbed.
+    let every_other: Vec<usize> = onsets.iter().copied().step_by(2).collect();
+    for ratio in [0.8f64, 1.2] {
+        let r = offline(&x, ratio, &onsets);
+        assert_eq!(r.onsets, every_other, "ratio {ratio}");
+        for &o in &onsets {
+            let off = (r.map.map_frame(o as f64) - ratio * o as f64).abs();
+            let kept = r.onsets.contains(&o);
+            let most = if kept {
+                48.0
+            } else {
+                2880.0 * (ratio - 1.0).abs() + 48.0
+            };
+            assert!(off <= most, "{o} x {ratio}: {off} frames off, kept {kept}");
+        }
+    }
+}
+
+#[test]
 fn each_click_keeps_its_peak_within_1_db() {
     let (x, onsets) = click_train();
     let r = offline(&x, 1.2, &onsets);
@@ -442,13 +464,14 @@ fn without_onsets_the_map_is_linear() {
 }
 
 #[test]
-fn too_many_onsets_fall_back_to_a_plain_stretch() {
+fn a_ratio_that_leaves_no_onset_a_gap_falls_back_to_a_plain_stretch() {
     let x = noise(48_000);
     let onsets: Vec<usize> = (0..48).map(|i| i * 1000).collect();
-    let r = offline(&x, 1.5, &onsets);
-    assert!(!r.notes.is_empty());
+    // At the end of `RATIO_RANGE` a gap beside a guard always needs more.
+    let r = offline(&x, 0.125, &onsets);
+    assert!(!r.notes.is_empty() && r.onsets.is_empty());
     assert_eq!(r.map.knots().len(), 2);
-    assert_eq!(r.samples.len(), 72_000);
+    assert_eq!(r.samples.len(), 6000);
 }
 
 #[test]
