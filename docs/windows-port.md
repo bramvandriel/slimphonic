@@ -27,10 +27,7 @@ briefed says so there.
 
 Before each commit: `scripts/ritual.sh --auto`.
 
-1. Read the last CI run. Make the licence files anew with `scripts/ritual.sh licenses`, as the export
-   encoders joined: it needs `cargo-about` and the network, and rewrites `THIRD-PARTY-LICENSES.txt` of
-   the app and of every plugin. The ritual compares them, but skips that check without `cargo-about`.
-   Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
+1. Read the last CI run. (The licence files are new since 2026-12-28.) Then run the full ritual (`scripts/ritual.sh`), smoke runs included.
 2. The move of the Sampler's bake into `crates/sample_asset` (`9597861a`) changed no sound: on Linux the
    14 rows of `bake_pin_tests.rs` with Keep onsets off hold the values recorded on `9597861a~1`. Open:
    the two rows with Keep onsets on (ratio 1500; ratio 853 with tune -300) differ from that commit by
