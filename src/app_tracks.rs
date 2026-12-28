@@ -1166,7 +1166,7 @@ impl SlimphonicApp {
     /// (one request can lose the race against the window manager mapping the window).
     /// Runs after every editor window but the effects' has been drawn. A wrapper that waits for a
     /// dialog (`wrapper_waits`) and an effect's in its first frame have no viewport yet: a later
-    /// retry reaches them, if its window has not ended.
+    /// frame's request reaches them, if the retry window has not ended by then.
     /// For a plugin whose window is its host child's own the wrapper's focus ends it: that
     /// window then goes in front, once, and another Focus would put it behind again.
     pub(crate) fn send_editor_focus(&mut self, ctx: &egui::Context) {
