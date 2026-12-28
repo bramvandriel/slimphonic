@@ -2618,7 +2618,8 @@ Added the same evening: a `manual-link` entry
   one `SegmentWalker` (`5214af35`, `93b1be4f`); the Sampler, Drum Kit, Triadic Synth and Luthier
   decode notes through one shared reader with wildcard note-offs and chokes (`deed738a`,
   `8818e9c5`, `292cb8c7`); `slimphonic.log` with one rotated file (`a3974dc3`); a
-  frame-independent watchdog for the smoke run (`993dc919`; its terminate half was removed in `e5789d42`); the undo state as one
+  frame-independent watchdog for the smoke run (`993dc919`; its terminate half was removed later, see
+  `git log -- src/app_session_marker.rs`); the undo state as one
   `UndoState` group (`f4f97a09`); and the hosting, engine, session, UI, web/IO and crate minors
   (`3c20c8cd`, `5807e5ef`, `081b9560`, `88684e40`, `d2a45428`, `bdf206b8`, `4c7b83e5`). Left: an
   Arc-shared clip content in snapshots, only if R9's counter shows note copies as the cost.
@@ -3293,9 +3294,8 @@ release tag whose source includes the vendored Link, asio and the shim.
   maximum depth, the shimmer's amount, Wide at cross-feed 0.5 against 1.0, Colour's strength (Warmth
   was tuned on drums), the Low cut default, the Type trims. Review findings (engine and plugin
   reviews, no Major) are queued as C1d.
-- **20261123. Performance pane rework** (`plans/20261123.PerformancePane.md` v01; units P1 `345c9705`,
-  P2 `0c1f9f63`, P3 `5fc3e685`, P4 `924424ce`, P4b `4147a5f1`, P5 these docs; built 2026-11-24 on
-  branch `performance-pane`; all of it shipped). The ask (Bram, after playing with it): a narrower
+- **20261123. Performance pane rework** (`plans/20261123.PerformancePane.md` v01; units P1 to P5, see
+  `git log --grep="Performance pane P"`; built 2026-11-24; all of it shipped). The ask (Bram, after playing with it): a narrower
   pane without the on/off buttons, Velocity that no longer moves Flam's grace notes alone, Chance on
   the Arp's steps rather than on the long notes under them, a standard DAW frame, and no Played view
   button. Decided (Bram, 2026-11-23): off is a value of each section (Arp and Strum with "Off"
@@ -4404,8 +4404,8 @@ easy distribution on the most common Linux versions? Mint has this nice Software
   sounds); a light response to velocity (4 dB soft to hard at Dynamics 50 %, 8 dB at 100 %, half of
   it as tilt; release sounds at full level whatever the release velocity; Tone a tilt of up to
   6 dB on a one-layer set; no soft pedal, no unison, quick dampers on every key).
-- **Shipped** in three commits: H1 `a0a2eada` + `bf6e0833` (`SetKind::Harpsichord`, the velocity
-  law), H2 `79bcc890` + `1ab88c8e` (the set, built by `tools/piano_set_builder`), H3 (the loader's
+- **Shipped** in three units (`git log -i --grep=harpsichord`): H1 (`SetKind::Harpsichord`, the velocity
+  law), H2 (the set, built by `tools/piano_set_builder`), H3 (the loader's
   list over `SET_DIRS`, `SOUND_COUNT` 4, the fourth pill and its texts, `piano.clap` rebuilt,
   `testdata/clap_contract/piano.txt`: Sound's range is 0..3). `STATE_VERSION` stays 3: a choice
   gains a value, the layout is unchanged; a saved Sound of 0..2 means what it did.
@@ -4677,8 +4677,8 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 
 - **The ask** (Bram, 2026-12-28): "I believe this scan-and-remember (aslo for faster start-up) is nice to
   have and the last thing to finish here."
-- **Shipped, unit 1** (`6d9b6684`, `e45c3f3e`; `plugin_library.rs`: `KnownLibraries`, `FileStamp`,
-  `Rescan`): what each CLAP and VST3 file listed is kept in `plugin-scan-clap.json` and
+- **Shipped, unit 1** (see `git log -- src/plugin_library.rs`; `KnownLibraries`, `FileStamp` and
+  `Rescan` there): what each CLAP and VST3 file listed is kept in `plugin-scan-clap.json` and
   `plugin-scan-vst3.json` in the state folder, by path, modified time and size, for this build of the
   app only. A start, and the rescan after an install, open only what is new or changed. A file that
   failed is not remembered, since the cause can lie outside it: every scan tries it again. Only the

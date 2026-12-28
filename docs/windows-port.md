@@ -34,8 +34,8 @@ Before each commit: `scripts/ritual.sh --auto`.
 2. Prove that the move of the Sampler's bake into `crates/sample_asset` changed no sound, before its
    `.clap` is rebuilt. The move is `9597861a`. On `9597861a~1`, in a worktree, copy in
    `plugins/slimphonic_sampler/src/bake_pin_tests.rs` (use `EditToggles` for `SampleEdits` and
-   `normalize_mode_from_param` for `NormalizeMode::from_index`; add the `mod bake_pin_tests;` line to
-   that commit's `lib.rs`), and record the 16 Linux hashes. On master pin them beside the Windows
+   `normalize_mode_from_param` for `NormalizeMode::from_index`, called with `edits.3 as f32` since it
+   takes an `f32`; add the `mod bake_pin_tests;` line to that commit's `lib.rs`), and record the 16 Linux hashes. On master pin them beside the Windows
    ones through `slice_play_tests::pin` (made `pub(crate)`) and lift the `cfg(all(test, windows))` gate
    on the module in the plugin's `lib.rs` to `cfg(test)`. A hash that differs is a finding, not a new pin.
 3. `scripts/ritual.sh rebuild-clap sampler` and `scripts/ritual.sh rebuild-clap drumkit`, then
@@ -56,7 +56,7 @@ has the full instruction.
 | Area | File | Check |
 |---|---|---|
 | Closing | `src/clap_host/library.rs`, `src/vst3_host/module.rs` | after a third-party CLAP (`deinit`) and VST3 (`ModuleExit`) plugin was used, the app exits by itself and the next start reports no crash |
-| Plugin scan | `src/plugin_library.rs` | the second start lists the same plugins and opens none |
+| Plugin scan | `src/plugin_library.rs` | the second start lists the same plugins and opens none, except libraries that failed to open, which are tried again at every scan |
 | Plugin windows | `src/ui/effects_ui/native_gui_service.rs` | the X11 key grab: Space and letters reach Slimphonic, digits the plugin; a held note ends when another program gets the focus |
 | | `src/ui/effects_ui/instrument_window.rs` | hold A in a docked editor, click [X], release: the note ends |
 | | `src/ui/wrapper_overlay.rs` | two monitors: the Size picker's list stands under its pill |

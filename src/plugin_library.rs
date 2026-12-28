@@ -470,7 +470,7 @@ pub(crate) struct ScanCache<T> {
 
 impl<T: Clone + Serialize + DeserializeOwned> ScanCache<T> {
     /// `get_or_scan` whose `scan` opens only the libraries that changed since the last run.
-    // LINUX-CHECK: start twice; the second start lists the same plugins and opens none (the "plugin scan: N files, 0 opened" log lines); replace one plugin file and start: only that one is scanned.
+    // LINUX-CHECK: start twice; the second start lists the same plugins and opens none, except libraries that failed to open, which are tried again at every scan (the "plugin scan: N files, 0 opened" log lines); replace one plugin file and start: only that one is scanned.
     pub(crate) fn get_or_scan_changed(
         &self,
         safety: &ScanSafety,
