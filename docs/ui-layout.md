@@ -155,7 +155,20 @@ conversation, not ad hoc descriptions like "the left panel":
   it runs; a sample file row's right-click menu has Rename and Delete, no key: Delete moves the file to the system wastebasket as one undo step, no question asked, Ctrl+Z brings it back (`SlimphonicApp::delete_sample_file`, `platform::trash`; on Windows a file the Recycle Bin cannot take asks "Delete for good?" first, and a yes clears the undo history); refused while the open song uses the file (a track's sample, a library clip, what a plugin state names, a kept version) and in a read-only song's folder; the selection goes to the next file in its folder, the previous one for the last; never a folder or a library heading; the Filter box of every tab is `widgets::filter_field`: no separator under it; with text it shows a dim X at its right edge inside the field, and a click on it or Escape in the focused field empties it; the Manage plugins filter and the Add menu's search are the same widget); the tab ends in a bottom row with
   Manage libraries at the left and `Gain` plus the `Preview gain` knob at the right edge (-24..0 dB,
   default -6, double-click resets, saved as `preview_gain_db` in `settings.json`, never the song: a
-  Browser audition goes straight to the output, past the Master effects). `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
+  Browser audition goes straight to the output, past the Master effects).
+  A **SoundFont** (`.sfz`) is a row in its folder, among the sounds, its sound folders ordinary
+  folders below it: its own icon, then at the right in weak text the size of what it needs
+  (texts and sounds); the hover gives name, folder and the number of sounds. A `.sfz` that
+  another file in the library includes is a fragment and is not listed, here, in search hits or
+  in the preset picker. Both come from the library's index, built on its worker: until it has
+  read the folder, every `.sfz` shows, without a size. A click or Up/Down plays one note through
+  the preview: the sound of the region middle C starts at velocity 100 (attack regions, default
+  key switch), else of the nearest key, at its own pitch. Enter makes a new Drum Kit track with
+  it. A drag (`DragPayload::SoundFont`) lands as the same file dropped from the file manager
+  (below), wherever in the window it is let go, the Browser apart; every Tracks row and both
+  zones below the tracks light up. Inside a Drum Kit or Groovebox window it imports into that
+  kit; another editor window takes nothing. Its row menu has Rename and Open Folder, no Delete.
+  `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Nothing in the Browser sorts per frame: project clips list in library (creation) order, and a
   `Sort` press reorders the libraries themselves by name in natural order (`sort_sample_library`,

@@ -667,6 +667,8 @@ enum ClipKind {
 #[derive(Clone)]
 enum DragPayload {
     Wav(PathBuf),
+    /// An `.sfz` row of the Samples tab: lands as the same file dropped from the file manager.
+    SoundFont(PathBuf),
     /// A cable pulled from a track's routing endpoint; carries the source
     /// id since a reorder can happen mid-drag.
     RouteConnection {
@@ -712,7 +714,12 @@ enum DragPayload {
 
 /// The ghost text of a sample file drag, from any window that shows one.
 pub(crate) fn sample_drag_text(path: &std::path::Path) -> String {
-    format!("{} {}", icons::SAMPLE, sample_name(path))
+    let glyph = if file_kind::is_sound_font(path) {
+        icons::SOUND_FONT
+    } else {
+        icons::SAMPLE
+    };
+    format!("{glyph} {}", sample_name(path))
 }
 
 fn sample_name(path: &std::path::Path) -> String {
@@ -728,6 +735,7 @@ impl SlimphonicApp {
     pub(crate) fn drag_label(&self, payload: &DragPayload) -> (&'static str, String) {
         match payload {
             DragPayload::Wav(wav) => (icons::SAMPLE, sample_name(wav)),
+            DragPayload::SoundFont(path) => (icons::SOUND_FONT, sample_name(path)),
             DragPayload::Instance {
                 kind: ClipKind::Midi,
                 ..

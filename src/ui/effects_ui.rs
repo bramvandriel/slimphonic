@@ -367,7 +367,10 @@ impl crate::SlimphonicApp {
     /// True while a Browser sample drag is over an open instrument editor window: computed
     /// once per frame before the Tracks pane draws, which then ignores the pointer.
     pub(crate) fn wav_drop_claimed_by_editor(&self, ctx: &egui::Context) -> bool {
-        if !matches!(self.dragging, Some(DragPayload::Wav(_))) {
+        if !matches!(
+            self.dragging,
+            Some(DragPayload::Wav(_) | DragPayload::SoundFont(_))
+        ) {
             return false;
         }
         let rects = self

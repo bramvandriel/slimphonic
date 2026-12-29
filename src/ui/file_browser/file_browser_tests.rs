@@ -801,11 +801,14 @@ impl Drop for MixedFolder {
 }
 
 #[test]
-fn the_samples_tab_lists_audio_files_only_and_the_clips_tab_midi_files_only() {
+fn the_samples_tab_lists_sounds_and_soundfonts_and_the_clips_tab_midi_files_only() {
     let folder = MixedFolder::new("browser");
     let (dirs, samples) = sample_libraries::read_dir_listing(&folder.0);
     assert_eq!(MixedFolder::names(&dirs), ["sub"]);
-    assert_eq!(MixedFolder::names(&samples), ["kick.WAV", "loop.aif"]);
+    assert_eq!(
+        MixedFolder::names(&samples),
+        ["kick.WAV", "Kit.sfz", "loop.aif"]
+    );
 
     let browser = FileBrowser {
         current_dir: folder.0.clone(),

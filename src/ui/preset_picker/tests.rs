@@ -237,6 +237,10 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
             std::fs::write(kits.join(format!("{name}.sfz")), region).unwrap();
         }
         std::fs::write(kits.join("two.idf"), "").unwrap();
+        // `two` includes it, so it is no kit of its own.
+        std::fs::write(kits.join("part.sfz"), "").unwrap();
+        let two = "#include \"part.sfz\"\n<region> sample=hit.wav key=36 group_label=two_pad\n";
+        std::fs::write(kits.join("two.sfz"), two).unwrap();
         // Past the parser's size limit: unreadable.
         let bad = std::fs::File::create(kits.join("bad.sfz")).unwrap();
         bad.set_len(17 * 1024 * 1024).unwrap();
@@ -277,6 +281,15 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
         w.click(&format!("{} three", icons::DRUM_KIT));
         assert_eq!(w.loaded(), "three");
         assert_eq!(first_pad(), "three_pad");
+        // Listed until the worker has read the folder.
+        let part = format!("{} part", icons::DRUM_KIT);
+        for _ in 0..500 {
+            if !w.shows(&part) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!w.shows(&part), "a fragment is no kit");
         assert!(host.replaced.borrow().is_some(), "the state to undo to");
         assert!(host.bar_replaced.borrow().is_some());
 

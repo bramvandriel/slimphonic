@@ -12,7 +12,7 @@ use super::super::library_dialog::{folder_name, LibraryEdit};
 use super::super::preset_picker::{Details, Libraries, More, PickerSource, Place};
 use super::super::preset_ui::{own_places, show_loaded, PresetTarget};
 use super::{run_kit_work, KitWindow, KitWork};
-use crate::file_kind::{has_extension, FileKind};
+use crate::file_kind::{is_sound_font, FileKind};
 use crate::ui::icons;
 
 pub(crate) struct KitSource<'a> {
@@ -65,7 +65,7 @@ impl PickerSource for KitSource<'_> {
     /// Kits are listed by their `.sfz`: an `.idf` cannot load without one.
     fn file_test(&self) -> FileTest {
         let preset = self.target.file_test();
-        Arc::new(move |path| has_extension(path, &["sfz"]) || preset(path))
+        Arc::new(move |path| is_sound_font(path) || preset(path))
     }
 
     fn start_dir(&self) -> PathBuf {

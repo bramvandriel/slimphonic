@@ -192,7 +192,7 @@ fn listing(
         for (path, is_dir) in cached_listing(ui, dir).iter() {
             if *is_dir {
                 folders.push(path.clone());
-            } else if search.takes(path) {
+            } else if search.takes(path) && !search.is_fragment(path) {
                 files.push(path.clone());
             }
         }

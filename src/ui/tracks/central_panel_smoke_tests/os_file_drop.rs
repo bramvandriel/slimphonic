@@ -145,6 +145,58 @@ fn a_dropped_kit_makes_a_drum_kit_track_with_its_pads_as_one_undo_step() {
     );
 }
 
+/// A SoundFont row dragged from the Samples tab lands as the file dropped from the file
+/// manager does, wherever in the window it is let go, but not back on the Browser.
+#[test]
+fn a_soundfont_row_let_go_in_the_window_makes_one_drum_kit_track_in_one_step() {
+    let dir = test_tmp::TestDir::new("sound_font_drag");
+    wav_writer::write_wav_f32(&dir.join("hat.wav"), 1, 48_000, &[0.5; 480]).unwrap();
+    let kit = dir.file("Kit.sfz", "<region> sample=hat.wav key=42\n");
+    let mut app = app();
+    app.add_empty_instrument_track();
+    app.add_track(InstrumentKind::Sample);
+    let ctx = crate::fonts::context();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let view = view_of(&app);
+    // Stands in for the Browser, clear of the pane's own zones.
+    let browser = egui::Rect::from_min_size(egui::pos2(0.0, 670.0), egui::vec2(100.0, 30.0));
+    app.browser_selection.rect = Some(browser);
+    let below = egui::pos2(
+        view.beat_to_x(probe.ruler, 6.0),
+        probe.add_slot.bottom() + 100.0,
+    );
+    for (at, lands) in [
+        (lane_point(&view, &probe, 0, 4.0), true),
+        (lane_point(&view, &probe, 1, 4.0), true),
+        (below, true),
+        // Beside the pane, as over the Mixer.
+        (egui::pos2(1195.0, 690.0), true),
+        (browser.center(), false),
+    ] {
+        let (tracks, steps) = (app.tracks.len(), app.undo_mark());
+        app.dragging = Some(DragPayload::SoundFont(kit.clone()));
+        let release = crate::ui::panel_probe::button_event(at, egui::PointerButton::Primary, false);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            events: vec![egui::Event::PointerMoved(at), release],
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| app.draw_central_panel(ui));
+        app.end_unclaimed_drag();
+        assert_eq!(app.tracks.len(), tracks + usize::from(lands), "{at:?}");
+        assert_eq!(app.made_step_since(steps), lands, "{at:?}");
+        if lands {
+            let handle = app.tracks[tracks].slot.handle().unwrap();
+            assert_eq!(handle.plugin_id(), crate::BUNDLED_DRUMKIT_ID);
+            app.undo();
+            assert_eq!(app.tracks.len(), tracks, "one step");
+        }
+    }
+}
+
 #[test]
 fn a_dropped_kit_that_does_not_load_leaves_no_track_and_no_step() {
     let dir = test_tmp::TestDir::new("os_drop_broken");

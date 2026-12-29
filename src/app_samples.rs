@@ -899,8 +899,21 @@ impl SlimphonicApp {
     /// Auditions `path` through the Browser's preview voice: from the
     /// decode cache when it's there, otherwise once the worker delivers
     /// it (`poll_preview_decodes`), or streamed if the file is long
-    /// -- see `sample_preview.rs`.
+    /// -- see `sample_preview.rs`. A SoundFont plays the one sound middle C starts
+    /// (`sfz::Needs::preview`), at its own pitch.
     pub(crate) fn preview_sample(&mut self, path: &std::path::Path) {
+        let sound;
+        let path = if crate::file_kind::is_sound_font(path) {
+            let facts = crate::ui::read_sound_font(path);
+            let Some(found) = facts.and_then(|facts| facts.preview.clone()) else {
+                self.stop_sample_preview();
+                return;
+            };
+            sound = found;
+            sound.as_path()
+        } else {
+            path
+        };
         let Some(audio) = &self.audio else { return };
         match self.preview_decoder.play(path, audio.sample_rate) {
             crate::sample_preview::PlayOutcome::Cached(buffer) => audio.preview_play(buffer),

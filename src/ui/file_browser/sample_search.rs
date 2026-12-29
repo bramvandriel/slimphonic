@@ -2,11 +2,13 @@
 //! the GUI thread, and the ranked results memoized per (query, index version), so a frame with
 //! nothing new does no work.
 
+use super::sound_fonts::{included_by, read_sound_font, SoundFont};
 use super::{rank_matches, FileKind, Path, PathBuf};
+use crate::file_kind::is_sound_font;
 use crate::one_shot::{JobPoll, OneShot};
 use crate::polled_cache::read_dir_entries;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Which files an index holds; asked on the worker.
@@ -39,14 +41,24 @@ struct Memo {
     hits: Arc<[SearchHit]>,
 }
 
+/// What one walk of a library found.
+#[derive(Default)]
+pub(super) struct Scan {
+    pub(super) files: Vec<IndexedFile>,
+    /// The `.sfz` files another file includes: parts of an instrument, never listed.
+    fragments: HashSet<PathBuf>,
+    /// What each listed instrument needs.
+    sound_fonts: HashMap<PathBuf, Arc<SoundFont>>,
+}
+
 #[derive(Default)]
 struct LibraryIndex {
     /// The last finished index; kept while a rebuild runs so rows never vanish.
-    files: Option<Arc<[IndexedFile]>>,
-    building: Option<OneShot<Vec<IndexedFile>>>,
+    scan: Option<Arc<Scan>>,
+    building: Option<OneShot<Scan>>,
     /// Something changed under the library since the build began.
     stale: bool,
-    /// Bumped whenever `files` is replaced; part of the memo's key.
+    /// Bumped whenever `scan` is replaced; part of the memo's key.
     version: u64,
     memo: Option<Memo>,
 }
@@ -57,32 +69,35 @@ impl LibraryIndex {
         if let Some(job) = &self.building {
             match job.poll() {
                 JobPoll::Pending => return,
-                JobPoll::Done(files) => self.files = Some(files.into()),
+                JobPoll::Done(scan) => self.scan = Some(Arc::new(scan)),
                 // A panicked scan reads as an empty library, not as forever indexing.
                 JobPoll::Lost => {
-                    self.files.get_or_insert_with(|| Arc::from(Vec::new()));
+                    self.scan.get_or_insert_default();
                 }
             }
             self.building = None;
             self.version += 1;
         }
-        if self.stale || self.files.is_none() {
+        if self.stale || self.scan.is_none() {
             self.stale = false;
             let (root, test) = (root.to_path_buf(), test.clone());
             match OneShot::spawn("sample-index", move || scan(&root, &test)) {
                 Ok(job) => self.building = Some(job),
                 Err(why) => {
                     eprintln!("{why}");
-                    self.files.get_or_insert_with(|| Arc::from(Vec::new()));
+                    self.scan.get_or_insert_default();
                 }
             }
         }
     }
 }
 
-/// Every file `test` takes under `root`, in natural path order.
-pub(super) fn scan(root: &Path, test: &FileTest) -> Vec<IndexedFile> {
+/// Every file `test` takes under `root`, in natural path order, the instruments among them
+/// read and their fragments left out.
+pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
     let mut paths = Vec::new();
+    // Any file that is no sound may include an `.sfz`.
+    let mut texts = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     // Symlinked folders are followed, so a link back up the tree must not loop forever.
     let mut seen = std::collections::HashSet::new();
@@ -93,19 +108,37 @@ pub(super) fn scan(root: &Path, test: &FileTest) -> Vec<IndexedFile> {
         for (path, is_dir) in read_dir_entries(&dir) {
             if is_dir {
                 pending.push(path);
-            } else if test(&path) {
+                continue;
+            }
+            if !FileKind::Audio.is(&path) {
+                texts.push(path.clone());
+            }
+            if test(&path) {
                 paths.push(path);
             }
         }
     }
+    let mut scan = Scan::default();
+    if paths.iter().any(|path| is_sound_font(path)) {
+        for text in &texts {
+            scan.fragments.extend(included_by(text).iter().cloned());
+        }
+        paths.retain(|path| !scan.fragments.contains(path));
+    }
     crate::natural_order::sort_paths(&mut paths);
-    paths
+    for path in paths.iter().filter(|path| is_sound_font(path)) {
+        if let Some(facts) = read_sound_font(path) {
+            scan.sound_fonts.insert(path.clone(), facts);
+        }
+    }
+    scan.files = paths
         .into_iter()
         .map(|path| IndexedFile {
             lower: file_name(&path).to_lowercase(),
             path,
         })
-        .collect()
+        .collect();
+    scan
 }
 
 fn file_name(path: &Path) -> &str {
@@ -121,10 +154,12 @@ pub(crate) struct SampleSearch {
     pub(crate) ranks: usize,
 }
 
-/// The Samples tab's: audio files.
+/// The Samples tab's: audio files and SoundFonts.
 impl Default for SampleSearch {
     fn default() -> Self {
-        Self::new(Arc::new(|path| FileKind::Audio.is(path)))
+        Self::new(Arc::new(|path| {
+            FileKind::Audio.is(path) || is_sound_font(path)
+        }))
     }
 }
 
@@ -146,8 +181,22 @@ impl SampleSearch {
     /// Whether `root` holds a file this index takes; false until its index is built.
     pub(crate) fn holds(&mut self, root: &Path) -> bool {
         self.index(root);
-        let files = self.libraries[root].files.as_ref();
-        files.is_some_and(|files| !files.is_empty())
+        let scan = self.libraries[root].scan.as_ref();
+        scan.is_some_and(|scan| !scan.files.is_empty())
+    }
+
+    fn scans(&self) -> impl Iterator<Item = &Scan> {
+        self.libraries.values().filter_map(|l| l.scan.as_deref())
+    }
+
+    /// Whether an index found `path` included by another file.
+    pub(crate) fn is_fragment(&self, path: &Path) -> bool {
+        self.scans().any(|scan| scan.fragments.contains(path))
+    }
+
+    /// What the instrument at `path` needs, once an index has read it.
+    pub(super) fn sound_font(&self, path: &Path) -> Option<&Arc<SoundFont>> {
+        self.scans().find_map(|scan| scan.sound_fonts.get(path))
     }
 
     /// Starts `root`'s index if it has none (a library just added).
@@ -163,7 +212,7 @@ impl SampleSearch {
     pub(crate) fn search(&mut self, root: &Path, query: &str) -> SearchResult {
         let library = self.libraries.entry(root.to_path_buf()).or_default();
         library.advance(root, &self.test);
-        let Some(files) = library.files.clone() else {
+        let Some(scan) = library.scan.clone() else {
             return SearchResult::Indexing;
         };
         if let Some(memo) = &library.memo {
@@ -176,7 +225,7 @@ impl SampleSearch {
             self.ranks += 1;
         }
         let hits: Arc<[SearchHit]> = rank_matches(
-            &files,
+            &scan.files,
             &query.to_lowercase(),
             |f| Cow::Borrowed(f.lower.as_str()),
             |f| file_name(&f.path),

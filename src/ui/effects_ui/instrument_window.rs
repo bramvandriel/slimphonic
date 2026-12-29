@@ -394,9 +394,11 @@ fn draw_instrument_window(
     // the closure below for what "resolved" means here (either
     // an app-internal drop or real OS file drops), and
     // `apply_wrapper_bar`, after the whole loop, for how they're applied.
+    // A SoundFont is a kit to a Drum Kit's window and nothing to any other.
     let generic_drag_path = (!is_drumkit)
         .then_some(dragging_wav_path.as_deref())
-        .flatten();
+        .flatten()
+        .filter(|path| !crate::file_kind::is_sound_font(path));
     // A file picked through the Sampler's "Browse for Sample": loaded
     // as the sample (`sampler_browses`).
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
@@ -867,7 +869,7 @@ impl SlimphonicApp {
         // this from inside its own separate viewport, which has no
         // access to `self.dragging` otherwise.
         let dragging_wav_path: Option<PathBuf> = match &self.dragging {
-            Some(DragPayload::Wav(path)) => Some(path.clone()),
+            Some(DragPayload::Wav(path) | DragPayload::SoundFont(path)) => Some(path.clone()),
             _ => None,
         };
         // The ROOT window's own authoritative view of the in-flight drag

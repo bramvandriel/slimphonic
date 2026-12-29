@@ -4,6 +4,7 @@
 use super::super::library_dialog::LibraryEdit;
 use super::sample_search::{SampleSearch, SearchHit, SearchResult};
 use super::*;
+use crate::file_kind::is_sound_font;
 use crate::polled_cache::{read_dir_entries, PolledCache};
 use crate::ui::widgets::icon_label_after;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -70,7 +71,7 @@ fn remap_paths_under(set: &mut std::collections::HashSet<PathBuf>, old: &Path, n
         .collect();
 }
 
-/// (subdirectories, sample files) directly inside `dir`, sorted. One
+/// (subdirectories, sample files and `.sfz` instruments) directly inside `dir`, sorted. One
 /// real filesystem read; the Samples tab only ever goes through
 /// `SampleDirCache`, never calls this per frame.
 pub(super) fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -79,7 +80,7 @@ pub(super) fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     for (path, is_dir) in read_dir_entries(dir) {
         if is_dir {
             dirs.push(path);
-        } else if FileKind::Audio.is(&path) {
+        } else if FileKind::Audio.is(&path) || is_sound_font(&path) {
             wavs.push(path);
         }
     }
@@ -256,6 +257,8 @@ impl SlimphonicApp {
                 }
             }
         } else {
+            // The rows' sizes and the fragments to leave out.
+            self.sample_dir_cache.search.index(&root);
             self.draw_sample_tree_node(ui, &root, 0, expanded, order, scroll_to_selection);
         }
     }
@@ -429,6 +432,9 @@ impl SlimphonicApp {
             }
         }
         for wav in &wavs {
+            if self.sample_dir_cache.search.is_fragment(wav) {
+                continue;
+            }
             let name = wav
                 .file_name()
                 .unwrap_or_default()
@@ -477,11 +483,35 @@ impl SlimphonicApp {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let label = format!("{} {display}", icons::SAMPLE);
+            let sound_font = is_sound_font(wav);
+            let facts = self.sample_dir_cache.search.sound_font(wav);
+            let (glyph, hover) = if sound_font {
+                let folder = wav.parent().unwrap_or(wav).display();
+                let mut hover = format!("{name}\n{folder}");
+                if let Some(facts) = facts {
+                    let plural = if facts.sounds == 1 { "" } else { "s" };
+                    hover.push_str(&format!("\n{} sound{plural}", facts.sounds));
+                }
+                (icons::SOUND_FONT, hover)
+            } else {
+                (icons::SAMPLE, hover_text.to_string())
+            };
+            let size = facts.map(|f| crate::app_online_libraries::format_size(f.size));
+            let label = format!("{glyph} {display}");
             let is_selected = self.browser_selection.sample.as_deref() == Some(wav);
             let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                truncating_label(ui, &label, egui::Sense::click_and_drag())
-                    .on_hover_text(hover_text)
+                let row = |ui: &mut egui::Ui| {
+                    truncating_label(ui, &label, egui::Sense::click_and_drag()).on_hover_text(hover)
+                };
+                let Some(size) = size else { return row(ui) };
+                // The size first, from the right, so a long name is what gets cut.
+                let from_right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(from_right, |ui| {
+                    ui.weak(size);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), row)
+                        .inner
+                })
+                .inner
             });
             if is_selected {
                 // Keyboard Up/Down pulls the new selection into view, only
@@ -491,7 +521,11 @@ impl SlimphonicApp {
                 }
             }
             if row_drag_started(&response) {
-                self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
+                self.dragging = Some(if sound_font {
+                    DragPayload::SoundFont(wav.to_path_buf())
+                } else {
+                    DragPayload::Wav(wav.to_path_buf())
+                });
                 self.stop_sample_preview();
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
@@ -510,6 +544,11 @@ impl SlimphonicApp {
                         .sample_rename
                         .start(wav.to_path_buf(), name.clone());
                     ui.close();
+                }
+                // No Delete for an instrument: it would leave its sounds behind unsaid.
+                if sound_font {
+                    open_folder_entry(ui, wav.parent().unwrap_or(wav), &mut self.status);
+                    return;
                 }
                 // not a pill: menu entry
                 if ui.button("Delete").clicked() {

@@ -89,6 +89,11 @@ impl FileKind {
     }
 }
 
+/// Whether `path` is an instrument the Browser lists as a SoundFont.
+pub(crate) fn is_sound_font(path: &Path) -> bool {
+    has_extension(path, &["sfz"])
+}
+
 /// Whether `path`'s extension is one of `extensions` (lower case), in any case: the one
 /// matching rule for every extension test, a plugin's preset extension included.
 pub(crate) fn has_extension(path: &Path, extensions: &[&str]) -> bool {

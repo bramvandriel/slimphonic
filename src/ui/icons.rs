@@ -4,6 +4,8 @@
 
 /// A sample: Browser sample rows, drag ghosts, the Drum Kit's sample line.
 pub(crate) const SAMPLE: &str = "∿";
+/// A SoundFont: its Samples tab row and drag ghost.
+pub(crate) const SOUND_FONT: &str = "▤";
 /// An instrument: Browser rows, the preset picker, drag ghosts (Bram's pick, 2026-10-10).
 pub(crate) const INSTRUMENT: &str = "⊞";
 /// The room a tool pill leaves for its painted glyph, an em space: it sets the pill's width.
@@ -491,10 +493,11 @@ fn metronome_shapes(
 mod tests {
     use super::*;
 
-    const ALL: [&str; 29] = [
+    const ALL: [&str; 30] = [
         PREVIOUS,
         NEXT,
         SAMPLE,
+        SOUND_FONT,
         INSTRUMENT,
         EFFECT,
         UNDO,

@@ -28,6 +28,7 @@ mod plugin_tabs;
 mod sample_libraries;
 mod sample_search;
 mod samples_tab;
+mod sound_fonts;
 
 pub(super) use clips_tab::placed_clip_color;
 pub(super) use navigation::{search_active, selectable_row, TreeNav};
@@ -46,6 +47,7 @@ pub(crate) use sample_libraries::{
     SAMPLE_LIBRARIES_MENU_ENTRY,
 };
 pub(crate) use sample_search::{FileTest, SampleSearch, SearchResult};
+pub(crate) use sound_fonts::read_sound_font;
 
 use clips_tab::*;
 use navigation::*;
@@ -577,6 +579,8 @@ mod sample_libraries_tests;
 
 #[cfg(test)]
 mod sample_search_tests;
+#[cfg(test)]
+mod sound_fonts_tests;
 
 #[cfg(test)]
 mod samples_tab_tests;

@@ -915,14 +915,22 @@ impl DragState {
         let app_local_pos = app_drag.as_ref().and_then(|d| d.local_pos);
         let app_hovering = app_local_pos.is_some();
         let app_drag_resolved = app_drag.as_ref().is_some_and(|d| d.released);
-        let app_dropped_path = app_drag_resolved
+        let mut app_dropped_path = app_drag_resolved
             .then(|| app_drag.as_ref().map(|d| d.path.to_path_buf()))
             .flatten();
+        let mut dropped_files = os.dropped;
+        // A SoundFont names no pad: let go inside the window it is a kit, as an OS drop of it.
+        if let Some(kit) = app_dropped_path.take_if(|p| FileKind::Kit.is(p)) {
+            let content = ctx.input(|i| i.content_rect());
+            if app_local_pos.is_some_and(|p| content.contains(p)) {
+                dropped_files = vec![kit];
+            }
+        }
         Self {
             pos: app_local_pos.or(ctx_pos),
             hovering: os_hovering || app_hovering,
             dropped_path: os_dropped_path.or(app_dropped_path),
-            dropped_files: os.dropped,
+            dropped_files,
             app_drag_resolved,
             precise: app_hovering,
         }
@@ -2547,6 +2555,31 @@ mod drag_state_tests {
         let drag = captured.unwrap();
         assert!(drag.app_drag_resolved);
         assert_eq!(drag.dropped_path, Some(path));
+    }
+
+    /// A SoundFont names no pad: inside the window it is a kit dropped on it, as from the
+    /// file manager, and let go elsewhere it is nothing.
+    #[test]
+    fn a_soundfont_let_go_in_the_window_is_a_kit_dropped_on_it() {
+        let path = PathBuf::from("/tmp/Kit.sfz");
+        for (at, taken) in [(egui::pos2(5.0, 5.0), true), (egui::pos2(-5.0, 5.0), false)] {
+            let ctx = crate::fonts::context();
+            let mut captured: Option<DragState> = None;
+            let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                let drag = AppDrag {
+                    path: &path,
+                    local_pos: Some(at),
+                    released: true,
+                };
+                captured = Some(DragState::capture(ui.ctx(), Some(drag)));
+            });
+            let drag = captured.unwrap();
+            assert_eq!(
+                drag.dropped_files,
+                Vec::from_iter(taken.then(|| path.clone()))
+            );
+            assert_eq!(drag.dropped_path, None, "no pad takes it");
+        }
     }
 
     /// The actual regression this design fixes: the old code resolved a

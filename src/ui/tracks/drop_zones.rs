@@ -66,6 +66,8 @@ pub(crate) fn row_drop_target(
         DragPayload::Wav(_) => {
             (on_lane && track_kind.supports_sample_clips()).then_some(RowDropTarget::Lane)
         }
+        // A SoundFont makes a track of its own, over whichever row it is let go.
+        DragPayload::SoundFont(_) => Some(RowDropTarget::WholeRow),
         _ => None,
     }
 }
@@ -173,7 +175,7 @@ pub(crate) fn below_tracks_headers_rect(
 /// [`below_tracks_drop`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NewTrackDrop {
-    /// An Instrument track with the dropped instrument plugin loaded.
+    /// An Instrument track with the dropped instrument plugin, or SoundFont, loaded.
     Instrument,
     /// An Instrument track whose Sampler plays the dropped sample.
     SamplerWithSample,
@@ -212,6 +214,7 @@ pub(crate) fn below_tracks_drop(
         }
         DragPayload::Wav(_) if lanes => Some(NewTrackDrop::SamplesTrackWithClip),
         DragPayload::Wav(_) => Some(NewTrackDrop::SamplerWithSample),
+        DragPayload::SoundFont(_) => Some(NewTrackDrop::Instrument),
         DragPayload::MidiFromLibrary(_)
         | DragPayload::MidiFile(_)
         | DragPayload::NewGenerator(_)

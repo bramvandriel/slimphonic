@@ -693,6 +693,55 @@ fn a_top_folder_at_a_drive_the_home_folder_or_above_the_library_is_refused() {
 }
 
 #[test]
+fn a_list_plays_the_attack_sound_of_middle_c_or_the_nearest_key() {
+    let dir = temp_dir("preview");
+    for sound in ["low", "c", "high", "release", "soft"] {
+        dir.file(format!("{sound}.wav"), "x");
+    }
+    for (instrument, expected) in [
+        // A piano: the region that covers middle C, at velocity 100.
+        (
+            "<region> sample=low.wav lokey=36 hikey=59
+             <region> sample=soft.wav lokey=60 hikey=72 hivel=63
+             <region> sample=c.wav lokey=60 hikey=72 lovel=64",
+            "c.wav",
+        ),
+        (
+            "<region> sample=release.wav key=60 trigger=release
+             <region> sample=c.wav key=60",
+            "c.wav",
+        ),
+        // Only the default key switch's region sounds.
+        (
+            "<global> sw_default=25
+             <region> sample=low.wav key=60 sw_last=24
+             <region> sample=high.wav key=60 sw_last=25",
+            "high.wav",
+        ),
+        // Else the nearest key, a sound that is not there passed over.
+        (
+            "<region> sample=gone.wav key=60
+             <region> sample=low.wav key=40
+             <region> sample=high.wav key=70",
+            "high.wav",
+        ),
+        // A region that names its keys before one that names none, a pedal noise say.
+        (
+            "<region> sample=soft.wav
+             <region> sample=c.wav key=60",
+            "c.wav",
+        ),
+    ] {
+        let path = dir.file("a.sfz", instrument);
+        assert_eq!(
+            needs_of(path).preview,
+            Some(dir.join(expected)),
+            "{instrument}"
+        );
+    }
+}
+
+#[test]
 fn the_fingerprint_follows_the_files_not_the_place() {
     let dir = temp_dir("fingerprint");
     lay_out(

@@ -357,7 +357,10 @@ impl SlimphonicApp {
         let from_os = !os_files.is_empty();
         let files = match (&self.dragging, from_os) {
             (_, true) => os_files,
-            (Some(DragPayload::Wav(p) | DragPayload::MidiFile(p)), _) => vec![p.clone()],
+            (
+                Some(DragPayload::Wav(p) | DragPayload::MidiFile(p) | DragPayload::SoundFont(p)),
+                _,
+            ) => vec![p.clone()],
             _ => vec![],
         };
         if !files.is_empty() {
@@ -368,7 +371,13 @@ impl SlimphonicApp {
             if from_os && over_browser {
                 target = Some(super::os_drop::DropTarget::Browser);
             }
-            if from_os || target.is_some() {
+            // A SoundFont lands as the same file from the file manager does: wherever it is
+            // let go in the window, the Browser it came from apart.
+            let kit_let_go = matches!(self.dragging, Some(DragPayload::SoundFont(_)))
+                && ctx.input(|i| i.pointer.any_released())
+                && pointer_pos.is_some_and(|p| ctx.content_rect().contains(p))
+                && !over_browser;
+            if from_os || target.is_some() || kit_let_go {
                 self.dragging = None;
                 self.land_files(
                     ctx,
@@ -1364,6 +1373,8 @@ impl SlimphonicApp {
             DragPayload::EffectSlot { .. } => {}
             // A routing connection only means anything on a mixer dot.
             DragPayload::RouteConnection { .. } => {}
+            // Landed as a file (`apply_tracks_pane_actions`), never on a lane.
+            DragPayload::SoundFont(_) => {}
             // Resolved over all rows at once (`track_drop`).
             DragPayload::TrackReorder { .. } => {}
         }

@@ -1,6 +1,7 @@
 //! The Samples tab body: `draw_samples_tab`, the Project section and the sample clip rows.
 
 use super::*;
+use crate::file_kind::is_sound_font;
 use crate::ui::widgets::{paint_fold_triangle, MenuUntilClosedExt};
 
 /// Tallest the Samples tab's Project list grows before it scrolls.
@@ -209,7 +210,11 @@ impl SlimphonicApp {
                 if let Some(path) = file {
                     if nav.enter {
                         self.run_busy(move |app, _| {
-                            app.add_instrument_track_with_sample(&path);
+                            if is_sound_font(&path) {
+                                app.add_drum_kit_track_with_kit(&path);
+                            } else {
+                                app.add_instrument_track_with_sample(&path);
+                            }
                         });
                         // Otherwise the Enter stays pending and would
                         // re-add on the next press.
@@ -228,6 +233,14 @@ impl SlimphonicApp {
                         self.browser_selection.sample.as_deref(),
                         |r| !r.is_folder(),
                     );
+                    // An instrument's row stands for the one sound its click plays.
+                    let search = &self.sample_dir_cache.search;
+                    let window = window.map(|path| {
+                        path.and_then(|path| match is_sound_font(&path) {
+                            true => search.sound_font(&path)?.preview.clone(),
+                            false => Some(path),
+                        })
+                    });
                     self.preview_decoder.set_window(window, sample_rate);
                 }
             });

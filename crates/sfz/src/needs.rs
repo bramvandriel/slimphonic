@@ -2,7 +2,7 @@
 //! saving and packing an instrument, and the one way a name in a file is
 //! found on disk.
 
-use crate::{open, parse_expanded, parse_file};
+use crate::{open, parse_expanded, parse_file, SfzRegion, Trigger};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -28,6 +28,29 @@ pub struct Needs {
     /// SHA-256, in hex, of the text with its includes and of each sound's
     /// place below `top` and size: equal wherever the folder lies.
     pub fingerprint: String,
+    /// The sound a list plays for the instrument (see [`preview_sound`]).
+    pub preview: Option<PathBuf>,
+}
+
+/// The sound a note on middle C at velocity 100 starts, with the default key switch and
+/// attack regions only; else that of the nearest key. `playable` is each region's `sample`
+/// found on disk.
+fn preview_sound(regions: &[SfzRegion], playable: &HashMap<&str, PathBuf>) -> Option<PathBuf> {
+    regions
+        .iter()
+        .filter(|r| r.trigger == Trigger::Attack && r.plays_at_start())
+        .filter(|r| (r.lovel..=r.hivel).contains(&100))
+        .filter_map(|r| {
+            let (lo, hi) = (r.lokey.unwrap_or(0), r.hikey.unwrap_or(127));
+            let away = (lo.saturating_sub(60))
+                .max(60_i32.saturating_sub(hi))
+                .max(0);
+            // A region that names no key is often a pedal or release noise.
+            let unkeyed = r.lokey.is_none() && r.hikey.is_none();
+            Some(((away, unkeyed), playable.get(r.sample.as_str())?))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, file)| file.clone())
 }
 
 /// Folder listings, read once each: thousands of regions name few folders.
@@ -170,8 +193,10 @@ pub fn needs(
         texts.push(sized(file)?);
     }
     let mut sounds = BTreeMap::new();
+    let mut playable = HashMap::new();
     for (name, file) in found {
         if inside(&file) {
+            playable.insert(name, file.clone());
             sounds.insert(file.clone(), sized(file)?);
         } else {
             missing.push(name.to_string());
@@ -196,6 +221,7 @@ pub fn needs(
     let fingerprint = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
 
     Ok(Needs {
+        preview: preview_sound(&instrument.regions, &playable),
         texts,
         sounds,
         missing,
