@@ -6,8 +6,8 @@ use crate::audio::{RenderEnd, RenderError, RenderJob};
 use crate::export_pipeline::ExportRequest;
 use crate::export_pipeline::{ExportInputs, ExportJob};
 use crate::ui::export_ui::{
-    ConvertRun, DoneReport, ExportChoices, ExportContext, ExportDialog, PassRun, RenderRun,
-    ReportSpot, Stage,
+    ConvertRun, DoneReport, ExportChoices, ExportContext, ExportDialog, LoadRun, PassRun,
+    RenderRun, ReportSpot, Stage,
 };
 use crate::SlimphonicApp;
 
@@ -238,6 +238,15 @@ impl SlimphonicApp {
         (start_beats, end_beats): (f64, f64),
         pass: Option<ExportPass>,
     ) -> Stage {
+        if let Some(fraction) = self.soundfonts_loading() {
+            return Stage::Loading(LoadRun {
+                request,
+                range: (start_beats, end_beats),
+                pass,
+                fraction,
+                cancelling: false,
+            });
+        }
         let offline_plugins = dlg.choices.high_quality;
         let mut restart_note = self.finish_pending_clip_renders();
         if pass.is_some() {
@@ -299,6 +308,7 @@ impl SlimphonicApp {
     pub(crate) fn cancel_export_run(&mut self, dlg: &mut ExportDialog) {
         match &mut dlg.stage {
             Stage::RealTime(run) => run.cancelling = true,
+            Stage::Loading(run) => run.cancelling = true,
             Stage::Rendering(run) => {
                 run.progress.cancel();
                 run.cancelling = true;
@@ -340,6 +350,7 @@ impl SlimphonicApp {
         };
         dlg.stage = match std::mem::replace(&mut dlg.stage, Stage::Setup) {
             Stage::RealTime(run) => self.poll_pass_stage(&mut dlg, run),
+            Stage::Loading(run) => self.poll_load_stage(&mut dlg, run),
             Stage::Rendering(run) => self.poll_render_stage(&mut dlg, run),
             Stage::Converting(run) => Self::poll_convert_stage(&mut dlg, run),
             other => other,
@@ -348,6 +359,24 @@ impl SlimphonicApp {
             dlg.clear_check_scratch();
         }
         self.export_dialog = Some(dlg);
+    }
+
+    /// Waiting for the SoundFonts: the render starts once none loads.
+    fn poll_load_stage(&mut self, dlg: &mut ExportDialog, mut run: LoadRun) -> Stage {
+        if run.cancelling {
+            if let Some(pass) = run.pass {
+                self.end_export_pass(pass);
+            }
+            dlg.notice = Some("Export cancelled.".to_string());
+            return Stage::Setup;
+        }
+        match self.soundfonts_loading() {
+            Some(fraction) => {
+                run.fraction = fraction;
+                Stage::Loading(run)
+            }
+            None => self.start_render(dlg, run.request, run.range, run.pass),
+        }
     }
 
     fn poll_render_stage(&mut self, dlg: &mut ExportDialog, run: RenderRun) -> Stage {

@@ -802,6 +802,7 @@ const BUNDLED_PARAMETRIC_EQ_ID: &str = plugin_library::bundled_id("slimphonic_pa
 const BUNDLED_DELAY_ID: &str = plugin_library::bundled_id("slimphonic_delay");
 const BUNDLED_REVERB_ID: &str = plugin_library::bundled_id("slimphonic_reverb");
 const BUNDLED_DRUMKIT_ID: &str = plugin_library::bundled_id("slimphonic_drumkit");
+const BUNDLED_SOUNDFONT_ID: &str = plugin_library::bundled_id("slimphonic_soundfont");
 /// The Slim Groovebox: the Drum Kit's own `.clap` and engine under a second id, so the
 /// host can give it the step-sequencer panel; its kits are the Drum Kit's.
 const BUNDLED_GROOVEBOX_ID: &str = "com.slimphonic.groovebox";
@@ -809,7 +810,6 @@ const BUNDLED_GROOVEBOX_ID: &str = "com.slimphonic.groovebox";
 const BUNDLED_PIANO_ID: &str = plugin_library::bundled_id("slimphonic_piano");
 /// The Slim Wind Instruments: found by this id, however it was loaded.
 const BUNDLED_WINDS_ID: &str = plugin_library::bundled_id("slimphonic_winds");
-const BUNDLED_SOUNDFONT_ID: &str = plugin_library::bundled_id("slimphonic_soundfont");
 const BUNDLED_GATE_ID: &str = plugin_library::bundled_id("slimphonic_gate");
 const BUNDLED_COMPRESSOR_ID: &str = plugin_library::bundled_id("slimphonic_compressor");
 const BUNDLED_LIMITER_ID: &str = plugin_library::bundled_id("slimphonic_limiter");
@@ -2591,6 +2591,7 @@ impl eframe::App for SlimphonicApp {
         atomic_value::set_shown_block(self.audio.as_ref().map_or(0, |a| a.block_serial()));
         self.perf.frame_trace.lap();
         self.service_plugin_callbacks();
+        self.report_soundfonts();
         self.perf.frame_trace.mark("plugins");
         self.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
         self.poll_plugin_params();

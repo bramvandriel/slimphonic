@@ -155,8 +155,15 @@ impl PresetFile {
 pub(crate) fn preset_carries_state(plugin_id: &str) -> bool {
     plugin_id == crate::BUNDLED_LUTHIER_ID
         || plugin_id == crate::BUNDLED_DRUMKIT_ID
+        // The SoundFont Player's names which file it plays.
         || plugin_id == crate::BUNDLED_SOUNDFONT_ID
         || crate::midi_generator::is_generator_preset_id(plugin_id)
+}
+
+/// Whether Init, and a preset without a state, go back to the plugin's start-up state. Not for
+/// the SoundFont Player, whose state names the file, which both keep.
+pub(crate) fn init_loads_state(plugin_id: &str) -> bool {
+    preset_carries_state(plugin_id) && plugin_id != crate::BUNDLED_SOUNDFONT_ID
 }
 
 /// The largest state blob a preset may carry, decoded. Far above any

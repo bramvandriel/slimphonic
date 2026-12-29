@@ -3,7 +3,11 @@
 use super::*;
 use crate::app_ab_tests::app_with_engine;
 use crate::audio_backend::fake::FakeDriver;
+use crate::param_undo::StateAccess;
 use crate::plugin_source::PluginSource;
+use crate::ui::effects_ui::InstrumentPresetHost;
+use crate::ui::export_ui::{ExportDialog, Stage};
+use crate::ui::preset_ui::PresetTarget;
 use crate::SlimphonicApp;
 use std::sync::Arc;
 use test_tmp::TestDir;
@@ -24,7 +28,7 @@ pub(crate) fn app_with_player() -> (SlimphonicApp, FakeDriver, TestDir, usize) {
     let dir = TestDir::new("soundfont-app");
     sound(&dir);
     let player = crate::plugin_library::bundled_clap("slimphonic_soundfont", "soundfont.clap");
-    let source = PluginSource::clap(&player, "com.slimphonic.soundfont");
+    let source = PluginSource::clap(&player, crate::BUNDLED_SOUNDFONT_ID);
     let idx = app.add_track_with_plugin(&source, "Player");
     (app, driver, dir, idx)
 }
@@ -81,4 +85,163 @@ fn the_app_loads_a_file_and_reads_what_the_player_says_about_it() {
     let failed = settle(&mut app, &mut driver, idx, |i| i.error.is_some());
     assert_eq!(failed.path, dir.join("no.sfz"));
     assert_eq!(failed.switches, heard.switches, "the old sound stays");
+}
+
+/// An instrument file whose one named knob is `label` on controller `cc`, on key `cc` alone, so
+/// what the player says tells which file it has taken in.
+fn knobbed(dir: &TestDir, label: &str, cc: u8) -> std::path::PathBuf {
+    let text = format!("<control> label_cc{cc}={label} <region> sample=a.wav key={cc}");
+    dir.file(format!("{label}.sfz"), &text)
+}
+
+/// The value of the knob shown as `name`.
+fn knob(app: &SlimphonicApp, idx: usize, name: &str) -> Option<f32> {
+    let handle = app.tracks[idx].slot.handle().expect("an instrument");
+    let control = handle.controls.iter().find(|c| c.has_name(name))?;
+    Some(control.value.get())
+}
+
+#[test]
+fn a_pick_is_one_undo_step_and_a_preset_over_another_file_sets_its_knobs() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let (alpha, beta) = (knobbed(&dir, "Alpha", 21), knobbed(&dir, "Beta", 22));
+    let on = |path: &std::path::Path, cc: u8| {
+        let path = path.to_path_buf();
+        move |i: &SoundfontInfo| i.path == path && i.keys[0] == 1 << cc
+    };
+    load(&app.tracks[idx].track, &alpha).expect("asked");
+    settle(&mut app, &mut driver, idx, on(&alpha, 21));
+
+    let before = {
+        let track = &app.tracks[idx].track;
+        let host = InstrumentPresetHost::new(track, None, None);
+        pick(&host, track, &beta).expect("asked");
+        host.replaced.take().expect("one step")
+    };
+    settle(&mut app, &mut driver, idx, on(&beta, 22));
+    let host = InstrumentPresetHost::new(&app.tracks[idx].track, None, None);
+    let after = host.save_state().expect("a state");
+    // Undo and redo are states loaded, which load as a pick does.
+    for (state, path, cc) in [
+        (&before, &alpha, 21),
+        (&after, &beta, 22),
+        (&before, &alpha, 21),
+    ] {
+        let track = &app.tracks[idx].track;
+        assert!(InstrumentPresetHost::new(track, None, None).load_state(state));
+        settle(&mut app, &mut driver, idx, on(path, cc));
+    }
+
+    let preset = crate::presets::PresetFile {
+        format_version: 1,
+        plugin_id: crate::BUNDLED_SOUNDFONT_ID.to_string(),
+        author: String::new(),
+        category: String::new(),
+        comment: String::new(),
+        params: [("Beta (CC 22)".to_string(), 0.75)].into(),
+        state: Some(crate::presets::encode_state(&after)),
+    };
+    let file = dir.join("over.json");
+    crate::presets::save_preset(&file, &preset).expect("written");
+    let track = &app.tracks[idx].track;
+    let handle = app.tracks[idx].slot.handle().expect("an instrument");
+    let host = InstrumentPresetHost::new(track, None, Some(handle));
+    let target = PresetTarget {
+        plugin_id: crate::BUNDLED_SOUNDFONT_ID,
+        controls: &handle.controls,
+        host: Some(&host),
+    };
+    crate::ui::preset_ui::load_dropped_preset(&file, &target);
+    assert_eq!(knob(&app, idx, "Beta (CC 22)"), Some(0.75));
+    settle(&mut app, &mut driver, idx, on(&beta, 22));
+    assert_eq!(
+        knob(&app, idx, "Beta (CC 22)"),
+        Some(0.75),
+        "kept by the load"
+    );
+}
+
+#[test]
+fn a_freeze_asked_for_during_a_load_holds_the_sound_from_its_first_frame() {
+    let (mut app, _driver, dir, idx) = app_with_player();
+    let path = dir.file("one.sfz", "<region> sample=a.wav");
+    let clip = app.create_kept_midi_clip(Some(idx));
+    let note = crate::midi_clip::MidiNote {
+        id: 1,
+        note: 60,
+        start_beat: 0.0,
+        length_beats: 1.0,
+        velocity: 100,
+        release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+        expressions: Vec::new(),
+    };
+    let entry = app.midi_library.iter_mut().find(|c| c.id == clip);
+    entry.expect("the clip").notes_mut().push(note);
+    app.create_midi_instance(idx, clip, 0.0);
+    app.publish_midi_notes(4.0);
+    load(&app.tracks[idx].track, &path).expect("asked");
+
+    let info = app.export_context();
+    let choices = crate::settings::load_export_settings();
+    let mut dlg = ExportDialog::new(&choices, &info);
+    app.begin_check_from(&mut dlg, &info);
+    assert!(matches!(dlg.stage, Stage::Loading(_)), "the export waits");
+    app.cancel_export_run(&mut dlg);
+    app.export_dialog = Some(dlg);
+    app.poll_export();
+    let dlg = app.export_dialog.take().expect("still open");
+    assert_eq!(dlg.notice.as_deref(), Some("Export cancelled."));
+
+    load(&app.tracks[idx].track, &path).expect("asked again");
+    let id = app.tracks[idx].id;
+    app.begin_freeze(&[id], crate::audio::TapPoint::Dry);
+    let started = std::time::Instant::now();
+    while app.freeze.is_running() {
+        app.service_plugin_callbacks();
+        app.poll_freeze();
+        assert!(started.elapsed().as_secs() < 60, "the run never ended");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut files = std::fs::read_dir(app.frozen_dir()).expect("rendered");
+    let frozen = files.next().expect("a file").expect("readable").path();
+    let audio = audio_decode::decode_mono_or_stereo(&frozen).expect("decodes");
+    let _ = std::fs::remove_file(&frozen);
+    assert!(audio.samples[..64].iter().any(|&s| s.abs() > 0.01));
+}
+
+#[test]
+fn the_status_bar_hears_of_a_load_once() {
+    let info = |path: &str, loading: Option<f32>| SoundfontInfo {
+        path: path.into(),
+        loading,
+        memory: 3_000_000_000,
+        ..Default::default()
+    };
+    let free = || Some(5_000_000_000u64);
+    let mut said = Said::default();
+    let big = info("/x/Grand.sfz", Some(0.1));
+    assert_eq!(
+        said.news(&big, free).as_deref(),
+        Some("Grand needs 3000 MB of memory, 5000 MB is available. Loading it anyway.")
+    );
+    assert_eq!(said.news(&big, free), None, "once");
+    let small = |free| Said::default().news(&big, move || Some(free));
+    assert_eq!(small(6_000_000_000), None, "half is no more than half");
+    assert_eq!(Said::default().news(&big, || None), None, "no reading");
+
+    let failed = SoundfontInfo {
+        error: Some("no file".to_string()),
+        ..info("/x/Grand.sfz", None)
+    };
+    let gaps = SoundfontInfo {
+        missing: vec!["a.wav".into(), "b.wav".into()],
+        ..info("/x/Organ.sfz", None)
+    };
+    for (heard, news) in [
+        (failed, "Grand could not be loaded: no file"),
+        (gaps, "Organ: 2 sounds missing"),
+    ] {
+        assert_eq!(said.news(&heard, free).as_deref(), Some(news));
+        assert_eq!(said.news(&heard, free), None, "once");
+    }
 }

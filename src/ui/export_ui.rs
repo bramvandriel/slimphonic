@@ -588,7 +588,7 @@ fn clock(secs: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
-fn megabytes(bytes: f64) -> String {
+pub(crate) fn megabytes(bytes: f64) -> String {
     let mb = bytes / 1.0e6;
     if mb < 10.0 {
         format!("{mb:.1} MB")
@@ -629,6 +629,16 @@ pub(crate) struct PassRun {
     pub cancelling: bool,
 }
 
+/// A render asked for while a SoundFont still loads; it starts when the last one is in.
+pub(crate) struct LoadRun {
+    pub request: ExportRequest,
+    /// The range, in beats.
+    pub range: (f64, f64),
+    pub pass: Option<crate::app_export::ExportPass>,
+    pub fraction: f32,
+    pub cancelling: bool,
+}
+
 /// The output stage running (stage two).
 pub(crate) struct ConvertRun {
     pub job: ExportJob,
@@ -660,6 +670,7 @@ pub(crate) enum Stage {
     Replace(usize),
     /// The real-time pass that records the external hardware, before the render.
     RealTime(PassRun),
+    Loading(LoadRun),
     Rendering(RenderRun),
     Converting(ConvertRun),
     Done(DoneReport),
@@ -703,7 +714,7 @@ impl ExportDialog {
     pub(crate) fn is_running(&self) -> bool {
         matches!(
             self.stage,
-            Stage::RealTime(_) | Stage::Rendering(_) | Stage::Converting(_)
+            Stage::RealTime(_) | Stage::Loading(_) | Stage::Rendering(_) | Stage::Converting(_)
         )
     }
 }
@@ -1570,6 +1581,15 @@ fn draw_footer(
                 None,
                 None,
             );
+            buttons(ui, &mut |ui| {
+                if super::widgets::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
+                    action = Some(Action::CancelRun);
+                }
+            });
+        }
+        Stage::Loading(run) => {
+            let phase = rendering_text(&run.request);
+            progress_row(ui, m, &phase, run.fraction, None, None);
             buttons(ui, &mut |ui| {
                 if super::widgets::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
                     action = Some(Action::CancelRun);

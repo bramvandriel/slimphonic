@@ -1,5 +1,30 @@
-//! The app's resident memory, for the Top menu's readout. Linux reads
-//! `/proc/self/statm`, Windows the working set; elsewhere there is no reading.
+//! The app's resident memory, for the Top menu's readout, and what the machine has free, for
+//! the SoundFont Player's warning. Linux reads `/proc`, Windows asks the system; elsewhere
+//! there is no reading.
+
+/// The bytes a new allocation can have without swapping (`MemAvailable`).
+#[cfg(target_os = "linux")]
+pub(crate) fn available_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
+    Some(kib * 1024)
+}
+
+#[cfg(windows)]
+pub(crate) fn available_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: an all-zero struct with its length set is what the call takes.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0).then_some(status.ullAvailPhys)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(crate) fn available_bytes() -> Option<u64> {
+    None
+}
 
 /// The resident-pages field of `/proc/self/statm` (its second).
 #[cfg(target_os = "linux")]

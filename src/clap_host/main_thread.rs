@@ -33,6 +33,8 @@ pub struct ClapMainThread {
     note_names: Option<Vec<ClapNoteNameEntry>>,
     /// The SoundFont Player's description, and what it was read at.
     soundfont: Option<(SoundfontChanges, Arc<SoundfontInfo>)>,
+    /// What the Status bar has said of its load.
+    pub(crate) soundfont_said: crate::soundfont::Said,
     /// The params the plugin's own param events named, read back first
     /// (`NativeGui::next_dirty_param`), and the param index by CLAP id.
     dirty_params: crate::plugin_readouts::DirtyParamCursor,
@@ -106,6 +108,7 @@ impl ClapMainThread {
             params,
             note_names: None,
             soundfont: None,
+            soundfont_said: Default::default(),
             last_latency_query: None,
             voice_info,
             sent_indications: std::collections::HashMap::new(),

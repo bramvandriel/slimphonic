@@ -56,6 +56,9 @@ pub(crate) trait PresetHost: StateAccess {
     /// The files the last state load referred to but couldn't load (the
     /// Drum Kit's pad samples), as "what: path"; empty for most plugins.
     fn missing_files(&self) -> Vec<String>;
+    /// After a state load: the parameters' new names, for values that are saved by name (the
+    /// SoundFont Player renames its knobs per file).
+    fn reread_names(&self, _controls: &[effects::EffectControl]) {}
 }
 
 /// Loads `bytes` as the plugin's state, handing the state it replaces to
@@ -235,14 +238,15 @@ struct SaveDraft {
 /// own content is written to match these same defaults, but is no
 /// longer the mechanism this button uses. A plugin whose presets carry
 /// its state loads its Init state instead, which also resets what its
-/// params can't express.
+/// params can't express; not the SoundFont Player's, whose file Init keeps
+/// (`presets::init_loads_state`).
 fn reset_to_init(ui: &egui::Ui, target: &PresetTarget<'_>, last_id: egui::Id) {
     // The panel's own state (a browse dialog's status line) can't be reached
     // from here: it takes this flag (`take_init_done`) on its next draw.
     ui.memory_mut(|m| m.data.insert_temp(init_done_id(last_id), true));
     // Init is no preset: the box says so, with the undo step that restores the name.
     replace_bar(target, BarSnapshot(Some(Box::default())));
-    if presets::preset_carries_state(target.plugin_id) {
+    if presets::init_loads_state(target.plugin_id) {
         if let Some(host) = target.host {
             if let Some(init) = host.init_state() {
                 if load_state(target, host, &init) {
@@ -649,6 +653,9 @@ fn load_preset_file(path: &Path, target: &PresetTarget<'_>) -> bool {
     let mut warnings = LoadWarnings::default();
     let mut missing = LoadWarnings::default();
     apply_preset_state(target, &preset, &mut warnings, &mut missing);
+    if let Some(host) = target.host {
+        host.reread_names(target.controls);
+    }
     presets::apply_preset(&preset, target.controls);
     let messages: Vec<String> = [
         warnings.into_status_message(&format!("Preset \"{name}\" loaded its parameters only")),
@@ -703,7 +710,7 @@ fn apply_preset_state(
         }
         warnings.push("the plugin rejected its state");
     }
-    if presets::preset_carries_state(target.plugin_id) {
+    if presets::init_loads_state(target.plugin_id) {
         if let Some(init) = host.init_state() {
             load_state(target, host, &init);
         }

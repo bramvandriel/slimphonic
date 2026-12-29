@@ -118,12 +118,12 @@ fn absorb_edits(
 /// `clap.state` through its main-thread half (`TrackHandle::with_clap_
 /// main_thread`, never the audio lock), and what the preset bar did this
 /// frame, read back by the window afterwards.
-pub(super) struct InstrumentPresetHost<'a> {
+pub(crate) struct InstrumentPresetHost<'a> {
     track: &'a crate::audio::TrackHandle,
     /// The callback's heartbeat, so a state save waits for pending param
     /// changes to reach the plugin; `None` with no stream.
     heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
-    pub(super) replaced: std::cell::RefCell<Option<Vec<u8>>>,
+    pub(crate) replaced: std::cell::RefCell<Option<Vec<u8>>>,
     /// The preset bar's state a load or Init replaced this frame.
     pub(super) bar_replaced: std::cell::RefCell<Option<super::preset_ui::BarSnapshot>>,
     /// Where the preset bar keeps its state; `None` with no running instrument.
@@ -132,7 +132,7 @@ pub(super) struct InstrumentPresetHost<'a> {
 }
 
 impl<'a> InstrumentPresetHost<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         track: &'a crate::audio::TrackHandle,
         heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
         instrument: Option<&'a crate::InstrumentHandle>,
@@ -218,6 +218,11 @@ impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
 
     fn state_replaced(&self, before: Vec<u8>) {
         self.replaced.borrow_mut().get_or_insert(before);
+    }
+
+    fn reread_names(&self, controls: &[effects::EffectControl]) {
+        self.track
+            .with_clap_main_thread(|main| main.reread_after_state_load(controls));
     }
 
     fn bar_replaced(&self, before: super::preset_ui::BarSnapshot) {

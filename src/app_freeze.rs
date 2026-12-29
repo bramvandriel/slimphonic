@@ -338,10 +338,7 @@ pub(crate) struct FreezeRun {
 
 impl FreezeRun {
     fn names(&self) -> String {
-        match self.tracks.as_slice() {
-            [(_, name)] => name.clone(),
-            many => format!("{} tracks", many.len()),
-        }
+        run_names(self.tracks.len(), self.tracks.first().map(|(_, name)| name))
     }
 }
 
@@ -354,9 +351,14 @@ struct Published {
     start_sample: u64,
 }
 
+/// A run's tracks (id, name, tap) and purpose, before its render begins.
+type WaitingRun = (Vec<(u64, String, TapPoint)>, RunPurpose);
+
 /// The freeze run, the decoded buffers and what the engine was given.
 pub(crate) struct FreezeState {
     run: Option<FreezeRun>,
+    /// A run asked for while a SoundFont still loads.
+    waiting: Option<WaitingRun>,
     /// The read-only notice shown in place of a frozen track's editor.
     pub(crate) notice: Option<String>,
     /// Decoded frozen audio by `(track id, render)`, with the device rate it
@@ -380,6 +382,7 @@ impl FreezeState {
     pub(crate) fn new(scratch: PathBuf) -> Self {
         Self {
             run: None,
+            waiting: None,
             notice: None,
             cache: DecodedAudioCache::default(),
             decodes: 0,
@@ -390,8 +393,9 @@ impl FreezeState {
         }
     }
 
+    /// A run renders, or waits for a SoundFont before it does.
     pub(crate) fn is_running(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.waiting.is_some()
     }
 
     /// A new unsaved project's hidden folder: its frozen files go there.
@@ -555,7 +559,7 @@ pub(crate) fn frozen_dir_of(dir: &Path, project_id: u64) -> PathBuf {
 
 impl SlimphonicApp {
     /// Where this project's frozen files live.
-    fn frozen_dir(&self) -> PathBuf {
+    pub(crate) fn frozen_dir(&self) -> PathBuf {
         self.freeze.dir.clone()
     }
 
@@ -671,7 +675,7 @@ impl SlimphonicApp {
         tracks: Vec<(u64, String, TapPoint)>,
         purpose: RunPurpose,
     ) {
-        if self.freeze.run.is_some() {
+        if self.freeze.run.is_some() || self.freeze.waiting.is_some() {
             return;
         }
         if let Some(reason) = self.export_blocked_reason() {
@@ -696,6 +700,10 @@ impl SlimphonicApp {
         }
         if self.audio.is_none() {
             self.status.warn("There is no audio engine to render with.");
+            return;
+        }
+        if self.soundfonts_loading().is_some() {
+            self.freeze.waiting = Some((tracks, purpose));
             return;
         }
         self.stop_all();
@@ -785,6 +793,12 @@ impl SlimphonicApp {
 
     /// Once a frame: finishes the render when the engine reports its end.
     pub(crate) fn poll_freeze(&mut self) {
+        if let Some((tracks, purpose)) = self.freeze.waiting.take() {
+            match self.soundfonts_loading() {
+                Some(_) => self.freeze.waiting = Some((tracks, purpose)),
+                None => self.begin_freeze_run(tracks, purpose),
+            }
+        }
         let Some(run) = self.freeze.run.take() else {
             return;
         };
@@ -1288,44 +1302,76 @@ impl SlimphonicApp {
                 self.freeze.notice = None;
             }
         }
+        if let Some((tracks, purpose)) = &self.freeze.waiting {
+            let taps: Vec<TapPoint> = tracks.iter().map(|(_, _, tap)| *tap).collect();
+            let names = run_names(tracks.len(), tracks.first().map(|(_, name, _)| name));
+            let fraction = self.soundfonts_loading().unwrap_or(1.0);
+            let look = (*purpose, names, taps, fraction, None);
+            if escape | draw_run_window(ctx, look, false) {
+                let noun = purpose.noun();
+                self.status.info(format!("{noun} cancelled."));
+                self.freeze.waiting = None;
+            }
+            return;
+        }
         let Some(run) = &mut self.freeze.run else {
             return;
         };
-        let mut cancel = escape;
-        crate::ui::widgets::modal_window(ctx, egui::Id::new("freeze_dialog"), run.purpose.noun())
-            .show(ctx, |ui| {
-                let what = if run.taps.iter().all(|t| *t == TapPoint::Wet) {
-                    "with effects"
-                } else if run.taps.iter().all(|t| *t != TapPoint::Wet) {
-                    "instrument only"
-                } else {
-                    "instrument or with effects"
-                };
-                ui.label(format!(
-                    "{} {} ({what})…",
-                    run.purpose.gerund(),
-                    run.names()
-                ));
-                let fraction = run.progress.fraction();
-                ui.add(
-                    egui::ProgressBar::new(fraction)
-                        .desired_width(280.0)
-                        .text(format!("{} %", (fraction * 100.0).round() as u32)),
-                );
-                if let Some(plugin) = run.progress.paced_by() {
-                    ui.weak(format!(
-                        "rendering at 1x: {plugin} can only run in real time"
-                    ));
-                }
-                if crate::ui::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
-                    cancel = true;
-                }
-            });
-        if cancel && !run.cancelling {
+        let look = (
+            run.purpose,
+            run.names(),
+            run.taps.clone(),
+            run.progress.fraction(),
+            run.progress.paced_by(),
+        );
+        if (escape | draw_run_window(ctx, look, run.cancelling)) && !run.cancelling {
             run.progress.cancel();
             run.cancelling = true;
         }
-        crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Live);
+    }
+}
+
+/// What the run's window shows: purpose, track names, taps, how far, and the plugin that
+/// paces it.
+type RunLook<'a> = (RunPurpose, String, Vec<TapPoint>, f32, Option<&'a str>);
+
+/// The modal of a run, while it waits for a SoundFont and while it renders; `true` when its
+/// Cancel is clicked.
+fn draw_run_window(ctx: &egui::Context, look: RunLook<'_>, cancelling: bool) -> bool {
+    let (purpose, names, taps, fraction, paced_by) = look;
+    let mut cancel = false;
+    crate::ui::widgets::modal_window(ctx, egui::Id::new("freeze_dialog"), purpose.noun()).show(
+        ctx,
+        |ui| {
+            let what = if taps.iter().all(|t| *t == TapPoint::Wet) {
+                "with effects"
+            } else if taps.iter().all(|t| *t != TapPoint::Wet) {
+                "instrument only"
+            } else {
+                "instrument or with effects"
+            };
+            ui.label(format!("{} {names} ({what})…", purpose.gerund()));
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(280.0)
+                    .text(format!("{} %", (fraction * 100.0).round() as u32)),
+            );
+            if let Some(plugin) = paced_by {
+                ui.weak(format!(
+                    "rendering at 1x: {plugin} can only run in real time"
+                ));
+            }
+            cancel = crate::ui::pill_button_enabled(ui, "Cancel", !cancelling).clicked();
+        },
+    );
+    crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Live);
+    cancel
+}
+
+fn run_names(count: usize, first: Option<&String>) -> String {
+    match (count, first) {
+        (1, Some(name)) => name.clone(),
+        _ => format!("{count} tracks"),
     }
 }
 

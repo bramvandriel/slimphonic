@@ -326,8 +326,11 @@ fn describe(main: &Main) -> String {
     };
     let heard = &main.heard;
     fact('p', &main.path);
-    for name in &heard.missing {
-        fact('m', name);
+    // The pick's own, not what still sounds while it comes in.
+    if let Some(Ok(asked)) = &main.report {
+        for name in &asked.missing {
+            fact('m', name);
+        }
     }
     for (opcode, regions) in &heard.unsupported {
         fact('u', &format!("{regions} {opcode}"));
