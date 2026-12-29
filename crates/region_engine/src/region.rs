@@ -1,5 +1,7 @@
 use std::ops::{Range, RangeInclusive};
 
+use crate::LoopMode;
+
 /// Controllers 0 to 511: MIDI's 128, then sfizz's extended numbers. The
 /// per-note ones (131 to 141: velocity, key, random ...) are the voice's to
 /// keep; nothing here sets them.
@@ -18,11 +20,20 @@ pub const NO_LIMIT: u32 = u32::MAX;
 /// A controller and the values of it, ends included.
 pub type ControllerRange = (u16, RangeInclusive<f32>);
 
-/// The sound a region plays: which one of the instrument's, and which frames.
+/// The sound a region plays: which one of the instrument's, which frames and
+/// how it loops them. [`crate::Playback`] clamps all of it to the data.
 #[derive(Clone, Debug, Default)]
 pub struct Sound {
     pub index: u32,
+    /// `offset` to `end`, the last one outside.
     pub frames: Range<u64>,
+    /// `loop_mode`.
+    pub loop_mode: LoopMode,
+    /// `loop_start` to `loop_end`, the last one outside (SFZ and `smpl` name
+    /// the last frame inside).
+    pub loop_frames: Range<u64>,
+    /// `loop_crossfade`, seconds.
+    pub loop_crossfade: f32,
 }
 
 /// `trigger`.
