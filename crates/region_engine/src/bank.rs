@@ -119,10 +119,20 @@ impl Bank {
         // thread.
         region.lfos.truncate(MAX_LFOS);
         let lfos = region.lfos.len();
-        region.routes.retain(|r| match r.to {
-            Target::Cutoff(i) | Target::Resonance(i) => i < 2,
-            Target::LfoRate(i) => usize::from(i) < lfos,
-            _ => true,
+        let egs = region.mod_egs;
+        let absent = |s: Source| matches!(s, Source::Eg(i) if egs.get(usize::from(i)).is_none_or(Option::is_none));
+        region.routes.retain(|r| {
+            let exists = match r.to {
+                Target::Cutoff(i) | Target::Resonance(i) => i < 2,
+                Target::LfoRate(i)
+                | Target::LfoDelay(i)
+                | Target::LfoFade(i)
+                | Target::LfoPhase(i) => usize::from(i) < lfos,
+                Target::EqGain(i) | Target::EqFreq(i) | Target::EqBw(i) => i < 3,
+                Target::ModEg(eg, stage) => eg < 2 && stage < 6,
+                _ => true,
+            };
+            exists && !absent(r.source) && !r.also.as_ref().is_some_and(|a| absent(a.0))
         });
         let sources = region.routes.iter().flat_map(|r| {
             let also = r.also.as_ref().map(|a| a.0);
@@ -145,7 +155,12 @@ impl Bank {
         // Read at a voice's birth only: a glide would take a place for nothing.
         for route in &mut region.routes {
             let birth_only = match route.to {
-                Target::Offset | Target::Delay => true,
+                Target::Offset
+                | Target::Delay
+                | Target::LfoDelay(_)
+                | Target::LfoFade(_)
+                | Target::LfoPhase(_)
+                | Target::ModEg(..) => true,
                 Target::EgDelay
                 | Target::EgAttack
                 | Target::EgHold

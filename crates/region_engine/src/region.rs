@@ -159,6 +159,16 @@ impl Default for Eg {
     }
 }
 
+/// `eqN_*`: a peaking band, Hz, octaves and dB, with what velocity 127 adds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqBand {
+    pub freq: f32,
+    pub bw: f32,
+    pub gain: f32,
+    pub vel2freq: f32,
+    pub vel2gain: f32,
+}
+
 /// `trigger`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Trigger {
@@ -259,6 +269,11 @@ pub struct Region {
     pub filters: [Option<Filter>; 2],
     /// What a route moves by is the voice's `LFO` source of its place here.
     pub lfos: Vec<Lfo>,
+    /// `pitcheg_*` and `fileg_*`, each the source of its place; what one
+    /// moves, and how far, is a route. Their `dynamic` is not read.
+    pub mod_egs: [Option<Eg>; 2],
+    /// The EQ's bands, after the filters.
+    pub eq: [Option<EqBand>; 3],
     /// What controllers and the note's values move.
     pub routes: Vec<Route>,
     /// `delay`, seconds before the voice starts.
@@ -270,6 +285,18 @@ pub struct Region {
     /// `amp_random`, dB, and `pitch_random`, cents: a voice draws up to this.
     pub amp_random: f32,
     pub pitch_random: f32,
+}
+
+impl Region {
+    /// An LFO or a modulation envelope runs.
+    pub(crate) fn moves_itself(&self) -> bool {
+        !self.lfos.is_empty() || self.mod_egs.iter().any(Option::is_some)
+    }
+
+    /// Its voices need an [`Extra`](crate::voice::Extra).
+    pub(crate) fn needs_extra(&self) -> bool {
+        self.moves_itself() || self.eq.iter().any(Option::is_some)
+    }
 }
 
 impl Default for Region {
@@ -305,6 +332,8 @@ impl Default for Region {
             eg: Eg::default(),
             filters: [None; 2],
             lfos: Vec::new(),
+            mod_egs: [None; 2],
+            eq: [None; 3],
             routes: Vec::new(),
             delay: 0.0,
             delay_random: 0.0,

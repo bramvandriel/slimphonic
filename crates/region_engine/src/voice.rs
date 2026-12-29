@@ -10,10 +10,10 @@ use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
 
-use crate::filter::VoiceFilter;
+use crate::filter::{band_filter, VoiceFilter};
 use crate::lfo::{LfoState, MAX_LFOS};
 use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
-use crate::{Filter, LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start, Target};
+use crate::{Eg, Filter, LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start, Target};
 
 /// Frames per envelope step.
 pub(crate) const CELL: usize = 16;
@@ -68,6 +68,8 @@ pub(crate) struct Birth<'a> {
     pub live: Live<'a>,
     pub note: [f32; NOTE_SOURCES],
     pub knobs: &'a Knobs,
+    /// For a region that needs one.
+    pub extra: Option<Box<Extra>>,
 }
 
 /// The player's knobs a voice takes: factors on the file's attack and release
@@ -89,7 +91,36 @@ impl Default for Knobs {
     }
 }
 
+/// What a voice needs only for a region with LFOs, modulation envelopes or
+/// EQ: the engine makes them once and lends them, so that no other voice
+/// carries it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Extra {
+    lfos: [LfoState; MAX_LFOS],
+    /// What the routes add to the LFOs' rates.
+    lfo_rate: [f32; MAX_LFOS],
+    egs: [Option<ModEg>; 2],
+    eq: [Option<VoiceFilter>; 3],
+    /// The frequency, bandwidth and gain each band was last aimed at.
+    eq_made: [[f32; 3]; 3],
+}
+
+#[derive(Clone, Copy)]
+struct ModEg {
+    env: Envelope,
+    /// As `Voice::env_before`.
+    before: Envelope,
+    params: AdsrParams,
+}
+
+impl ModEg {
+    fn advance(&mut self, secs: f32) -> f32 {
+        self.env.advance(secs, &self.params)
+    }
+}
+
 pub(crate) struct Voice {
+    pub extra: Option<Box<Extra>>,
     pub region: u32,
     pub key: u8,
     pub id: i64,
@@ -113,9 +144,6 @@ pub(crate) struct Voice {
     loudness_factor: f32,
     stereo: bool,
     sources: Sources,
-    lfos: [LfoState; MAX_LFOS],
-    /// What the routes add to the LFOs' rates.
-    lfo_rate: [f32; MAX_LFOS],
     /// What a sample and hold draws from.
     seed: u64,
     filters: [Option<VoiceFilter>; 2],
@@ -131,6 +159,8 @@ pub(crate) struct Voice {
     matrix_step: [f32; 4],
     ratio_to: f64,
     ratio_step: f64,
+    /// The fastest `ratio` gets in the cell under way.
+    cell_ratio: f64,
     ramp: u32,
     rate: f32,
     /// Output frames of `delay` left: the sound stands still.
@@ -209,8 +239,8 @@ fn matrix(region: &Region, stereo: bool, gain: f32, sums: &Sums) -> [f32; 4] {
     ]
 }
 
-fn envelope_params(region: &Region, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f32) {
-    let (s, v, depth) = (region.eg.stages, region.eg.velocity, region.eg.depth);
+fn envelope_params(eg: &Eg, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f32) {
+    let (s, v, depth) = (eg.stages, eg.velocity, eg.depth);
     let [delay, attack, hold, decay_by, sustain_by, release] = *routed;
     let at = |base: f32, more: f32, by: f32| (base + velocity * more + by).max(0.0);
     let sustain = at(s.sustain, v.sustain, sustain_by).min(1.0);
@@ -279,13 +309,36 @@ impl Voice {
         let mut note = birth.note;
         (note[0], note[2]) = (start.velocity, f32::from(key) / 127.0);
         let mut sources = Sources::new(note);
-        let lfos = [LfoState::default(); MAX_LFOS];
         let seed = birth.age.wrapping_mul(xorshift::GOLDEN_GAMMA);
-        for (i, lfo) in region.lfos.iter().enumerate() {
-            sources.lfo[i] = lfos[i].value(lfo, rate, seed.wrapping_add(i as u64));
+        let mut extra = birth.extra;
+        if let Some(x) = &mut extra {
+            **x = Extra::default();
+            let routed = |s: &Sources, to| s.sum(&region.routes, birth.live, to);
+            for (i, lfo) in region.lfos.iter().enumerate() {
+                let n = i as u8;
+                let targets = [Target::LfoDelay(n), Target::LfoFade(n), Target::LfoPhase(n)];
+                x.lfos[i] = LfoState::new(lfo, targets.map(|to| routed(&sources, to)), rate);
+                sources.moving[i] = x.lfos[i].value(lfo, seed.wrapping_add(i as u64));
+            }
+            for (i, eg) in region.mod_egs.iter().enumerate() {
+                let Some(eg) = eg else { continue };
+                let by = std::array::from_fn(|s| routed(&sources, Target::ModEg(i as u8, s as u8)));
+                let (mut params, delay) = envelope_params(eg, start.velocity, &by);
+                params.delay_secs = delay;
+                let mut env = Envelope::triggered();
+                // As the amplitude's: no attack is full at once.
+                if delay <= 0.0 && params.attack_secs <= 0.0 {
+                    sources.moving[MAX_LFOS + i] = env.advance(1.0, &params);
+                }
+                x.egs[i] = Some(ModEg {
+                    env,
+                    before: env,
+                    params,
+                });
+            }
         }
         sources.read(&region.routes, birth.live, Some(CELL as f32 / rate));
-        let sums = sources.with_lfos(&region.routes, birth.live);
+        let sums = sources.with_moving(&region.routes, birth.live);
         let knobs = birth.knobs;
         if region.pitch_random != 0.0 {
             base_ratio = pitched(base_ratio, random.next_f32() * region.pitch_random);
@@ -296,7 +349,15 @@ impl Voice {
             let (cents, more) = filter_at(filter, i, key, start.velocity, &sums);
             Some(VoiceFilter::new(filter, cents, more, rate))
         });
-        let lfo_rate = sums.lfo_rates();
+        if let Some(x) = &mut extra {
+            x.lfo_rate = sums.lfo_rates();
+            for (i, band) in region.eq.iter().enumerate() {
+                let Some(band) = band else { continue };
+                let filter = band_filter(band, start.velocity, sums.eq(i));
+                x.eq_made[i] = [filter.cutoff, filter.resonance, filter.gain];
+                x.eq[i] = Some(VoiceFilter::new(&filter, 0.0, 0.0, rate));
+            }
+        }
         // A controller's value is no velocity, unless it asks for the note's.
         let loudness = match origin {
             Origin::Controller if !region.previous_velocity => 1.0,
@@ -318,7 +379,7 @@ impl Voice {
         if region.delay_random > 0.0 {
             delay += random.next_f32() * region.delay_random;
         }
-        let (mut params, eg_delay) = envelope_params(region, start.velocity, &sums.eg());
+        let (mut params, eg_delay) = envelope_params(&region.eg, start.velocity, &sums.eg());
         let release_secs = params.release_secs;
         params.attack_secs *= knobs.attack;
         params.release_secs *= knobs.release;
@@ -332,6 +393,7 @@ impl Voice {
         let stereo = birth.data.channels() == 2;
         let matrix = matrix(region, stereo, gain, &sums);
         let mut voice = Voice {
+            extra,
             region: start.region,
             key,
             id: birth.id,
@@ -350,8 +412,6 @@ impl Voice {
             loudness_factor: loudness,
             stereo,
             sources,
-            lfos,
-            lfo_rate,
             seed,
             filters,
             release_secs,
@@ -361,6 +421,7 @@ impl Voice {
             matrix_step: [0.0; 4],
             ratio_to: ratio,
             ratio_step: 0.0,
+            cell_ratio: ratio,
             ramp: 0,
             rate,
             wait: (delay.max(0.0) * rate) as u32,
@@ -382,8 +443,17 @@ impl Voice {
             // A pan or gain that is no number must not reach the mix.
             done: !matrix.iter().all(|m| m.is_finite()),
         };
-        // The LFOs run while `ampeg_delay` is silent.
+        // The LFOs and envelopes run while `ampeg_delay` is silent; a cap on
+        // the steps keeps a file's endless delay off the audio thread.
         voice.advance_lfos(region, voice.silent as usize);
+        if let Some(x) = &mut voice.extra {
+            for eg in x.egs.iter_mut().flatten() {
+                for _ in 0..(voice.silent as usize / CELL).min(30_000) {
+                    eg.advance(CELL as f32 / rate);
+                }
+                eg.before = eg.env;
+            }
+        }
         voice
     }
 
@@ -414,16 +484,45 @@ impl Voice {
                 self.env
                     .advance(self.phase as f32 / self.rate, &self.params);
                 self.advance_lfos(region, self.phase);
+                if let Some(x) = &mut self.extra {
+                    for eg in x.egs.iter_mut().flatten() {
+                        eg.env = eg.before;
+                        eg.advance(self.phase as f32 / self.rate);
+                    }
+                }
                 self.phase = 0;
             }
             self.params.release_secs = self.release_secs * knobs.release;
             self.env.release();
+            if let Some(x) = &mut self.extra {
+                x.egs.iter_mut().flatten().for_each(|eg| eg.env.release());
+            }
         }
     }
 
     fn advance_lfos(&mut self, region: &Region, frames: usize) {
+        if let Some(x) = &mut self.extra {
+            for (i, lfo) in region.lfos.iter().enumerate() {
+                x.lfos[i].advance(lfo, x.lfo_rate[i], frames, self.rate);
+            }
+        }
+    }
+
+    /// Moves the envelopes a cell on and has the LFOs' and their values of
+    /// there for the ramp to it.
+    fn look_ahead(&mut self, region: &Region) {
+        let Some(x) = &mut self.extra else { return };
         for (i, lfo) in region.lfos.iter().enumerate() {
-            self.lfos[i].advance(lfo, self.lfo_rate[i], frames, self.rate);
+            let mut ahead = x.lfos[i];
+            ahead.advance(lfo, x.lfo_rate[i], CELL, self.rate);
+            let seed = self.seed.wrapping_add(i as u64);
+            self.sources.moving[i] = ahead.value(lfo, seed);
+        }
+        for (i, eg) in x.egs.iter_mut().enumerate() {
+            if let Some(eg) = eg {
+                eg.before = eg.env;
+                self.sources.moving[MAX_LFOS + i] = eg.advance(CELL as f32 / self.rate);
+            }
         }
     }
 
@@ -472,32 +571,25 @@ impl Voice {
     }
 
     /// At a cell's start: if the tune knob or a source of a route has moved,
-    /// or an LFO runs, ramps to what they say now: over sfizz's 128 frames at
-    /// 48 kHz for a step, over a cell while a glide or an LFO makes the steps
-    /// small.
+    /// or an LFO or envelope runs, ramps to what they say now: over sfizz's
+    /// 128 frames at 48 kHz for a step, over a cell while a glide or one of
+    /// those makes the steps small.
     fn follow(&mut self, region: &Region, live: Live, knobs: &Knobs) {
         let seen = self.sources.seen;
         let routed = live.stamp != seen && region.routes.iter().any(|r| live.moved_since(r, seen));
         let stepped = routed || self.tuned != knobs.tune;
         let gliding = !self.sources.settled;
-        if !stepped && !gliding && region.lfos.is_empty() {
+        if !stepped && !gliding && !region.moves_itself() {
             self.sources.seen = live.stamp;
             return;
         }
-        // Where the LFOs will be a cell on.
-        for (i, lfo) in region.lfos.iter().enumerate() {
-            let mut ahead = self.lfos[i];
-            ahead.advance(lfo, self.lfo_rate[i], CELL, self.rate);
-            let seed = self.seed.wrapping_add(i as u64);
-            self.sources.lfo[i] = ahead.value(lfo, self.rate, seed);
-        }
+        self.look_ahead(region);
         if routed || gliding {
             self.sources.read(&region.routes, live, None);
         }
         self.sources.seen = live.stamp;
         self.tuned = knobs.tune;
-        let sums = self.sources.with_lfos(&region.routes, live);
-        self.lfo_rate = sums.lfo_rates();
+        let sums = self.sources.with_moving(&region.routes, live);
         let frames = if !self.sources.settled {
             CELL as u32
         } else if stepped {
@@ -510,6 +602,15 @@ impl Voice {
             if let (Some(state), Some(filter)) = (state, &region.filters[i]) {
                 let (cents, more) = filter_at(filter, i, self.key, self.velocity, &sums);
                 state.aim(filter, cents, more, self.rate, frames as usize);
+            }
+        }
+        if let Some(x) = &mut self.extra {
+            x.lfo_rate = sums.lfo_rates();
+            for (i, band) in region.eq.iter().enumerate() {
+                if let (Some(state), Some(band)) = (&mut x.eq[i], band) {
+                    let filter = band_filter(band, self.velocity, sums.eq(i));
+                    state.aim_band(&filter, &mut x.eq_made[i], self.rate, frames as usize);
+                }
             }
         }
         // An LFO on the filter alone moves nothing else.
@@ -529,7 +630,7 @@ impl Voice {
         self.ratio_step = (self.ratio_to - self.ratio) / f64::from(frames);
         self.ramp = frames;
         if region.eg.dynamic && (routed || gliding) {
-            let mut params = envelope_params(region, self.velocity, &sums.eg()).0;
+            let mut params = envelope_params(&region.eg, self.velocity, &sums.eg()).0;
             self.release_secs = params.release_secs;
             params.attack_secs *= knobs.attack;
             params.release_secs *= knobs.release;
@@ -578,6 +679,11 @@ impl Voice {
                 let released = self.released();
                 self.playback.wrap(&mut self.head, released);
                 self.follow(region, live, knobs);
+                self.cell_ratio = if self.ramp > 0 {
+                    self.ratio.max(self.ratio_to)
+                } else {
+                    self.ratio
+                };
                 self.env_before = self.env;
                 let target = self.env.advance(CELL as f32 / self.rate, &self.params);
                 self.step = (target - self.level) / CELL as f32;
@@ -600,7 +706,8 @@ impl Voice {
                 &mut source_l[..span],
                 &mut source_r[..span_r],
             );
-            let table = tables.pick((1.0 / fastest) as f32);
+            // By the cell's ratio, so that a cut block picks the same kernel.
+            let table = tables.pick((1.0 / bounded(self.cell_ratio * tune)) as f32);
             let base = self.head.position.floor();
             let mut played = 0;
             while played < n && !self.done {
@@ -620,6 +727,11 @@ impl Voice {
                 for filter in self.filters.iter_mut().flatten() {
                     (l, r) = filter.process(l, r, stereo);
                 }
+                if let Some(x) = &mut self.extra {
+                    for band in x.eq.iter_mut().flatten() {
+                        (l, r) = band.process(l, r, stereo);
+                    }
+                }
                 if !self.expressions.brightness_is_neutral() {
                     self.expressions.next_brightness();
                     if self.expressions.brightness_is_neutral() {
@@ -636,6 +748,9 @@ impl Voice {
                             .iter_mut()
                             .flatten()
                             .for_each(VoiceFilter::land);
+                        if let Some(x) = &mut self.extra {
+                            x.eq.iter_mut().flatten().for_each(VoiceFilter::land);
+                        }
                     } else {
                         for (m, step) in self.matrix.iter_mut().zip(self.matrix_step) {
                             *m += step;

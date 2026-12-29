@@ -204,11 +204,7 @@ fn a_filter_fed_silence_emits_no_f32_subnormal() {
             let y = f.process(0.0);
             assert!(y == 0.0 || y.is_normal(), "{kind:?} sample {i}: {y:e}");
         }
-        assert_eq!(
-            (f.z1, f.z2),
-            (0.0, 0.0),
-            "{kind:?}: the state never reaches zero"
-        );
+        assert_eq!(f.z, [0.0; 2], "{kind:?}: the state never reaches zero");
     }
     // The cascade's narrowing does the same.
     let mut band = BiquadCascade::new(coeffs(FilterKind::HighPass, 20.0, 0.0, 48_000.0), 4);

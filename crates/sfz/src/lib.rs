@@ -168,6 +168,10 @@ pub struct SfzRegion {
     /// `xf_keycurve` ask for gain (linear) instead of power.
     pub fades: Vec<SfzFade>,
     pub fade_gain: [bool; 3],
+    /// `pitcheg_*` and `fileg_*`.
+    pub mod_egs: [SfzEg; 2],
+    /// `lfoN_*`, in the order first named.
+    pub lfo_n: Vec<SfzLfoN>,
 }
 
 /// One crossfade: from `lo` to `hi`, in MIDI's 0..127, of controller `cc`;
@@ -233,6 +237,11 @@ pub enum ModTarget {
     /// An `ampeg` stage (seconds, sustain percent), added; the index into
     /// [`AMPEG_STAGES`].
     Ampeg(usize),
+    /// The same of the pitch (0) or filter (1) envelope, and its depth.
+    EgStage(usize, usize),
+    EgDepth(usize),
+    /// Of a numbered LFO.
+    Lfo(u16, LfoParam),
 }
 
 /// The `ampeg_*` stages in [`SfzRegion::ampeg`]'s order.
@@ -383,6 +392,8 @@ impl Default for SfzRegion {
             pitch_random: 0.0,
             fades: Vec::new(),
             fade_gain: [false; 3],
+            mod_egs: [SfzEg::default(); 2],
+            lfo_n: Vec::new(),
         }
     }
 }
@@ -701,7 +712,10 @@ impl SfzInstrument {
                 | ModTarget::Veltrack
                 | ModTarget::Position
                 | ModTarget::LfoDepth(_)
-                | ModTarget::LfoFreq(_) => {}
+                | ModTarget::LfoFreq(_)
+                | ModTarget::EgStage(..)
+                | ModTarget::EgDepth(_)
+                | ModTarget::Lfo(..) => {}
             }
         }
         mods
@@ -1332,7 +1346,9 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         }
         // Applied global first, so the nearest header's label stays.
         "group_label" | "master_label" | "global_label" => r.group_label = Some(v.to_string()),
-        _ => return opcodes::apply(r, k, v) || apply_numbered(r, k, v),
+        _ => {
+            return opcodes::apply(r, k, v) || modulators::apply(r, k, v) || apply_numbered(r, k, v)
+        }
     }
     true
 }
@@ -1410,7 +1426,21 @@ fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
 }
 
 /// Opcode name and target of every modulation `<name>_onccN` can move.
-const CC_TARGETS: [(&str, ModTarget); 34] = [
+const CC_TARGETS: [(&str, ModTarget); 48] = [
+    ("pitcheg_delay", ModTarget::EgStage(0, 0)),
+    ("pitcheg_attack", ModTarget::EgStage(0, 1)),
+    ("pitcheg_hold", ModTarget::EgStage(0, 2)),
+    ("pitcheg_decay", ModTarget::EgStage(0, 3)),
+    ("pitcheg_sustain", ModTarget::EgStage(0, 4)),
+    ("pitcheg_release", ModTarget::EgStage(0, 5)),
+    ("pitcheg_depth", ModTarget::EgDepth(0)),
+    ("fileg_delay", ModTarget::EgStage(1, 0)),
+    ("fileg_attack", ModTarget::EgStage(1, 1)),
+    ("fileg_hold", ModTarget::EgStage(1, 2)),
+    ("fileg_decay", ModTarget::EgStage(1, 3)),
+    ("fileg_sustain", ModTarget::EgStage(1, 4)),
+    ("fileg_release", ModTarget::EgStage(1, 5)),
+    ("fileg_depth", ModTarget::EgDepth(1)),
     ("position", ModTarget::Position),
     ("cutoff2", ModTarget::Cutoff(1)),
     ("cutoff", ModTarget::Cutoff(0)),
@@ -1466,15 +1496,22 @@ fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
     if cc >= CONTROLLERS {
         return true;
     }
-    let source = Source::Cc(cc as u16);
+    add_cc_mod(r, *target, kind, cc as u16, v);
+    true
+}
+
+/// Puts one opcode of a controller's modulation of `target`, `kind` of it,
+/// into [`SfzRegion::mods`].
+fn add_cc_mod(r: &mut SfzRegion, target: ModTarget, kind: &str, cc: u16, v: &str) {
+    let source = Source::Cc(cc);
     let index = r
         .mods
         .iter()
-        .position(|m| m.target == *target && m.source == source)
+        .position(|m| m.target == target && m.source == source)
         .unwrap_or_else(|| {
             r.mods.push(Modulation {
                 source,
-                target: *target,
+                target,
                 amount: None,
                 curve: 0,
                 smooth: None,
@@ -1489,7 +1526,6 @@ fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "smoothcc" => m.smooth = number(v),
         _ => m.step = number(v),
     }
-    true
 }
 
 /// A `0..=127` value, clamped.
@@ -1637,11 +1673,13 @@ fn parse_note_name(s: &str) -> Option<i32> {
 }
 
 mod drums;
+mod modulators;
 mod needs;
 mod opcodes;
 mod regions;
 mod write;
 pub use drums::is_drum_kit;
+pub use modulators::{LfoDest, LfoParam, SfzEg, SfzLfoN};
 pub use needs::{includes, is_instrument, needs, NeededFile, Needs};
 pub use regions::{regions, RegionSet};
 pub use write::write;

@@ -827,7 +827,7 @@ mod import_kit_warning_tests {
 
         assert!(msg.starts_with("Loaded 20 pad(s), 40 layer(s)"), "{msg}");
         assert!(msg.contains("4 beyond the panel's 16"), "{msg}");
-        assert!(msg.contains("pitcheg_attack"), "{msg}");
+        assert!(msg.contains("pitcheg"), "{msg}");
         let names = track.note_names_cached();
         let keys: Vec<i16> = names.iter().map(|e| e.key).collect();
         assert_eq!(keys, (30..50).collect::<Vec<i16>>());

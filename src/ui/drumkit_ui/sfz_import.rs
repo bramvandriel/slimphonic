@@ -102,7 +102,24 @@ fn ignored(region: &SfzRegion) -> impl Iterator<Item = &'static str> {
     let lfo = |i: usize| {
         region.lfos[i] != d.lfos[i] || moved(ModTarget::LfoDepth(i)) || moved(ModTarget::LfoFreq(i))
     };
+    let eg = |i: usize| {
+        let by_controller = region.mods.iter().any(
+            |m| matches!(m.target, ModTarget::EgStage(e, _) | ModTarget::EgDepth(e) if e == i),
+        );
+        region.mod_egs[i] != d.mod_egs[i] || by_controller
+    };
+    let numbered_lfo = !region.lfo_n.is_empty()
+        || region
+            .mods
+            .iter()
+            .any(|m| matches!(m.target, ModTarget::Lfo(..)));
     [
+        ("amp_random", region.amp_random != d.amp_random),
+        ("pitch_random", region.pitch_random != d.pitch_random),
+        ("xfin/xfout", !region.fades.is_empty()),
+        ("pitcheg", eg(0)),
+        ("fileg", eg(1)),
+        ("lfoN", numbered_lfo),
         ("on_loccN", !region.on_cc.is_empty()),
         ("sw_down", region.sw_down.is_some()),
         ("sw_previous", region.sw_previous.is_some()),

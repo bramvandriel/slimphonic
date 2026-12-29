@@ -9,7 +9,7 @@ use xorshift::XorShift64Star;
 
 use crate::output::Output;
 use crate::routes::NOTE_SOURCES;
-use crate::voice::{Birth, Knobs, Origin, Voice, HALF_WIDTH};
+use crate::voice::{Birth, Extra, Knobs, Origin, Voice, HALF_WIDTH};
 use crate::{
     Bank, Chooser, OffMode, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
     NO_LIMIT,
@@ -66,6 +66,11 @@ pub struct Engine {
     playbacks: Vec<Option<Playback>>,
     tables: SincBank,
     pub(crate) voices: Vec<Voice>,
+    /// The [`Extra`]s no voice has: one per place in `voices` when a region
+    /// needs them, else none.
+    // Boxed, so that lending one moves a pointer and no more.
+    #[allow(clippy::vec_box)]
+    spare: Vec<Box<Extra>>,
     starts: Starts,
     /// The release regions of a note another start silenced.
     choked: Starts,
@@ -119,7 +124,12 @@ impl Engine {
                 Some(Playback::new(&r.sound, data))
             })
             .collect();
+        let needed = bank.regions().iter().any(Region::needs_extra);
+        let spare = (0..if needed { 2 * MAX_VOICES } else { 0 })
+            .map(|_| Box::default())
+            .collect();
         Engine {
+            spare,
             chooser: Chooser::new(bank, seed),
             sounds,
             playbacks,
@@ -182,8 +192,14 @@ impl Engine {
         self.rate = sample_rate;
         self.output.set_sample_rate(sample_rate);
         self.neutral = neutral(sample_rate);
-        self.voices.clear();
+        self.drop_voices();
         self.chooser.all_notes_off();
+    }
+
+    /// Every voice gone at once.
+    fn drop_voices(&mut self) {
+        let lent = self.voices.drain(..).filter_map(|v| v.extra);
+        self.spare.extend(lent);
     }
 
     /// Takes `event` at the frame the next [`Engine::render`] starts with: the
@@ -243,7 +259,7 @@ impl Engine {
             }
             Event::Reset => {
                 self.chooser.reset();
-                self.voices.clear();
+                self.drop_voices();
                 (self.last_key, self.alternate) = (None, true);
                 self.output.rest();
             }
@@ -290,7 +306,13 @@ impl Engine {
                 &mut right[..frames],
             );
         }
-        self.voices.retain(|v| !v.done);
+        let spare = &mut self.spare;
+        self.voices.retain_mut(|v| {
+            if v.done {
+                spare.extend(v.extra.take());
+            }
+            !v.done
+        });
         self.output
             .process(&mut left[..frames], &mut right[..frames]);
         self.frames += frames as u64;
@@ -433,6 +455,7 @@ impl Engine {
             live: self.chooser.live(),
             note: self.note,
             knobs: &self.knobs,
+            extra: region.needs_extra().then(|| self.spare.pop()).flatten(),
         };
         self.age += 1;
         self.voices.push(Voice::new(birth, &mut self.random));
@@ -506,7 +529,8 @@ impl Engine {
         let mut i = 0;
         while i < self.voices.len() {
             if self.voices[i].done {
-                self.voices.swap_remove(i);
+                let gone = self.voices.swap_remove(i);
+                self.spare.extend(gone.extra);
             } else {
                 i += 1;
             }

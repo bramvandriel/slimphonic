@@ -29,6 +29,8 @@ pub enum Source {
     /// The LFO of this place in `Region::lfos`; the route's amount is its
     /// depth.
     Lfo(u8),
+    /// The envelope of this place in `Region::mod_egs`, likewise.
+    Eg(u8),
 }
 
 /// A controller's number, as SFZ writes a source.
@@ -74,6 +76,18 @@ pub enum Target {
     Resonance(u8),
     /// Hz, added to the rate of the LFO of this place.
     LfoRate(u8),
+    /// dB, Hz and octaves, added to the band of this place in `Region::eq`.
+    EqGain(u8),
+    EqFreq(u8),
+    EqBw(u8),
+    /// Seconds, seconds and periods, added at the voice's birth to the LFO of
+    /// this place.
+    LfoDelay(u8),
+    LfoFade(u8),
+    LfoPhase(u8),
+    /// Added at the voice's birth to a stage of an envelope of
+    /// `Region::mod_egs`, the stages counted as `EgDelay` to `EgRelease`.
+    ModEg(u8, u8),
 }
 
 /// The places of the destinations there are one of, and of the two filters'.
@@ -81,7 +95,12 @@ const SINGLE: usize = 14;
 const CUTOFF: usize = SINGLE;
 const RESONANCE: usize = CUTOFF + 2;
 const LFO_RATE: usize = RESONANCE + 2;
-const DESTINATIONS: usize = LFO_RATE + MAX_LFOS;
+const EQ_GAIN: usize = LFO_RATE + MAX_LFOS;
+const EQ_FREQ: usize = EQ_GAIN + 3;
+const EQ_BW: usize = EQ_FREQ + 3;
+/// What is read at a voice's birth only is summed on its own ([`Sources::sum`]).
+const UNSUMMED: usize = EQ_BW + 3;
+const DESTINATIONS: usize = UNSUMMED + 1;
 
 impl Target {
     /// Its place in [`Sums`].
@@ -105,6 +124,12 @@ impl Target {
             Target::Cutoff(i) => CUTOFF + usize::from(i),
             Target::Resonance(i) => RESONANCE + usize::from(i),
             Target::LfoRate(i) => LFO_RATE + usize::from(i),
+            Target::EqGain(i) => EQ_GAIN + usize::from(i),
+            Target::EqFreq(i) => EQ_FREQ + usize::from(i),
+            Target::EqBw(i) => EQ_BW + usize::from(i),
+            Target::LfoDelay(_) | Target::LfoFade(_) | Target::LfoPhase(_) | Target::ModEg(..) => {
+                UNSUMMED
+            }
         }
     }
 }
@@ -140,8 +165,9 @@ impl Route {
         }
     }
 
-    fn of_lfo(&self) -> bool {
-        matches!(self.source, Source::Lfo(_))
+    /// From what moves by itself, read in every cell.
+    fn by_itself(&self) -> bool {
+        matches!(self.source, Source::Lfo(_) | Source::Eg(_))
     }
 }
 
@@ -184,7 +210,7 @@ impl Live<'_> {
     pub fn moved_since(&self, route: &Route, seen: u64) -> bool {
         let moved = |source| match source {
             Source::Cc(n) => self.moved[usize::from(n)] > seen,
-            Source::Note(_) | Source::Lfo(_) => false,
+            Source::Note(_) | Source::Lfo(_) | Source::Eg(_) => false,
         };
         moved(route.source) || route.also.as_ref().is_some_and(|a| moved(a.0))
     }
@@ -224,6 +250,11 @@ impl Sums {
         std::array::from_fn(|i| self.0[i])
     }
 
+    /// The gain, frequency and bandwidth added to EQ band `i`.
+    pub fn eq(&self, i: usize) -> [f32; 3] {
+        [EQ_GAIN, EQ_FREQ, EQ_BW].map(|first| self.0[first + i])
+    }
+
     pub fn lfo_rates(&self) -> [f32; MAX_LFOS] {
         std::array::from_fn(|i| self.get(Target::LfoRate(i as u8)))
     }
@@ -233,9 +264,10 @@ impl Sums {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sources {
     pub note: [f32; NOTE_SOURCES],
-    /// Where the voice's LFOs stand, as the voice sets them.
-    pub lfo: [f32; MAX_LFOS],
-    /// The sum of all routes but the LFOs', as last read.
+    /// Where the voice's LFOs, then its two envelopes, stand, as the voice
+    /// sets them.
+    pub moving: [f32; MAX_LFOS + 2],
+    /// The sum of all routes but theirs, as last read.
     steady: Sums,
     /// Where each gliding route stands, and how far a cell takes it.
     glide: [f32; SMOOTHED],
@@ -250,7 +282,7 @@ impl Sources {
     pub fn new(note: [f32; NOTE_SOURCES]) -> Self {
         Sources {
             note,
-            lfo: [0.0; MAX_LFOS],
+            moving: [0.0; MAX_LFOS + 2],
             steady: Sums::new(),
             glide: [0.0; SMOOTHED],
             factor: [0.0; SMOOTHED],
@@ -264,7 +296,8 @@ impl Sources {
             Source::Cc(n) => (live.values[usize::from(n)], matches!(n, BEND | PRESSURE)),
             // Bipolar random and the keys from the note before.
             Source::Note(i) => (self.note[usize::from(i)], matches!(i, 5 | 9 | 10)),
-            Source::Lfo(i) => (self.lfo[usize::from(i)], true),
+            Source::Lfo(i) => (self.moving[usize::from(i)], true),
+            Source::Eg(i) => (self.moving[MAX_LFOS + usize::from(i)], true),
         };
         match curve {
             Some(table) if !as_it_is => lookup(table, x),
@@ -280,7 +313,7 @@ impl Sources {
         self.seen = live.stamp;
         self.settled = true;
         let mut smoothed = 0;
-        for route in routes.iter().filter(|r| !r.of_lfo()) {
+        for route in routes.iter().filter(|r| !r.by_itself()) {
             let x = self.value(live, route.source, &route.curve);
             let (mut v, size) = match route.to {
                 Target::Bend(down) => (
@@ -316,15 +349,28 @@ impl Sources {
         self.steady = sums;
     }
 
-    /// The last read's sum with the LFOs' routes, at their values now.
-    pub fn with_lfos(&self, routes: &[Route], live: Live) -> Sums {
+    /// A route as it stands, without step or glide.
+    fn now(&self, live: Live, route: &Route) -> f32 {
+        let mut v = self.value(live, route.source, &route.curve) * route.amount;
+        if let Some((source, curve)) = &route.also {
+            v *= self.value(live, *source, curve);
+        }
+        v
+    }
+
+    /// What the routes onto `to` add up to, for a target read at a voice's
+    /// birth only.
+    pub fn sum(&self, routes: &[Route], live: Live, to: Target) -> f32 {
+        let onto = routes.iter().filter(|r| r.to == to);
+        onto.map(|r| self.now(live, r)).sum()
+    }
+
+    /// The last read's sum with the routes of the LFOs and envelopes, at
+    /// their values now.
+    pub fn with_moving(&self, routes: &[Route], live: Live) -> Sums {
         let mut sums = self.steady;
-        for route in routes.iter().filter(|r| r.of_lfo()) {
-            let mut v = self.value(live, route.source, &None) * route.amount;
-            if let Some((source, curve)) = &route.also {
-                v *= self.value(live, *source, curve);
-            }
-            sums.add(route.to, v);
+        for route in routes.iter().filter(|r| r.by_itself()) {
+            sums.add(route.to, self.now(live, route));
         }
         sums
     }

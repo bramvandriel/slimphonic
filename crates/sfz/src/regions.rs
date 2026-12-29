@@ -1,5 +1,6 @@
 //! The engine's regions of a parsed instrument, every condition filled in.
 
+use crate::modulators;
 use crate::opcodes::{KEY_CC, VELOCITY_CC};
 use crate::{curve_at, normalized, CcRange, LoopMode, ModTarget, OffMode, SfzInstrument};
 use crate::{FilterType, SfzFilter, SfzRegion, Source, Trigger, CC_TARGETS, DEFAULT_FALL_SHAPE};
@@ -97,6 +98,10 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         let mut unplayed = unplayed(r);
         let lfos = add_lfos(r, &mut region);
         add_fades(r, &mut region, &mut fades);
+        modulators::add_eq(r, &mut region);
+        modulators::add_egs(r, &mut region);
+        let curve = |index| curve_of(instrument, index, &mut curves);
+        modulators::add_lfos(r, &mut region, curve, &mut unplayed);
         for m in &r.mods {
             let Some(amount) = m.amount else { continue };
             let Source::Cc(cc) = m.source;
@@ -120,6 +125,24 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
                     }
                     continue;
                 }
+                ModTarget::EgDepth(i) => {
+                    if region.mod_egs[i].is_some() {
+                        let curve = curve_of(instrument, m.curve, &mut curves);
+                        let route = modulators::eg_depth_route(i, cc, curve, amount);
+                        region.routes.push(route);
+                    }
+                    continue;
+                }
+                // As for the amplitude's, the sustain in percent.
+                ModTarget::EgStage(i, stage) => match region.mod_egs[i] {
+                    Some(_) => {
+                        let unit = if stage == 4 { 0.01 } else { 1.0 };
+                        Some((Target::ModEg(i as u8, stage as u8), unit))
+                    }
+                    None => continue,
+                },
+                // Made with their LFOs.
+                ModTarget::Lfo(..) => continue,
                 // The rate of an LFO with no depth is nothing's.
                 ModTarget::LfoFreq(i) => match lfos[i] {
                     Some(k) => Some((Target::LfoRate(k), 1.0)),
@@ -176,7 +199,7 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
 }
 
 /// sfizz's `smooth` opcodes count 3 ms of time constant each.
-const SMOOTH_SECS: f32 = 0.003;
+pub(crate) const SMOOTH_SECS: f32 = 0.003;
 
 /// The engine's destination of `target` and what one of the opcode's units is
 /// in it; `None` where the engine has none.
@@ -200,13 +223,16 @@ fn destination(target: ModTarget) -> Option<(Target, f32)> {
         ModTarget::Ampeg(_) => (Target::EgRelease, 1.0),
         ModTarget::Cutoff(i) => (Target::Cutoff(i as u8), 1.0),
         ModTarget::Resonance(i) => (Target::Resonance(i as u8), 1.0),
-        // The LFOs' two are made where the region's LFOs are known.
+        ModTarget::EqGain(i) => (Target::EqGain(i as u8), 1.0),
+        ModTarget::EqFreq(i) => (Target::EqFreq(i as u8), 1.0),
+        ModTarget::EqBw(i) => (Target::EqBw(i as u8), 1.0),
+        // The LFOs' and envelopes' are made where those are known.
         ModTarget::Veltrack
         | ModTarget::LfoDepth(_)
         | ModTarget::LfoFreq(_)
-        | ModTarget::EqGain(_)
-        | ModTarget::EqFreq(_)
-        | ModTarget::EqBw(_) => return None,
+        | ModTarget::EgStage(..)
+        | ModTarget::EgDepth(_)
+        | ModTarget::Lfo(..) => return None,
     })
 }
 
@@ -272,6 +298,7 @@ fn add_lfos(r: &SfzRegion, region: &mut engine::Region) -> [Option<u8>; 3] {
             delay: lfo.delay,
             fade: lfo.fade,
             freq: lfo.freq,
+            ..engine::Lfo::default()
         });
         if lfo.depth != 0.0 {
             region.routes.push(engine::Route {
@@ -289,10 +316,6 @@ fn unplayed(r: &SfzRegion) -> BTreeSet<String> {
     let unbuilt = |f: &SfzFilter| f.cutoff.is_some() && f.kind == FilterType::Unsupported;
     if r.filters.iter().any(unbuilt) {
         names.push("fil_type");
-    }
-    for eq in &r.eq {
-        names.extend((eq.gain != 0.0).then_some("eqN_gain"));
-        names.extend((eq.vel2gain != 0.0).then_some("eqN_vel2gain"));
     }
     // ARIA's default shapes are the curves the engine plays anyway.
     let shapes = [

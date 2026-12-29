@@ -4,8 +4,8 @@
 
 use crate::opcodes::{FADE_CURVES, KEY_CC, LFOS, LOOP_MODES, VELOCITY_CC};
 use crate::{
-    CcRange, OffMode, SfzEq, SfzFilter, SfzInstrument, SfzRegion, Source, AMPEG_STAGES, CC_TARGETS,
-    TRIGGERS,
+    modulators, CcRange, ModTarget, OffMode, SfzEq, SfzFilter, SfzInstrument, SfzRegion, Source,
+    AMPEG_STAGES, CC_TARGETS, TRIGGERS,
 };
 use std::fmt::{Display, Write};
 
@@ -214,12 +214,17 @@ fn region_opcodes(r: &SfzRegion) -> Opcodes {
     for (i, (e, de)) in r.eq.iter().zip(d.eq).enumerate() {
         eq_opcodes(&mut o, i + 1, e, &de);
     }
+    for (name, value) in modulators::opcodes(r) {
+        o.put(name, value);
+    }
     for m in &r.mods {
-        let name = CC_TARGETS
-            .iter()
-            .find(|(_, t)| *t == m.target)
-            .map(|(n, _)| n);
-        let name = name.expect("every target has a name");
+        let name = match m.target {
+            ModTarget::Lfo(n, param) => modulators::lfo_target_name(n, param),
+            target => {
+                let found = CC_TARGETS.iter().find(|(_, t)| *t == target);
+                found.expect("every target has a name").0.to_string()
+            }
+        };
         let Source::Cc(cc) = m.source;
         o.put_some(format_args!("{name}_oncc{cc}"), m.amount);
         if m.amount.is_none() || m.curve != 0 {

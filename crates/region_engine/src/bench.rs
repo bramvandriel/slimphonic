@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use crate::{
-    Bank, Engine, Event, Filter, Frames, Lfo, LoopMode, Region, Route, Sound, SoundData, Source,
-    Target,
+    Bank, Eg, Engine, EqBand, Event, Filter, Frames, Lfo, LoopMode, Region, Route, Sound,
+    SoundData, Source, Stages, Target,
 };
 
 const BLOCK: usize = 256;
@@ -71,6 +71,67 @@ fn filtered(moving: bool, lfo: bool) -> Engine {
         region.routes.push(Route {
             source: Source::Lfo(0),
             ..Route::new(0, Target::Cutoff(0), 600.0)
+        });
+    }
+    let bank = Bank::new(vec![region], &[]).unwrap();
+    Engine::new(bank, vec![sound()], 48_000.0, 1)
+}
+
+/// One looped region with a moving filter, two envelopes, four LFOs and three
+/// EQ bands.
+fn everything() -> Engine {
+    let mut region = Region {
+        sound: Sound {
+            frames: 0..FRAMES,
+            loop_mode: LoopMode::Continuous,
+            loop_frames: 0..FRAMES,
+            ..Sound::default()
+        },
+        ..Region::default()
+    };
+    region.filters[0] = Some(Filter {
+        cutoff: 2_000.0,
+        ..Filter::default()
+    });
+    region
+        .routes
+        .push(Route::new(1, Target::Cutoff(0), 2_400.0));
+    let eg = Eg {
+        stages: Stages {
+            attack: 1.0,
+            decay: 1.0,
+            sustain: 0.5,
+            ..Stages::default()
+        },
+        ..Eg::default()
+    };
+    region.mod_egs = [Some(eg); 2];
+    region.eq = [200.0, 1_000.0, 5_000.0].map(|freq| {
+        Some(EqBand {
+            freq,
+            bw: 1.0,
+            gain: 3.0,
+            vel2freq: 0.0,
+            vel2gain: 0.0,
+        })
+    });
+    let lfo = Lfo {
+        freq: 5.0,
+        ..Lfo::default()
+    };
+    region.lfos = vec![lfo; 4];
+    let moving = [
+        (Source::Eg(0), Target::Pitch, 100.0),
+        (Source::Eg(1), Target::Cutoff(0), 1_200.0),
+        (Source::Lfo(0), Target::Pitch, 10.0),
+        (Source::Lfo(1), Target::Gain, 1.0),
+        (Source::Lfo(2), Target::EqGain(1), 3.0),
+        (Source::Lfo(3), Target::LfoRate(0), 2.0),
+    ];
+    for (source, to, amount) in moving {
+        region.routes.push(Route {
+            source,
+            ..Route::new(0, to, amount)
         });
     }
     let bank = Bank::new(vec![region], &[]).unwrap();
@@ -160,6 +221,12 @@ fn bench_region_engine() {
             e.event(Event::Controller { number: 1, value });
         });
     }
+    let mut e = everything();
+    notes(&mut e, 256);
+    time("256 voices, everything on", &mut e, |e, block| {
+        let value = (block % 100) as f32 / 100.0;
+        e.event(Event::Controller { number: 1, value });
+    });
     // All stolen every block: 256 sounding, the last 256 fading, and 256
     // starts to make.
     let mut e = engine(1, false);

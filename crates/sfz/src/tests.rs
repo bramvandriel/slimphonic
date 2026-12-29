@@ -102,11 +102,11 @@ fn line_and_block_comments_are_stripped() {
 #[test]
 fn unsupported_opcodes_are_counted_by_their_numbered_name() {
     let i = parsed(
-        "<region> sample=a.wav key=36 pitcheg_attack=0.1 lfo1_freq=3\n         <region> sample=b.wav key=37 lfo2_freq=4",
+        "<region> sample=a.wav key=36 pitcheg_start=0.1 lfo1_count=3\n         <region> sample=b.wav key=37 lfo2_count=4",
     );
     assert_eq!(i.regions.len(), 2);
-    assert_eq!(i.unsupported.get("pitcheg_attack"), Some(&1));
-    assert_eq!(i.unsupported.get("lfoN_freq"), Some(&2));
+    assert_eq!(i.unsupported.get("pitcheg_start"), Some(&1));
+    assert_eq!(i.unsupported.get("lfoN_count"), Some(&2));
 }
 
 #[test]
@@ -1301,6 +1301,8 @@ fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
     let want = [
         (1, Target::Gain, -6.0),
         (1, Target::Cutoff(0), 100.0),
+        (1, Target::EqGain(0), 3.0),
+        (1, Target::EqGain(1), 3.0),
         (2, Target::Amplitude, 0.5),
         (3, Target::Pan, 0.4),
         (4, Target::Width, -1.0),
@@ -1334,7 +1336,7 @@ fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
     assert!(region.eg.dynamic);
     assert_eq!(region.pitch.bend_up, 700.0);
     assert!(near(region.pitch.bend_smooth, 0.015));
-    assert_eq!(set.unsupported["eqN_gain_onccN"], 1);
+    assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
 }
 
 #[test]
@@ -1397,7 +1399,6 @@ fn filters_and_lfos_become_the_engines_and_what_does_not_play_is_named() {
         "amplfo_depth_smoothccN",
         "amplfo_depth_stepccN",
         "ampeg_release_shape",
-        "eqN_gain",
         "filN_type",
         "fil_type",
     ];
@@ -1456,20 +1457,22 @@ fn a_file_that_names_volume_or_pan_owns_it() {
 fn an_unsupported_opcode_counts_the_regions_that_use_it() {
     let i = parsed(
         "<group> fil_random=1
-         <region> sample=a.wav lfo1_freq=3 lfo2_freq=4
+         <region> sample=a.wav lfo1_count=3 lfo2_count=4
          <region> sample=b.wav",
     );
     assert_eq!(i.unsupported["fil_random"], 2);
-    assert_eq!(i.unsupported["lfoN_freq"], 1);
+    assert_eq!(i.unsupported["lfoN_count"], 1);
 }
 
 /// The engine playing `text`, every sound of it a value that holds (`ramp`:
 /// that rises by 1e-5 a frame) for two seconds.
 fn player(text: &str, ramp: bool) -> region_engine::Engine {
+    player_of(text, |i| if ramp { i as f32 * 1e-5 } else { 0.5 })
+}
+
+fn player_of(text: &str, sound: impl Fn(usize) -> f32) -> region_engine::Engine {
     use region_engine::{Bank, Engine, Frames, SoundData};
-    let samples: Vec<f32> = (0..96_000)
-        .map(|i| if ramp { i as f32 * 1e-5 } else { 0.5 })
-        .collect();
+    let samples: Vec<f32> = (0..96_000).map(sound).collect();
     let data = SoundData::new(Frames::Float(samples.into()), 1, 48_000).unwrap();
     let i = parsed(text);
     let set = crate::regions(&i);
@@ -1558,6 +1561,144 @@ fn a_crossfade_by_controller_moves_a_sounding_note_without_a_step() {
     assert!((after[999] / FULL - 1.0).abs() < 1e-3);
     let step = after.windows(2).map(|w| (w[1] - w[0]).abs());
     assert!(step.fold(0.0, f32::max) < 0.01);
+}
+
+/// The speed a ramp is read at over the 500 frames from `from` on.
+fn speed_at(out: &[f32], from: usize) -> f32 {
+    (out[from + 500] - out[from]) / (500.0 * 1e-5 * std::f32::consts::FRAC_1_SQRT_2)
+}
+
+#[test]
+fn a_pitch_envelope_moves_the_speed_through_its_stages_and_by_velocity_and_controller() {
+    let octaves = |o: f32| o.exp2();
+    // Held 0.25 s, then released. Opcodes after `pitcheg_`, velocity, CC 1,
+    // and the speed at frames 2_000, 6_000, 11_000 and 14_000.
+    let rows: [(&str, u8, u8, [f32; 4]); 4] = [
+        (
+            "delay=0.1 pitcheg_hold=0.05 pitcheg_decay=0.01 pitcheg_sustain=50 pitcheg_depth=1200",
+            127,
+            0,
+            [1.0, 2.0, octaves(0.5), 1.0],
+        ),
+        (
+            "vel2depth=1200",
+            64,
+            0,
+            [
+                octaves(64.0 / 127.0),
+                octaves(64.0 / 127.0),
+                octaves(64.0 / 127.0),
+                1.0,
+            ],
+        ),
+        ("depth_oncc1=1200", 100, 127, [2.0, 2.0, 2.0, 1.0]),
+        (
+            "depth=1200 pitcheg_delay_oncc1=0.1",
+            127,
+            127,
+            [1.0, 2.0, 2.0, 1.0],
+        ),
+    ];
+    for (text, velocity, cc, want) in rows {
+        // A release so long that the level holds after the note-off.
+        let text =
+            format!("<region> sample=a.wav amp_veltrack=0 ampeg_release=10000 pitcheg_{text}");
+        let mut e = player(&text, true);
+        controller(&mut e, 1, cc);
+        note(&mut e, 60, velocity);
+        let mut out = heard(&mut e, 12_000);
+        e.event(region_engine::Event::NoteOff { key: 60, id: -1 });
+        out.extend(heard(&mut e, 4_000));
+        for (from, want) in [2_000, 6_000, 11_000, 14_000].into_iter().zip(want) {
+            let got = speed_at(&out, from);
+            assert!((got - want).abs() < 2e-2, "{text} at {from}: {got}");
+        }
+    }
+}
+
+#[test]
+fn a_filter_envelope_opens_the_filter_for_its_hold() {
+    let sine = |i: usize| (i as f32 * std::f32::consts::TAU * 4_000.0 / 48_000.0).sin();
+    let mut e = player_of(
+        "<region> sample=a.wav cutoff=250 fileg_depth=7200 fileg_hold=0.1 fileg_decay=0.05
+           fileg_sustain=0",
+        sine,
+    );
+    note(&mut e, 60, 127);
+    let out = heard(&mut e, 16_000);
+    let peak = |from: usize| {
+        out[from..from + 1_000]
+            .iter()
+            .fold(0.0f32, |m, x| m.max(x.abs()))
+    };
+    assert!(peak(2_000) > 0.5, "{}", peak(2_000));
+    assert!(peak(14_000) < 0.02, "{}", peak(14_000));
+}
+
+#[test]
+fn a_numbered_lfo_moves_what_it_names_and_another_lfos_rate() {
+    let up = 1.9953;
+    // A square is up for the first half of its period. Opcodes, CC 1, three
+    // frames and the level at each.
+    let late = [3_000, 7_500, 15_000];
+    let rows = [
+        ("lfo1_freq=2", 0, late, [up, up, 1.0]),
+        (
+            "lfo1_freq=2 lfo1_phase_oncc1=0.5",
+            127,
+            late,
+            [1.0, 1.0, up],
+        ),
+        ("lfo1_freq=2 lfo1_delay_oncc1=0.1", 127, late, [1.0, up, up]),
+        ("lfo1_freq_oncc1=4", 127, late, [up, 1.0, up]),
+        // LFO 2 adds 6 Hz to the 2 Hz of LFO 1 for its first second.
+        (
+            "lfo1_freq=2 lfo2_wave=3 lfo2_freq=0.5 lfo2_freq_lfo1_oncc1=6",
+            127,
+            [1_500, 4_500, 7_500],
+            [up, 1.0, up],
+        ),
+    ];
+    for (text, cc, frames, want) in rows {
+        let mut e = player(
+            &format!("<region> sample=a.wav lfo1_wave=3 lfo1_volume=6 {text}"),
+            false,
+        );
+        controller(&mut e, 1, cc);
+        note(&mut e, 60, 127);
+        let out = heard(&mut e, 16_000);
+        for (at, want) in frames.into_iter().zip(want) {
+            let got = out[at] / FULL;
+            assert!((got - want).abs() < 1e-2, "{text} at {at}: {got}");
+        }
+    }
+}
+
+#[test]
+fn an_eq_band_answers_at_its_frequency_by_velocity_controller_and_lfo() {
+    let rows = [
+        "eq1_gain=12",
+        "eq1_vel2gain=12",
+        "eq1_gain_oncc1=12",
+        "eq2_freq=1000 eq2_gain=12",
+        "eq1_gain=6 eq2_gain=6 eq2_freq=1000",
+        "lfo1_wave=3 lfo1_eq1gain=12",
+    ];
+    for text in rows {
+        for (hz, want) in [(62.5, 1.0), (1_000.0, 3.981), (12_000.0, 1.0)] {
+            let sine = |i: usize| 0.1 * (i as f32 * std::f32::consts::TAU * hz / 48_000.0).sin();
+            let mut e = player_of(
+                &format!("<region> sample=a.wav eq1_freq=1000 eq1_bw=1 {text}"),
+                sine,
+            );
+            controller(&mut e, 1, 127);
+            note(&mut e, 60, 127);
+            let out = heard(&mut e, 12_000);
+            let peak = out[8_000..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let got = peak / (0.1 * std::f32::consts::FRAC_1_SQRT_2);
+            assert!((got / want - 1.0).abs() < 0.05, "{text} at {hz} Hz: {got}");
+        }
+    }
 }
 
 #[test]

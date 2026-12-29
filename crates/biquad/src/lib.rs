@@ -259,6 +259,40 @@ pub fn narrow_without_subnormals(y: f64) -> f32 {
     }
 }
 
+/// The recursion on a state held by the caller, for a filter that steps its
+/// coefficients or runs one set over several states.
+impl BiquadCoeffs {
+    /// One sample of the standard DF2T recursion on the state `z`. The state
+    /// is set to exact `0.0` once both halves are below
+    /// [`DENORMAL_FLOOR_F64`]: a filter fed silence would otherwise decay
+    /// through f64's denormal range, which is slow and a classic cause of
+    /// dropouts after minutes of quiet. Inaudible, and it does not depend on a
+    /// CPU flush-to-zero flag.
+    #[inline(always)]
+    pub fn step(&self, z: &mut [f64; 2], x: f64) -> f64 {
+        let y = self.b0 * x + z[0];
+        let z1 = self.b1 * x - self.a1 * y + z[1];
+        let z2 = self.b2 * x - self.a2 * y;
+        let quiet = z1.abs() < DENORMAL_FLOOR_F64 && z2.abs() < DENORMAL_FLOOR_F64;
+        *z = if quiet { [0.0; 2] } else { [z1, z2] };
+        y
+    }
+
+    /// Sets `z` to what a constant input `x` settles to and returns the output
+    /// it settles to (`x` times the DC gain), so a filter engaged on a held
+    /// level starts without a step. A section without a DC gain rests.
+    pub fn settle(&self, z: &mut [f64; 2], x: f64) -> f64 {
+        let den = 1.0 + self.a1 + self.a2;
+        if den.abs() < 1e-30 {
+            *z = [0.0; 2];
+            return 0.0;
+        }
+        let y = x * (self.b0 + self.b1 + self.b2) / den;
+        *z = [y - self.b0 * x, self.b2 * x - self.a2 * y];
+        y
+    }
+}
+
 /// One running section: coefficients plus the two Direct Form II
 /// Transposed state samples (better numerics than Direct Form I), both in
 /// f64: with f32 state a corner near 20 Hz adds rounding noise at -50 to
@@ -267,16 +301,14 @@ pub fn narrow_without_subnormals(y: f64) -> f32 {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Biquad {
     coeffs: BiquadCoeffs,
-    z1: f64,
-    z2: f64,
+    z: [f64; 2],
 }
 
 impl Biquad {
     pub fn new(coeffs: BiquadCoeffs) -> Self {
         Self {
             coeffs,
-            z1: 0.0,
-            z2: 0.0,
+            z: [0.0; 2],
         }
     }
 
@@ -295,40 +327,21 @@ impl Biquad {
         narrow_without_subnormals(self.process_f64(f64::from(x)))
     }
 
-    /// One sample of the standard DF2T recursion. The state is set to exact `0.0` once both
-    /// halves are below [`DENORMAL_FLOOR_F64`]: a filter fed silence would otherwise decay
-    /// through f64's denormal range, which is slow and a classic cause of dropouts after
-    /// minutes of quiet. Inaudible, and it does not depend on a CPU flush-to-zero flag.
+    /// One sample: [`BiquadCoeffs::step`] on this section's state.
     #[inline]
     pub fn process_f64(&mut self, x: f64) -> f64 {
-        let y = self.coeffs.b0 * x + self.z1;
-        let z1 = self.coeffs.b1 * x - self.coeffs.a1 * y + self.z2;
-        let z2 = self.coeffs.b2 * x - self.coeffs.a2 * y;
-        let quiet = z1.abs() < DENORMAL_FLOOR_F64 && z2.abs() < DENORMAL_FLOOR_F64;
-        (self.z1, self.z2) = if quiet { (0.0, 0.0) } else { (z1, z2) };
-        y
+        self.coeffs.step(&mut self.z, x)
     }
 
     /// Clears filter state (release tails, ringing) without touching
     /// its coefficients — the DSP-core equivalent of a transport Stop.
     pub fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
+        self.z = [0.0; 2];
     }
 
-    /// Sets the state a constant input `x` settles to and returns the output it settles to
-    /// (`x` times the DC gain), so a filter engaged on a held level starts without a step.
+    /// [`BiquadCoeffs::settle`] on this section's state.
     pub fn prime_f64(&mut self, x: f64) -> f64 {
-        let c = self.coeffs;
-        let den = 1.0 + c.a1 + c.a2;
-        if den.abs() < 1e-30 {
-            self.reset();
-            return 0.0;
-        }
-        let y = x * (c.b0 + c.b1 + c.b2) / den;
-        self.z1 = y - c.b0 * x;
-        self.z2 = c.b2 * x - c.a2 * y;
-        y
+        self.coeffs.settle(&mut self.z, x)
     }
 }
 
@@ -1397,8 +1410,7 @@ mod tests {
         for _ in 0..5000 {
             filter.process(0.0);
         }
-        assert_eq!(filter.z1, 0.0, "filter state should have been flushed to exact zero once it decayed below the denormal floor, not left as a denormal");
-        assert_eq!(filter.z2, 0.0);
+        assert_eq!(filter.z, [0.0; 2], "filter state should have been flushed to exact zero once it decayed below the denormal floor, not left as a denormal");
     }
 
     /// Seven bands of every kind and slope, as an EQ's curve takes them.

@@ -7,8 +7,9 @@ use xorshift::XorShift64Star;
 use crate::lfo::LfoState;
 use crate::voice::Voice;
 use crate::{
-    builtin_curve, Bank, Curve, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode, OffMode,
-    Region, Route, Sound, SoundData, Source, Target, Trigger, Wave, MAX_VOICES,
+    builtin_curve, Bank, Curve, Eg, Engine, EqBand, Event, Filter, FilterKind, Frames, Lfo,
+    LoopMode, OffMode, Region, Route, Sound, SoundData, Source, Stages, Target, Trigger, Wave,
+    MAX_VOICES,
 };
 
 const RATE: f32 = 48_000.0;
@@ -559,8 +560,12 @@ fn wild(rng: &mut XorShift64Star) -> Vec<Region> {
                         freq: 30.0,
                         delay: 0.01,
                         fade: 0.02,
+                        ..Lfo::default()
                     }];
                     r.routes.push(lfo_route(Target::Cutoff(0), 2_400.0));
+                }
+                if rng.next_below(3) == 0 {
+                    set_eg_and_eq(r, 100.0 + 8_000.0 * rng.next_f32());
                 }
             })
         })
@@ -661,11 +666,51 @@ fn set_lfo(r: &mut Region, freq: f32) {
     }
 }
 
+/// A pitch envelope and an EQ band at `freq` Hz that the envelope and
+/// controller 1 move.
+fn set_eg_and_eq(r: &mut Region, freq: f32) {
+    r.mod_egs[0] = Some(Eg {
+        stages: Stages {
+            delay: 0.001,
+            attack: 0.01,
+            decay: 0.02,
+            sustain: 0.5,
+            release: 0.03,
+            ..Stages::default()
+        },
+        ..Eg::default()
+    });
+    r.eq[1] = Some(EqBand {
+        freq,
+        bw: 1.0,
+        gain: 6.0,
+        vel2freq: 0.0,
+        vel2gain: 0.0,
+    });
+    let of_eg = |to, amount| Route {
+        source: Source::Eg(0),
+        ..Route::new(0, to, amount)
+    };
+    r.routes.push(of_eg(Target::Pitch, 700.0));
+    r.routes.push(of_eg(Target::EqGain(1), 6.0));
+    r.routes.push(Route::new(1, Target::EqFreq(1), 2_000.0));
+}
+
 #[test]
 fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
     // (set, silent)
     type Set = fn(&mut Region);
-    let table: [(Set, bool); 11] = [
+    let table: [(Set, bool); 13] = [
+        (|r| set_eg_and_eq(r, f32::NAN), false),
+        (
+            |r| {
+                set_eg_and_eq(r, 1e9);
+                r.eq.iter_mut().flatten().for_each(|b| b.bw = f32::NAN);
+                let eg = r.mod_egs.iter_mut().flatten();
+                eg.for_each(|e| e.stages.attack = f32::NAN);
+            },
+            false,
+        ),
         // A sweep that blows the filter up.
         (
             |r| {
@@ -1200,6 +1245,8 @@ fn an_lfos_waves_are_sfizzs() {
         (Wave::Square, [1.0, 1.0, 0.0, 0.0]),
         (Wave::Saw, [0.75, 0.25, -0.25, -0.75]),
         (Wave::Ramp, [-0.75, -0.25, 0.25, 0.75]),
+        (Wave::Pulse75, [1.0, 1.0, 1.0, 0.0]),
+        (Wave::Pulse25, [1.0, 0.0, 0.0, 0.0]),
     ];
     for (wave, want) in table {
         let lfo = Lfo {
@@ -1210,7 +1257,7 @@ fn an_lfos_waves_are_sfizzs() {
         let mut state = LfoState::default();
         state.advance(&lfo, 0.0, 6_000, RATE);
         for want in want {
-            assert_eq!(state.value(&lfo, RATE, 1), want, "{wave:?}");
+            assert_eq!(state.value(&lfo, 1), want, "{wave:?}");
             state.advance(&lfo, 0.0, 12_000, RATE);
         }
     }
@@ -1223,7 +1270,7 @@ fn an_lfos_waves_are_sfizzs() {
     let mut values = Vec::new();
     for _ in 0..8 {
         state.advance(&held, 0.0, 6_000, RATE);
-        values.push(state.value(&held, RATE, 1));
+        values.push(state.value(&held, 1));
     }
     // 0 until half a period, then a new value every half.
     assert_eq!(&values[..3], [0.0; 3]);
@@ -1373,6 +1420,7 @@ fn filters_lfos_and_knobs_render_the_same_however_the_blocks_are_cut() {
             r.lfos[0].fade = 0.01;
             r.routes.iter_mut().for_each(|r| r.amount = 6.0);
             r.routes.push(Route::new(1, Target::Cutoff(0), 2_400.0));
+            set_eg_and_eq(r, 1_000.0);
         })];
         let mut e = engine(regions, noise(997));
         e.set_tone(3_000.0);

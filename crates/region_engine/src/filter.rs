@@ -6,9 +6,9 @@
 
 use std::f32::consts::{LN_2, SQRT_2, TAU};
 
-use biquad::{
-    narrow_without_subnormals, BiquadCoeffs, FilterKind, FilterParams, DENORMAL_FLOOR_F64,
-};
+use biquad::{narrow_without_subnormals, BiquadCoeffs, FilterKind, FilterParams};
+
+use crate::region::EqBand;
 
 /// Second-order sections of a 6-pole filter.
 const SECTIONS: usize = 3;
@@ -96,8 +96,21 @@ fn coefficients(filter: &Filter, cents: f32, more: f32, rate: f32) -> BiquadCoef
     BiquadCoeffs::from_params(&params, rate)
 }
 
+/// An EQ band as a peaking filter, at `velocity` and with `more` on its
+/// gain (dB), frequency (Hz) and bandwidth (octaves).
+pub(crate) fn band_filter(band: &EqBand, velocity: f32, more: [f32; 3]) -> Filter {
+    let [gain, freq, bw] = more;
+    Filter {
+        kind: FilterKind::Peaking,
+        cutoff: band.freq + velocity * band.vel2freq + freq,
+        resonance: band.bw + bw,
+        gain: band.gain + velocity * band.vel2gain + gain,
+        ..Filter::default()
+    }
+}
+
 /// A cascade of equal sections that can head for other coefficients: a voice's
-/// side of a [`Filter`], and the player's Tone.
+/// side of a [`Filter`] or EQ band, and the player's Tone.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct VoiceFilter {
     /// Per section the left and the right state; those past `stages` are not
@@ -117,19 +130,13 @@ fn parts(c: BiquadCoeffs) -> [f64; 5] {
     [c.b0, c.b1, c.b2, c.a1, c.a2]
 }
 
-/// One sample of a direct form II transposed section, as `Biquad::process_f64`.
 #[inline(always)]
-fn section(c: &[f64; 5], z: &mut [f64; 2], x: f64) -> f64 {
-    let y = c[0] * x + z[0];
-    let z1 = c[1] * x - c[3] * y + z[1];
-    let z2 = c[2] * x - c[4] * y;
-    let quiet = z1.abs() < DENORMAL_FLOOR_F64 && z2.abs() < DENORMAL_FLOOR_F64;
-    *z = if quiet { [0.0; 2] } else { [z1, z2] };
-    y
+fn coeffs([b0, b1, b2, a1, a2]: [f64; 5]) -> BiquadCoeffs {
+    BiquadCoeffs { b0, b1, b2, a1, a2 }
 }
 
-/// Past this a sweep has blown the filter up: +180 dB.
-const BLOWN: f32 = 1e9;
+/// Past this a sweep has blown the filter up: +100 dB.
+const BLOWN: f32 = 1e5;
 
 impl VoiceFilter {
     pub fn at(coefficients: BiquadCoeffs, stages: usize) -> Self {
@@ -160,6 +167,18 @@ impl VoiceFilter {
         self.head(to, frames);
     }
 
+    /// As [`VoiceFilter::aim`], for an EQ band whose own values move; `made`
+    /// holds those `to` was made of.
+    pub fn aim_band(&mut self, band: &Filter, made: &mut [f32; 3], rate: f32, frames: usize) {
+        let values = [band.cutoff, band.resonance, band.gain];
+        let mut to = self.to;
+        if *made != values {
+            *made = values;
+            to = parts(coefficients(band, 0.0, 0.0, rate));
+        }
+        self.head(to, frames);
+    }
+
     pub fn head_for(&mut self, coefficients: BiquadCoeffs, frames: usize) {
         self.head(parts(coefficients), frames);
     }
@@ -179,12 +198,10 @@ impl VoiceFilter {
     /// The state a held input settles to, so that it starts without a step: of
     /// the first section, Tone's only one.
     pub fn prime(&mut self, left: f32, right: f32) {
-        let [b0, b1, b2, a1, a2] = self.now;
-        let dc = (b0 + b1 + b2) / (1.0 + a1 + a2);
-        self.state[0] = [left, right].map(|x| {
-            let x = f64::from(x);
-            [x * dc - b0 * x, b2 * x - a2 * x * dc]
-        });
+        let c = coeffs(self.now);
+        for (z, x) in self.state[0].iter_mut().zip([left, right]) {
+            c.settle(z, f64::from(x));
+        }
     }
 
     pub fn ringing(&self) -> bool {
@@ -200,12 +217,12 @@ impl VoiceFilter {
                 .zip(self.step)
                 .for_each(|(c, by)| *c += by);
         }
-        let c = self.now;
+        let c = coeffs(self.now);
         let (mut l, mut r) = (f64::from(left), f64::from(right));
         for z in &mut self.state[..self.stages] {
-            l = section(&c, &mut z[0], l);
+            l = c.step(&mut z[0], l);
             if stereo {
-                r = section(&c, &mut z[1], r);
+                r = c.step(&mut z[1], r);
             }
         }
         let l = narrow_without_subnormals(l);
