@@ -5190,6 +5190,11 @@
       "category": "keys"
     },
     {
+      "key": "clap:com.Plogue Art et Technologie, Inc.sforzando",
+      "name": "sforzando",
+      "category": "sampler"
+    },
+    {
       "key": "clap:com.ardura.actuate",
       "name": "Actuate",
       "category": "sampler"
@@ -5413,6 +5418,11 @@
       "key": "clap:studio.kx.distrho.ildaeil#synth",
       "name": "Ildaeil-Synth",
       "category": "modular"
+    },
+    {
+      "key": "vst3:5c5ca79682fc437ab6539ba204bab349",
+      "name": "sforzando",
+      "category": "sampler"
     },
     {
       "key": "vst3:abcdef019182faeb54696c7252697078",

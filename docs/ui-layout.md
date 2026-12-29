@@ -182,8 +182,9 @@ conversation, not ad hoc descriptions like "the left panel":
   The Samples tab's `Online libraries` section has a row per service, a tree row like a
   library folder's: the triangle or the name shows or hides that service's downloads (its folder
   under the download root, ordinary sample rows, "No downloads yet" while empty), and an
-  underlined "open" in parentheses after the name opens the Online libraries window on it; the
-  name is cut short first so "(open)" always shows. Like a library's heading, the row is no
+  underlined link in parentheses after the name ("download samples", "download SoundFonts", or
+  "open" for a library the user added) opens the Online libraries window on it; the name is cut
+  short first so the link always shows. Like a library's heading, the row is no
   keyboard item (the arrows pass over it); the folders and files under it take the keys as a
   library's do (`with_sample_tree` finds a folder's tree, library or service).
   **One tree navigator for every Browser list** (`handle_tree_navigation`, `NavRow`): while

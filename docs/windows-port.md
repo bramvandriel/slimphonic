@@ -144,9 +144,8 @@ Entries 1 to 6 are described in `docs/design-notes.md`.
 
 - `plans/` stays on the Windows machine, the three live ones being `20261226.SampleNotesAndChords.md`,
   `20261226.SampleEditor.md` and `20261227.ClipPlaysOn.md`. Copy the folder by hand if it is wanted.
-- According to the Windows session, not checkable from this repository: the catalogue repo has
-  `linux.json` with 28 picks on its branch `picks-28`, pushed (`d209f50`) but not signed. Run `git fetch`
-  there first. Bram signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
+- The catalogue repo has `linux.json` with 27 picks on its branch `no-sforzando`, not signed. Bram
+  signs it on Linux; `linux.json` and `linux.json.minisig` reach `main` in one push.
 
 ### Still Bram's to give
 

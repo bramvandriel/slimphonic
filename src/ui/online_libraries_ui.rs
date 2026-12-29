@@ -667,7 +667,7 @@ impl crate::SlimphonicApp {
 
     /// The Samples tab's "Online libraries" section, above the user's libraries: one row
     /// per service, a tree row like a library folder's: the triangle or the name opens or
-    /// closes it on the service's downloads, and the underlined "open" after the name
+    /// closes it on the service's downloads, and the underlined link after the name
     /// (`service_row_header`) opens the window on that service. The files are ordinary
     /// sample rows (`draw_sample_folder_body`), listed nowhere else. Like a library's
     /// heading, the row is a keyboard item (`register_heading`).

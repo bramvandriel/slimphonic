@@ -177,7 +177,7 @@ fn a_click_on_open_opens_the_window_on_that_service_and_leaves_the_row_folded() 
         let open = open_link(&drawn, &name, "download samples");
         assert!(
             rect_of(&drawn, &name).right() < open.left(),
-            "name, then (open)"
+            "name, then the link"
         );
 
         click(&mut app, &ctx, open.center());

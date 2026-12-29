@@ -1342,7 +1342,8 @@ mod tests {
             .iter()
             .filter(|e| e.score.editors_pick)
             .count();
-        // LINUX-CHECK: the catalogue repo's branch picks-28 holds this linux.json unsigned: merge
+        // LINUX-CHECK: the catalogue repo's branch no-sforzando holds this linux.json (27 picks)
+        // unsigned: merge
         // it there, have Bram sign it (minisign -Sm linux.json), verify with the public key in
         // refresh.rs, and push linux.json and linux.json.minisig to main in one push; until then
         // the published catalogue still lists DPF-Plugins as a pick.
