@@ -1484,24 +1484,34 @@ fn filters_lfos_and_knobs_render_the_same_however_the_blocks_are_cut() {
 
 #[test]
 fn a_sound_that_runs_out_above_zero_holds_its_last_frame_and_fades() {
-    for last in [0.0, 0.5] {
-        let mut samples = vec![0.5; 100];
-        samples[99] = last;
-        let region = looped(100, |r| r.sound.loop_mode = LoopMode::NoLoop);
-        let mut e = engine(vec![region], mono(samples));
+    let region = looped(100, |r| r.sound.loop_mode = LoopMode::NoLoop);
+    let mut e = engine(vec![region], mono(vec![0.5; 100]));
+    on(&mut e, 0, 60, 1);
+    let out = render(&mut e, 100).0;
+    assert!(out[50] > 0.3);
+    let after = render(&mut e, 600).0;
+    // The fade of 6 ms is 288 frames.
+    assert!(after[0] > 0.3 && after[72] > 0.01, "{}", after[72]);
+    assert!(largest_step(&after) < 0.02);
+    assert_eq!(after[400], 0.0);
+    assert!(e.silent());
+}
+
+#[test]
+fn a_voice_whose_sound_ran_out_before_it_was_heard_stays_silent() {
+    let late: [fn(&mut Region); 2] = [
+        |r| r.offset_random = 1_000_000,
+        |r| r.eg.stages.delay = 0.01,
+    ];
+    for (i, set) in late.into_iter().enumerate() {
+        let region = looped(100, |r| {
+            r.sound.loop_mode = LoopMode::NoLoop;
+            set(r);
+        });
+        let mut e = engine(vec![region], mono(vec![0.5; 100]));
         on(&mut e, 0, 60, 1);
-        let out = render(&mut e, 100).0;
-        assert!(out[50] > 0.3);
-        let after = render(&mut e, 600).0;
-        if last == 0.0 {
-            assert!(after.iter().all(|x| *x == 0.0));
-        } else {
-            // The fade of 6 ms is 288 frames.
-            assert!(after[0] > 0.3 && after[72] > 0.01, "{}", after[72]);
-            assert!(largest_step(&after) < 0.02);
-            assert_eq!(after[400], 0.0);
-        }
-        assert!(e.silent(), "{last}");
+        assert!(render(&mut e, 1_000).0.iter().all(|x| *x == 0.0), "{i}");
+        assert!(e.silent(), "{i}");
     }
 }
 

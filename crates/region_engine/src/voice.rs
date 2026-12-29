@@ -182,8 +182,6 @@ pub(crate) struct Voice {
     fade_rate: f64,
     fade_step: f64,
     fade_left: u32,
-    /// The sound has run out and its last frame holds while the voice fades.
-    holds: bool,
     pub off: Option<Off>,
     pub done: bool,
 }
@@ -457,7 +455,6 @@ impl Voice {
             fade_rate: 1.0,
             fade_step: 0.0,
             fade_left: 0,
-            holds: false,
             off: None,
             // A pan or gain that is no number must not reach the mix.
             done: !matrix.iter().all(|m| m.is_finite()),
@@ -751,7 +748,7 @@ impl Voice {
             let base = self.head.position.floor();
             let mut played = 0;
             while played < n && !self.done {
-                self.run_out(data);
+                self.run_out();
                 if self.done {
                     break;
                 }
@@ -818,32 +815,30 @@ impl Voice {
                 right[at + played] += out_r * gain;
                 self.head.position += ratio;
                 played += 1;
+                self.sounded = true;
             }
-            self.sounded |= played > 0;
             at += played;
             self.phase = (self.phase + played) % CELL;
             if self.phase == 0 && played > 0 {
                 self.advance_lfos(region, CELL);
             }
-            self.run_out(data);
+            self.run_out();
             if self.phase == 0 && self.env.is_idle() {
                 self.done = true;
             }
         }
     }
 
-    /// Once the playhead has run off the sound: the voice ends, or, where the
-    /// sound does not end at zero, holds its last frame and fades, as sfizz
-    /// does, so that it is not cut dead.
-    fn run_out(&mut self, data: &SoundData) {
-        if self.holds || !self.playback.ended(&self.head) {
-            return;
-        }
-        if self.playback.ends_at_zero(data) {
-            self.done = true;
-        } else {
-            self.holds = true;
-            self.fade_over(OFF_SECS, SFZ_OFF_SHAPE);
+    /// Once the playhead has run off the sound: its last frame holds while the
+    /// voice fades, as sfizz does, so that it is not cut dead. A voice not yet
+    /// heard ends at once.
+    fn run_out(&mut self) {
+        if self.playback.ended(&self.head) {
+            if self.sounded {
+                self.fade_over(OFF_SECS, SFZ_OFF_SHAPE);
+            } else {
+                self.done = true;
+            }
         }
     }
 }
