@@ -314,6 +314,13 @@ unsafe extern "C" fn soundfont_load(
                 shared.set_given(index, false);
             }
         }
+        // And the knobs over the file go to rest; Level is the listener's and stays.
+        for id in [params::ATTACK, params::RELEASE, params::TONE, params::TUNE] {
+            if let (Some(index), Some(spec)) = (params::index_of(id), params::spec(id)) {
+                shared.put(index, spec.default);
+                shared.set_given(index, false);
+            }
+        }
         {
             let mut main = shared.main();
             main.path = path.to_string();

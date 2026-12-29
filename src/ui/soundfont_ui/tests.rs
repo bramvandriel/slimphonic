@@ -130,7 +130,53 @@ fn a_switch_pill_holds_its_key_and_more_than_eight_scroll() {
     );
     assert!(find_text(&shapes, "Sw 31").is_some());
     assert!(find_text(&shapes, "Sw 32").is_none(), "eight in view");
+    // A black key switch is as opaque as a white one.
+    let shade = switch_shade(ctx.global_style().visuals.selection.bg_fill);
+    let mut keys = 0;
+    for shape in &shapes {
+        walk(&shape.shape, &mut |shape| {
+            keys += usize::from(matches!(shape, egui::Shape::Rect(r) if r.fill == shade));
+        });
+    }
+    assert!(shade.a() == 255 && keys > 8, "{keys}");
     assert_eq!(click(&ctx, &view, &controls, "Sw 26"), Some(26));
+}
+
+#[test]
+fn a_pick_that_fails_leaves_the_old_name_and_path_and_says_so_above_the_old_facts() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let good = dir.file("first.sfz", "<region> sample=a.wav key=60");
+    dir.file("junk.wav", "no sound");
+    let bad = dir.file("bad.sfz", "<region> sample=junk.wav");
+    let handle = app.tracks[idx].slot.handle().expect("a player").clone();
+    let track = app.tracks[idx].track.clone();
+    let host = InstrumentPresetHost::new(&track, None, Some(&handle));
+    let ctx = crate::fonts::context();
+    let frame = |pick: Option<&Path>| {
+        let mut mark = None;
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let source = source_of(&handle, &track, &host);
+                preset_bar(ui, &source, 3, None);
+                if let Some(path) = pick {
+                    source.load(ui, path);
+                }
+                mark = source.mark(ui);
+            });
+        });
+        mark
+    };
+    frame(Some(&good));
+    settle(&mut app, &mut driver, idx, |i| i.path == good);
+    frame(None);
+    frame(Some(&bad));
+    let failed = settle(&mut app, &mut driver, idx, |i| i.error.is_some());
+    let (kind, text) = frame(None).expect("a mark");
+    assert_eq!(host.bar_snapshot().name(), "first");
+    assert_eq!(failed.path, good);
+    assert!(kind == CalloutKind::Warning);
+    assert!(text.starts_with("bad could not be loaded: "), "{text}");
+    assert!(text.contains("\nfirst\n"), "{text}");
 }
 
 /// The bar over a source built on `info`, `time` seconds in.
@@ -183,6 +229,23 @@ fn the_name_box_fills_while_a_load_takes_long_and_says_what_is_missing() {
     let ctx = crate::fonts::context();
     let mut loading = info("/x/Big Piano.sfz");
     loading.loading = Some(0.5);
+    let track = crate::audio::TrackHandle::new(1);
+    let source = SoundfontSource {
+        target: PresetTarget {
+            plugin_id: crate::BUNDLED_SOUNDFONT_ID,
+            controls: &[],
+            host: None,
+        },
+        track: &track,
+        info: Arc::new(SoundfontInfo {
+            path: loading.path.clone(),
+            loading: loading.loading,
+            ..Default::default()
+        }),
+    };
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        assert!(source.mark(ui).is_none(), "nothing to say of it yet");
+    });
     let first = bar(&ctx, &loading, 1.0);
     assert!(
         find_text(&first, "Big Piano").is_some(),
@@ -196,6 +259,7 @@ fn the_name_box_fills_while_a_load_takes_long_and_says_what_is_missing() {
     let mut short = info("/x/Old.sfz");
     short.missing = vec!["a.wav".into(), "b.wav".into(), "c.wav".into()];
     assert!(find_text(&bar(&ctx, &short, 2.0), "3 sounds missing").is_some());
+    assert!(about(&short).starts_with("Old\n"));
     assert!(about(&short).contains("3 sounds missing\na.wav"));
     short.missing = (0..12).map(|n| format!("{n}.wav")).collect();
     assert!(about(&short).contains("9.wav\nand 2 more"));

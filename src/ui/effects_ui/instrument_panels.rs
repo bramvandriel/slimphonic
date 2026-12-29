@@ -238,7 +238,6 @@ pub(super) fn draw_instrument_panel(
     sampler_out: &mut super::super::sampler_ui::SamplerPanelOutput,
     groovebox: GrooveboxPanelIo<'_>,
     generic_head: Option<&mut dyn FnMut(&mut egui::Ui)>,
-    dropped_sound_font: Option<&std::path::Path>,
 ) -> GenericHeadActions {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
@@ -311,13 +310,7 @@ pub(super) fn draw_instrument_panel(
         Some(BundledInstrumentKind::SoundFont) => {
             let salt = Arc::as_ptr(handle) as usize;
             let drawn = ui.vertical(|ui| {
-                super::super::soundfont_ui::draw_panel(
-                    ui,
-                    handle,
-                    track,
-                    preset_host,
-                    dropped_sound_font,
-                )
+                super::super::soundfont_ui::draw_panel(ui, handle, track, preset_host)
             });
             held_key = drawn.inner;
             // Knobs and switches come and go with the file: the window follows.

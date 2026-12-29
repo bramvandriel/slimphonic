@@ -469,10 +469,17 @@ fn a_load_that_fails_keeps_the_old_sound_and_says_what_was_asked_for() {
 }
 
 #[test]
-fn a_new_instrument_starts_where_level_and_tone_are() {
+fn a_pick_puts_the_shape_knobs_at_rest_and_keeps_the_level() {
     let (_dir, path, other) = two_instruments("", "");
     let plugin = playing(&path);
-    plugin.flush_values(&[(params::LEVEL, -24.0), (params::TONE, 0.2)]);
+    let shape = [
+        (params::ATTACK, 0.5),
+        (params::RELEASE, -0.5),
+        (params::TONE, 0.2),
+        (params::TUNE, 30.0),
+    ];
+    plugin.flush_values(&shape);
+    plugin.flush_values(&[(params::LEVEL, -24.0)]);
     let note = TimedEvent::On(0, 69, 1.0);
     plugin.reset();
     let settled = plugin.render(&[note], 4_800, 256).0.split_off(2_400);
@@ -481,8 +488,13 @@ fn a_new_instrument_starts_where_level_and_tone_are() {
     pick(&plugin, &other);
     wait(&plugin);
     let first = plugin.render(&[note], 4_800, 256);
-    // 880 Hz through the closed filter is quieter still: no start at 0 dB or open.
-    assert!(loudest(&first.0) <= loudest(&settled));
+    for (id, _) in shape {
+        let rest = params::spec(id).expect("a knob").default;
+        assert_eq!(plugin.get_value(id), Some(rest), "{id}");
+    }
+    assert_eq!(plugin.get_value(params::LEVEL), Some(-24.0));
+    // No start at 0 dB: the closed filter only made the old one quieter.
+    assert!(loudest(&first.0) <= loudest(&settled) * 4.0);
 }
 
 #[test]

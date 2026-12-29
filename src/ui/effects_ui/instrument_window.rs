@@ -403,8 +403,7 @@ fn draw_instrument_window(
     // `apply_wrapper_bar`, after the whole loop, for how they're applied.
     // A SoundFont is a kit to a Drum Kit's window, an instrument to the SoundFont Player's
     // panel and nothing to any other.
-    let takes_sound_fonts = effective_tab != crate::WrapperTab::Generic
-        && bundled_kind.is_some_and(BundledInstrumentKind::takes_sound_fonts);
+    let takes_sound_fonts = bundled_kind.is_some_and(BundledInstrumentKind::takes_sound_fonts);
     let generic_drag_path = (!is_drumkit)
         .then_some(dragging_wav_path.as_deref())
         .flatten()
@@ -524,6 +523,9 @@ fn draw_instrument_window(
             .iter()
             .position(|path| takes_sound_fonts && crate::file_kind::is_sound_font(path))
             .map(|at| bar.dropped_files.remove(at));
+        if let (Some(path), InstrumentSlot::Plugin(handle)) = (dropped_sound_font, slot) {
+            super::super::soundfont_ui::load_dropped(ui, handle, track_handle, &preset_host, &path);
+        }
         // The wrapper bar: `wrapper_first_tab` beside Generic, as in the effect
         // wrapper, or Generic alone for a plugin with neither a GUI nor a panel of ours.
         // A docked GUI covers anything egui paints below the bar.
@@ -687,7 +689,6 @@ fn draw_instrument_window(
                                             layer,
                                         );
                                     }),
-                                    dropped_sound_font.as_deref(),
                                 )
                             },
                         );

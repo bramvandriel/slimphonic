@@ -13,16 +13,15 @@ use eframe::egui;
 
 use super::file_browser::{queue_sample_library_edits, read_sound_font, FileTest};
 use super::library_dialog::LibraryEdit;
-use super::pace::{keep_moving, Pace};
 use super::panel_probe::{probe_controls_from, PerScale};
 use super::preset_picker::{BarStatus, Details, Libraries, More, PickerSource, Place};
 use super::preset_ui::{
     library_places, own_places, popup_size, preset_bar, sample_libraries, show_loaded,
-    sound_font_test, PresetHost, PresetTarget, BAR_WIDTH,
+    sound_font_test, BarSnapshot, PresetHost, PresetTarget, BAR_WIDTH,
 };
 use super::widgets::{
-    button_pill, knob_column, knob_control_ui, playable_strip, titled_pane, top_row_gap,
-    CalloutKind, KnobFormat, KnobSize, KNOB_SPACING, PANEL_ROW_GAP, PANE_LEFT_MARGIN,
+    button_pill, knob_column, knob_control_ui, playable_strip, text_width, titled_pane,
+    top_row_gap, CalloutKind, KnobFormat, KnobSize, KNOB_SPACING, PANEL_ROW_GAP, PANE_LEFT_MARGIN,
     PANE_RIGHT_MARGIN, PILL_HEIGHT, POPUP_GAP, TOP_ROW_GAP,
 };
 use crate::app_online_libraries::format_size;
@@ -45,16 +44,12 @@ const CC_IDS: std::ops::Range<u32> = 100..228;
 /// Knobs on the face before the fold.
 const FACE_KNOBS: usize = 8;
 const KNOB_ROW: usize = 4;
-const FILE_COLUMN: f32 = 54.0;
-const SHAPE_COLUMN: f32 = 52.0;
 /// Key switch pills in view; more scroll.
 const SWITCHES_SHOWN: usize = 8;
 const SWITCH_CHARS: usize = 9;
 const SCROLLBAR_HEIGHT: f32 = 8.0;
 /// Missing sounds the (i) mark names.
 const MISSING_SHOWN: usize = 10;
-/// How long frames go on after a load, seconds.
-const SETTLE_SECS: f64 = 0.5;
 
 /// What the panel shows.
 #[derive(Debug, Default, PartialEq)]
@@ -142,6 +137,20 @@ fn pane_width(columns: usize, column: f32) -> f32 {
     columns as f32 * (column + KNOB_SPACING) - KNOB_SPACING + PANE_LEFT_MARGIN + PANE_RIGHT_MARGIN
 }
 
+/// What a Shape knob needs: its own width, or its name's where that is wider.
+fn shape_column(ui: &egui::Ui) -> f32 {
+    let names = SHAPE.map(|(name, _)| text_width(ui, name, egui::TextStyle::Body));
+    names.into_iter().fold(KnobSize::L.px(), f32::max).ceil()
+}
+
+/// The file's knobs get the width Shape leaves: the pane's, and each column's.
+fn file_pane(ui: &egui::Ui) -> (f32, f32) {
+    let width = BAR_WIDTH - PANEL_ROW_GAP - pane_width(SHAPE.len(), shape_column(ui));
+    let gaps = (KNOB_ROW - 1) as f32 * KNOB_SPACING;
+    let column = (width - PANE_LEFT_MARGIN - PANE_RIGHT_MARGIN - gaps) / KNOB_ROW as f32;
+    (width, column.floor())
+}
+
 /// A column of a pane: its label, cut to the column, over the knob.
 fn labelled_knob(
     ui: &mut egui::Ui,
@@ -161,6 +170,7 @@ fn file_knobs(
     ui: &mut egui::Ui,
     view: &SoundfontView,
     controls: &[effects::EffectControl],
+    column: f32,
     salt: usize,
 ) {
     let fold_id = egui::Id::new((salt, "soundfont_more"));
@@ -174,7 +184,7 @@ fn file_knobs(
                 let format = KnobFormat::Percent {
                     hundred_percent_at: 1.0,
                 };
-                labelled_knob(ui, label, FILE_COLUMN, id, control, format)
+                labelled_knob(ui, label, column, id, control, format)
                     .on_hover_text(&*control.name()); // not a text: the parameter's name
             }
         });
@@ -190,6 +200,7 @@ fn file_knobs(
 }
 
 fn shape_knobs(ui: &mut egui::Ui, controls: &[effects::EffectControl], salt: usize) {
+    let column = shape_column(ui);
     ui.horizontal(|ui| {
         for (name, hover) in SHAPE {
             let (Some(control), Some(format)) =
@@ -198,8 +209,7 @@ fn shape_knobs(ui: &mut egui::Ui, controls: &[effects::EffectControl], salt: usi
                 continue;
             };
             let id = egui::Id::new((salt, "soundfont", name));
-            labelled_knob(ui, name, SHAPE_COLUMN, id, control, format)
-                .on_hover_text(texts::text(hover));
+            labelled_knob(ui, name, column, id, control, format).on_hover_text(texts::text(hover));
         }
     });
 }
@@ -255,10 +265,10 @@ pub(crate) fn draw_view(
         let mut height = 0.0;
         let mut rest = BAR_WIDTH;
         if !view.knobs.is_empty() {
-            let width = pane_width(KNOB_ROW, FILE_COLUMN);
+            let (width, column) = file_pane(ui);
             let title = crate::truncate_label(title, 28);
             let (rect, ()) = titled_pane(ui, &title, 0.0, Some(width), |ui| {
-                file_knobs(ui, view, controls, salt)
+                file_knobs(ui, view, controls, column, salt)
             });
             height = rect.height();
             rest -= width + PANEL_ROW_GAP;
@@ -278,7 +288,7 @@ pub(crate) fn draw_view(
             Some((accent, 1.0))
         } else {
             let switch = view.switches.iter().any(|(of, _)| *of == key);
-            switch.then(|| (super::tracks::dark(accent), 1.0))
+            switch.then(|| (switch_shade(accent), 1.0))
         }
     };
     let strip = playable_strip(
@@ -300,8 +310,20 @@ pub(crate) struct SoundfontSource<'a> {
     pub(crate) info: Arc<SoundfontInfo>,
 }
 
-fn settling_id(track: &crate::audio::TrackHandle) -> egui::Id {
-    egui::Id::new(("soundfont_settling", std::ptr::from_ref(track) as usize))
+/// A key switch's shade of the accent: opaque, as it covers a black key too.
+fn switch_shade(accent: egui::Color32) -> egui::Color32 {
+    egui::Color32::BLACK.lerp_to_gamma(accent, 0.35)
+}
+
+/// The last pick, until its load is in: its name, and what the bar showed before it.
+#[derive(Clone)]
+struct Picked {
+    name: String,
+    before: Option<BarSnapshot>,
+}
+
+fn picked_id(track: &crate::audio::TrackHandle) -> egui::Id {
+    egui::Id::new(("soundfont_picked", std::ptr::from_ref(track) as usize))
 }
 
 /// The licence and maker the `source.json` beside `path` states.
@@ -338,7 +360,10 @@ fn missing_line(count: usize) -> String {
 /// What the (i) mark says of the loaded file.
 fn about(info: &SoundfontInfo) -> String {
     let size = format_size(info.memory);
-    let mut lines = vec![texts::fill("soundfont.memory", &[("size", &size)])];
+    let mut lines = vec![
+        file_name(&info.path).unwrap_or_default(),
+        texts::fill("soundfont.memory", &[("size", &size)]),
+    ];
     if info.unsupported.is_empty() {
         lines.push(texts::text("soundfont.all_supported").to_string());
     } else {
@@ -375,38 +400,58 @@ impl SoundfontSource<'_> {
         if let Some((_, line)) = kept.filter(|(of, _)| of == path) {
             return line;
         }
+        // An empty answer is asked again: the file may have been on its way.
         let line = size_line(path);
-        ui.memory_mut(|m| m.data.insert_temp(id, (path.clone(), line.clone())));
+        if !line.is_empty() {
+            ui.memory_mut(|m| m.data.insert_temp(id, (path.clone(), line.clone())));
+        }
         line
     }
 
     /// Loads a SoundFont as one undo step, after a look that it has something to play.
-    fn load_sound_font(&self, path: &Path) {
+    fn load_sound_font(&self, ui: &egui::Ui, path: &Path) {
         let Some(host) = self.target.host else {
             return;
         };
+        let name = file_name(path).unwrap_or_default();
+        let before = host.bar_snapshot();
         let loaded = read_sound_font(path)
             .and_then(|font| font.sound())
             .and_then(|_| soundfont::pick(host, self.track, path));
         if let Err(why) = loaded {
-            let name = file_name(path).unwrap_or_default();
-            host.report(texts::fill(
-                "soundfont.not_loaded",
-                &[("name", &name), ("why", &why)],
-            ));
+            host.report(not_loaded(&name, &why));
             return;
         }
+        let picked = Picked {
+            name,
+            before: Some(before),
+        };
+        ui.memory_mut(|m| m.data.insert_temp(picked_id(self.track), picked));
         show_loaded(&self.target, path);
     }
 
-    /// Frames go on for a moment from now: a finished load's keys, switches and missing sounds
-    /// follow it, with no input to ask for them.
-    fn keep_settling(&self, ui: &egui::Ui) {
-        let id = settling_id(self.track);
-        let now = ui.input(|i| i.time);
-        ui.memory_mut(|m| m.data.insert_temp(id, now));
-        keep_moving(ui.ctx(), Pace::Motion);
+    /// The (i) mark, or after a failed load a warning mark: the failure above the facts of
+    /// what still plays. No mark while a load runs.
+    fn mark(&self, ui: &egui::Ui) -> Option<(CalloutKind, String)> {
+        let info = &self.info;
+        let Some(why) = &info.error else {
+            let shown = !info.path.as_os_str().is_empty() && info.loading.is_none();
+            return shown.then(|| (CalloutKind::Info, about(info)));
+        };
+        let picked: Option<Picked> = ui.memory(|m| m.data.get_temp(picked_id(self.track)));
+        let mut text = picked.map_or_else(|| why.clone(), |p| not_loaded(&p.name, why));
+        if info.memory > 0 {
+            text = format!("{text}\n{}", about(info));
+        }
+        Some((CalloutKind::Warning, text))
     }
+}
+
+fn not_loaded(file: &str, reason: &str) -> String {
+    texts::fill(
+        "soundfont.not_loaded",
+        &[("file", &file), ("reason", &reason)],
+    )
 }
 
 impl PickerSource for SoundfontSource<'_> {
@@ -424,18 +469,34 @@ impl PickerSource for SoundfontSource<'_> {
         sound_font_test(&self.target)
     }
 
+    /// The User folder, which is always listed.
     fn start_dir(&self) -> PathBuf {
-        let first = crate::settings::load_sample_libraries().into_iter().next();
-        first.map_or_else(|| self.target.start_dir(), |library| library.path)
+        self.target.start_dir()
     }
 
     fn load(&self, ui: &egui::Ui, path: &Path) {
         if is_sound_font(path) {
-            self.load_sound_font(path);
+            self.load_sound_font(ui, path);
         } else {
             self.target.load(ui, path);
         }
-        self.keep_settling(ui);
+    }
+
+    /// A pick that failed: the bar goes back to what it showed, as the old sound stays.
+    fn settle(&self, ui: &egui::Ui) {
+        if self.info.loading.is_some() {
+            return;
+        }
+        let id = picked_id(self.track);
+        let Some(mut picked) = ui.memory(|m| m.data.get_temp::<Picked>(id)) else {
+            return;
+        };
+        if self.info.error.is_none() {
+            ui.memory_mut(|m| m.data.remove::<Picked>(id));
+        } else if let (Some(host), Some(before)) = (self.target.host, picked.before.take()) {
+            host.set_bar(&before);
+            ui.memory_mut(|m| m.data.insert_temp(id, picked));
+        }
     }
 
     fn status(&self, ui: &egui::Ui) -> BarStatus {
@@ -448,14 +509,10 @@ impl PickerSource for SoundfontSource<'_> {
         } else {
             self.cached_size_line(ui)
         };
-        let mark = match &info.error {
-            Some(why) => Some((CalloutKind::Warning, why.clone())),
-            None => name.is_some().then(|| (CalloutKind::Info, about(info))),
-        };
         BarStatus {
             unloaded_name: Some(name.unwrap_or_else(|| texts::text("soundfont.none").to_string())),
             info: Some(line),
-            mark,
+            mark: self.mark(ui),
             loading: info.loading,
         }
     }
@@ -496,16 +553,13 @@ impl PickerSource for SoundfontSource<'_> {
     }
 }
 
-/// Draws the bar and panel for `handle`, loading `dropped` first; the key held.
-pub(crate) fn draw_panel(
-    ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
-    track: &crate::audio::TrackHandle,
-    host: &dyn PresetHost,
-    dropped: Option<&Path>,
-) -> Option<u8> {
-    let salt = Arc::as_ptr(handle) as usize;
-    let source = SoundfontSource {
+/// The bar's source for the player on `track`, as it is now.
+fn source_of<'a>(
+    handle: &'a InstrumentHandle,
+    track: &'a crate::audio::TrackHandle,
+    host: &'a dyn PresetHost,
+) -> SoundfontSource<'a> {
+    SoundfontSource {
         target: PresetTarget {
             plugin_id: crate::BUNDLED_SOUNDFONT_ID,
             controls: &handle.controls,
@@ -513,19 +567,29 @@ pub(crate) fn draw_panel(
         },
         track,
         info: soundfont::info(track).unwrap_or_default(),
-    };
-    if source.info.loading.is_some() {
-        source.keep_settling(ui);
-    } else {
-        let now = ui.input(|i| i.time);
-        let since: Option<f64> = ui.memory(|m| m.data.get_temp(settling_id(track)));
-        if since.is_some_and(|since| now - since < SETTLE_SECS) {
-            keep_moving(ui.ctx(), Pace::Motion);
-        }
     }
-    if let Some(path) = dropped {
-        source.load(ui, path);
-    }
+}
+
+/// Loads a SoundFont let go on the player's window, on whichever tab.
+pub(crate) fn load_dropped(
+    ui: &egui::Ui,
+    handle: &InstrumentHandle,
+    track: &crate::audio::TrackHandle,
+    host: &dyn PresetHost,
+    path: &Path,
+) {
+    source_of(handle, track, host).load(ui, path);
+}
+
+/// Draws the bar and panel for `handle`; the key held.
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &crate::audio::TrackHandle,
+    host: &dyn PresetHost,
+) -> Option<u8> {
+    let salt = Arc::as_ptr(handle) as usize;
+    let source = source_of(handle, track, host);
     preset_bar(ui, &source, salt, None);
     top_row_gap(ui);
     let mut view = soundfont_view(&handle.controls, &source.info);
