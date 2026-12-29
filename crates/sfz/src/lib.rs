@@ -1542,7 +1542,8 @@ fn strip_comments(text: &str) -> String {
 fn tokenize_opcodes(block: &str) -> Vec<(String, String)> {
     let mut result = Vec::new();
     let mut current: Option<(String, String)> = None;
-    for token in block.split_whitespace() {
+    // An empty token is a second space, which a value keeps.
+    for token in block.split(char::is_whitespace) {
         if let Some(eq) = token.find('=') {
             let key = &token[..eq];
             if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {

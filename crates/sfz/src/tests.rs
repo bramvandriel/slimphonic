@@ -339,6 +339,11 @@ fn sample_paths_with_spaces_are_kept_intact() {
     let r = regions("<region> sample=My Kick Drum.wav key=36 lovel=1");
     assert_eq!(r[0].sample, "My Kick Drum.wav");
     assert_eq!(r[0].lovel, 1);
+    let r = regions("<region> sample=Full  G4.wav \t key=36");
+    assert_eq!(
+        (r[0].sample.as_str(), r[0].lokey),
+        ("Full  G4.wav", Some(36))
+    );
 }
 
 #[test]
