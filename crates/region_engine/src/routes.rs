@@ -9,13 +9,32 @@ use crate::region::{BEND, PRESSURE};
 /// 128 values over a source's 0 to 1, linear between them.
 pub type Curve = [f32; 128];
 
-/// The first and the number of the controllers a voice keeps for itself:
-/// velocity, release velocity, key (0 to 1), another key held, random (0 to 1
-/// and -1 to 1), alternate, then at 140 the keys from the note before.
+/// The first and the number of the controllers sfizz has for a note's own
+/// values: velocity, release velocity, key (0 to 1), another key held, random
+/// (0 to 1 and -1 to 1), alternate, then at 140 the keys from the note before.
 pub(crate) const NOTE_FIRST: u16 = 131;
 pub(crate) const NOTE_SOURCES: usize = 11;
 /// Routes of one region that glide; the rest of them jump.
 pub(crate) const SMOOTHED: usize = 8;
+
+/// What moves a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// A controller, below [`CONTROLLERS`](crate::CONTROLLERS).
+    Cc(u16),
+    /// One of the note's own values, counted from controller 131.
+    Note(u8),
+}
+
+/// A controller's number, as SFZ writes a source.
+impl From<u16> for Source {
+    fn from(number: u16) -> Self {
+        match number.checked_sub(NOTE_FIRST) {
+            Some(i) if usize::from(i) < NOTE_SOURCES => Source::Note(i as u8),
+            _ => Source::Cc(number),
+        }
+    }
+}
 
 /// What a route moves, and the unit of its amount.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,28 +66,52 @@ pub enum Target {
     EgRelease,
 }
 
+const DESTINATIONS: usize = 14;
+
+impl Target {
+    /// Its place in [`Sums`].
+    fn slot(self) -> usize {
+        match self {
+            Target::Gain => 0,
+            Target::Amplitude => 1,
+            Target::Pan => 2,
+            Target::Width => 3,
+            Target::Position => 4,
+            Target::Pitch | Target::Bend(_) => 5,
+            Target::Offset => 6,
+            Target::Delay => 7,
+            Target::EgDelay => 8,
+            Target::EgAttack => 9,
+            Target::EgHold => 10,
+            Target::EgDecay => 11,
+            Target::EgSustain => 12,
+            Target::EgRelease => 13,
+        }
+    }
+}
+
 /// One modulation of a region.
 #[derive(Clone, Debug)]
 pub struct Route {
-    /// A controller, below [`CONTROLLERS`](crate::CONTROLLERS).
-    pub source: u16,
+    pub source: Source,
     /// `None` is the source as it is. The bend wheel, the pressure and the
     /// values that run below 0 take none, as in sfizz.
     pub curve: Option<Arc<Curve>>,
     /// A second source and its curve, multiplied with the first.
-    pub also: Option<(u16, Option<Arc<Curve>>)>,
+    pub also: Option<(Source, Option<Arc<Curve>>)>,
     pub to: Target,
     pub amount: f32,
     /// What the amount moves in, 0 for no steps.
     pub step: f32,
-    /// The time constant of a glide to a new value, seconds.
+    /// The time constant of the first source's glide to a new value, seconds.
     pub smooth: f32,
 }
 
 impl Route {
-    pub fn new(source: u16, to: Target, amount: f32) -> Self {
+    /// From the controller `number`.
+    pub fn new(number: u16, to: Target, amount: f32) -> Self {
         Route {
-            source,
+            source: number.into(),
             curve: None,
             also: None,
             to,
@@ -116,32 +159,51 @@ pub(crate) struct Live<'a> {
 impl Live<'_> {
     /// Whether a source of `route` changed after `seen`.
     pub fn moved_since(&self, route: &Route, seen: u64) -> bool {
-        let moved = |n: u16| self.moved[n as usize] > seen;
-        moved(route.source) || route.also.as_ref().is_some_and(|(n, _)| moved(*n))
+        let moved = |source| match source {
+            Source::Cc(n) => self.moved[usize::from(n)] > seen,
+            Source::Note(_) => false,
+        };
+        moved(route.source) || route.also.as_ref().is_some_and(|a| moved(a.0))
     }
 }
 
-/// What a voice's routes add up to.
+/// What a voice's routes add up to, by [`Target`].
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Sums {
-    pub gain_db: f32,
-    pub amplitude: f32,
-    pub pan: f32,
-    pub width: f32,
-    pub position: f32,
-    pub cents: f32,
-    pub offset: f32,
-    pub delay: f32,
+pub(crate) struct Sums([f32; DESTINATIONS]);
+
+impl Sums {
+    fn new() -> Self {
+        let mut sums = Sums([0.0; DESTINATIONS]);
+        sums.0[Target::Amplitude.slot()] = 1.0;
+        sums
+    }
+
+    pub fn get(&self, to: Target) -> f32 {
+        self.0[to.slot()]
+    }
+
+    fn add(&mut self, to: Target, v: f32) {
+        let sum = &mut self.0[to.slot()];
+        if to == Target::Amplitude {
+            *sum *= v;
+        } else {
+            *sum += v;
+        }
+    }
+
     /// Delay, attack, hold, decay, sustain, release.
-    pub eg: [f32; 6],
+    pub fn eg(&self) -> [f32; 6] {
+        std::array::from_fn(|i| self.0[Target::EgDelay.slot() + i])
+    }
 }
 
 /// A voice's own side of its routes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sources {
     pub note: [f32; NOTE_SOURCES],
-    /// Where each gliding route stands.
+    /// Where each gliding route stands, and how far a cell takes it.
     glide: [f32; SMOOTHED],
+    factor: [f32; SMOOTHED],
     /// The stamp of the controllers as last read.
     pub seen: u64,
     /// No glide is under way.
@@ -153,44 +215,34 @@ impl Sources {
         Sources {
             note,
             glide: [0.0; SMOOTHED],
+            factor: [0.0; SMOOTHED],
             seen: 0,
             settled: true,
         }
     }
 
-    fn value(&self, live: Live, number: u16, curve: &Option<Arc<Curve>>) -> f32 {
-        let own = number
-            .checked_sub(NOTE_FIRST)
-            .and_then(|i| self.note.get(usize::from(i)));
-        let x = *own.unwrap_or(&live.values[number as usize]);
-        match (number, curve) {
-            (BEND | PRESSURE | 136 | 140 | 141, _) | (_, None) => x,
-            (_, Some(table)) => lookup(table, x),
+    fn value(&self, live: Live, source: Source, curve: &Option<Arc<Curve>>) -> f32 {
+        let (x, as_it_is) = match source {
+            Source::Cc(n) => (live.values[usize::from(n)], matches!(n, BEND | PRESSURE)),
+            // Bipolar random and the keys from the note before.
+            Source::Note(i) => (self.note[usize::from(i)], matches!(i, 5 | 9 | 10)),
+        };
+        match curve {
+            Some(table) if !as_it_is => lookup(table, x),
+            _ => x,
         }
     }
 
-    /// Reads every route. `glide` is the seconds since the last read; `None`
-    /// at birth, where each route stands at its value.
-    pub fn read(&mut self, routes: &[Route], live: Live, glide: Option<f32>) -> Sums {
-        let mut sums = Sums {
-            gain_db: 0.0,
-            amplitude: 1.0,
-            pan: 0.0,
-            width: 0.0,
-            position: 0.0,
-            cents: 0.0,
-            offset: 0.0,
-            delay: 0.0,
-            eg: [0.0; 6],
-        };
+    /// Reads every route. At a voice's birth `cell` is the seconds between the
+    /// reads to come and each route stands at its value; after it `None`, and
+    /// a glide goes one cell on.
+    pub fn read(&mut self, routes: &[Route], live: Live, cell: Option<f32>) -> Sums {
+        let mut sums = Sums::new();
         self.seen = live.stamp;
         self.settled = true;
         let mut smoothed = 0;
         for route in routes {
-            let mut x = self.value(live, route.source, &route.curve);
-            if let Some((number, curve)) = &route.also {
-                x *= self.value(live, *number, curve);
-            }
+            let x = self.value(live, route.source, &route.curve);
             let (mut v, size) = match route.to {
                 Target::Bend(down) => (
                     if x < 0.0 { -x * down } else { x * route.amount },
@@ -199,13 +251,17 @@ impl Sources {
                 _ => (x * route.amount, route.amount.abs()),
             };
             if route.step > 0.0 {
-                v = (v / route.step).trunc() * route.step;
+                // A value on a step, but for rounding, is that step.
+                v = (v / route.step + 1e-4f32.copysign(v)).trunc() * route.step;
             }
             if route.smooth > 0.0 && smoothed < SMOOTHED {
                 let at = &mut self.glide[smoothed];
+                let factor = &mut self.factor[smoothed];
                 smoothed += 1;
-                if let Some(secs) = glide {
-                    *at += (v - *at) * (1.0 - (-secs / route.smooth).exp());
+                if let Some(secs) = cell {
+                    *factor = 1.0 - (-secs / route.smooth).exp();
+                } else {
+                    *at += (v - *at) * *factor;
                     if (v - *at).abs() > 1e-4 * size {
                         v = *at;
                         self.settled = false;
@@ -213,22 +269,10 @@ impl Sources {
                 }
                 *at = v;
             }
-            match route.to {
-                Target::Gain => sums.gain_db += v,
-                Target::Amplitude => sums.amplitude *= v,
-                Target::Pan => sums.pan += v,
-                Target::Width => sums.width += v,
-                Target::Position => sums.position += v,
-                Target::Pitch | Target::Bend(_) => sums.cents += v,
-                Target::Offset => sums.offset += v,
-                Target::Delay => sums.delay += v,
-                Target::EgDelay => sums.eg[0] += v,
-                Target::EgAttack => sums.eg[1] += v,
-                Target::EgHold => sums.eg[2] += v,
-                Target::EgDecay => sums.eg[3] += v,
-                Target::EgSustain => sums.eg[4] += v,
-                Target::EgRelease => sums.eg[5] += v,
+            if let Some((source, curve)) = &route.also {
+                v *= self.value(live, *source, curve);
             }
+            sums.add(route.to, v);
         }
         sums
     }

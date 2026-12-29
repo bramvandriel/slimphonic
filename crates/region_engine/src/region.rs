@@ -62,12 +62,17 @@ impl Amp {
         let squared = velocity * velocity;
         let curve = self.velocity_curve.as_ref();
         let curve = curve.map_or(squared, |t| lookup(t, velocity));
-        let gain = self.velocity_tracking.abs() * (1.0 - curve);
-        if self.velocity_tracking < 0.0 {
-            gain
-        } else {
-            1.0 - gain
-        }
+        velocity_law(self.velocity_tracking, curve)
+    }
+}
+
+/// The gain of `amp_veltrack` (-1 to 1) on a velocity curve's value. A
+/// negative one falls from full; sfizz's own law breaks near 0.
+pub fn velocity_law(tracking: f32, curve: f32) -> f32 {
+    if tracking >= 0.0 {
+        1.0 - tracking + tracking * curve
+    } else {
+        1.0 + tracking * curve
     }
 }
 
@@ -96,8 +101,7 @@ pub struct Pitch {
     /// [`Bank::new`](crate::Bank::new) makes a route of them.
     pub bend_up: f32,
     pub bend_down: f32,
-    /// `bend_step`, cents, and `bend_smooth`, seconds, as a route has them.
-    pub bend_step: f32,
+    /// `bend_smooth`, seconds, as a route has it.
     pub bend_smooth: f32,
 }
 
@@ -109,7 +113,6 @@ impl Default for Pitch {
             tune: 0.0,
             bend_up: 200.0,
             bend_down: -200.0,
-            bend_step: 0.0,
             bend_smooth: 0.0,
         }
     }

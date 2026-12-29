@@ -7,7 +7,7 @@ use xorshift::XorShift64Star;
 use crate::voice::Voice;
 use crate::{
     builtin_curve, Bank, Curve, Engine, Event, Frames, LoopMode, OffMode, Region, Route, Sound,
-    SoundData, Target, Trigger, MAX_VOICES,
+    SoundData, Source, Target, Trigger, MAX_VOICES,
 };
 
 const RATE: f32 = 48_000.0;
@@ -684,7 +684,7 @@ fn a_route_is_heard_at_the_controller_through_its_curve() {
     type Row = (Target, f32, Option<Arc<Curve>>, [(f32, f32); 3]);
     let same = |x: f32| (x, x);
     let gains = |g: [f32; 3]| g.map(same);
-    let table: [Row; 9] = [
+    let table: [Row; 7] = [
         (
             Target::Gain,
             -12.0,
@@ -699,21 +699,9 @@ fn a_route_is_heard_at_the_controller_through_its_curve() {
         ),
         (
             Target::Gain,
-            -12.0,
-            builtin(4),
-            gains([1.0, db(-12.0 * half * half), db(-12.0)]),
-        ),
-        (
-            Target::Gain,
             6.0,
             builtin(1),
             gains([db(-6.0), db(6.0 * (2.0 * half - 1.0)), db(6.0)]),
-        ),
-        (
-            Target::Gain,
-            -12.0,
-            builtin(5),
-            gains([1.0, db(-12.0 * half.sqrt()), db(-12.0)]),
         ),
         (
             Target::Gain,
@@ -787,15 +775,12 @@ fn the_wheel_and_a_pitch_route_change_the_speed() {
         value,
     };
     let asymmetric = |r: &mut Region| (r.pitch.bend_up, r.pitch.bend_down) = (700.0, -1200.0);
-    let stepped = |r: &mut Region| r.pitch.bend_step = 150.0;
     type Set = fn(&mut Region);
-    let rows: [(Set, f32, f32); 7] = [
+    let rows: [(Set, f32, f32); 5] = [
         (|_| {}, 1.0, 200.0),
         (|_| {}, -1.0, -200.0),
         (asymmetric, 1.0, 700.0),
         (asymmetric, -0.5, -600.0),
-        (stepped, 1.0, 150.0),
-        (stepped, -0.5, 0.0),
         (
             |r| (r.pitch.bend_up, r.pitch.bend_down) = (0.0, 0.0),
             1.0,
@@ -848,8 +833,10 @@ fn a_controller_moved_is_heard_from_the_next_cell_as_a_ramp() {
     let rest = out[1000];
     assert_eq!(out[1007], rest);
     assert!(out[1008] < rest);
-    assert!((out[1024] - rest * decibel::db_to_gain(-96.0)).abs() < 1e-6);
-    assert!(largest_step(&out[900..]) <= rest / 16.0 + 1e-6);
+    // A step takes 128 frames.
+    assert!(out[1100] > rest * 0.1);
+    assert!((out[1136] - rest * decibel::db_to_gain(-96.0)).abs() < 1e-6);
+    assert!(largest_step(&out[900..]) <= rest / 128.0 + 1e-6);
 
     // Smoothed, a time constant in it has gone 63 % of the way in dB.
     let out = moved(region(0.02, false), &[(960, 1, 1.0)], 6_000, 7);
@@ -881,6 +868,89 @@ fn a_controller_moved_is_heard_from_the_next_cell_as_a_ramp() {
             "{block}"
         );
     }
+}
+
+#[test]
+fn an_envelope_time_moved_under_a_note_keeps_its_level() {
+    // (attack, decay, sustain, release, route, amount, note-off, move)
+    let rows = [
+        (
+            0.0,
+            0.0,
+            1.0,
+            0.25,
+            Target::EgRelease,
+            5.0,
+            Some(960),
+            5_760,
+        ),
+        (0.0, 2.0, 0.0, 0.03, Target::EgDecay, 60.0, None, 48_000),
+        (0.5, 0.0, 1.0, 0.03, Target::EgAttack, -0.4, None, 4_800),
+    ];
+    for (attack, decay, sustain, release, to, amount, note_off, at) in rows {
+        let region = looped(1000, |r| {
+            r.eg.dynamic = true;
+            let s = &mut r.eg.stages;
+            (s.attack, s.decay, s.sustain, s.release) = (attack, decay, sustain, release);
+            r.routes = vec![Route::new(1, to, amount)];
+        });
+        let mut e = engine(vec![region], flat(1.0));
+        on(&mut e, 0, 60, 1);
+        if let Some(frame) = note_off {
+            off(&mut e, frame, 60, 1);
+        }
+        let (number, value) = (1, 1.0);
+        e.event(at, Event::Controller { number, value });
+        let out = render(&mut e, at + 100).0;
+        let (before, after) = (out[at - 1], out[at + 40]);
+        assert!((after - before).abs() < 0.02, "{to:?}: {before} to {after}");
+    }
+}
+
+#[test]
+fn a_routes_second_source_multiplies_and_step_and_gain_are_bounded() {
+    let at_1000 = |route: Route, moved_to: f32| {
+        let mut e = engine(vec![looped(1000, |r| r.routes = vec![route])], flat(1.0));
+        let control = |number, value| Event::Controller { number, value };
+        e.event(0, control(1, 1.0));
+        on(&mut e, 0, 60, 1);
+        e.event(500, control(2, moved_to));
+        render(&mut e, 1_000).0[999] / std::f32::consts::FRAC_PI_4.cos()
+    };
+    // The first source's glide, a long one, holds nothing of the second back.
+    let also = |curve: Option<u32>| Route {
+        smooth: 10.0,
+        also: Some((Source::Cc(2), curve.map(|c| Arc::new(builtin_curve(c))))),
+        ..Route::new(1, Target::Amplitude, 1.0)
+    };
+    assert!((at_1000(also(None), 0.25) - 0.25).abs() < 1e-3);
+    assert!((at_1000(also(Some(2)), 0.25) - 0.75).abs() < 1e-3);
+    // 60 % in steps of 4 % is on a step.
+    let stepped = Route {
+        step: 0.04,
+        ..Route::new(1, Target::Amplitude, 0.6)
+    };
+    assert!((at_1000(stepped, 0.0) - 0.6).abs() < 1e-3);
+    let loud = Route::new(1, Target::Gain, 200.0);
+    assert!((at_1000(loud, 0.0) - 251.2).abs() < 0.1);
+}
+
+#[test]
+fn the_first_note_and_the_first_after_a_reset_hear_alternate_1() {
+    let region = looped(1000, |r| {
+        r.routes = vec![Route::new(137, Target::Gain, -6.0)];
+    });
+    let mut e = engine(vec![region], flat(1.0));
+    let level = |e: &mut Rig| {
+        e.event(0, Event::AllSoundOff);
+        render(e, 1_000);
+        on(e, 0, 60, 1);
+        render(e, 100).0[99]
+    };
+    let [first, second] = [level(&mut e), level(&mut e)];
+    assert!((first / second - decibel::db_to_gain(-6.0)).abs() < 1e-3);
+    e.event(0, Event::Reset);
+    assert_eq!(level(&mut e), first);
 }
 
 #[test]

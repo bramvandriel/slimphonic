@@ -125,7 +125,8 @@ impl Engine {
             note: [0.0; NOTE_SOURCES],
             note_random: XorShift64Star::new(seed.rotate_left(32) ^ xorshift::GOLDEN_GAMMA),
             last_key: None,
-            alternate: false,
+            // sfizz's first note hears 1.
+            alternate: true,
         }
     }
 
@@ -192,6 +193,7 @@ impl Engine {
             Event::Reset => {
                 self.chooser.reset();
                 self.voices.clear();
+                (self.last_key, self.alternate) = (None, true);
             }
         }
     }

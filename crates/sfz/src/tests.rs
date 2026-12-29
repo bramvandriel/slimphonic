@@ -1139,8 +1139,8 @@ fn the_engines_region_plays_the_level_pitch_and_velocity_the_opcodes_say() {
         "",
         "volume=-6 amplitude=50 group_volume=2 global_amplitude=80 pan=-30 width=50 position=20",
         "pitch_keycenter=38 tune=-20 transpose=1 pitch_keytrack=50",
-        // Not a negative `amp_veltrack`: the engine has it as sfizz does.
         "pitch_keycenter=140 tune=5 amp_veltrack=0",
+        "amp_veltrack=-70",
         "amp_veltrack=40 amp_velcurve_64=0.9 amp_velcurve_10=0.1",
     ] {
         let i = parsed(&format!("<region> sample=a.wav {text}"));
@@ -1231,12 +1231,13 @@ fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
     );
     let set = crate::regions(&i);
     let region = &set.regions[0];
-    let mut got: Vec<(u16, Target, f32)> = region
+    let mut got: Vec<(region_engine::Source, Target, f32)> = region
         .routes
         .iter()
         .map(|r| (r.source, r.to, r.amount))
         .collect();
     got.sort_by_key(|r| r.0);
+    let cc = region_engine::Source::Cc;
     let want = [
         (1, Target::Gain, -6.0),
         (2, Target::Amplitude, 0.5),
@@ -1257,11 +1258,11 @@ fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
     assert_eq!(got.len(), want.len());
     for (got, want) in got.iter().zip(want) {
         assert!(
-            (got.0, got.1) == (want.0, want.1) && (got.2 - want.2).abs() < 1e-6,
+            (got.0, got.1) == (cc(want.0), want.1) && (got.2 - want.2).abs() < 1e-6,
             "{got:?}, not {want:?}"
         );
     }
-    let route = |cc| region.routes.iter().find(|r| r.source == cc).unwrap();
+    let route = |n| region.routes.iter().find(|r| r.source == cc(n)).unwrap();
     let ends = |cc| route(cc).curve.as_ref().map(|c| (c[0], c[127]));
     assert_eq!(
         (ends(1), ends(3), ends(2), ends(7)),

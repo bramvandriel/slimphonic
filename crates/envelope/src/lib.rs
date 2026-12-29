@@ -336,6 +336,25 @@ impl Envelope {
         self.elapsed = 0.0;
     }
 
+    /// For params that change under a sounding envelope, called with the old
+    /// and the new: the time run in the current stage keeps its share of the
+    /// stage, so the level does not jump. The held curve of a release is not
+    /// moved.
+    pub fn retime(&mut self, old: &AdsrParams, new: &AdsrParams) {
+        let secs = |p: &AdsrParams| match self.stage {
+            Stage::Delay => p.delay_secs,
+            Stage::Attack => min_stage_secs(p.attack_secs),
+            Stage::Hold => p.hold_secs,
+            Stage::Decay => decay_stage_secs(p),
+            Stage::Release => falling_stage_secs(p.release_secs, p.fall),
+            Stage::Idle | Stage::Sustain => 0.0,
+        };
+        let (old, new) = (secs(old), secs(new));
+        if old > 0.0 && (new / old).is_finite() {
+            self.elapsed *= new / old;
+        }
+    }
+
     /// Advances by `dt` seconds and returns the new level (0..1).
     #[inline]
     pub fn advance(&mut self, dt: f32, p: &AdsrParams) -> f32 {

@@ -311,7 +311,6 @@ fn pitch_of(r: &SfzRegion) -> engine::Pitch {
         tune: r.tune + r.transpose * 100.0 + beyond as f32 * r.pitch_keytrack,
         bend_up: r.bend_up,
         bend_down: r.bend_down,
-        bend_step: 0.0,
         bend_smooth: r.bend_smooth * SMOOTH_SECS,
     }
 }

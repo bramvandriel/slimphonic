@@ -11,7 +11,7 @@ use resampling::SincBank;
 use xorshift::XorShift64Star;
 
 use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
-use crate::{LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start};
+use crate::{LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start, Target};
 
 /// Frames per envelope step.
 pub(crate) const CELL: usize = 16;
@@ -32,6 +32,10 @@ const FREE_SUSTAIN: f32 = 0.0032;
 pub(crate) const OFF_SECS: f32 = 0.006;
 /// What an exponential off fade has fallen to at its end: -90 dB.
 const OFF_DEPTH: f32 = crate::SFZ_EG_DEPTH;
+/// +48 dB, the most `volume` itself may say: routes that add up past it stop.
+const MAX_GAIN: f32 = 251.2;
+/// sfizz's ramp to a controller's new value.
+const STEP_SECS: f32 = 128.0 / 48_000.0;
 
 /// What started a voice: only a note's own answer to note-off and pedals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +140,18 @@ fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
 /// +3 dB, so that a centred stereo sound is 3 dB down, as a mono one is.
 const MAKEUP: f32 = 1.412_537_5;
 
+/// The region's gain with what the routes add, at most [`MAX_GAIN`].
+fn summed_gain(gain_db: f32, loudness: f32, sums: &Sums) -> f32 {
+    let gain = decibel::db_to_gain(gain_db + sums.get(Target::Gain));
+    let gain = gain * loudness * sums.get(Target::Amplitude);
+    // No number stays one: it must not reach the mix.
+    if gain.is_finite() {
+        gain.min(MAX_GAIN)
+    } else {
+        gain
+    }
+}
+
 /// sfizz's pan, width and position as one matrix, `sums` on the region's.
 fn matrix(region: &Region, stereo: bool, gain: f32, sums: &Sums) -> [f32; 4] {
     let law = |x: f32| {
@@ -143,13 +159,13 @@ fn matrix(region: &Region, stereo: bool, gain: f32, sums: &Sums) -> [f32; 4] {
         ((p * FRAC_PI_2).cos(), ((1.0 - p) * FRAC_PI_2).cos())
     };
     let amp = &region.amp;
-    let (l, r) = law(amp.pan + sums.pan);
+    let (l, r) = law(amp.pan + sums.get(Target::Pan));
     if !stereo {
         return [l * gain, 0.0, 0.0, r * gain];
     }
     // Not clamped: a width past 1 widens.
-    let w = (amp.width + sums.width + 1.0) * 0.5;
-    let (pl, pr) = law(amp.position + sums.position);
+    let w = (amp.width + sums.get(Target::Width) + 1.0) * 0.5;
+    let (pl, pr) = law(amp.position + sums.get(Target::Position));
     let g = gain * MAKEUP;
     [
         pl * g * w * l,
@@ -219,8 +235,8 @@ impl Voice {
         let mut note = birth.note;
         (note[0], note[2]) = (start.velocity, f32::from(key) / 127.0);
         let mut sources = Sources::new(note);
-        let sums = sources.read(&region.routes, birth.live, None);
-        let ratio = pitched(base_ratio, sums.cents);
+        let sums = sources.read(&region.routes, birth.live, Some(CELL as f32 / rate));
+        let ratio = pitched(base_ratio, sums.get(Target::Pitch));
         // A controller's value is no velocity, unless it asks for the note's.
         let loudness = match origin {
             Origin::Controller if !region.previous_velocity => 1.0,
@@ -228,18 +244,18 @@ impl Voice {
         };
         let held_db = region.rt_decay * start.held as f32;
         let gain_db = region.amp.gain_db - held_db;
-        let gain = decibel::db_to_gain(gain_db + sums.gain_db) * loudness * sums.amplitude;
+        let gain = summed_gain(gain_db, loudness, &sums);
         let mut head = birth.playback.playhead();
         if region.offset_random > 0 {
             let range = region.offset_random.saturating_add(1) as f64;
             head.position += (f64::from(random.next_f32()) * range).floor();
         }
-        head.position = (head.position + f64::from(sums.offset).floor()).max(0.0);
-        let mut delay = region.delay + sums.delay;
+        head.position = (head.position + f64::from(sums.get(Target::Offset)).floor()).max(0.0);
+        let mut delay = region.delay + sums.get(Target::Delay);
         if region.delay_random > 0.0 {
             delay += random.next_f32() * region.delay_random;
         }
-        let (params, eg_delay) = envelope_params(region, start.velocity, &sums.eg);
+        let (params, eg_delay) = envelope_params(region, start.velocity, &sums.eg());
         let mut env = Envelope::triggered();
         // No attack is full level on the first frame, not a short ramp.
         let level = if params.attack_secs <= 0.0 {
@@ -372,7 +388,8 @@ impl Voice {
     }
 
     /// At a cell's start: if a source of a route has moved, ramps to what the
-    /// routes say now, over a cell.
+    /// routes say now: over sfizz's 128 frames at 48 kHz for a step, over a
+    /// cell while a glide makes the steps small.
     fn follow(&mut self, region: &Region, live: Live) {
         let seen = self.sources.seen;
         if self.sources.settled
@@ -381,23 +398,28 @@ impl Voice {
             self.sources.seen = live.stamp;
             return;
         }
-        let cell = CELL as f32 / self.rate;
-        let sums = self.sources.read(&region.routes, live, Some(cell));
-        let gain = decibel::db_to_gain(self.gain_db + sums.gain_db)
-            * self.loudness_factor
-            * sums.amplitude;
+        let sums = self.sources.read(&region.routes, live, None);
+        let gain = summed_gain(self.gain_db, self.loudness_factor, &sums);
         let to = matrix(region, self.stereo, gain, &sums);
         if to.iter().all(|m| m.is_finite()) {
             self.matrix_to = to;
         }
-        self.ratio_to = pitched(self.base_ratio, sums.cents);
+        self.ratio_to = pitched(self.base_ratio, sums.get(Target::Pitch));
+        let frames = if self.sources.settled {
+            (STEP_SECS * self.rate).round().max(1.0) as u32
+        } else {
+            CELL as u32
+        };
         for i in 0..4 {
-            self.matrix_step[i] = (self.matrix_to[i] - self.matrix[i]) / CELL as f32;
+            self.matrix_step[i] = (self.matrix_to[i] - self.matrix[i]) / frames as f32;
         }
-        self.ratio_step = (self.ratio_to - self.ratio) / CELL as f64;
-        self.ramp = CELL as u32;
+        self.ratio_step = (self.ratio_to - self.ratio) / f64::from(frames);
+        self.ramp = frames;
         if region.eg.dynamic {
-            self.params = envelope_params(region, self.velocity, &sums.eg).0;
+            let params = envelope_params(region, self.velocity, &sums.eg()).0;
+            // Elsewise the time run would be another share of the stage.
+            self.env.retime(&self.params, &params);
+            self.params = params;
         }
     }
 

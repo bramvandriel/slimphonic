@@ -414,12 +414,7 @@ impl SfzRegion {
         } else {
             curve_at(&self.amp_velcurve, v)
         };
-        let track = (self.amp_veltrack / 100.0).clamp(-1.0, 1.0);
-        if track >= 0.0 {
-            1.0 - track + track * curve
-        } else {
-            1.0 + track * curve
-        }
+        region_engine::velocity_law((self.amp_veltrack / 100.0).clamp(-1.0, 1.0), curve)
     }
 }
 

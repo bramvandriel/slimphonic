@@ -1,7 +1,8 @@
 use std::fmt;
 
 use crate::region::{Region, Trigger, BEND, CONTROLLERS};
-use crate::{Route, Target};
+use crate::routes::{NOTE_FIRST, NOTE_SOURCES};
+use crate::{Route, Source, Target};
 
 pub const MAX_REGIONS: usize = 64_000;
 /// Also the most one controller may start.
@@ -77,7 +78,6 @@ impl Bank {
             let p = &region.pitch;
             if p.bend_up != 0.0 || p.bend_down != 0.0 {
                 region.routes.push(Route {
-                    step: p.bend_step,
                     smooth: p.bend_smooth,
                     ..Route::new(BEND, Target::Bend(p.bend_down), p.bend_up)
                 });
@@ -110,16 +110,41 @@ impl Bank {
         if let Some(n) = used
             .map(|(n, _)| *n)
             .chain([region.sustain_controller])
-            .chain(region.routes.iter().map(|r| r.source))
-            .chain(
-                region
-                    .routes
-                    .iter()
-                    .filter_map(|r| Some(r.also.as_ref()?.0)),
-            )
             .find(|&n| n as usize >= CONTROLLERS)
         {
             return Err(BankError::NoSuchController(n));
+        }
+        // A voice indexes its values by these on the audio thread.
+        let sources = region.routes.iter().flat_map(|r| {
+            let also = r.also.as_ref().map(|a| a.0);
+            [Some(r.source), also].into_iter().flatten()
+        });
+        for source in sources {
+            match source {
+                Source::Cc(n) if usize::from(n) >= CONTROLLERS => {
+                    return Err(BankError::NoSuchController(n));
+                }
+                Source::Note(i) if usize::from(i) >= NOTE_SOURCES => {
+                    return Err(BankError::NoSuchController(NOTE_FIRST + u16::from(i)));
+                }
+                _ => {}
+            }
+        }
+        // Read at a voice's birth only: a glide would take a place for nothing.
+        for route in &mut region.routes {
+            let birth_only = match route.to {
+                Target::Offset | Target::Delay => true,
+                Target::EgDelay
+                | Target::EgAttack
+                | Target::EgHold
+                | Target::EgDecay
+                | Target::EgSustain
+                | Target::EgRelease => !region.eg.dynamic,
+                _ => false,
+            };
+            if birth_only {
+                route.smooth = 0.0;
+            }
         }
         // Keys index 128-long arrays on the audio thread.
         let (low, high) = (*region.keys.start(), (*region.keys.end()).min(127));
