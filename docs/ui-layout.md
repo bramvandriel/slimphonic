@@ -163,11 +163,15 @@ conversation, not ad hoc descriptions like "the left panel":
   in the preset picker. Both come from the library's index, built on its worker: until it has
   read the folder, every `.sfz` shows, without a size. A click or Up/Down plays one note through
   the preview: the sound of the region middle C starts at velocity 100 (attack regions, default
-  key switch), else of the nearest key, at its own pitch. Enter makes a new Drum Kit track with
-  it. A drag (`DragPayload::SoundFont`) lands as the same file dropped from the file manager
-  (below), wherever in the window it is let go, the Browser apart; every Tracks row and both
-  zones below the tracks light up. Inside a Drum Kit or Groovebox window it imports into that
-  kit; another editor window takes nothing. Its row menu has Rename and Open Folder, no Delete.
+  key switch), else of the nearest key, at its own pitch; before the index has read the file a
+  worker reads it, and the sound plays if the row is still selected. One that cannot be read or
+  has no playable sound says "<name> could not be played: <reason>". Enter makes a new Drum
+  Kit track with it. A drag (`DragPayload::SoundFont`), let go on a Tracks row (every row and
+  both zones below the tracks light up), makes that track under the row; below the tracks or on
+  the Mixer's empty space, at the end; anywhere else nothing. It imports behind the busy
+  cursor. Inside a Drum Kit or Groovebox window it imports into that kit (no pad lights under
+  it); another editor window takes nothing. Its row menu has Rename and Open Folder, no
+  Delete.
   `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Nothing in the Browser sorts per frame: project clips list in library (creation) order, and a

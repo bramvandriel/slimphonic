@@ -28,7 +28,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::audio::{self, AudioBuffer, PreviewStream};
-use crate::one_shot::{catch_job, WorkerThread, WORKER_DIED};
+use crate::one_shot::{catch_job, OneShot, WorkerThread, WORKER_DIED};
 
 /// Files longer than this by their header stream, so a long sample starts at
 /// once; shorter ones are decoded whole and cached.
@@ -110,6 +110,9 @@ pub(crate) struct PreviewDecoder {
     start: Option<(Instant, String)>,
     /// The Preview gain in dB (this machine's setting, never in the song).
     pub(crate) gain_db: f32,
+    /// A SoundFont asked for before the Browser's index read it: its row and the worker
+    /// finding the sound to play.
+    pub(crate) awaited: Option<(PathBuf, OneShot<Result<PathBuf, String>>)>,
 }
 
 type Worker = WorkerThread<Request, Reply>;
@@ -139,6 +142,7 @@ impl PreviewDecoder {
             stream: None,
             start: None,
             gain_db,
+            awaited: None,
         }
     }
 
@@ -316,6 +320,7 @@ impl PreviewDecoder {
     /// Nothing is to play: a decode still running for `play` does not start
     /// when it lands, and a stream stops.
     pub(crate) fn stop(&mut self) {
+        self.awaited = None;
         self.pending_play = None;
         self.start = None;
         self.cancel_stream();

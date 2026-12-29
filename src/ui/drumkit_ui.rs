@@ -913,14 +913,16 @@ impl DragState {
         let os = super::widgets::OsFileDrop::capture(ctx);
         let (os_hovering, os_dropped_path) = (os.hovering, os.dropped.first().cloned());
         let app_local_pos = app_drag.as_ref().and_then(|d| d.local_pos);
+        // A SoundFont replaces the whole kit: no pad lights under it.
         let app_hovering = app_local_pos.is_some();
+        let app_kit = app_drag.as_ref().is_some_and(|d| FileKind::Kit.is(d.path));
         let app_drag_resolved = app_drag.as_ref().is_some_and(|d| d.released);
         let mut app_dropped_path = app_drag_resolved
             .then(|| app_drag.as_ref().map(|d| d.path.to_path_buf()))
             .flatten();
         let mut dropped_files = os.dropped;
         // A SoundFont names no pad: let go inside the window it is a kit, as an OS drop of it.
-        if let Some(kit) = app_dropped_path.take_if(|p| FileKind::Kit.is(p)) {
+        if let Some(kit) = app_dropped_path.take_if(|_| app_kit) {
             let content = ctx.input(|i| i.content_rect());
             if app_local_pos.is_some_and(|p| content.contains(p)) {
                 dropped_files = vec![kit];
@@ -928,7 +930,7 @@ impl DragState {
         }
         Self {
             pos: app_local_pos.or(ctx_pos),
-            hovering: os_hovering || app_hovering,
+            hovering: os_hovering || app_hovering && !app_kit,
             dropped_path: os_dropped_path.or(app_dropped_path),
             dropped_files,
             app_drag_resolved,
@@ -2579,6 +2581,7 @@ mod drag_state_tests {
                 Vec::from_iter(taken.then(|| path.clone()))
             );
             assert_eq!(drag.dropped_path, None, "no pad takes it");
+            assert!(!drag.hovering, "no pad lights");
         }
     }
 

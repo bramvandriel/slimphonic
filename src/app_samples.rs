@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::load_safety::LoadWarnings;
 use crate::names::make_unique_name;
+use crate::one_shot::{JobPoll, OneShot, JOB_PANICKED};
 use crate::project::pieces::PieceName;
 use crate::{
     audio, waveform_overview, ClipRef, InstrumentKind, InstrumentSlot, SampleClipInstance,
@@ -900,20 +901,45 @@ impl SlimphonicApp {
     /// decode cache when it's there, otherwise once the worker delivers
     /// it (`poll_preview_decodes`), or streamed if the file is long
     /// -- see `sample_preview.rs`. A SoundFont plays the one sound middle C starts
-    /// (`sfz::Needs::preview`), at its own pitch.
+    /// (`sfz::Needs::preview`), at its own pitch: from the index's facts, or read on a
+    /// worker while the index has not read it.
     pub(crate) fn preview_sample(&mut self, path: &std::path::Path) {
-        let sound;
-        let path = if crate::file_kind::is_sound_font(path) {
-            let facts = crate::ui::read_sound_font(path);
-            let Some(found) = facts.and_then(|facts| facts.preview.clone()) else {
+        self.preview_decoder.awaited = None;
+        if !crate::file_kind::is_sound_font(path) {
+            self.play_preview(path);
+            return;
+        }
+        if let Some(facts) = self.sample_dir_cache.search.sound_font(path) {
+            let sound = facts.sound();
+            self.preview_instrument(path, sound);
+            return;
+        }
+        self.stop_sample_preview();
+        let file = path.to_path_buf();
+        let read = move || crate::ui::read_sound_font(&file).and_then(|facts| facts.sound());
+        match OneShot::spawn("sound-font", read) {
+            Ok(job) => self.preview_decoder.awaited = Some((path.to_path_buf(), job)),
+            Err(why) => self.status.error(why),
+        }
+    }
+
+    fn preview_instrument(
+        &mut self,
+        path: &std::path::Path,
+        sound: Result<std::path::PathBuf, String>,
+    ) {
+        match sound {
+            Ok(sound) => self.play_preview(&sound),
+            Err(why) => {
                 self.stop_sample_preview();
-                return;
-            };
-            sound = found;
-            sound.as_path()
-        } else {
-            path
-        };
+                let file = crate::plugin_file_drop::file_name(path);
+                self.status
+                    .warn(format!("{file} could not be played: {why}"));
+            }
+        }
+    }
+
+    fn play_preview(&mut self, path: &std::path::Path) {
         let Some(audio) = &self.audio else { return };
         match self.preview_decoder.play(path, audio.sample_rate) {
             crate::sample_preview::PlayOutcome::Cached(buffer) => audio.preview_play(buffer),
@@ -937,6 +963,21 @@ impl SlimphonicApp {
 
     /// Once per frame: a preview whose decode just finished starts now.
     pub(crate) fn poll_preview_decodes(&mut self) {
+        if let Some((path, job)) = self.preview_decoder.awaited.take() {
+            let sound = match job.poll() {
+                JobPoll::Pending => {
+                    self.preview_decoder.awaited = Some((path, job));
+                    None
+                }
+                JobPoll::Done(sound) => Some((path, sound)),
+                JobPoll::Lost => Some((path, Err(JOB_PANICKED.to_string()))),
+            };
+            // Heard only while its row is still the one selected.
+            let selected = self.browser_selection.sample.as_ref();
+            if let Some((path, sound)) = sound.filter(|(path, _)| selected == Some(path)) {
+                self.preview_instrument(&path, sound);
+            }
+        }
         match self.preview_decoder.poll() {
             Some(Ok(buffer)) => {
                 if let Some(audio) = &self.audio {
@@ -967,8 +1008,13 @@ impl SlimphonicApp {
     /// A kit file dropped on the Tracks pane: a new Drum Kit track with the kit imported
     /// (`drumkit_ui::import_kit`, as a pick in the preset picker does), one undo step. A kit that
     /// does not load takes the track away again, leaving the reason on the Status bar; one
-    /// that does names the track and the kit. Whether it loaded.
-    pub(crate) fn add_drum_kit_track_with_kit(&mut self, path: &std::path::Path) -> bool {
+    /// that does names the track and the kit. The track goes under the track `below`, else at
+    /// the end. Whether it loaded.
+    pub(crate) fn add_drum_kit_track_with_kit(
+        &mut self,
+        path: &std::path::Path,
+        below: Option<u64>,
+    ) -> bool {
         let mark = self.undo_mark();
         let source = crate::plugin_source::PluginSource::clap(
             &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
@@ -983,7 +1029,11 @@ impl SlimphonicApp {
             let said = crate::ui::drumkit_ui::import_kit(&kit, path)?;
             let bar = crate::ui::preset_ui::BarSnapshot::of_file(path, crate::BUNDLED_DRUMKIT_ID);
             app.tracks[idx].slot.keep_bar(&bar);
-            Ok((app.tracks[idx].name.clone(), said))
+            let name = app.tracks[idx].name.clone();
+            if let Some(below) = below {
+                app.move_track_below(idx, below);
+            }
+            Ok((name, said))
         });
         let file = crate::plugin_file_drop::file_name(path);
         match made {

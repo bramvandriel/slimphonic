@@ -204,6 +204,10 @@ impl SlimphonicApp {
                 if let Some((dir, open)) = &nav.fold {
                     self.set_sample_dir_open(ui.ctx(), dir, *open);
                 }
+                // Picked before the index knew it for a fragment, it has no row any more.
+                let search = &self.sample_dir_cache.search;
+                let selected = &mut self.browser_selection.sample;
+                selected.take_if(|path| search.is_fragment(path));
                 // A folder has nothing to preview or add.
                 let file = (self.browser_selection.sample.clone())
                     .filter(|p| !order.iter().any(|r| r.key == *p && r.is_folder()));
@@ -211,7 +215,7 @@ impl SlimphonicApp {
                     if nav.enter {
                         self.run_busy(move |app, _| {
                             if is_sound_font(&path) {
-                                app.add_drum_kit_track_with_kit(&path);
+                                app.add_drum_kit_track_with_kit(&path, None);
                             } else {
                                 app.add_instrument_track_with_sample(&path);
                             }
@@ -237,7 +241,7 @@ impl SlimphonicApp {
                     let search = &self.sample_dir_cache.search;
                     let window = window.map(|path| {
                         path.and_then(|path| match is_sound_font(&path) {
-                            true => search.sound_font(&path)?.preview.clone(),
+                            true => search.sound_font(&path)?.sound().ok(),
                             false => Some(path),
                         })
                     });

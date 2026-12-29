@@ -145,10 +145,10 @@ fn a_dropped_kit_makes_a_drum_kit_track_with_its_pads_as_one_undo_step() {
     );
 }
 
-/// A SoundFont row dragged from the Samples tab lands as the file dropped from the file
-/// manager does, wherever in the window it is let go, but not back on the Browser.
+/// A SoundFont row dragged from the Samples tab makes its track under the row it is let go
+/// on, else at the end from below the tracks or the Mixer's empty space, and nowhere else.
 #[test]
-fn a_soundfont_row_let_go_in_the_window_makes_one_drum_kit_track_in_one_step() {
+fn a_soundfont_row_makes_one_track_under_the_row_it_is_let_go_on() {
     let dir = test_tmp::TestDir::new("sound_font_drag");
     wav_writer::write_wav_f32(&dir.join("hat.wav"), 1, 48_000, &[0.5; 480]).unwrap();
     let kit = dir.file("Kit.sfz", "<region> sample=hat.wav key=42\n");
@@ -158,20 +158,16 @@ fn a_soundfont_row_let_go_in_the_window_makes_one_drum_kit_track_in_one_step() {
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let view = view_of(&app);
-    // Stands in for the Browser, clear of the pane's own zones.
-    let browser = egui::Rect::from_min_size(egui::pos2(0.0, 670.0), egui::vec2(100.0, 30.0));
-    app.browser_selection.rect = Some(browser);
-    let below = egui::pos2(
-        view.beat_to_x(probe.ruler, 6.0),
-        probe.add_slot.bottom() + 100.0,
-    );
-    for (at, lands) in [
-        (lane_point(&view, &probe, 0, 4.0), true),
-        (lane_point(&view, &probe, 1, 4.0), true),
-        (below, true),
-        // Beside the pane, as over the Mixer.
-        (egui::pos2(1195.0, 690.0), true),
-        (browser.center(), false),
+    let under = probe.add_slot.bottom() + 100.0;
+    let row0 = lane_point(&view, &probe, 0, 4.0);
+    for (at, lands_at) in [
+        (row0, Some(1)),
+        (lane_point(&view, &probe, 1, 4.0), Some(2)),
+        (egui::pos2(view.beat_to_x(probe.ruler, 6.0), under), Some(2)),
+        // The Mixer's empty space, one of its strips and its Master pane.
+        (egui::pos2(1130.0, under), Some(2)),
+        (egui::pos2(1130.0, row0.y), None),
+        (egui::pos2(1130.0, 690.0), None),
     ] {
         let (tracks, steps) = (app.tracks.len(), app.undo_mark());
         app.dragging = Some(DragPayload::SoundFont(kit.clone()));
@@ -184,13 +180,18 @@ fn a_soundfont_row_let_go_in_the_window_makes_one_drum_kit_track_in_one_step() {
             events: vec![egui::Event::PointerMoved(at), release],
             ..Default::default()
         };
-        let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| app.draw_central_panel(ui));
+        let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
+            app.draw_mixer(ui);
+            app.draw_central_panel(ui);
+        });
         app.end_unclaimed_drag();
-        assert_eq!(app.tracks.len(), tracks + usize::from(lands), "{at:?}");
-        assert_eq!(app.made_step_since(steps), lands, "{at:?}");
-        if lands {
-            let handle = app.tracks[tracks].slot.handle().unwrap();
-            assert_eq!(handle.plugin_id(), crate::BUNDLED_DRUMKIT_ID);
+        app.run_busy_jobs(&ctx);
+        let made = usize::from(lands_at.is_some());
+        assert_eq!(app.tracks.len(), tracks + made, "{at:?}");
+        assert_eq!(app.made_step_since(steps), lands_at.is_some(), "{at:?}");
+        if let Some(idx) = lands_at {
+            let handle = app.tracks[idx].slot.handle().expect("the new track");
+            assert_eq!(handle.plugin_id(), crate::BUNDLED_DRUMKIT_ID, "{at:?}");
             app.undo();
             assert_eq!(app.tracks.len(), tracks, "one step");
         }

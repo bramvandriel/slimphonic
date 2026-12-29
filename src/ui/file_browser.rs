@@ -31,13 +31,17 @@ mod samples_tab;
 mod sound_fonts;
 
 pub(super) use clips_tab::placed_clip_color;
+use clips_tab::*;
+use navigation::*;
 pub(super) use navigation::{search_active, selectable_row, TreeNav};
 pub(crate) use navigation::{BrowserKeys, BrowserSelection, NavItem, NavRow};
+use pickers::*;
 pub(crate) use pickers::{
     cached_listing, default_sample_browse_dir, dir_up_header, draw_confirm_row, draw_file_picker,
     draw_folder_browser, draw_folder_list, draw_sample_picker, forget_dir_entries,
     forget_new_folder_dialog, is_drive_list, FolderPick,
 };
+use plugin_rows::*;
 pub(super) use plugin_rows::{
     begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
 };
@@ -48,11 +52,6 @@ pub(crate) use sample_libraries::{
 };
 pub(crate) use sample_search::{FileTest, SampleSearch, SearchResult};
 pub(crate) use sound_fonts::read_sound_font;
-
-use clips_tab::*;
-use navigation::*;
-use pickers::*;
-use plugin_rows::*;
 
 /// Browses the real filesystem from the launch directory, for the Clips tab's
 /// MIDI-file import browser. The Samples tab browses configured

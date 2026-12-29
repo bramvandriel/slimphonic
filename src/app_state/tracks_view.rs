@@ -12,6 +12,8 @@ pub(crate) struct TracksView {
     /// the section name field.
     pub(crate) selected_section_rect: Option<egui::Rect>,
     pub(crate) loop_band: Option<egui::Rect>,
+    /// The Mixer's empty space under its strips, last frame: a SoundFont may be let go there.
+    pub(crate) mixer_free: Option<egui::Rect>,
     /// Shared scroll offset of the track list and the mixer.
     pub(crate) tracks_scroll_y: f32,
     /// A track the next Tracks frame scrolls into view (the arrow keys), once.
@@ -84,6 +86,7 @@ impl TracksView {
             selected_clip_rect: None,
             selected_section_rect: None,
             loop_band: None,
+            mixer_free: None,
             tracks_scroll_y: 0.0,
             scroll_to_track: None,
             track_layout_config,

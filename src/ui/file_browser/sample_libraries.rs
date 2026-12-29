@@ -126,6 +126,7 @@ impl SampleDirCache {
     /// search index are read again.
     pub(crate) fn rescan(&mut self, root: &Path) {
         self.listings.invalidate(root);
+        sound_fonts::forget_under(root);
         self.search.mark_stale_under(root);
     }
 
@@ -484,7 +485,9 @@ impl SlimphonicApp {
                 .to_string_lossy()
                 .to_string();
             let sound_font = is_sound_font(wav);
-            let facts = self.sample_dir_cache.search.sound_font(wav);
+            let facts = sound_font
+                .then(|| self.sample_dir_cache.search.sound_font(wav))
+                .flatten();
             let (glyph, hover) = if sound_font {
                 let folder = wav.parent().unwrap_or(wav).display();
                 let mut hover = format!("{name}\n{folder}");

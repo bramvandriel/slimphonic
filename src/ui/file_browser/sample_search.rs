@@ -96,8 +96,6 @@ impl LibraryIndex {
 /// read and their fragments left out.
 pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
     let mut paths = Vec::new();
-    // Any file that is no sound may include an `.sfz`.
-    let mut texts = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     // Symlinked folders are followed, so a link back up the tree must not loop forever.
     let mut seen = std::collections::HashSet::new();
@@ -108,26 +106,20 @@ pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
         for (path, is_dir) in read_dir_entries(&dir) {
             if is_dir {
                 pending.push(path);
-                continue;
-            }
-            if !FileKind::Audio.is(&path) {
-                texts.push(path.clone());
-            }
-            if test(&path) {
+            } else if test(&path) {
                 paths.push(path);
             }
         }
     }
     let mut scan = Scan::default();
-    if paths.iter().any(|path| is_sound_font(path)) {
-        for text in &texts {
-            scan.fragments.extend(included_by(text).iter().cloned());
-        }
-        paths.retain(|path| !scan.fragments.contains(path));
+    // Includes are followed to any depth and extension, so the `.sfz` files are enough to ask.
+    for path in paths.iter().filter(|path| is_sound_font(path)) {
+        scan.fragments.extend(included_by(path).iter().cloned());
     }
+    paths.retain(|path| !scan.fragments.contains(path));
     crate::natural_order::sort_paths(&mut paths);
     for path in paths.iter().filter(|path| is_sound_font(path)) {
-        if let Some(facts) = read_sound_font(path) {
+        if let Ok(facts) = read_sound_font(path) {
             scan.sound_fonts.insert(path.clone(), facts);
         }
     }
@@ -195,7 +187,7 @@ impl SampleSearch {
     }
 
     /// What the instrument at `path` needs, once an index has read it.
-    pub(super) fn sound_font(&self, path: &Path) -> Option<&Arc<SoundFont>> {
+    pub(crate) fn sound_font(&self, path: &Path) -> Option<&Arc<SoundFont>> {
         self.scans().find_map(|scan| scan.sound_fonts.get(path))
     }
 

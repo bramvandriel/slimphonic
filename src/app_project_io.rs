@@ -2980,10 +2980,11 @@ impl SlimphonicApp {
     /// mode's flat list and the end of a folder (where the next row is another folder's) are
     /// not followed: the folder is the whole rule.
     pub(crate) fn sample_neighbour(&mut self, path: &Path) -> Option<PathBuf> {
-        let wavs = self
+        let mut wavs = self
             .sample_dir_cache
             .listing(path.parent().unwrap_or(path))
             .1;
+        wavs.retain(|wav| !self.sample_dir_cache.search.is_fragment(wav));
         let at = wavs.iter().position(|w| w == path)?;
         wavs.get(at + 1)
             .or(at.checked_sub(1).and_then(|i| wavs.get(i)))

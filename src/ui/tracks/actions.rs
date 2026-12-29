@@ -357,10 +357,7 @@ impl SlimphonicApp {
         let from_os = !os_files.is_empty();
         let files = match (&self.dragging, from_os) {
             (_, true) => os_files,
-            (
-                Some(DragPayload::Wav(p) | DragPayload::MidiFile(p) | DragPayload::SoundFont(p)),
-                _,
-            ) => vec![p.clone()],
+            (Some(DragPayload::Wav(p) | DragPayload::MidiFile(p)), _) => vec![p.clone()],
             _ => vec![],
         };
         if !files.is_empty() {
@@ -371,19 +368,34 @@ impl SlimphonicApp {
             if from_os && over_browser {
                 target = Some(super::os_drop::DropTarget::Browser);
             }
-            // A SoundFont lands as the same file from the file manager does: wherever it is
-            // let go in the window, the Browser it came from apart.
-            let kit_let_go = matches!(self.dragging, Some(DragPayload::SoundFont(_)))
-                && ctx.input(|i| i.pointer.any_released())
-                && pointer_pos.is_some_and(|p| ctx.content_rect().contains(p))
-                && !over_browser;
-            if from_os || target.is_some() || kit_let_go {
+            if from_os || target.is_some() {
                 self.dragging = None;
                 self.land_files(
                     ctx,
                     files,
                     target.unwrap_or(super::os_drop::DropTarget::Elsewhere),
                 );
+            }
+        }
+        // A SoundFont makes a track of its own: under the row it is let go on, else (below the
+        // tracks, on the Mixer's empty space) at the end.
+        if let Some(DragPayload::SoundFont(path)) = &self.dragging {
+            let target = actions.take_drop_target(pointer_pos, view);
+            let on_mixer = ctx.input(|i| i.pointer.any_released())
+                && (self.tracks_view.mixer_free.zip(pointer_pos))
+                    .is_some_and(|(rect, pos)| rect.contains(pos));
+            if target.is_some() || on_mixer {
+                let below = match target {
+                    Some(super::os_drop::DropTarget::Lane { idx, .. }) => {
+                        self.tracks.get(idx).map(|t| t.id)
+                    }
+                    _ => None,
+                };
+                let path = path.clone();
+                self.dragging = None;
+                self.run_busy(move |app, _| {
+                    app.add_drum_kit_track_with_kit(&path, below);
+                });
             }
         }
         let TracksPaneActions {
@@ -827,34 +839,38 @@ impl SlimphonicApp {
     /// A new `kind` track under `below`'s subtree, or under the subtree of the nearest ancestor
     /// whose parent accepts it (the top level last): one undo step.
     pub(super) fn add_track_below(&mut self, below: u64, kind: PickedInstrument) {
+        self.as_one_undo_step(|app| {
+            if let Some(idx) = app.add_track_of_kind(kind) {
+                app.move_track_below(idx, below);
+            }
+        });
+    }
+
+    /// Moves the new track `idx` to its place under `below` (see [`Self::add_track_below`]);
+    /// the caller holds the undo step.
+    pub(crate) fn move_track_below(&mut self, idx: usize, below: u64) {
         use crate::track_hierarchy::{
             landing_refusal, parent_in, subtree, DropSlot, HierarchyNode,
         };
-        self.as_one_undo_step(|app| {
-            let Some(id) = app
-                .add_track_of_kind(kind)
-                .and_then(|idx| app.tracks.get(idx))
-                .map(|t| t.id)
-            else {
+        let Some(id) = self.tracks.get(idx).map(|t| t.id) else {
+            return;
+        };
+        let mut anchor = below;
+        let parent = loop {
+            let Some(track) = self.tracks.iter().find(|t| t.id == anchor) else {
                 return;
             };
-            let mut anchor = below;
-            let parent = loop {
-                let Some(track) = app.tracks.iter().find(|t| t.id == anchor) else {
-                    return;
-                };
-                let parent = parent_in(&app.tracks, track).map(|p| p.node_id());
-                match parent {
-                    Some(p) if landing_refusal(&app.tracks, id, p).is_some() => anchor = p,
-                    _ => break parent,
-                }
-            };
-            let block = subtree(&app.tracks, anchor);
-            let after = app.tracks.iter().rposition(|t| block.contains(&t.id));
-            let before = app.tracks.iter().skip(after.map_or(0, |at| at + 1));
-            let before = before.map(|t| t.id).find(|t| *t != id);
-            app.drop_tracks(id, DropSlot::At { parent, before });
-        });
+            let parent = parent_in(&self.tracks, track).map(|p| p.node_id());
+            match parent {
+                Some(p) if landing_refusal(&self.tracks, id, p).is_some() => anchor = p,
+                _ => break parent,
+            }
+        };
+        let block = subtree(&self.tracks, anchor);
+        let after = self.tracks.iter().rposition(|t| block.contains(&t.id));
+        let before = self.tracks.iter().skip(after.map_or(0, |at| at + 1));
+        let before = before.map(|t| t.id).find(|t| *t != id);
+        self.drop_tracks(id, DropSlot::At { parent, before });
     }
 
     /// The placed clip's menu while `clip_menu` is set: Open (the clip's
@@ -1373,7 +1389,7 @@ impl SlimphonicApp {
             DragPayload::EffectSlot { .. } => {}
             // A routing connection only means anything on a mixer dot.
             DragPayload::RouteConnection { .. } => {}
-            // Landed as a file (`apply_tracks_pane_actions`), never on a lane.
+            // Makes a track of its own (`apply_tracks_pane_actions`), never on a lane.
             DragPayload::SoundFont(_) => {}
             // Resolved over all rows at once (`track_drop`).
             DragPayload::TrackReorder { .. } => {}

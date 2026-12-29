@@ -2,6 +2,7 @@
 
 use super::navigation_tests::{frame, lists, search_for};
 use super::*;
+use crate::audio_backend::fake::FakeBackend;
 use test_tmp::TestDir;
 
 /// Frames until no index is building; returns the next frame's texts.
@@ -13,6 +14,56 @@ fn indexed(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egui::R
         frame(app, ctx, Vec::new());
     }
     frame(app, ctx, Vec::new())
+}
+
+/// The index has not read the file: a worker does, and what it finds is heard, or said.
+#[test]
+fn a_click_before_the_index_plays_the_soundfont_once_it_is_read_or_says_why_not() {
+    let dir = TestDir::new("slimphonic_sound_font_click");
+    wav_writer::write_wav_f32(&dir.join("hat.wav"), 1, 48_000, &[0.5; 4800]).unwrap();
+    let played = dir.file("played.sfz", "<region> sample=hat.wav key=60\n");
+    let silent = dir.file("silent.sfz", "<region> sample=gone.wav key=60\n");
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.audio = Some(crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap());
+    let click = |app: &mut SlimphonicApp, path: &Path| {
+        app.browser_selection.sample = Some(path.to_path_buf());
+        app.preview_sample(path);
+    };
+    let until = |app: &mut SlimphonicApp, done: &dyn Fn(&SlimphonicApp) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !done(app) {
+            assert!(std::time::Instant::now() < deadline, "never happened");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll_preview_decodes();
+        }
+    };
+    click(&mut app, &played);
+    until(&mut app, &|_| {
+        driver.pump(256);
+        driver.output().iter().any(|sample| *sample != 0.0)
+    });
+    click(&mut app, &silent);
+    until(&mut app, &|app| app.status.text().is_some());
+    assert_eq!(
+        app.status.text(),
+        Some("silent.sfz could not be played: it has no playable sound")
+    );
+}
+
+/// A sound still to arrive is looked for again; a complete answer holds until Rescan.
+#[test]
+fn an_incomplete_soundfont_is_read_again_and_rescan_forgets_the_rest() {
+    let dir = TestDir::new("slimphonic_sound_font_kept");
+    let path = dir.file("a.sfz", "<region> sample=s.wav key=60\n");
+    let size = || read_sound_font(&path).unwrap().size;
+    let text = size();
+    dir.file("s.wav", "12");
+    assert_eq!(size(), text + 2, "the missing sound arrived");
+    dir.file("s.wav", "1234");
+    assert_eq!(size(), text + 2, "kept");
+    SampleDirCache::default().rescan(&dir);
+    assert_eq!(size(), text + 4);
 }
 
 #[test]

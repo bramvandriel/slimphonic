@@ -935,6 +935,8 @@ impl SlimphonicApp {
                                 let rows_end =
                                     rows_origin.y + self.tracks_view.track_layout.content_height();
                                 ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
+                                let under = egui::Rect::everything_below(rows_end);
+                                self.tracks_view.mixer_free = Some(rows_viewport.intersect(under));
                             });
                     });
             });

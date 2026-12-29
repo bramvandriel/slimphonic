@@ -57,7 +57,7 @@ impl SlimphonicApp {
         let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) =
             files.into_iter().partition(|p| FileKind::Kit.is(p));
         for kit in &kits {
-            self.add_drum_kit_track_with_kit(kit);
+            self.add_drum_kit_track_with_kit(kit, None);
         }
         let single = files.len() == 1 && unpacked.is_empty();
         // The files' own target is moot when only a ZIP's contents are left.

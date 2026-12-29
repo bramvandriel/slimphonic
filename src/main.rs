@@ -667,7 +667,7 @@ enum ClipKind {
 #[derive(Clone)]
 enum DragPayload {
     Wav(PathBuf),
-    /// An `.sfz` row of the Samples tab: lands as the same file dropped from the file manager.
+    /// An `.sfz` row of the Samples tab: makes a track of its own where it is let go.
     SoundFont(PathBuf),
     /// A cable pulled from a track's routing endpoint; carries the source
     /// id since a reorder can happen mid-drag.
