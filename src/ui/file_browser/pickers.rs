@@ -59,13 +59,8 @@ pub(super) fn browse_entries(dir: &Path) -> DirEntries {
 /// libraries are actually configured, instead of hand-rolling its own
 /// directory walk from a guessed starting folder (the bug this replaced:
 /// the old per-pad browser started at the *first* library root with no
-/// way to reach any other one). A thin wrapper
-/// over `draw_file_picker` — its own two call sites are untouched by
-/// that genericization (`plans/20260922.PresetManagement.md` section
-/// 4/8 phase 1: the preset browser needs this exact shape too, and this
-/// is the one piece of the sample browser cheap enough to genericize
-/// directly rather than build a parallel copy of). Returns the file
-/// picked this frame, if any.
+/// way to reach any other one). A thin wrapper over `draw_file_picker`.
+/// Returns the file picked this frame, if any.
 pub(crate) fn draw_sample_picker(
     ui: &mut egui::Ui,
     current_dir: &mut PathBuf,
@@ -75,10 +70,6 @@ pub(crate) fn draw_sample_picker(
         .into_iter()
         .map(|e| (e.name, e.path))
         .collect();
-    // `pick_on_double_click: false` (every click picks immediately, same
-    // as always) means the selection this tracks is never actually read
-    // by anything -- a plain scratch local, not backed by `ui.memory`.
-    let mut selected = None;
     draw_file_picker(
         ui,
         current_dir,
@@ -87,15 +78,12 @@ pub(crate) fn draw_sample_picker(
         |p: &Path| FileKind::Audio.is(p),
         icons::SAMPLE,
         "No supported audio files here.",
-        false,
-        false,
-        &mut selected,
     )
 }
 
 /// A folder browser's header row: an up-one-directory button and the
 /// folder's name (its full path on hover).
-pub(super) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
+pub(crate) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
     ui.horizontal(|ui| {
         if is_drive_list(dir) {
             return;
@@ -118,32 +106,10 @@ pub(super) fn dir_up_header(ui: &mut egui::Ui, dir: &mut PathBuf) {
 /// tree filtered by `is_supported` — every bit of behavior `draw_sample_
 /// picker`'s own doc comment describes, minus which libraries/file types
 /// it's for. `libraries` is `(name, root)` pairs rather than a named
-/// type: the sample and preset library-entry shapes are both already
-/// exactly this (`settings::SampleLibraryEntry`, and the equivalent
-/// preset type), so a plain tuple avoids a third, redundant shape purely
-/// for this one call boundary. `file_icon`/`empty_message` are the only
-/// other caller-visible differences (folders always show 📁 regardless
-/// of kind). `strip_file_extension`: whether a listed *file*'s own
-/// extension is hidden from its displayed name (directories never show
-/// one regardless) — `false` for `draw_sample_picker` (a sample's
-/// extension, `.wav` vs `.aiff`, is real information), `true` for a
-/// per-plugin preset picker (`presets::preset_extension`'s own value is
-/// implied by which plugin's browser this is, so showing it on every
-/// row is just noise — requested live, "never show the extension, just
-/// the file name before the dot, for a clean look"). `pick_on_double_
-/// click`: `false` (the Sample picker) keeps a single click picking
-/// immediately, as always; `true` (TriadicSynth's own Load dialog, for
-/// its metadata preview column) makes a single click only update
-/// `selected` (highlighted the same way `plugin_row_ui`/`draw_plugin_
-/// list_section` already highlight a selected plugin row), and a
-/// double click is what actually picks — so the caller can show a
-/// preset's own details before committing to loading it. In that mode
-/// Up/Down also move `selected` through the listed files (unless a text
-/// field has focus), so a caller that acts on the selection (the preset
-/// Load dialog loads it) can be browsed from the keyboard. In every mode
-/// Up/Down walk the folders too, and Enter opens a folder or picks a file.
-/// Returns the file picked (activated) this frame, if any.
-#[allow(clippy::too_many_arguments)]
+/// type. `file_icon`/`empty_message` are the only other caller-visible
+/// differences. A click picks a file; Up/Down walk the rows, and Enter
+/// opens a folder or picks a file. Returns the file picked this frame,
+/// if any.
 pub(crate) fn draw_file_picker(
     ui: &mut egui::Ui,
     current_dir: &mut PathBuf,
@@ -152,9 +118,6 @@ pub(crate) fn draw_file_picker(
     is_supported: impl Fn(&Path) -> bool,
     file_icon: impl Into<icons::RowIcon>,
     empty_message: &str,
-    strip_file_extension: bool,
-    pick_on_double_click: bool,
-    selected: &mut Option<PathBuf>,
 ) -> Option<PathBuf> {
     let file_icon = file_icon.into();
     if !libraries.is_empty() {
@@ -187,14 +150,6 @@ pub(crate) fn draw_file_picker(
     let nav_id = egui::Id::new(("file_picker_nav", &id_salt));
     let mut nav: TreeNav<PathBuf> = ui.data(|d| d.get_temp(nav_id)).unwrap_or_default();
     nav.begin();
-    // A file the caller selected (a preset it preloaded) is where the arrows start.
-    if pick_on_double_click
-        && selected.is_some()
-        && !nav.selected.as_ref().is_some_and(|s| dirs.contains(s))
-    {
-        nav.selected = selected.clone();
-    }
-
     let mut picked = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -216,24 +171,13 @@ pub(crate) fn draw_file_picker(
                 ui.weak(empty_message);
             }
             for file in &files {
-                let shown = if strip_file_extension {
-                    file.file_stem()
-                } else {
-                    file.file_name()
-                };
-                let name = shown.unwrap_or_default().to_string_lossy().to_string();
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
                 let response = nav.row(file.clone(), 0, None, |sel| {
                     selectable_row(ui, sel, active, |ui| {
                         icon_label(ui, file_icon, &name, egui::Sense::click())
                     })
                 });
-                if pick_on_double_click {
-                    match list_click(ui, egui::Id::new(("file_picker", file)), &response) {
-                        ListClick::Double => picked = Some(file.clone()),
-                        ListClick::Single => *selected = Some(file.clone()),
-                        ListClick::None => {}
-                    }
-                } else if response.clicked() {
+                if response.clicked() {
                     picked = Some(file.clone());
                 }
             }
@@ -249,7 +193,6 @@ pub(crate) fn draw_file_picker(
     match nav.selected.clone() {
         Some(path) if out.enter && dirs.contains(&path) => *current_dir = path,
         Some(path) if out.enter => picked = Some(path),
-        Some(path) if out.moved && pick_on_double_click => *selected = Some(path),
         _ => {}
     }
     ui.data_mut(|d| d.insert_temp(nav_id, nav));
@@ -271,7 +214,7 @@ pub(crate) fn shared_cache<V: Send + Sync + 'static>(
 /// The entries of `dir`, kept until the folder's mtime moves (a read and a stat per entry
 /// otherwise); `forget_dir_entries` after the app writes into it. The drive list has no mtime
 /// to watch and is read each time, so a stick plugged in shows.
-pub(super) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEntries> {
+pub(crate) fn cached_listing(ui: &egui::Ui, dir: &Path) -> std::sync::Arc<DirEntries> {
     if is_drive_list(dir) {
         return std::sync::Arc::new(browse_entries(dir));
     }

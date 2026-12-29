@@ -1,12 +1,11 @@
 //! The Slim Groovebox's panel (`plans/20261025.SlimGroovebox.md`, section 4.5): the Drum
-//! Kit's preset bar and kit browser on top, then one compact row per pad, each a
+//! Kit's preset bar on top, then one compact row per pad, each a
 //! Schrittmacher row high, in three blocks on one grid. The sound block (the pad, its
-//! Volume, Pan, Tune and Choke knobs and its Mode pills) is the plugin's parameters and ends
-//! under the bar's Save; the timing block (step, note length, offset, velocity) stands
-//! under "Browse"; the steps block and the row's tool menu end the row, under
-//! Length and the slot buttons. The pattern is host-side (`Track::groovebox`): the panel
-//! edits a working copy and hands it back as one edit with its gesture, so a drag is one
-//! undo step (`SlimphonicApp::apply_groovebox_edit`).
+//! Volume, Pan, Tune and Choke knobs and its Mode pills) is the plugin's parameters; the
+//! timing block (step, note length, offset, velocity) follows it; the steps block and the
+//! row's tool menu end the row, under Length and the slot buttons.
+//! The pattern is host-side (`Track::groovebox`): the panel edits a working copy and hands
+//! it back as one edit with its gesture, so a drag is one undo step (`SlimphonicApp::apply_groovebox_edit`).
 
 use crate::one_shot::{JobPoll, OneShot};
 use crate::texts;
@@ -15,12 +14,12 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::drumkit_ui::{
-    browse_dialog, draw_kit_browser_dialog, draw_pad, envelope_indices, kit_window,
-    plain_pill_button, start_pad_rename, DragState, MODE_BASE_ID, MODE_ENVELOPE, MODE_HELP,
-    MODE_NAMES, PARAM_COUNT, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
+    draw_pad, envelope_indices, kit_window, start_pad_rename, DragState, KitSource, MODE_BASE_ID,
+    MODE_ENVELOPE, MODE_HELP, MODE_NAMES, PARAM_COUNT, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE,
+    SLOT_VOLUME_DB,
 };
 use super::effects_ui::AppDrag;
-use super::preset_ui::{BAR_CELL, BAR_GAP};
+use super::preset_ui::{BAR_CELL, BAR_GAP, BAR_WIDTH};
 use super::widgets::{
     audition_step, button_pill, db_format, knob_control_ui, knob_control_ui_value_in_centre,
     pan_knob_control_ui, pill_width_for, pill_width_tight, release_due_auditions, step_cell_left,
@@ -47,8 +46,6 @@ const ITEM_HEIGHT: f32 = 20.0;
 /// The column header's line.
 const HEADER_HEIGHT: f32 = 16.0;
 const HEADER_FONT_SIZE: f32 = 11.0;
-/// The preset bar's Init, Load, the arrows and Save: "Browse" follows it.
-const PRESET_BAR_WIDTH: f32 = 4.0 * BAR_CELL + 3.0 * BAR_GAP;
 // Each knob column is as wide as its header label (at least the knob).
 const CONTROL_LABELS: [&str; 8] = ["Vol", "Pan", "Tune", "Choke", "Mode", "Len", "Offs", "Vel"];
 /// A Choke knob's positions: none (a dash, to fit inside the knob), then the groups' letters.
@@ -179,7 +176,7 @@ impl Columns {
         };
         let combo = |labels: &[&str]| combo_padded(labels, padding);
         let mode = combo_padded(&MODE_NAMES, MODE_PADDING);
-        // The pad stands under Init and Load, as wide, room for a long pad name.
+        // The pad is two bar buttons wide, room for a long pad name.
         let pad = 2.0 * BAR_CELL + BAR_GAP;
         // Neighbours are an even gap apart; a header wider than its element overhangs
         // into the gap, so the gap grows until two overhangs never meet.
@@ -196,7 +193,7 @@ impl Columns {
         let steps = step_row_size(length, group).x;
         let tool = (width(super::icons::ROW_MENU) + 2.0 * padding).ceil();
         let length_combo = combo(&["32"]);
-        // Clear is as wide as Init, Load and Save.
+        // Clear is as wide as Init and Save.
         let clear_pill = BAR_CELL.max(pill_width_for(ui, &["Clear"]));
         let top_pill = pill_width_for(ui, &["Bake MIDI"]);
         let slot_pill = pill_width_tight(ui, &SLOT_NAMES);
@@ -241,10 +238,10 @@ impl Columns {
     }
 
     /// Where the steps start: after the elements and the outer gap, and never before the
-    /// bar's own buttons (with Browse) and a gap have ended.
+    /// preset bar, the warning mark and a gap have ended.
     fn steps_left(&self) -> f32 {
         let (x, w) = self.controls()[CONTROLS - 1];
-        let bar = PRESET_BAR_WIDTH + BAR_GAP + BAR_CELL + BAR_GAP + self.mark + GAP;
+        let bar = BAR_WIDTH + BAR_GAP + self.mark + GAP;
         (x + w + self.outer).max(bar)
     }
 
@@ -549,36 +546,23 @@ fn top_bar(
         controls: &handle.controls,
         host: ctx.preset_host,
     };
-    let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
     let window = kit_window(handle);
     if super::preset_ui::take_init_done(ui, salt) {
         window.clear(ui.ctx());
         out.init = true;
     }
+    let source = KitSource {
+        target,
+        track,
+        window: &window,
+        shows: MAX_ROWS,
+    };
     let left = ui.cursor().min.x;
     let bar = ui.horizontal(|ui| {
-        // The bar's own width, so a loaded kit's name never pushes Length along.
-        let presets_width = cols.steps_left() - GAP;
-        ui.allocate_ui_with_layout(
-            egui::vec2(presets_width, ITEM_HEIGHT),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                let mut kit_button = |ui: &mut egui::Ui| {
-                    let browse = plain_pill_button(ui, "Browse", BAR_CELL);
-                    #[cfg(test)]
-                    GEOMETRY.note(ui.ctx(), "browse", browse.rect);
-                    if browse
-                        .on_hover_text(texts::text("groovebox.browse"))
-                        .clicked()
-                    {
-                        kit_dialog.toggle(ui);
-                    }
-                    window.problems_mark(ui);
-                };
-                super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
-            },
-        );
+        let mut problems = |ui: &mut egui::Ui| {
+            window.problems_mark(ui);
+        };
+        super::preset_ui::preset_bar(ui, &source, salt, Some(&mut problems));
         let at = left + cols.steps_left() - ui.cursor().min.x;
         if at > 0.0 {
             ui.add_space(at);
@@ -661,7 +645,6 @@ fn top_bar(
     #[cfg(test)]
     GEOMETRY.note(ui.ctx(), "bar", bar.response.rect);
     let _ = bar;
-    draw_kit_browser_dialog(ui, track, &kit_dialog, &window, MAX_ROWS);
 }
 
 /// One line of small weak labels, each centred over its column, and the step numbers

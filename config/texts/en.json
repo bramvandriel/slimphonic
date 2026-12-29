@@ -715,7 +715,6 @@
     "remove_row": "Remove the last row (pad {pad})",
     "add_row": "Add a row: pad {pad}. Drop a sample here to load it onto that pad.",
     "glue": "Glue: the kit bus's compressor, which holds the pads together",
-    "browse": "Browse for more kits: an .sfz or .idf imports its kit",
     "pattern_length": "The pattern's length in sixteenths, for every row and slot",
     "clear": "Empty every row of this slot",
     "slot": "Slot {slot}",

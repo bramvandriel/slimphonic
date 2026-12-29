@@ -1,8 +1,9 @@
 //! The preset bar every bundled instrument panel with presets draws at
-//! its top (Init / Load / Save) and its two dialogs: one implementation,
-//! so a fix reaches every synth at once. Panels hand it a `PresetTarget`
-//! (plugin id, controls and the editor window's `PresetHost`); the file
-//! format lives in `presets.rs`.
+//! its top (arrows, name box, Init, Save) and its Save dialog: one
+//! implementation, so a fix reaches every synth at once. The name box opens
+//! the picker (`preset_picker.rs`). Panels hand it a `PickerSource`, which
+//! for presets alone is the `PresetTarget` (plugin id, controls and the
+//! editor window's `PresetHost`); the file format lives in `presets.rs`.
 //!
 //! A plugin whose presets carry its `clap.state` (`presets::preset_
 //! carries_state`) gets it saved beside the params, and on load the
@@ -14,16 +15,17 @@
 //! state it replaced goes to the window's undo (`PresetHost::state_
 //! replaced`), so one load stays one undo step.
 
-use crate::ui::icons;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui;
 
-use super::file_browser::{draw_file_picker, forget_dir_entries, shared_cache};
-use super::library_dialog::{self, LibraryDialog, LibraryEdit};
-use super::widgets::dialog_popup_with;
+use super::file_browser::FileTest;
+use super::icons;
+use super::library_dialog::LibraryEdit;
+use super::preset_picker::{self, Libraries, PickerSource, Place};
+use super::widgets::{dialog_popup_with, PILL_HEIGHT};
 use crate::load_safety::LoadWarnings;
-use crate::lock::LockIgnorePoison;
 use crate::param_undo::{load_state_as_user_edit, StateAccess};
 use crate::{effects, parameters, presets, settings};
 
@@ -45,8 +47,8 @@ pub(crate) trait PresetHost: StateAccess {
     fn init_state(&self) -> Option<Vec<u8>>;
     /// A state load replaced `before`: the window's undo restores it.
     fn state_replaced(&self, before: Vec<u8>);
-    /// A load or Init changed the bar's own state (the loaded preset's name,
-    /// folder and fields) from `before`: the same undo step restores it.
+    /// A load or Init changed the bar's own state (the loaded preset's file
+    /// and fields) from `before`: the same undo step restores it.
     fn bar_replaced(&self, before: BarSnapshot);
     /// A message for the status bar.
     fn report(&self, message: String);
@@ -74,36 +76,79 @@ fn load_state(target: &PresetTarget<'_>, host: &dyn PresetHost, bytes: &[u8]) ->
 // convention (`drumkit_ui.rs::draw_panel`) rather than a separate
 // `TopBottomPanel` -- Init/Load/Save are just the first row drawn.
 
-/// Info about the preset last loaded or saved this session, so the Save
-/// shortcut pre-fills the dialog with it instead of opening blank, and
-/// so Save knows whether to target the Factory folder directly (see
-/// `presets::save_target_dir`). Never persisted to the project file:
-/// reloading a project only needs the current param values (already
-/// saved in full), not which preset it started from.
+/// What is loaded: the preset last loaded or saved this session, or Init.
+/// The bar shows its name, the Save shortcut pre-fills the dialog from it
+/// instead of opening blank, and Save knows from its folder whether to
+/// target Factory (`presets::save_target_dir`). Never persisted to the
+/// project file: reloading a project only needs the current param values
+/// (already saved in full), not which preset it started from.
 #[derive(Clone, Default, PartialEq, Debug)]
 struct LastPreset {
-    /// The exact directory this preset was loaded from or last saved
-    /// to -- `None` until something's happened this session.
-    source_dir: Option<PathBuf>,
-    name: String,
+    /// The file; `None` after Init.
+    path: Option<PathBuf>,
     author: String,
     category: String,
     comment: String,
 }
 
+impl LastPreset {
+    fn name(&self) -> String {
+        match &self.path {
+            Some(path) => file_name_of(path),
+            None => "Init".to_string(),
+        }
+    }
+
+    /// The bar's line of info.
+    fn info(&self) -> String {
+        [&self.category, &self.author]
+            .into_iter()
+            .filter(|field| !field.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// A preset's or kit's name: its file's, without the extension.
+fn file_name_of(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
 /// The preset bar's state as the editor window's undo keeps it: what a
-/// load or Init replaced, so undo and redo bring back the name shown, the
-/// folder the arrows step from and the Save dialog's pre-fill with the
-/// params. Opaque to everything but this file.
+/// load or Init replaced, so undo and redo bring back the name shown and
+/// the Save dialog's pre-fill with the params. Opaque to everything but
+/// this file.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub(crate) struct BarSnapshot(Option<LastPreset>);
 
 #[cfg(test)]
 impl BarSnapshot {
     /// The shown preset name ("" with none).
-    pub(crate) fn name(&self) -> &str {
-        self.0.as_ref().map_or("", |last| last.name.as_str())
+    pub(crate) fn name(&self) -> String {
+        self.0.as_ref().map_or_else(String::new, LastPreset::name)
     }
+}
+
+/// The loaded file of the bar `last_id`, `None` with none loaded and after Init.
+pub(super) fn loaded_path(ui: &egui::Ui, last_id: egui::Id) -> Option<PathBuf> {
+    ui.memory(|m| m.data.get_temp::<LastPreset>(last_id))?.path
+}
+
+/// Records a load the bar does not read itself (a kit) as what is loaded.
+pub(super) fn show_loaded(
+    ui: &egui::Ui,
+    target: &PresetTarget<'_>,
+    last_id: egui::Id,
+    path: &Path,
+) {
+    let loaded = LastPreset {
+        path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    replace_bar(ui, target, last_id, Some(loaded));
 }
 
 /// Where this viewport's bar keeps its `LastPreset` id: one bar per editor
@@ -189,7 +234,7 @@ struct SaveDraft {
 
 /// Resets every control to the plugin's own declared default
 /// (`EffectControl::default`, the same value a knob's own double-click
-/// reset already uses) -- left of Load, replacing "browse to the
+/// reset already uses), replacing "browse to the
 /// bundled Init preset and load it" ("I do not want people to Load the
 /// init state of our Synth"). Reads straight off each control rather
 /// than applying the bundled `Init.<ext>` file, so it works identically
@@ -202,8 +247,8 @@ fn reset_to_init(ui: &egui::Ui, target: &PresetTarget<'_>, last_id: egui::Id) {
     // The panel's own state (a browse dialog's status line) can't be reached
     // from here: it takes this flag (`take_init_done`) on its next draw.
     ui.memory_mut(|m| m.data.insert_temp(init_done_id(last_id), true));
-    // Init is no preset: the name goes, with the undo step that restores it.
-    replace_bar(ui, target, last_id, None);
+    // Init is no preset: the box says so, with the undo step that restores the name.
+    replace_bar(ui, target, last_id, Some(LastPreset::default()));
     if presets::preset_carries_state(target.plugin_id) {
         if let Some(host) = target.host {
             if let Some(init) = host.init_state() {
@@ -231,23 +276,20 @@ pub(crate) fn take_init_done(ui: &egui::Ui, salt: usize) -> bool {
         .unwrap_or(false)
 }
 
-/// The Init/Load/Save bar itself. Returns the row's own rect so the
-/// panel can add its height back into its total measured size (it's
-/// drawn outside the `ScrollArea` whose own `content_size` that
-/// measurement otherwise relies on).
-///
-/// The bar stands on a grid: Init, Load, the arrow pair and Save are
-/// one `BAR_CELL` each, `BAR_GAP` apart, so on every panel the buttons
-/// line up as the Drum Kit's pads below them do.
+/// The bar itself: arrows around the name box, a line of info, Init and
+/// Save. Returns the row's own rect so the panel can add its height back
+/// into its total measured size (it's drawn outside the `ScrollArea` whose
+/// own `content_size` that measurement otherwise relies on).
 ///
 /// `extra` draws a panel's own button right after Save, one ordinary
-/// item spacing away (on the Drum Kit, level with the Pad Settings pane).
+/// item spacing away (on the Drum Kit, "Export kit…").
 pub(crate) fn preset_bar(
     ui: &mut egui::Ui,
-    target: &PresetTarget<'_>,
+    source: &dyn PickerSource,
     salt: usize,
     extra: Option<&mut dyn FnMut(&mut egui::Ui)>,
 ) -> egui::Rect {
+    let target = source.target();
     let plugin_id = target.plugin_id;
     // A plain `ui.memory().data` boolean, not `egui::Memory`'s own
     // single-slot `open_popup`/`is_popup_open`/`close_popup` -- see
@@ -255,7 +297,6 @@ pub(crate) fn preset_bar(
     // `ComboBox` opened inside a dialog built on that single slot (the
     // Save dialog's own Category dropdown) steals it and closes the
     // whole dialog, reported live.
-    let load_open_id = egui::Id::new((salt, "preset_load_open"));
     let save_open_id = egui::Id::new((salt, "preset_save_open"));
     let draft_id = egui::Id::new((salt, "preset_save_draft"));
     let last_id = egui::Id::new((salt, "preset_last"));
@@ -266,26 +307,48 @@ pub(crate) fn preset_bar(
     ui.horizontal(|ui| {
         let spacing = ui.spacing().item_spacing.x;
         ui.spacing_mut().item_spacing.x = BAR_GAP;
+        // The glyph is centred in half a cell, so the padding (wider than that with the
+        // breathing room) is dropped for the arrows alone.
+        let arrow = (BAR_CELL - BAR_GAP) / 2.0;
+        let padding = ui.spacing().button_padding.x;
+        ui.spacing_mut().button_padding.x = 0.0;
+        let previous = cell_button(ui, PREVIOUS_GLYPH, arrow)
+            .on_hover_text(crate::texts::text("preset.previous"));
+        ui.spacing_mut().button_padding.x = padding;
+        let loaded = ui.memory(|m| m.data.get_temp::<LastPreset>(last_id));
+        let name = loaded.as_ref().map(LastPreset::name);
+        let mut name_box = super::widgets::pill_sized(
+            ui,
+            name.as_deref().unwrap_or("No preset"),
+            egui::vec2(NAME_WIDTH, PILL_HEIGHT),
+            preset_picker::is_open(ui, last_id),
+            crate::theme::palette().daw_accent,
+            true,
+        );
+        if let Some(name) = name {
+            name_box = name_box.on_hover_text(name); // not a text: the preset's own name
+        }
+        ui.spacing_mut().button_padding.x = 0.0;
+        let next =
+            cell_button(ui, NEXT_GLYPH, arrow).on_hover_text(crate::texts::text("preset.next"));
+        ui.spacing_mut().button_padding.x = padding;
+        if previous.clicked() || next.clicked() {
+            preset_picker::step(ui, source, last_id, next.clicked());
+        }
+        if name_box.clicked() {
+            preset_picker::toggle(ui, source, last_id);
+        }
+        preset_picker::draw(ui, &name_box, source, last_id);
+        let info = loaded.map(|loaded| loaded.info()).unwrap_or_default();
+        if !info.is_empty() {
+            ui.label(egui::RichText::new(info).weak());
+        }
         if cell_button(ui, "Init", BAR_CELL)
             .on_hover_text(crate::texts::text("preset.reset_all"))
             .clicked()
         {
             reset_to_init(ui, target, last_id);
         }
-
-        let load_resp = cell_button(ui, "Load", BAR_CELL);
-        if load_resp.clicked() {
-            // Opens with nothing selected: selecting loads, so a stale
-            // selection would make re-clicking that same preset (after
-            // tweaking knobs) a no-op.
-            ui.memory_mut(|m| {
-                m.data.insert_temp(load_open_id, true);
-                m.data
-                    .insert_temp::<Option<PathBuf>>(load_open_id.with("selected"), None);
-            });
-        }
-        draw_load_popup(ui, &load_resp, target, load_open_id, last_id);
-        step_buttons(ui, target, load_open_id, last_id);
 
         let save_resp = cell_button(ui, "Save", BAR_CELL);
         // egui's own platform-abstracted primary modifier: Cmd+S on Mac,
@@ -306,9 +369,10 @@ pub(crate) fn preset_bar(
             } else {
                 last.author.clone()
             };
+            let loaded_from = last.path.as_deref().and_then(Path::parent);
             let draft = SaveDraft {
-                target_dir: presets::save_target_dir(plugin_id, last.source_dir.as_deref()),
-                name: last.name.clone(),
+                target_dir: presets::save_target_dir(plugin_id, loaded_from),
+                name: last.path.as_deref().map(file_name_of).unwrap_or_default(),
                 author,
                 category: last.category.clone(),
                 comment: last.comment.clone(),
@@ -320,18 +384,10 @@ pub(crate) fn preset_bar(
                 m.data.insert_temp(save_open_id, true);
             });
         }
-        draw_save_popup(ui, &save_resp, target, save_open_id, draft_id, last_id);
+        draw_save_popup(ui, &save_resp, source, save_open_id, draft_id, last_id);
         ui.spacing_mut().item_spacing.x = spacing;
         if let Some(extra) = extra {
             extra(ui);
-        }
-        // The loaded (or last saved) preset's name.
-        let name = ui
-            .memory(|m| m.data.get_temp::<LastPreset>(last_id))
-            .map(|l| l.name)
-            .unwrap_or_default();
-        if !name.is_empty() {
-            ui.label(egui::RichText::new(name).weak());
         }
     })
     .response
@@ -343,127 +399,14 @@ pub(crate) fn preset_bar(
 pub(crate) const BAR_CELL: f32 = 56.0 * 1.1;
 /// The gap between bar buttons, the Drum Kit's pad spacing.
 pub(crate) const BAR_GAP: f32 = 6.0;
+/// The name box, the same in every panel; a longer name is cut.
+const NAME_WIDTH: f32 = 220.0;
+/// The bar without its line of info: the arrows around the name box, Init and Save.
+pub(crate) const BAR_WIDTH: f32 = 3.0 * BAR_CELL + 3.0 * BAR_GAP + NAME_WIDTH;
 
 /// A bar button exactly `width` wide.
 fn cell_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
     super::widgets::button_pill(ui, label, false, width)
-}
-
-/// [`cell_button`] that takes no input and does not light up while `enabled` is false.
-fn cell_button_enabled(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    label: &str,
-    width: f32,
-) -> egui::Response {
-    super::widgets::widget_state_scope(ui, super::widgets::WidgetState::active_if(enabled), |ui| {
-        cell_button(ui, label, width)
-    })
-}
-
-/// The folder the arrows step through: the loaded preset's, else the
-/// one the Load dialog is (or would open) on.
-fn step_dir(ui: &egui::Ui, plugin_id: &str, load_open_id: egui::Id, last_id: egui::Id) -> PathBuf {
-    let last: Option<LastPreset> = ui.memory(|m| m.data.get_temp(last_id));
-    last.and_then(|l| l.source_dir)
-        .or_else(|| ui.memory(|m| m.data.get_temp::<PathBuf>(load_open_id.with("dir"))))
-        .unwrap_or_else(|| presets::default_load_dir(plugin_id))
-}
-
-/// The loaded preset's file, from `LastPreset`.
-fn current_preset_path(ui: &egui::Ui, plugin_id: &str, last_id: egui::Id) -> Option<PathBuf> {
-    let last: LastPreset = ui.memory(|m| m.data.get_temp(last_id))?;
-    let dir = last.source_dir?;
-    Some(dir.join(format!(
-        "{}.{}",
-        last.name,
-        presets::preset_extension(plugin_id)
-    )))
-}
-
-/// The presets the arrows step through in `dir`, kept until the folder changes: the filter
-/// and sort over a big folder never run per frame.
-fn step_list(ui: &egui::Ui, plugin_id: &str, dir: &Path) -> std::sync::Arc<Vec<PathBuf>> {
-    let now = ui.input(|i| i.time);
-    let cache = shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui);
-    let mut cache = cache.lock_ignore_poison();
-    cache.sweep(now);
-    // One folder can list differently per plugin, so the key names both; the folder is watched.
-    let key = dir.join(plugin_id);
-    cache
-        .get_or_load_watching(
-            &key,
-            || vec![dir.to_path_buf()],
-            || std::sync::Arc::new(presets::listed_presets(plugin_id, dir)),
-        )
-        .clone()
-}
-
-/// The app wrote a preset into `dir`: the arrows' list and the Load dialog's are read again.
-fn forget_step_list(ui: &egui::Ui, dir: &Path) {
-    shared_cache::<std::sync::Arc<Vec<PathBuf>>>(ui)
-        .lock_ignore_poison()
-        .invalidate(dir);
-    forget_dir_entries(ui, dir);
-}
-
-/// The previous / next preset arrows. A
-/// step loads at once, like a pick in the Load dialog (one undo entry),
-/// through the same list the dialog shows (`presets::step_preset` for the
-/// order: wrapping, from either end with nothing loaded). Disabled with
-/// no presets in the folder.
-fn step_buttons(
-    ui: &mut egui::Ui,
-    target: &PresetTarget<'_>,
-    load_open_id: egui::Id,
-    last_id: egui::Id,
-) {
-    let plugin_id = target.plugin_id;
-    let dir = step_dir(ui, plugin_id, load_open_id, last_id);
-    let list = step_list(ui, plugin_id, &dir);
-    let enabled = !list.is_empty();
-    let mut step = None;
-    // The pair fills one cell, split by the bar's own gap; the glyph is
-    // centred in that width, so the padding (wider than half a cell with
-    // the breathing room) is dropped for the arrows alone.
-    let arrow = (BAR_CELL - BAR_GAP) / 2.0;
-    let padding = ui.spacing().button_padding.x;
-    ui.spacing_mut().button_padding.x = 0.0;
-    if cell_button_enabled(ui, enabled, PREVIOUS_GLYPH, arrow)
-        .on_hover_text(crate::texts::text("preset.previous"))
-        .clicked()
-    {
-        step = Some(false);
-    }
-    if cell_button_enabled(ui, enabled, NEXT_GLYPH, arrow)
-        .on_hover_text(crate::texts::text("preset.next"))
-        .clicked()
-    {
-        step = Some(true);
-    }
-    ui.spacing_mut().button_padding.x = padding;
-    if let Some(forward) = step {
-        step_and_load(ui, target, load_open_id, last_id, forward);
-    }
-}
-
-/// One arrow click: loads the previous or next preset. Lists the folder
-/// afresh (a click is rare), so a file added or removed since the last sweep
-/// is stepped over correctly.
-fn step_and_load(
-    ui: &egui::Ui,
-    target: &PresetTarget<'_>,
-    load_open_id: egui::Id,
-    last_id: egui::Id,
-    forward: bool,
-) -> bool {
-    let plugin_id = target.plugin_id;
-    let dir = step_dir(ui, plugin_id, load_open_id, last_id);
-    forget_step_list(ui, &dir);
-    let list = step_list(ui, plugin_id, &dir);
-    let current = current_preset_path(ui, plugin_id, last_id);
-    presets::step_preset(&list, current.as_deref(), forward)
-        .is_some_and(|path| load_preset_file(ui, &path, target, last_id))
 }
 
 /// The arrow buttons' glyphs (checked present in egui's bundled fonts by
@@ -471,205 +414,92 @@ fn step_and_load(
 const PREVIOUS_GLYPH: &str = "\u{25C2}";
 const NEXT_GLYPH: &str = "\u{25B8}";
 
-/// Which of `libraries` `path` lives under, by name/// Which of `libraries` `path` lives under, by name -- for the Load
-/// dialog's own details column, so a previewed preset's "Library" field
-/// reads the same name its own tab in the browser above uses.
-fn library_containing<'a>(libraries: &'a [(String, PathBuf)], path: &Path) -> Option<&'a str> {
-    libraries
-        .iter()
-        .find(|(_, root)| path.starts_with(root))
-        .map(|(name, _)| name.as_str())
-}
-
 /// The details column's own "label: value" row, blank fields shown as
 /// an em dash rather than an empty gap.
-fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
+pub(super) fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) -> egui::Response {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).weak());
-        ui.label(if value.is_empty() { "—" } else { value });
-    });
+        ui.label(if value.is_empty() { "—" } else { value })
+    })
+    .inner
 }
 
-/// The Load popup: Factory (when it exists), the always-present User
-/// folder, and every configured library, browsed with the same `draw_
-/// file_picker` Drum Kit's own sample browsers use, in a left column;
-/// a right column shows the selected preset's own Library/Name/
-/// Category/Author/Comment. Selecting a preset (a click, or Up/Down via
-/// `draw_file_picker`'s `pick_on_double_click` mode) loads it at once,
-/// overwriting the current sound, so the list can be auditioned while
-/// holding notes; a double click loads it and closes the dialog. There
-/// is no revert: Escape or a click outside just closes. Records the
-/// applied preset as `LastPreset`. Ends with its own "+ Add
-/// library…" flow, matching the Sample browser's own "Add sample
-/// libraries" button at the bottom of its picker -- moved here from
-/// Save, which no longer has any library concept left to add to (Load
-/// is the one place library membership still matters, since it's still
-/// the multi-library browser).
-const LOAD_LEFT_COLUMN_WIDTH: f32 = 240.0;
-const LOAD_RIGHT_COLUMN_WIDTH: f32 = 200.0;
-/// A floor for the preset list (it once shrank to a sliver), sized so the
-/// whole dialog fits inside the synth window: 400px made it 442px tall
-/// against a 358px panel; 267px cuts it by 30% to ~309px (about 13 rows
-/// before scrolling). Guarded by `load_dialog_fits_within_the_synth_panel`.
-const LOAD_PRESET_LIST_MIN_HEIGHT: f32 = 267.0;
-
-pub(crate) fn draw_load_popup(
-    ui: &mut egui::Ui,
-    anchor: &egui::Response,
-    target: &PresetTarget<'_>,
-    open_id: egui::Id,
-    last_id: egui::Id,
-) {
-    let plugin_id = target.plugin_id;
-    let manage_id = open_id.with("manage_libraries");
-    draw_preset_library_dialog(ui, plugin_id, manage_id);
-    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-    if !open {
-        return;
+/// Presets alone: Factory (when it exists), the always-present User folder
+/// and every configured library. The bundled "Init" template is not listed:
+/// the Init button stands in for it.
+impl PickerSource for PresetTarget<'_> {
+    fn target(&self) -> &PresetTarget<'_> {
+        self
     }
 
-    let dir_id = open_id.with("dir");
-    let selected_id = open_id.with("selected");
-    let factory = presets::factory_preset_dir(plugin_id);
-    // The bundled "Init" template is deliberately not offered here any
-    // more -- reset to it via the dedicated Init button left of Load
-    // instead ("I do not want people to Load the init state").
-    let mut libraries: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(factory) = factory {
-        libraries.push(("Factory".to_string(), factory));
+    fn places(&self) -> Vec<Place> {
+        let place = |name: &str, root| Place {
+            name: name.to_string(),
+            root,
+            only_with_files: false,
+        };
+        let factory = presets::factory_preset_dir(self.plugin_id);
+        let mut places: Vec<Place> = factory
+            .map(|dir| place("Factory", dir))
+            .into_iter()
+            .collect();
+        places.push(place("User", presets::user_preset_dir(self.plugin_id)));
+        let libraries = settings::load_preset_libraries(self.plugin_id);
+        places.extend(libraries.into_iter().map(|lib| place(&lib.name, lib.path)));
+        places
     }
-    libraries.push(("User".to_string(), presets::user_preset_dir(plugin_id)));
-    for lib in settings::load_preset_libraries(plugin_id) {
-        libraries.push((lib.name, lib.path));
+
+    fn file_test(&self) -> FileTest {
+        let plugin_id = self.plugin_id.to_string();
+        Arc::new(move |path| presets::is_listed_preset(&plugin_id, path))
     }
 
-    let mut current_dir = ui
-        .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-        .unwrap_or_else(|| presets::default_load_dir(plugin_id));
-    let mut selected: Option<PathBuf> = ui.memory(|m| m.data.get_temp(selected_id)).flatten();
-    let selected_before = selected.clone();
-    let mut open_manage = false;
-    let dialog_width = LOAD_LEFT_COLUMN_WIDTH + LOAD_RIGHT_COLUMN_WIDTH + 24.0;
-    let result = dialog_popup_with(
-        ui,
-        open_id.with("area"),
-        &mut open,
-        anchor,
-        dialog_width,
-        |ui| {
-            ui.horizontal(|ui| {
-                let picked = ui
-                    .vertical(|ui| {
-                        ui.set_width(LOAD_LEFT_COLUMN_WIDTH);
-                        // Reserves a floor for the preset list
-                        // itself, regardless of whatever else (the
-                        // library tabs, the Add-library flow below) sits
-                        // in this same column -- it had shrunk to a
-                        // sliver once that flow grew (reported live).
-                        // `draw_file_picker`'s own `ScrollArea` has no
-                        // height of its own; without a floor here it just
-                        // took whatever was left over.
-                        let picked = ui
-                            .allocate_ui(
-                                egui::vec2(LOAD_LEFT_COLUMN_WIDTH, LOAD_PRESET_LIST_MIN_HEIGHT),
-                                |ui| {
-                                    draw_file_picker(
-                                        ui,
-                                        &mut current_dir,
-                                        open_id.with("scroll"),
-                                        &libraries,
-                                        |path| presets::is_listed_preset(plugin_id, path),
-                                        icons::INSTRUMENT,
-                                        "No presets here.",
-                                        true,
-                                        true,
-                                        &mut selected,
-                                    )
-                                },
-                            )
-                            .inner;
-                        ui.separator();
-                        // The shared libraries dialog opens in its own window,
-                        // so no sub-view nests inside this popup.
-                        if ui.button("Manage libraries…").clicked() {
-                            open_manage = true;
-                        }
-                        picked
-                    })
-                    .inner;
+    fn start_dir(&self) -> PathBuf {
+        presets::default_load_dir(self.plugin_id)
+    }
 
-                ui.separator();
+    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) -> bool {
+        load_preset_file(ui, path, self, last_id)
+    }
 
-                ui.vertical(|ui| {
-                    ui.set_width(LOAD_RIGHT_COLUMN_WIDTH);
-                    ui.strong("Details");
-                    match &selected {
-                        None => {
-                            ui.weak("Select a preset to see its details.");
-                        }
-                        Some(path) => {
-                            let name = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let library = library_containing(&libraries, path).unwrap_or("—");
-                            detail_row(ui, "Library", library);
-                            detail_row(ui, "Name", &name);
-                            match presets::load_preset(path, plugin_id) {
-                                Some(preset) => {
-                                    detail_row(ui, "Category", &preset.category);
-                                    detail_row(ui, "Author", &preset.author);
-                                    ui.label(egui::RichText::new("Comment").weak());
-                                    ui.label(if preset.comment.is_empty() {
-                                        "—"
-                                    } else {
-                                        &preset.comment
-                                    });
-                                }
-                                None => {
-                                    ui.colored_label(
-                                        ui.visuals().error_fg_color,
-                                        "Couldn't read this preset.",
-                                    );
-                                }
-                            }
-                        }
-                    }
+    fn details(&self, ui: &mut egui::Ui, path: &Path, library: &str) {
+        detail_row(ui, "Name", &file_name_of(path));
+        detail_row(ui, "Library", library);
+        match presets::load_preset(path, self.plugin_id) {
+            Some(preset) => {
+                detail_row(ui, "Category", &preset.category);
+                detail_row(ui, "Author", &preset.author);
+                ui.label(egui::RichText::new("Comment").weak());
+                ui.label(if preset.comment.is_empty() {
+                    "—"
+                } else {
+                    &preset.comment
                 });
-
-                picked
-            })
-            .inner
-        },
-    );
-
-    ui.memory_mut(|m| {
-        m.data.insert_temp(dir_id, current_dir.clone());
-        m.data.insert_temp(selected_id, selected.clone());
-    });
-    if open_manage {
-        ui.memory_mut(|m| {
-            m.data.insert_temp(
-                manage_id,
-                Some(LibraryDialog::new_adding(current_dir.clone())),
-            )
-        });
-    }
-
-    // Selecting a preset (click or Up/Down) loads it, so browsing is
-    // auditioning; a double click loads it and closes the dialog.
-    if selected != selected_before {
-        if let Some(path) = &selected {
-            load_preset_file(ui, path, target, last_id);
-        }
-    }
-    if let Some(Some(picked_path)) = result {
-        if load_preset_file(ui, &picked_path, target, last_id) {
-            open = false;
+            }
+            None => {
+                ui.colored_label(ui.visuals().error_fg_color, "Couldn't read this preset.");
+            }
         }
     }
 
-    ui.memory_mut(|m| m.data.insert_temp(open_id, open));
+    fn icon(&self) -> &'static str {
+        icons::INSTRUMENT
+    }
+
+    fn libraries(&self) -> Libraries {
+        Libraries {
+            title: "Preset Libraries",
+            noun: "preset",
+            rows: settings::load_preset_libraries(self.plugin_id)
+                .into_iter()
+                .map(|l| (l.name, l.path))
+                .collect(),
+        }
+    }
+
+    fn edit_libraries(&self, _ctx: &egui::Context, edits: Vec<LibraryEdit>) {
+        apply_preset_library_edits(self.plugin_id, edits);
+    }
 }
 
 /// Applies `edits` to this plugin's preset libraries and saves them.
@@ -698,29 +528,6 @@ pub(crate) fn apply_preset_library_edits(plugin_id: &str, edits: Vec<LibraryEdit
     let _ = settings::save_preset_libraries(plugin_id, &libs);
 }
 
-/// The shared libraries dialog for this plugin's preset libraries, if open.
-fn draw_preset_library_dialog(ui: &egui::Ui, plugin_id: &str, manage_id: egui::Id) {
-    let Some(Some(mut dialog)) = ui.memory(|m| m.data.get_temp::<Option<LibraryDialog>>(manage_id))
-    else {
-        return;
-    };
-    let rows: Vec<(String, PathBuf)> = settings::load_preset_libraries(plugin_id)
-        .into_iter()
-        .map(|l| (l.name, l.path))
-        .collect();
-    let (edits, close) = library_dialog::show_window(
-        ui.ctx(),
-        manage_id,
-        "Preset Libraries",
-        "preset",
-        &mut dialog,
-        &rows,
-    );
-    apply_preset_library_edits(plugin_id, edits);
-    let keep = if close { None } else { Some(dialog) };
-    ui.memory_mut(|m| m.data.insert_temp(manage_id, keep));
-}
-
 /// Applies the preset at `path` to the synth (its state through the
 /// plugin's main-thread half, then its params as plain atomic writes the
 /// audio thread picks up, nothing locked) and records it as `LastPreset`.
@@ -732,10 +539,7 @@ fn load_preset_file(
     target: &PresetTarget<'_>,
     last_id: egui::Id,
 ) -> bool {
-    let name = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let name = file_name_of(path);
     let preset = match presets::read_preset(path, target.plugin_id) {
         Ok(preset) => preset,
         Err(reason) => {
@@ -760,8 +564,7 @@ fn load_preset_file(
         host.report(messages.join(". "));
     }
     let last = LastPreset {
-        source_dir: path.parent().map(|p| p.to_path_buf()),
-        name,
+        path: Some(path.to_path_buf()),
         author: preset.author,
         category: preset.category,
         comment: preset.comment,
@@ -840,7 +643,7 @@ fn validate_and_check_save(draft: &SaveDraft, plugin_id: &str) -> Result<Option<
 /// target_dir` joined with the typed name. A plugin whose presets carry
 /// its state has it read through its main-thread half; failing that, the
 /// save fails rather than writing an incomplete preset.
-fn perform_save(draft: &SaveDraft, target: &PresetTarget<'_>) -> Result<(), String> {
+fn perform_save(draft: &SaveDraft, target: &PresetTarget<'_>) -> Result<PathBuf, String> {
     let plugin_id = target.plugin_id;
     let path = match &draft.confirm_overwrite {
         Some(existing) => existing.clone(),
@@ -869,7 +672,7 @@ fn perform_save(draft: &SaveDraft, target: &PresetTarget<'_>) -> Result<(), Stri
         presets::capture_params(target.controls),
     );
     preset.state = state;
-    presets::save_preset(&path, &preset)
+    presets::save_preset(&path, &preset).map(|()| path)
 }
 
 /// The Save dialog: Name, Author (pre-filled from the remembered
@@ -883,11 +686,12 @@ fn perform_save(draft: &SaveDraft, target: &PresetTarget<'_>) -> Result<(), Stri
 fn draw_save_popup(
     ui: &mut egui::Ui,
     anchor: &egui::Response,
-    target: &PresetTarget<'_>,
+    source: &dyn PickerSource,
     open_id: egui::Id,
     draft_id: egui::Id,
     last_id: egui::Id,
 ) {
+    let target = source.target();
     let plugin_id = target.plugin_id;
     let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
     if !open {
@@ -966,17 +770,16 @@ fn draw_save_popup(
 
     if do_save {
         match perform_save(&draft, target) {
-            Ok(()) => {
+            Ok(path) => {
                 let _ = settings::save_default_preset_author(&draft.author);
                 let last = LastPreset {
-                    source_dir: Some(draft.target_dir.clone()),
-                    name: draft.name.clone(),
+                    path: Some(path),
                     author: draft.author.clone(),
                     category: draft.category.clone(),
                     comment: draft.comment.clone(),
                 };
                 ui.memory_mut(|m| m.data.insert_temp(last_id, last));
-                forget_step_list(ui, &draft.target_dir);
+                preset_picker::forget(ui, source, last_id, &draft.target_dir);
                 close = true;
             }
             Err(e) => draft.error = Some(e),
@@ -1016,7 +819,7 @@ pub(crate) fn painted_texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
 /// Whether `texts` holds the bar's buttons, the arrows included.
 #[cfg(test)]
 pub(crate) fn shows_preset_bar(texts: &[String]) -> bool {
-    ["Init", "Load", "Save", PREVIOUS_GLYPH, NEXT_GLYPH]
+    ["Init", "Save", PREVIOUS_GLYPH, NEXT_GLYPH]
         .iter()
         .all(|label| texts.iter().any(|t| t == label))
 }
@@ -1357,11 +1160,15 @@ mod tests {
         }
     }
 
-    /// The arrows walk the folder's presets in the Load dialog's order,
+    /// The arrows walk the folder's presets in the picker's order,
     /// from the first with nothing loaded, wrapping at the end; each step
     /// is one undo entry. An empty folder steps nowhere.
     #[test]
     fn the_arrows_load_the_next_preset_and_wrap() {
+        crate::settings::with_temp_config_home(arrows_walk_the_user_folder);
+    }
+
+    fn arrows_walk_the_user_folder() {
         let (_app, handle, track) = track_with(
             &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
@@ -1374,7 +1181,7 @@ mod tests {
         };
         let control = &handle.controls[0];
         let at = |t: f32| control.min() + t * (control.max() - control.min());
-        let dir = TestDir::new("preset_ui_arrows");
+        let dir = presets::user_preset_dir(handle.plugin_id());
         let ext = presets::preset_extension(handle.plugin_id());
         for (name, t) in [("B", 0.75), ("A", 0.25)] {
             let preset = presets::PresetFile::new(
@@ -1387,9 +1194,7 @@ mod tests {
             presets::save_preset(&dir.join(format!("{name}.{ext}")), &preset).unwrap();
         }
         let ctx = crate::fonts::context();
-        let open_id = egui::Id::new("arrows_probe");
-        let last_id = open_id.with("last");
-        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), dir.to_path_buf()));
+        let last_id = egui::Id::new("arrows_probe");
         let mut undo = ParamUndo::default();
         undo.bind(target.controls);
         let mut step = |forward: bool| {
@@ -1397,7 +1202,7 @@ mod tests {
             undo.frame(target.controls, GestureInput::default(), || {
                 let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
                     egui::CentralPanel::default().show_inside(ui, |ui| {
-                        loaded = step_and_load(ui, &target, open_id, last_id, forward);
+                        loaded = preset_picker::step(ui, &target, last_id, forward);
                     });
                 });
             });
@@ -1418,12 +1223,11 @@ mod tests {
         assert!(undo.undo(target.controls, None));
         assert_eq!(control.value.get(), at(0.25), "each step is one undo entry");
 
-        let empty = TestDir::new("preset_ui_arrows_empty");
+        std::fs::remove_dir_all(&dir).unwrap();
         let ctx = crate::fonts::context();
-        ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), empty.to_path_buf()));
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                assert!(!step_and_load(ui, &target, open_id, last_id, true));
+                assert!(!preset_picker::step(ui, &target, last_id, true));
             });
         });
     }
@@ -1629,13 +1433,13 @@ mod tests {
             "only the load's own undo reverts it"
         );
 
-        // Init: the name goes; undo brings the preset and its bar back.
+        // Init: the box says so; undo brings the preset and its bar back.
         step(&mut undo, &|ui, t, id| reset_to_init(ui, t, id));
-        assert_eq!(bar_name(&ctx), "");
+        assert_eq!(bar_name(&ctx), "Init");
         assert!(undo.undo(controls, Some(&host)));
         assert_eq!(bar_snapshot(&ctx), after_load, "Init undone");
         assert!(undo.redo(controls, Some(&host)));
-        assert_eq!(bar_name(&ctx), "", "Init redone");
+        assert_eq!(bar_name(&ctx), "Init", "Init redone");
         assert!(undo.undo(controls, Some(&host)));
 
         // The load itself.

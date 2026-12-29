@@ -1,14 +1,18 @@
-//! The Samples search: a per-library name index built off the GUI thread, and the ranked
-//! results memoized per (query, index version), so a frame with nothing new does no work.
+//! The file search of the Samples tab and the preset picker: a per-folder name index built off
+//! the GUI thread, and the ranked results memoized per (query, index version), so a frame with
+//! nothing new does no work.
 
-use super::sample_libraries::read_dir_listing;
-use super::{rank_matches, Path, PathBuf};
+use super::{rank_matches, FileKind, Path, PathBuf};
 use crate::one_shot::{JobPoll, OneShot};
+use crate::polled_cache::read_dir_entries;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// One sample file as the index holds it: its lowercased name for matching.
+/// Which files an index holds; asked on the worker.
+pub(crate) type FileTest = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// One file as the index holds it: its lowercased name for matching.
 pub(super) struct IndexedFile {
     lower: String,
     path: PathBuf,
@@ -49,7 +53,7 @@ struct LibraryIndex {
 
 impl LibraryIndex {
     /// Takes a finished build and starts the next one when asked for or needed.
-    fn advance(&mut self, root: &Path) {
+    fn advance(&mut self, root: &Path, test: &FileTest) {
         if let Some(job) = &self.building {
             match job.poll() {
                 JobPoll::Pending => return,
@@ -64,8 +68,8 @@ impl LibraryIndex {
         }
         if self.stale || self.files.is_none() {
             self.stale = false;
-            let root = root.to_path_buf();
-            match OneShot::spawn("sample-index", move || scan(&root)) {
+            let (root, test) = (root.to_path_buf(), test.clone());
+            match OneShot::spawn("sample-index", move || scan(&root, &test)) {
                 Ok(job) => self.building = Some(job),
                 Err(why) => {
                     eprintln!("{why}");
@@ -76,8 +80,8 @@ impl LibraryIndex {
     }
 }
 
-/// Every sample file under `root`, in natural path order.
-pub(super) fn scan(root: &Path) -> Vec<IndexedFile> {
+/// Every file `test` takes under `root`, in natural path order.
+pub(super) fn scan(root: &Path, test: &FileTest) -> Vec<IndexedFile> {
     let mut paths = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     // Symlinked folders are followed, so a link back up the tree must not loop forever.
@@ -86,9 +90,13 @@ pub(super) fn scan(root: &Path) -> Vec<IndexedFile> {
         if !seen.insert(crate::platform::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())) {
             continue;
         }
-        let (dirs, wavs) = read_dir_listing(&dir);
-        paths.extend(wavs);
-        pending.extend(dirs);
+        for (path, is_dir) in read_dir_entries(&dir) {
+            if is_dir {
+                pending.push(path);
+            } else if test(&path) {
+                paths.push(path);
+            }
+        }
     }
     crate::natural_order::sort_paths(&mut paths);
     paths
@@ -105,28 +113,56 @@ fn file_name(path: &Path) -> &str {
 }
 
 /// The name indexes of every library searched, keyed by root.
-#[derive(Default)]
 pub(crate) struct SampleSearch {
+    test: FileTest,
     libraries: HashMap<PathBuf, LibraryIndex>,
     /// How many times a query was ranked against an index, for the tests.
     #[cfg(test)]
     pub(crate) ranks: usize,
 }
 
+/// The Samples tab's: audio files.
+impl Default for SampleSearch {
+    fn default() -> Self {
+        Self::new(Arc::new(|path| FileKind::Audio.is(path)))
+    }
+}
+
 impl SampleSearch {
+    pub(crate) fn new(test: FileTest) -> Self {
+        Self {
+            test,
+            libraries: HashMap::new(),
+            #[cfg(test)]
+            ranks: 0,
+        }
+    }
+
+    /// Whether this index holds files of `path`'s kind.
+    pub(crate) fn takes(&self, path: &Path) -> bool {
+        (self.test)(path)
+    }
+
+    /// Whether `root` holds a file this index takes; false until its index is built.
+    pub(crate) fn holds(&mut self, root: &Path) -> bool {
+        self.index(root);
+        let files = self.libraries[root].files.as_ref();
+        files.is_some_and(|files| !files.is_empty())
+    }
+
     /// Starts `root`'s index if it has none (a library just added).
     pub(crate) fn index(&mut self, root: &Path) {
         self.libraries
             .entry(root.to_path_buf())
             .or_default()
-            .advance(root);
+            .advance(root, &self.test);
     }
 
     /// The ranked files under `root` matching `query`; the memo answers when neither the query
     /// nor the index moved.
     pub(crate) fn search(&mut self, root: &Path, query: &str) -> SearchResult {
         let library = self.libraries.entry(root.to_path_buf()).or_default();
-        library.advance(root);
+        library.advance(root, &self.test);
         let Some(files) = library.files.clone() else {
             return SearchResult::Indexing;
         };
@@ -181,7 +217,6 @@ impl SampleSearch {
     }
 
     /// Whether any index is still being built, so the GUI keeps polling.
-    #[cfg(test)]
     pub(crate) fn is_indexing(&self) -> bool {
         self.libraries.values().any(|l| l.building.is_some())
     }

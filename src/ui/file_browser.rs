@@ -31,19 +31,21 @@ mod samples_tab;
 
 pub(super) use clips_tab::placed_clip_color;
 pub(super) use navigation::{search_active, selectable_row, TreeNav};
-pub(crate) use navigation::{BrowserSelection, NavItem, NavRow};
+pub(crate) use navigation::{BrowserKeys, BrowserSelection, NavItem, NavRow};
 pub(crate) use pickers::{
-    default_sample_browse_dir, draw_confirm_row, draw_file_picker, draw_folder_browser,
-    draw_folder_list, draw_sample_picker, forget_dir_entries, forget_new_folder_dialog,
-    is_drive_list, shared_cache, FolderPick,
+    cached_listing, default_sample_browse_dir, dir_up_header, draw_confirm_row, draw_file_picker,
+    draw_folder_browser, draw_folder_list, draw_sample_picker, forget_dir_entries,
+    forget_new_folder_dialog, is_drive_list, FolderPick,
 };
 pub(super) use plugin_rows::{
     begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
 };
 pub(super) use sample_libraries::register_heading;
 pub(crate) use sample_libraries::{
-    remap_path, SampleDirCache, SampleLibrary, SAMPLE_LIBRARIES_BUTTON, SAMPLE_LIBRARIES_MENU_ENTRY,
+    queue_sample_library_edits, remap_path, SampleDirCache, SampleLibrary, SAMPLE_LIBRARIES_BUTTON,
+    SAMPLE_LIBRARIES_MENU_ENTRY,
 };
+pub(crate) use sample_search::{FileTest, SampleSearch, SearchResult};
 
 use clips_tab::*;
 use navigation::*;

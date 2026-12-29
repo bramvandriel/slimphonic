@@ -769,9 +769,9 @@ conversation, not ad hoc descriptions like "the left panel":
   Groovebox's pads take their own drops (`drumkit_ui::DragState`): files from the file manager go
   through one function, `drumkit_ui::drop_files_on_pads`. Audio files fill consecutive pads from
   the selected one (the Drum Kit: to pad 16; the Groovebox: to its 16th row, the rows
-  following), the line beside Browse saying "5 files loaded onto pads 3-7; 2 did not fit."; a file
+  following), the Status line saying "5 files loaded onto pads 3-7; 2 did not fit."; a file
   that is neither audio nor a kit is refused by name ("x.txt is not an audio file or a kit.");
-  a kit file (either panel) imports the kit as "Browse for a Drum Kit" does and wins over any
+  a kit file (either panel) imports the kit as a pick in the preset picker does and wins over any
   other file in the drop, which the line names as ignored (the Groovebox adds how many of the
   kit's pads it has no row for). Pad loads are not undo steps (they mark the project changed). A
   Browser drag still lands on the pad under the pointer (`draw_pad`).
@@ -1290,6 +1290,25 @@ project's key when enough of the sample lies in it (`chords::names_follow_key`),
   through the window's parameter undo or a slice-table edit through app undo
   (`edit_history::UndoLanes`); the clip Create MIDI clip placed is left to the main window's undo.
 
+## The preset bar and picker
+
+Triadic Synth, Drum Kit, Groovebox, Schrittmacher and Luthier draw one bar (`ui/preset_ui.rs`):
+◂, the name box (one width, 220 pt, a longer name cut and shown whole on hover; "No preset", or
+"Init" after Init), ▸, the preset's category and author, Init, Save. The name box opens the picker
+under it (`ui/preset_picker.rs`): "Where" (Factory, User, the preset libraries added by the user),
+a Filter field over the list, the details of the pick. A subfolder is a row that opens. With text
+in the filter the list holds the hits of every folder of "Where", subfolders included, each with
+its folder. A click or Up/Down loads at once, a double click or Enter also closes, Escape clears
+the filter and then closes; the arrows of the bar step through the list as it stands, filter
+included (never opened: the loaded preset's folder). "Manage libraries…" opens the plugin's
+preset libraries.
+
+The Drum Kit and the Groovebox list kits (`.sfz`, `.idf`) too (`drumkit_ui/kit_source.rs`):
+"Where" adds the bundled kits and, once they show a preset or kit, the sample libraries and the
+Online libraries' download folders; "Manage libraries…" is the Browser's sample libraries dialog.
+A picked kit is imported, one undo step; a picked `.sfz` is that file, a picked `.idf` names the
+pads of the `.sfz` with its own name, else of the first.
+
 ## The Drum Kit's panel
 
 `ui/drumkit_ui.rs`: the preset bar, the 4x4 grid of pads, the Pad settings.
@@ -1302,8 +1321,8 @@ the app's Status bar as an Info, with, after a kit import or drop, "This window 
 other 8 play but are not shown." (`hidden_pads_line`, the one home of the count and the sentence,
 shared with the Groovebox and Send to Drum Kit); the plugin's own warnings and failures (a kit's
 `LoadWarnings`, a file that would not load, "not audio files or kits", "No .sfz file found")
-wait behind an orange warning mark (`widgets::callout`) right after "Browse" in the preset bar,
-shared with the Groovebox. A result with only problems sends a short Warn to the Status bar.
+wait behind an orange warning mark (`widgets::callout`) after the preset bar's buttons (on the
+Drum Kit after "Export kit…"), as on the Groovebox. A result with only problems sends a short Warn to the Status bar.
 Hovering the mark shows the text; a click opens it under the mark until a click outside or
 Escape, and closing it drops the message and the mark; a new problem replaces an unread one;
 Init clears both. The selected pad is 1-16; a stored one beyond is clamped. Only pads

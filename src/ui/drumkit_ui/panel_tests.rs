@@ -576,23 +576,23 @@ fn a_dropped_sample_that_fails_shows_the_mark_and_one_that_loads_does_not() {
     assert!(!rig.has("Could not load bad.wav."));
 }
 
-/// The mark sits right after the kit button, inside the panel's measured width, and the panel's
+/// The mark sits right after "Export kit…", inside the panel's measured width, and the panel's
 /// own rows do not move when it arrives.
 #[test]
-fn the_mark_follows_browse_inside_the_measured_width_and_moves_nothing() {
+fn the_mark_follows_export_inside_the_measured_width_and_moves_nothing() {
     let mut rig = Rig::new("mark_place");
-    let before = rig.at("Browse for more kits");
+    let before = rig.at("Export kit…");
     let pad_before = rig.at("1");
     post_problems(&mut rig, &["a problem"]);
     let mark = rig.mark().expect("the mark");
-    let kits = find_text(&rig.shapes, "Browse for more kits").expect("the kit button");
-    assert!(mark.min.x >= kits.max.x, "{mark:?} {kits:?}");
+    let export = find_text(&rig.shapes, "Export kit…").expect("the export button");
+    assert!(mark.min.x >= export.max.x, "{mark:?} {export:?}");
     assert!(
-        (mark.center().y - kits.center().y).abs() < 4.0,
-        "{mark:?} {kits:?}"
+        (mark.center().y - export.center().y).abs() < 4.0,
+        "{mark:?} {export:?}"
     );
     assert!(mark.max.x < measure_panel_size().x, "{mark:?}");
-    assert_eq!(rig.at("Browse for more kits"), before);
+    assert_eq!(rig.at("Export kit…"), before);
     assert_eq!(rig.at("1"), pad_before, "the pads stay where they were");
 }
 

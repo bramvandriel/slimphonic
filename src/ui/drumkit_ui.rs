@@ -12,6 +12,7 @@
 //! unlike the app's own `DragPayload`).
 
 use crate::texts;
+#[cfg(test)]
 use crate::ui::icons;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +42,7 @@ use clap_abi::{
 };
 
 mod kit_report;
+mod kit_source;
 #[cfg(test)]
 mod panel_tests;
 mod sfz_export;
@@ -49,6 +51,7 @@ mod sfz_export_tests;
 mod sfz_import;
 use crate::{name_color, truncate_label, InstrumentHandle};
 pub(crate) use kit_report::{kit_window, KitOutcome, KitWindow};
+pub(crate) use kit_source::KitSource;
 
 /// The pads the panel shows, and the ones with parameters of their own (the plugin's
 /// `PAD_COUNT`); a kit's later pads play at the defaults on their layers' own settings (B28).
@@ -57,8 +60,7 @@ pub(crate) const PAD_COUNT: usize = clap_abi::CLAP_DRUMKIT_PAD_COUNT as usize;
 /// `FIRST_PAD_NOTE` exactly.
 const FIRST_PAD_NOTE: u8 = 36;
 /// A pad tile's side (56 px + 10 %, room for each pad's envelope in Pad
-/// Settings) and the gap between tiles: the preset bar's own grid, so its
-/// buttons stand exactly over the pads.
+/// Settings) and the gap between tiles: the preset bar's button grid.
 const PAD_SIZE: f32 = super::preset_ui::BAR_CELL;
 const PAD_SPACING: f32 = super::preset_ui::BAR_GAP;
 /// The rename field's inner margin, inside the pad's own rect.
@@ -287,16 +289,6 @@ pub(crate) fn set_pad_name(track: &Arc<crate::audio::TrackHandle>, pad: usize, n
         .unwrap_or(false)
 }
 
-/// The default folder for "Browse for a Drum Kit…": `assets/drumkits` under the
-/// resources root if it exists, else home, else `.`.
-fn default_drumkit_browse_dir() -> PathBuf {
-    let project_default = crate::plugin_library::resources_root().join("assets/drumkits");
-    if project_default.is_dir() {
-        return project_default;
-    }
-    home_or_here()
-}
-
 /// The user's home folder, else the working directory.
 fn home_or_here() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -313,9 +305,9 @@ pub(super) fn kit_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Imports a kit from `picked`'s directory: an `.sfz` for samples
-/// (preferring one named "full_kit") and an `.idf` for names, whichever
-/// file was clicked. Returns a status message. `load_guarded`-wrapped:
+/// Imports the kit `picked` names: that `.sfz` for samples and an `.idf`
+/// beside it for names, or a picked `.idf` and the `.sfz` beside it.
+/// Returns a status message. `load_guarded`-wrapped:
 /// a genuinely unexpected panic while parsing/loading becomes a clean
 /// status message instead of taking the process down.
 #[cfg(test)]
@@ -375,7 +367,7 @@ pub(crate) fn hidden_pads_line(
 /// What a kit window's busy job does (`BusyJob::Kit`); `shows` is how many pads the window
 /// shows, for the line naming the ones it does not (`hidden_pads_line`).
 pub(crate) enum KitWork {
-    /// Import the kit `import_kit_from_dir` finds beside this file.
+    /// Import the kit this file names (`import_kit`).
     Import { file: PathBuf, shows: usize },
     /// `drop_files_on_pads`.
     Drop {
@@ -446,7 +438,7 @@ pub(crate) fn run_kit_work(
 
 /// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
 /// rule for both, and returns what was done and what went wrong. Nothing is opened before its extension
-/// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit_from_dir`)
+/// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit`)
 /// and every other file is named as ignored. Otherwise the audio files load onto consecutive
 /// pads from `pads.start`, up to `pads.end` (the window's last pad or row); those that do not
 /// fit are counted, any file that is not audio is refused by name. Pad loads mark the project
@@ -539,20 +531,16 @@ fn import_kit_from_dir_impl(
         ));
     };
     let files = kit_files(dir);
-    let sfz_files: Vec<&PathBuf> = files
-        .iter()
-        .filter(|p| has_extension(p, &["sfz"]))
-        .collect();
-    let sfz_path = sfz_files
-        .iter()
-        .find(|p| {
-            p.file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.to_lowercase().contains("full_kit"))
-        })
-        .or(sfz_files.first())
-        .map(|p| (*p).clone());
-    let idf_path = files.iter().find(|p| has_extension(p, &["idf"])).cloned();
+    let of = |extension: &'static str| files.iter().filter(move |p| has_extension(p, &[extension]));
+    // A picked `.sfz` is the kit; a picked `.idf` names the pads of the `.sfz` beside it with
+    // its own name, else of the first.
+    let (sfz_path, idf_path) = if has_extension(picked, &["idf"]) {
+        let same = of("sfz").find(|p| p.file_stem() == picked.file_stem());
+        let sfz = same.or_else(|| of("sfz").next()).cloned();
+        (sfz, Some(picked.to_path_buf()))
+    } else {
+        (Some(picked.to_path_buf()), of("idf").next().cloned())
+    };
 
     let Some(sfz_path) = sfz_path else {
         return Err(KitOutcome::problem(
@@ -979,7 +967,6 @@ pub(crate) fn draw_panel(
         host: preset_host,
     };
     let salt = Arc::as_ptr(handle) as usize;
-    let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
     let export_dialog = browse_dialog(handle, "drumkit_kit_export");
     let sample_dialog = browse_dialog(handle, "drumkit_sample_browser");
     let window = kit_window(handle);
@@ -988,9 +975,6 @@ pub(crate) fn draw_panel(
         window.clear(ui.ctx());
     }
     let mut kit_button = |ui: &mut egui::Ui| {
-        if plain_pill_button(ui, "Browse for more kits", 0.0).clicked() {
-            kit_dialog.toggle(ui);
-        }
         let empty = track.note_names_cached().is_empty();
         widget_state_scope_why(
             ui,
@@ -1006,9 +990,14 @@ pub(crate) fn draw_panel(
         );
         window.problems_mark(ui);
     };
-    super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
+    let source = KitSource {
+        target,
+        track,
+        window: &window,
+        shows: PAD_COUNT,
+    };
+    super::preset_ui::preset_bar(ui, &source, salt, Some(&mut kit_button));
     top_row_gap(ui);
-    draw_kit_browser_dialog(ui, track, &kit_dialog, &window, PAD_COUNT);
     draw_kit_export_dialog(ui, handle, track, &export_dialog, &window);
     draw_sample_browser_dialog(ui, track, &sample_dialog, &window, selected_pad);
 
@@ -1451,49 +1440,6 @@ pub(crate) fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -
 /// the panel, the preset bar's button and Pad Settings all reach it.
 pub(crate) fn browse_dialog(handle: &Arc<InstrumentHandle>, key: &str) -> BrowseDialog {
     BrowseDialog::at(egui::Id::new((key, Arc::as_ptr(handle) as usize)))
-}
-
-/// The drum kit folder browser dialog (`BrowseDialog`), opened by "Browse
-/// for more kits": clicking an `.sfz` or `.idf` imports its kit.
-pub(crate) fn draw_kit_browser_dialog(
-    ui: &mut egui::Ui,
-    track: &Arc<crate::audio::TrackHandle>,
-    dialog: &BrowseDialog,
-    window: &KitWindow,
-    shows: usize,
-) {
-    // Salted with `track`'s pointer: two editors can each have this open.
-    let viewport_id =
-        egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
-    let dir_id = ui.id().with("drumkit_browser_dir");
-    let picked = dialog.show(ui, viewport_id, "Browse for a Drum Kit", |ui| {
-        let mut dir = ui
-            .memory(|m| m.data.get_temp::<PathBuf>(dir_id))
-            .unwrap_or_else(default_drumkit_browse_dir);
-        // Either an .sfz or an .idf imports the same kit.
-        let picked = super::file_browser::draw_file_picker(
-            ui,
-            &mut dir,
-            "drumkit_browse_scroll",
-            &[],
-            |p: &Path| FileKind::Kit.is(p),
-            icons::DRUM_KIT,
-            "Nothing here.",
-            false,
-            false,
-            &mut None,
-        );
-        ui.memory_mut(|m| m.data.insert_temp(dir_id, dir));
-        picked
-    });
-    if let Some(file) = picked {
-        run_kit_work(
-            ui.ctx(),
-            track,
-            window.clone(),
-            KitWork::Import { file, shows },
-        );
-    }
 }
 
 /// The export dialog's state: the folder shown and the name. Cleared at each open (the
@@ -2180,57 +2126,6 @@ mod layout_tests {
                 .all(|(.., elided)| !elided),
             "no pill cut short"
         );
-    }
-
-    /// Init, Load, the arrow pair and Save stand exactly over the four pad
-    /// columns, split by the pads' own spacing.
-    #[test]
-    fn the_preset_bar_buttons_stand_over_the_pad_columns() {
-        let handle = probe_handle();
-        let track = crate::audio::TrackHandle::new(1);
-        let ctx = crate::fonts::context();
-        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_panel(ui, &handle, &track, None, None);
-            });
-        });
-        let arrow = (PAD_SIZE - PAD_SPACING) / 2.0;
-        let mut pads: Vec<egui::Rect> = Vec::new();
-        let mut buttons: Vec<egui::Rect> = Vec::new();
-        for clipped in &out.shapes {
-            walk_rects(&clipped.shape, &mut |rect, _| {
-                let wide = |w: f32| (rect.width() - w).abs() < 0.05;
-                if wide(PAD_SIZE) && (rect.height() - PAD_SIZE).abs() < 0.01 {
-                    pads.push(rect);
-                } else if (wide(PAD_SIZE) || wide(arrow)) && rect.height() < PAD_SIZE / 2.0 {
-                    buttons.push(rect);
-                }
-            });
-        }
-        let mut columns: Vec<(f32, f32)> = pads.iter().map(|r| (r.min.x, r.max.x)).collect();
-        columns.sort_by(|a, b| a.0.total_cmp(&b.0));
-        columns.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01);
-        assert_eq!(columns.len(), 4, "{columns:?}");
-        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        buttons.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 0.01);
-        assert_eq!(
-            buttons.len(),
-            5,
-            "Init, Load, two arrows, Save: {buttons:?}"
-        );
-        let cells = [
-            (buttons[0].min.x, buttons[0].max.x),
-            (buttons[1].min.x, buttons[1].max.x),
-            (buttons[2].min.x, buttons[3].max.x),
-            (buttons[4].min.x, buttons[4].max.x),
-        ];
-        for (cell, column) in cells.iter().zip(&columns) {
-            assert!(
-                (cell.0 - column.0).abs() < 0.05 && (cell.1 - column.1).abs() < 0.05,
-                "{cells:?} over {columns:?}"
-            );
-        }
-        assert!((buttons[3].min.x - buttons[2].max.x - PAD_SPACING).abs() < 0.01);
     }
 
     /// The pad tiles are 10 % larger than the 56 px they were, both panes
@@ -3213,25 +3108,6 @@ mod wilco_w15_tests {
         assert!(texts_at(&out, "1")
             .iter()
             .any(|r| bottom_left.contains_rect(*r)));
-    }
-
-    /// "Browse for more kits" sits on the preset bar's row, right of Save.
-    #[test]
-    fn browse_for_more_kits_sits_right_of_save() {
-        let handle = probe_handle();
-        let track = crate::audio::TrackHandle::new(1);
-        let ctx = crate::fonts::context();
-        let mut draw = |ui: &mut egui::Ui| {
-            draw_panel(ui, &handle, &track, None, None);
-        };
-        let out = accent_frame(&ctx, Vec::new(), &mut draw);
-        let save = find_text(&out.shapes, "Save").expect("Save");
-        let kits = find_text(&out.shapes, "Browse for more kits").expect("the kit button");
-        assert!(kits.min.x >= save.max.x + 16.0, "{save:?} {kits:?}");
-        assert!(
-            (kits.center().y - save.center().y).abs() < 4.0,
-            "{save:?} {kits:?}"
-        );
     }
 
     /// Init drops the problem a kit import left unread, and the line still waiting for the Status bar.

@@ -1,11 +1,30 @@
 //! Sample libraries: `SampleLibrary`, path remapping, the cached directory listing, the Samples tab
 //! tree, the libraries manager window and its edits.
 
+use super::super::library_dialog::LibraryEdit;
 use super::sample_search::{SampleSearch, SearchHit, SearchResult};
 use super::*;
 use crate::polled_cache::{read_dir_entries, PolledCache};
 use crate::ui::widgets::icon_label_after;
 use crate::ui::widgets::MenuUntilClosedExt;
+
+fn queued_edits_id() -> egui::Id {
+    egui::Id::new("queued_sample_library_edits")
+}
+
+/// Edits of the sample libraries made outside the app's own dialog (a plugin window): the app
+/// holds the list, so it applies them on its next frame.
+pub(crate) fn queue_sample_library_edits(ctx: &egui::Context, edits: Vec<LibraryEdit>) {
+    if edits.is_empty() {
+        return;
+    }
+    let id = queued_edits_id();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<LibraryEdit>>(id)
+            .extend(edits)
+    });
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
 
 /// One configured sample-library root, shown on the Samples tab as a
 /// collapsible tree; `name`/`root` are persisted, `expanded` (the
@@ -561,8 +580,11 @@ impl SlimphonicApp {
         }
     }
 
-    /// The shared libraries dialog for the sample libraries, if open.
+    /// The shared libraries dialog for the sample libraries, if open, after the edits a plugin
+    /// window's picker queued.
     pub(crate) fn draw_sample_library_manager_window(&mut self, ctx: &egui::Context) {
+        let queued = ctx.data_mut(|d| d.remove_temp::<Vec<LibraryEdit>>(queued_edits_id()));
+        self.apply_sample_library_edits(queued.unwrap_or_default());
         let Some(dialog) = &mut self.sample_library_manager else {
             return;
         };
@@ -579,34 +601,21 @@ impl SlimphonicApp {
             dialog,
             &rows,
         );
-        let added: Vec<PathBuf> = edits
-            .iter()
-            .filter_map(|e| match e {
-                super::super::library_dialog::LibraryEdit::Add { path, .. } => Some(path.clone()),
-                _ => None,
-            })
-            .collect();
         self.apply_sample_library_edits(edits);
-        for root in &added {
-            self.sample_dir_cache.search.index(root);
-        }
         if close {
             self.sample_library_manager = None;
         }
     }
 
     /// Applies the dialog's edits to `sample_libraries` and persists them.
-    pub(crate) fn apply_sample_library_edits(
-        &mut self,
-        edits: Vec<super::super::library_dialog::LibraryEdit>,
-    ) {
-        use super::super::library_dialog::LibraryEdit;
+    pub(crate) fn apply_sample_library_edits(&mut self, edits: Vec<LibraryEdit>) {
         if edits.is_empty() {
             return;
         }
         for edit in edits {
             match edit {
                 LibraryEdit::Add { name, path } => {
+                    self.sample_dir_cache.search.index(&path);
                     self.sample_libraries.push(SampleLibrary::new(name, path));
                 }
                 LibraryEdit::Rename { index, name } => {

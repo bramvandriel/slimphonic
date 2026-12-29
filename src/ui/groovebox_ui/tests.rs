@@ -734,12 +734,10 @@ fn columns(w: &Window) -> Columns {
 }
 
 #[test]
-fn browse_and_clear_are_as_wide_as_init() {
+fn clear_is_as_wide_as_init() {
     let w = Window::new();
-    for what in ["browse", "clear"] {
-        let width = w.rect(what).width();
-        assert!((width - BAR_CELL).abs() < 0.5, "{what} is {width}");
-    }
+    let width = w.rect("clear").width();
+    assert!((width - BAR_CELL).abs() < 0.5, "clear is {width}");
 }
 
 #[test]
@@ -839,7 +837,7 @@ fn init_resets_rows_and_steps_and_undo_restores_them() {
     assert!(named(&w));
     w.plain(Vec::new());
     let before = w.groovebox();
-    let init = w.rect("bar").left_top() + egui::vec2(6.0, 6.0);
+    let init = w.text_rect("Init").center();
     w.click(init);
     w.plain(Vec::new());
     let after = w.groovebox();
@@ -1184,14 +1182,11 @@ fn a_kit_import_with_warnings_fits_the_measured_window_and_marks_the_problems() 
         "no message row"
     );
     let mark = w.text_rect(icons::WARNING);
-    let browse = w.rect("browse");
+    let save = w.text_rect("Save");
+    assert!(mark.min.x >= save.max.x, "after Save: {save:?} {mark:?}");
     assert!(
-        mark.min.x >= browse.max.x,
-        "after Browse: {browse:?} {mark:?}"
-    );
-    assert!(
-        (mark.center().y - browse.center().y).abs() < 4.0,
-        "{browse:?} {mark:?}"
+        (mark.center().y - save.center().y).abs() < 4.0,
+        "{save:?} {mark:?}"
     );
     let cols = columns(&w);
     assert!(

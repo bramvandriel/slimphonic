@@ -1150,13 +1150,13 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
 
     // Init: no preset any more; undo brings the loaded one and its name back.
     w.click_label("Init");
-    assert_eq!(w.bar_name(), "");
+    assert_eq!(w.bar_name(), "Init");
     assert_eq!(w.generator(), initial);
     w.ctrl_z();
     assert_eq!(w.generator(), loaded);
     assert_eq!(crate::ui::preset_ui::bar_snapshot(&w.ctx), after_load);
     w.ctrl_y();
-    assert_eq!(w.bar_name(), "", "Init redone");
+    assert_eq!(w.bar_name(), "Init", "Init redone");
     w.ctrl_z();
 
     // The load.

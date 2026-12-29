@@ -360,7 +360,7 @@ pub(crate) fn factory_preset_dir(plugin_id: &str) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// Whether the Load dialog lists `path` for `plugin_id`: a preset file
+/// Whether the preset picker lists `path` for `plugin_id`: a preset file
 /// of that plugin, but not the bundled Factory `Init` (the Init button
 /// stands in for it). The arrows step through the same list.
 pub(crate) fn is_listed_preset(plugin_id: &str, path: &Path) -> bool {
@@ -369,8 +369,9 @@ pub(crate) fn is_listed_preset(plugin_id: &str, path: &Path) -> bool {
     is_preset_file(plugin_id, path) && factory_init.as_deref() != Some(path)
 }
 
-/// The presets the Load dialog lists in `dir` (no subfolders), in its
-/// order: sorted by path, as `file_browser::draw_file_picker` sorts.
+/// The presets listed in `dir` (no subfolders), sorted by path: what the
+/// tests of the bundled presets walk.
+#[cfg(test)]
 pub(crate) fn listed_presets(plugin_id: &str, dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = crate::polled_cache::read_dir_entries(dir)
         .into_iter()
@@ -381,18 +382,17 @@ pub(crate) fn listed_presets(plugin_id: &str, dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The folder the Load dialog opens on before it has been browsed: its
-/// first library, Factory when there is one, else User.
+/// The folder the picker opens on before it has been browsed: Factory
+/// when there is one, else User.
 pub(crate) fn default_load_dir(plugin_id: &str) -> PathBuf {
     factory_preset_dir(plugin_id).unwrap_or_else(|| user_preset_dir(plugin_id))
 }
 
-/// The preset the bar's arrows load next in `list` (sorted, as
-/// `listed_presets` returns it): the one after `current` (`forward`) or
-/// before it, wrapping around at either end. With nothing loaded, forward
-/// is the first and back the last; a `current` no longer in the list
-/// (renamed, deleted) steps from where it would sort. `None` for an
-/// empty list.
+/// The preset the bar's arrows load next in `list` (in the picker's
+/// order): the one after `current` (`forward`) or before it, wrapping
+/// around at either end. With nothing loaded, forward is the first and
+/// back the last; a `current` not in the list (renamed, deleted, filtered
+/// out) steps from where it would sort. `None` for an empty list.
 pub(crate) fn step_preset(
     list: &[PathBuf],
     current: Option<&Path>,
@@ -402,7 +402,11 @@ pub(crate) fn step_preset(
     if n == 0 {
         return None;
     }
-    let index = match current.map(|c| list.binary_search_by(|p| p.as_path().cmp(c))) {
+    let found = current.map(|c| {
+        let at = list.iter().position(|p| p == c);
+        at.ok_or_else(|| list.partition_point(|p| p.as_path() < c))
+    });
+    let index = match found {
         None if forward => 0,
         None => n - 1,
         Some(Ok(i)) if forward => (i + 1) % n,

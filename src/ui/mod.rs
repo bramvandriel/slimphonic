@@ -59,6 +59,7 @@ pub(crate) mod parametric_eq_ui;
 pub(crate) mod play_helpers_ui;
 pub(crate) mod plugin_facts;
 mod plugin_manager;
+mod preset_picker;
 pub(crate) mod preset_ui;
 mod reverb_ui;
 pub(crate) mod sampler_ui;

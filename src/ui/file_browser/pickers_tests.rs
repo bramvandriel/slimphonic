@@ -45,20 +45,8 @@ fn the_drive_list_shows_every_drive_and_enter_opens_one() {
             pick = draw_folder_list(ui, Path::new(""), "f", |_, name| name, |_| true, None);
         });
         let files = crate::headless_frame::run_frame(&ctx, input(), |ui| {
-            let (icon, none) = (icons::SAMPLE, &mut None);
             let any = |_: &Path| true;
-            draw_file_picker(
-                ui,
-                &mut file_dir,
-                "p",
-                &[],
-                any,
-                icon,
-                "",
-                false,
-                false,
-                none,
-            );
+            draw_file_picker(ui, &mut file_dir, "p", &[], any, icons::SAMPLE, "");
         });
         for drive in drives() {
             let name = drive.display().to_string();

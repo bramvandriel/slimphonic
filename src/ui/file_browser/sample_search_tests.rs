@@ -201,7 +201,8 @@ fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     std::fs::create_dir_all(rig.0.join("a")).unwrap();
     rig.wav("a/kick.wav");
     std::os::unix::fs::symlink(rig.0.path(), rig.0.join("a/up")).unwrap();
-    let files = super::sample_search::scan(rig.0.path());
+    let audio: super::FileTest = std::sync::Arc::new(|path: &Path| FileKind::Audio.is(path));
+    let files = super::sample_search::scan(rig.0.path(), &audio);
     assert_eq!(files.len(), 1, "the looped folder is walked once");
 }
 

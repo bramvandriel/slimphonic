@@ -828,9 +828,6 @@ fn load_preset_file_pill(ui: &mut egui::Ui) -> Option<PathBuf> {
             |_: &Path| true,
             super::super::icons::INSTRUMENT,
             "Nothing here.",
-            false,
-            false,
-            &mut None,
         );
         ui.memory_mut(|m| m.data.insert_temp(dir_id, dir));
         picked

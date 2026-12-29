@@ -169,7 +169,6 @@ fn plugin_extension(format: PluginFormat) -> &'static str {
 
 /// The folder browser of the Locate picker: folders and the files of one plugin format.
 fn draw_plugin_file_list(ui: &mut egui::Ui, dir: &mut PathBuf, extension: &str) -> Option<PathBuf> {
-    let mut selected = None;
     super::file_browser::draw_file_picker(
         ui,
         dir,
@@ -181,9 +180,6 @@ fn draw_plugin_file_list(ui: &mut egui::Ui, dir: &mut PathBuf, extension: &str) 
         },
         icons::PaintedIcon::Plug,
         "No plugin files here.",
-        false,
-        false,
-        &mut selected,
     )
 }
 
