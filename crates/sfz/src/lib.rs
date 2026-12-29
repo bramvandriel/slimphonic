@@ -9,10 +9,11 @@
 //! velocity curve, start offset and end. Every other opcode is counted in
 //! [`SfzInstrument::unsupported`], so a caller can say what a file asks
 //! for that it does not play. `parse` does no file I/O; `parse_file`
-//! resolves includes first.
+//! resolves includes first, and [`needs`] says which files an instrument
+//! takes.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A `<region>` resolved against every header above it.
 #[derive(Debug, Clone, PartialEq)]
@@ -619,6 +620,11 @@ fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
 /// that doubles itself) can exhaust memory or hang the caller.
 pub const MAX_SFZ_BYTES: usize = 16 * 1024 * 1024;
 
+/// The most regions a file may hold.
+const MAX_REGIONS: usize = 64_000;
+/// The most regions one key may hold, those naming no key included.
+const MAX_REGIONS_PER_KEY: u32 = 1_024;
+
 /// What is left of [`MAX_SFZ_BYTES`] for one parse.
 struct Budget(usize);
 
@@ -635,8 +641,9 @@ impl Budget {
 /// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive,
 /// relative to each file's directory) and `#define` substitution first.
 ///
-/// `Err` if `path` itself can't be read or is not a regular file, or if
-/// the kit's files and expansion pass [`MAX_SFZ_BYTES`]. A nested
+/// `Err` if `path` itself can't be read or is not a regular file, if the
+/// kit's files and expansion pass [`MAX_SFZ_BYTES`], or if it has too many
+/// regions. A nested
 /// `#include` that is unreadable, not a regular file or too deep
 /// contributes nothing rather than failing the whole parse, but the file
 /// the user chose reading as empty would say "empty kit" where
@@ -647,25 +654,36 @@ pub fn parse_file(path: &Path) -> Result<SfzInstrument, String> {
         return Err("not a regular file".to_string());
     }
     let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut budget = Budget(MAX_SFZ_BYTES);
-    let text = resolve_includes(path, root, 0, &mut budget)?;
-    parse_within(&text, &mut budget)
+    let mut expansion = Expansion::default();
+    let text = resolve_includes(path, root, 0, &mut expansion)?;
+    parse_within(&text, &mut expansion.budget)
 }
 
 const MAX_INCLUDE_DEPTH: usize = 8;
 
-/// `path`'s text with every `#include` replaced by the included file's.
-/// An include path is relative to the top `.sfz` file's directory (`root`),
-/// as sfizz and Sforzando read it, else to the including file's own.
-fn resolve_includes(
-    path: &Path,
-    root: &Path,
-    depth: usize,
-    budget: &mut Budget,
-) -> Result<String, String> {
+/// What resolving one file's includes spends and collects.
+struct Expansion {
+    budget: Budget,
+    disk: needs::Disk,
+    /// Every file included, each once, in the order first met.
+    files: Vec<PathBuf>,
+}
+
+impl Default for Expansion {
+    fn default() -> Self {
+        Self {
+            budget: Budget(MAX_SFZ_BYTES),
+            disk: needs::Disk::default(),
+            files: Vec::new(),
+        }
+    }
+}
+
+/// `path`'s text, empty when it can't be read or is not a regular file.
+fn read_text(path: &Path, budget: &mut Budget) -> Result<String, String> {
     use std::io::Read;
     // `is_file` before `open`: opening a FIFO would block, reading a device never ends.
-    if depth > MAX_INCLUDE_DEPTH || !path.is_file() {
+    if !path.is_file() {
         return Ok(String::new());
     }
     let Ok(file) = std::fs::File::open(path) else {
@@ -683,20 +701,34 @@ fn resolve_includes(
     budget.spend(bytes.len())?;
     // Kits written on Windows are often Latin-1; a stray byte must not
     // lose the file.
-    let text = String::from_utf8_lossy(&bytes);
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `path`'s text with every `#include` replaced by the included file's.
+/// An include path is relative to the top `.sfz` file's directory (`root`),
+/// as sfizz and Sforzando read it, else to the including file's own.
+fn resolve_includes(
+    path: &Path,
+    root: &Path,
+    depth: usize,
+    expansion: &mut Expansion,
+) -> Result<String, String> {
+    if depth > MAX_INCLUDE_DEPTH {
+        return Ok(String::new());
+    }
+    let text = read_text(path, &mut expansion.budget)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = String::new();
     for line in text.lines() {
         if let Some(rest) = line.trim_start().strip_prefix("#include") {
-            if let Some(inc_path) = quoted(rest) {
-                let inc_path = inc_path.replace('\\', "/");
-                let from_root = root.join(&inc_path);
-                let inc = if from_root.is_file() {
-                    from_root
-                } else {
-                    base_dir.join(&inc_path)
-                };
-                out.push_str(&resolve_includes(&inc, root, depth + 1, budget)?);
+            if let Some(name) = quoted(rest) {
+                let disk = &mut expansion.disk;
+                if let Some(inc) = disk.find(root, name).or_else(|| disk.find(base_dir, name)) {
+                    if !expansion.files.contains(&inc) {
+                        expansion.files.push(inc.clone());
+                    }
+                    out.push_str(&resolve_includes(&inc, root, depth + 1, expansion)?);
+                }
                 out.push('\n');
                 continue;
             }
@@ -776,7 +808,8 @@ struct Control {
 
 /// Parses `text` (after `#include`s are resolved), applying its
 /// `#define`s. A malformed file just yields fewer regions; `Err` only when
-/// the `#define` expansion passes [`MAX_SFZ_BYTES`].
+/// the `#define` expansion passes [`MAX_SFZ_BYTES`] or there are too many
+/// regions, in all or on one key.
 pub fn parse(text: &str) -> Result<SfzInstrument, String> {
     parse_within(text, &mut Budget(MAX_SFZ_BYTES))
 }
@@ -789,6 +822,7 @@ fn parse_within(text: &str, budget: &mut Budget) -> Result<SfzInstrument, String
     let mut global: Vec<(String, String)> = Vec::new();
     let mut master: Vec<(String, String)> = Vec::new();
     let mut group: Vec<(String, String)> = Vec::new();
+    let mut on_key = [0u32; 128];
 
     for (idx, tag) in tags.iter().enumerate() {
         let content_end = tags
@@ -820,6 +854,20 @@ fn parse_within(text: &str, budget: &mut Budget) -> Result<SfzInstrument, String
                     }
                 }
                 finish_region(&mut region, &control);
+                if instrument.regions.len() == MAX_REGIONS {
+                    return Err(format!("it has more than {MAX_REGIONS} regions"));
+                }
+                let lo = region.lokey.unwrap_or(0).max(0);
+                let hi = region.hikey.unwrap_or(127).min(127);
+                for key in lo..=hi {
+                    let count = &mut on_key[key as usize];
+                    *count += 1;
+                    if *count > MAX_REGIONS_PER_KEY {
+                        return Err(format!(
+                            "it has more than {MAX_REGIONS_PER_KEY} regions on one key"
+                        ));
+                    }
+                }
                 instrument.regions.push(region);
             }
             "curve" => {
@@ -1300,7 +1348,9 @@ fn parse_note_name(s: &str) -> Option<i32> {
         .checked_add(semitone)
 }
 
+mod needs;
 mod write;
+pub use needs::{includes, is_instrument, needs, NeededFile, Needs};
 pub use write::write;
 
 #[cfg(test)]

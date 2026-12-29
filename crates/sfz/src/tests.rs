@@ -520,6 +520,176 @@ fn include_fan_out_stops_at_the_expansion_cap() {
         .contains("expands past"));
 }
 
+/// `files` (path below `dir`, text) written with their folders.
+fn lay_out(dir: &test_tmp::TestDir, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        dir.file(name, text);
+    }
+}
+
+fn needs_of(path: std::path::PathBuf) -> Needs {
+    needs(&path, None, &["wav"]).unwrap()
+}
+
+/// The files' paths below the instrument's top folder.
+fn below(needs: &Needs, files: &[NeededFile]) -> Vec<String> {
+    files
+        .iter()
+        .map(|f| f.path.strip_prefix(&needs.top).unwrap())
+        .map(|p| p.to_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_named_sound_is_found_across_backslashes_case_and_parent_folders() {
+    let dir = temp_dir("names");
+    let outside = dir.join("Lib/Samples/Kick.WAV");
+    let absolute = outside.to_str().unwrap();
+    for (written, found) in [
+        ("..\\Samples\\Kick.WAV", true),
+        ("../samples/kick.wav", true),
+        ("./../programs/../SAMPLES/KICK.wav", true),
+        ("../Samples/snare.wav", false),
+        ("../Samples/notes.txt", false),
+        (absolute, false),
+    ] {
+        let text = format!("<region> sample={written}\n<region> sample=*sine");
+        lay_out(
+            &dir,
+            &[
+                ("Lib/Programs/a.sfz", &text),
+                ("Lib/Samples/Kick.WAV", "1234"),
+                ("Lib/Samples/notes.txt", "x"),
+            ],
+        );
+        let n = needs_of(dir.join("Lib/Programs/a.sfz"));
+        if found {
+            assert_eq!(below(&n, &n.sounds), ["Samples/Kick.WAV"], "{written}");
+            assert_eq!(n.sounds[0].size, 4);
+            assert_eq!(n.top, dir.join("Lib"));
+            assert!(n.missing.is_empty());
+        } else {
+            assert!(n.sounds.is_empty(), "{written}");
+            assert_eq!(n.missing, [written]);
+            assert_eq!(n.top, dir.join("Lib/Programs"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_out_of_the_folder_is_not_followed() {
+    let dir = temp_dir("link");
+    lay_out(
+        &dir,
+        &[
+            ("in/a.sfz", "<region> sample=out.wav"),
+            ("elsewhere/b.wav", "x"),
+        ],
+    );
+    std::os::unix::fs::symlink(dir.join("elsewhere/b.wav"), dir.join("in/out.wav")).unwrap();
+    let n = needs_of(dir.join("in/a.sfz"));
+    assert!(n.sounds.is_empty());
+    assert_eq!(n.missing, ["out.wav"]);
+}
+
+#[test]
+fn a_top_folder_at_a_drive_the_home_folder_or_above_the_library_is_refused() {
+    let home = Some(Path::new("/home/me"));
+    let library = Some(Path::new("/home/me/lib"));
+    for (top, limit, refused) in [
+        ("/", None, true),
+        ("/home", None, true),
+        ("/home/me", None, true),
+        ("/home/me/lib", library, false),
+        ("/home/me/lib/piano", library, false),
+        ("/home/me/music", library, true),
+        ("/home/me/music", None, false),
+        ("/mnt/usb", None, false),
+    ] {
+        let why = needs::refusal(Path::new(top), home, limit);
+        assert_eq!(why.is_some(), refused, "{top} {limit:?}");
+    }
+    let dir = temp_dir("limit");
+    lay_out(
+        &dir,
+        &[("lib/a.sfz", "<region> sample=../b.wav"), ("b.wav", "x")],
+    );
+    let path = dir.join("lib/a.sfz");
+    assert!(needs(&path, Some(&dir.join("lib")), &["wav"]).is_err());
+    assert!(needs(&path, Some(dir.path()), &["wav"]).is_ok());
+}
+
+#[test]
+fn the_fingerprint_follows_the_files_not_the_place() {
+    let dir = temp_dir("fingerprint");
+    lay_out(
+        &dir,
+        &[
+            ("one/a.sfz", "<region> sample=s/b.wav"),
+            ("one/s/b.wav", "1234"),
+        ],
+    );
+    let before = needs_of(dir.join("one/a.sfz")).fingerprint;
+    assert_eq!(before.len(), 64);
+    std::fs::rename(dir.join("one"), dir.join("two")).unwrap();
+    assert_eq!(needs_of(dir.join("two/a.sfz")).fingerprint, before);
+    dir.file("two/s/b.wav", "12345");
+    assert_ne!(needs_of(dir.join("two/a.sfz")).fingerprint, before);
+}
+
+#[test]
+fn an_included_text_file_is_needed_and_is_known_as_a_fragment() {
+    let dir = temp_dir("fragment");
+    lay_out(
+        &dir,
+        &[
+            ("a.sfz", "#include \"Inc\\Keys.TXT\""),
+            ("inc/keys.txt", "#include \"inc/one.sfz\""),
+            ("inc/one.sfz", "<region> sample=b.wav"),
+            ("b.wav", "x"),
+        ],
+    );
+    let n = needs_of(dir.join("a.sfz"));
+    assert_eq!(
+        below(&n, &n.texts),
+        ["a.sfz", "inc/keys.txt", "inc/one.sfz"]
+    );
+    assert_eq!(below(&n, &n.sounds), ["b.wav"]);
+    assert_eq!(includes(&dir.join("a.sfz")), [dir.join("inc/keys.txt")]);
+    // A fragment's own include is relative to the instrument's folder.
+    assert_eq!(
+        includes(&dir.join("inc/keys.txt")),
+        [dir.join("inc/one.sfz")]
+    );
+    assert!(is_instrument(&dir.join("a.sfz")));
+    dir.file("a.sfz", "<control> default_path=s/");
+    assert!(!is_instrument(&dir.join("a.sfz")));
+}
+
+#[test]
+fn a_file_past_a_region_cap_is_refused_and_says_which() {
+    let keys = |count: usize, spread: usize| -> String {
+        (0..count)
+            .map(|i| format!("<region> key={}\n", i % spread))
+            .collect()
+    };
+    for (text, refused) in [
+        (keys(64_000, 128), None),
+        (keys(64_001, 128), Some("more than 64000 regions")),
+        (keys(1_024, 1), None),
+        (keys(1_025, 1), Some("regions on one key")),
+        // A region that names no key sounds on every one.
+        ("<region>\n".repeat(1_025), Some("regions on one key")),
+    ] {
+        match refused {
+            Some(why) => assert!(parse(&text).unwrap_err().contains(why)),
+            None => assert!(parse(&text).is_ok()),
+        }
+    }
+}
+
 #[test]
 fn a_huge_key_number_does_not_overflow() {
     let r = regions(
