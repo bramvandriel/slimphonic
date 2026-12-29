@@ -963,11 +963,12 @@ fn a_parameter_change_mid_block_lands_at_its_frame() {
         (l, r)
     };
     let plain = play(&[On(0, 57, 0.8)]);
-    let turned = play(&[On(0, 57, 0.8), Param(100, PARAM_OUTPUT_GAIN, -120.0)]);
+    let turned = play(&[On(0, 57, 0.8), Param(100, PARAM_OUTPUT_GAIN, -12.0)]);
     assert_eq!(plain.0[..100], turned.0[..100]);
     assert!(plain.0[..100].iter().any(|s| s.abs() > 0.001));
+    let gain = 10f32.powf(-12.0 / 20.0);
     assert!(
-        turned.0[100..].iter().all(|s| s.abs() < 1e-4),
-        "quiet from frame 100"
+        (100..256).all(|i| (turned.0[i] - plain.0[i] * gain).abs() < 1e-4),
+        "12 dB down from frame 100"
     );
 }

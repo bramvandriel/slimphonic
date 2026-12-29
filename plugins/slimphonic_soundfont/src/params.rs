@@ -6,7 +6,10 @@ use clap_plugin_support::{parse_leading_number, ParamSpec};
 /// Times the file's envelope times, stored as the power of ten: -1..1 is x 0.1 to x 10.
 pub(crate) const ATTACK: u32 = 0;
 pub(crate) const RELEASE: u32 = 1;
-// 2 is Tone, a low pass after the voices (1 is open); 3 is Tune, in cents.
+/// The low pass after the voices; 1 is open.
+pub(crate) const TONE: u32 = 2;
+/// Cents.
+pub(crate) const TUNE: u32 = 3;
 /// dB.
 pub(crate) const LEVEL: u32 = 4;
 const KNOBS: u32 = 5;
@@ -57,11 +60,18 @@ pub(crate) fn spec(id: u32) -> Option<ParamSpec> {
     }
 }
 
+/// Tone's cutoff: 200 Hz at 0, 20 kHz open.
+const TONE_LOW_HZ: f64 = 200.0;
+const TONE_SPAN: f64 = 100.0;
+
 pub(crate) fn value_to_text(id: u32, value: f64) -> Option<String> {
-    match id {
-        ATTACK | RELEASE => Some(format!("x {:.2}", 10f64.powf(value))),
-        _ => Some(spec(id)?.text(value)),
-    }
+    Some(match id {
+        ATTACK | RELEASE => format!("x {:.2}", 10f64.powf(value)),
+        TONE => format!("{:.0} Hz", TONE_LOW_HZ * TONE_SPAN.powf(value)),
+        TUNE => format!("{value:.0} ct"),
+        LEVEL => format!("{value:.1} dB"),
+        _ => spec(id)?.text(value),
+    })
 }
 
 pub(crate) fn text_to_value(id: u32, text: &str) -> Option<f64> {
@@ -69,6 +79,10 @@ pub(crate) fn text_to_value(id: u32, text: &str) -> Option<f64> {
         ATTACK | RELEASE => {
             let factor = parse_leading_number(text.trim().trim_start_matches('x').trim_start())?;
             (factor > 0.0).then(|| factor.log10())
+        }
+        TONE => {
+            let hz = parse_leading_number(text.trim())?;
+            (hz > 0.0).then(|| (hz / TONE_LOW_HZ).log(TONE_SPAN))
         }
         _ => spec(id)?.value_of(text),
     }

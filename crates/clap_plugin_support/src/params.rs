@@ -206,13 +206,14 @@ pub trait PluginParams {
     }
 
     /// The one write a value from outside takes (`params.flush`, a block's param events, a
-    /// state load): a stepped parameter is rounded to its nearest step and clamped to its
-    /// range, once per event, so `value` is always an integer a plugin can index with whatever
-    /// the host or an automation lane sent.
+    /// state load): clamped to its range, a stepped parameter rounded to its nearest step
+    /// first, once per event, so `value` is always one a plugin can index or compute with
+    /// whatever the host or an automation lane sent.
     fn apply_value(&self, id: u32, value: f64) {
         let value = match Self::spec(id) {
             Some(spec) if spec.is_stepped() => value.round().clamp(spec.min, spec.max),
-            _ => value,
+            Some(spec) => value.clamp(spec.min, spec.max),
+            None => value,
         };
         self.set_value(id, value);
     }
@@ -578,7 +579,7 @@ mod tests {
             assert_eq!(p.value(2), Some(stored), "apply_value({sent})");
         }
         p.apply_value(3, 5.5);
-        assert_eq!(p.value(3), Some(5.5), "a number is stored as given");
+        assert_eq!(p.value(3), Some(1.0), "a number is held in its range");
 
         // A state load clamps, then writes through the same path.
         apply_f64_values(&p, &[2.7, 0.0, 3.6, 0.25]);

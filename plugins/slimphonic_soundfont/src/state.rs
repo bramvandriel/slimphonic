@@ -1,47 +1,21 @@
 //! `clap.state`: what was asked for, never what sounds. Magic, version, the `.sfz`'s path
-//! (through the host's `com.slimphonic.state-paths`, as is without it) and fingerprint, every
-//! parameter's value by id, and the controllers' names, so they are right before the sounds are
-//! in and when the file is gone. Strings are a u32 length + bytes. The whole blob is read before
-//! anything changes; another version is refused.
+//! (through the host's `com.slimphonic.state-paths`, as is without it) and fingerprint,
+//! parameter values by id, and the controllers' names, so they are right before the sounds are
+//! in and when the file is gone. Before the sounds are in only the parameters a state or the
+//! host gave are written: the rest take the file's start values. Strings are a u32 length +
+//! bytes. The whole blob is read before anything changes; another version is refused.
 
 use crate::params;
 use crate::Plugin;
 use clap_abi::*;
 use clap_plugin_support::{
-    absolute_state_path, abstract_state_path, stream_read_exact, stream_write_all, PluginParams,
+    absolute_state_path, abstract_state_path, read_str, read_u32, stream_read_exact,
+    stream_write_all, write_str, write_u32, PluginParams,
 };
 use std::collections::BTreeMap;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
 pub(crate) const VERSION: u32 = 1;
-
-/// Far above any real path or label, far below a corrupt length's gigabytes.
-const MAX_STRING: u32 = 1 << 16;
-
-unsafe fn write_u32(stream: *const ClapOStream, value: u32) -> bool {
-    stream_write_all(stream, &value.to_le_bytes())
-}
-
-unsafe fn write_str(stream: *const ClapOStream, s: &str) -> bool {
-    write_u32(stream, s.len() as u32) && stream_write_all(stream, s.as_bytes())
-}
-
-unsafe fn read_u32(stream: *const ClapIStream) -> Option<u32> {
-    let mut b = [0u8; 4];
-    stream_read_exact(stream, &mut b).then(|| u32::from_le_bytes(b))
-}
-
-unsafe fn read_str(stream: *const ClapIStream) -> Option<String> {
-    let len = read_u32(stream)?;
-    if len > MAX_STRING {
-        return None;
-    }
-    let mut b = vec![0u8; len as usize];
-    if !stream_read_exact(stream, &mut b) {
-        return None;
-    }
-    String::from_utf8(b).ok()
-}
 
 unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     ffi_guard(false, || {
@@ -52,15 +26,19 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         } else {
             abstract_state_path(Plugin::host_of(plugin), &main.path)
         };
+        let ids: Vec<u32> = (0..params::COUNT as u32)
+            .filter_map(params::id_at)
+            .filter(|&id| main.loaded == main.path || shared.given(id))
+            .collect();
         if !(write_u32(stream, MAGIC)
             && write_u32(stream, VERSION)
             && write_str(stream, &path)
             && write_str(stream, &main.fingerprint)
-            && write_u32(stream, params::COUNT as u32))
+            && write_u32(stream, ids.len() as u32))
         {
             return false;
         }
-        for id in (0..params::COUNT as u32).filter_map(params::id_at) {
+        for id in ids {
             let value = shared.value(id).unwrap_or(0.0);
             if !(write_u32(stream, id) && stream_write_all(stream, &value.to_le_bytes())) {
                 return false;
@@ -124,9 +102,13 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
         let Some(saved) = read(stream) else {
             return false;
         };
+        let path = if saved.path.is_empty() {
+            String::new()
+        } else {
+            absolute_state_path(host, &saved.path)
+        };
         // A parameter the state does not list is back at rest, or at the file's start value
         // once the sounds are in.
-        // Each written once, so `process` never sees a value in between.
         let mut given = [false; params::COUNT];
         let mut values: [f64; params::COUNT] = std::array::from_fn(|i| {
             let spec = params::id_at(i as u32).and_then(params::spec);
@@ -141,25 +123,29 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
                 given[index] = true;
             }
         }
-        for (index, value) in (0..).zip(values) {
-            if let Some(id) = params::id_at(index) {
-                shared.set_value(id, value);
-            }
-        }
         let restart = {
             let mut main = shared.main();
-            main.path = if saved.path.is_empty() {
-                String::new()
-            } else {
-                absolute_state_path(host, &saved.path)
-            };
+            let held = path == main.loaded;
+            // Each written once, so `process` never sees a value in between: what the file
+            // in memory has for a controller is left to `apply`.
+            for (index, value) in values.into_iter().enumerate() {
+                let Some(id) = params::id_at(index as u32) else {
+                    continue;
+                };
+                shared.set_given(index, given[index]);
+                if !held || given[index] || params::cc_of(id).is_none() {
+                    shared.put(index, value);
+                }
+            }
+            main.path = path;
             main.fingerprint = saved.fingerprint;
             main.names = saved.names;
-            if main.path != main.loaded {
+            if held {
+                shared.apply(&mut main);
+            } else {
                 main.defaults = [0.0; 128];
             }
-            main.given = given;
-            main.active && main.path != main.loaded
+            main.active && !held
         };
         crate::rescan(host);
         // The sounds load in `activate`.

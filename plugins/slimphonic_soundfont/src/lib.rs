@@ -4,7 +4,8 @@
 //! Attack, Release, Tone, Tune, Level and one per MIDI controller, hidden until the file names
 //! it. Attack, Release, Tone and Tune are stored but not heard: the engine has no setter yet.
 //!
-//! The sounds load in `activate`; a state with another path asks for a restart.
+//! The sounds load in `activate`; a state with another path asks for a restart. A load that
+//! fails or leaves sounds out is said through `clap.log`.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_soundfont
@@ -16,14 +17,13 @@ mod state;
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_extension, returns_true, tail_frames, AudioPort, Instance,
-    NotePort, ParamInfo, ParamSpec, PluginAudioPorts, PluginInfo, PluginNotePorts, PluginParams,
-    PluginTail, TailCell,
+    does_nothing, ext, ext_lookup, host_extension, returns_true, AudioPort, Instance, NotePort,
+    ParamInfo, ParamSpec, PluginAudioPorts, PluginInfo, PluginNotePorts, PluginParams,
 };
 use process::AudioState;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -43,8 +43,6 @@ pub(crate) struct Main {
     pub names: BTreeMap<u8, String>,
     /// Their values at load.
     pub defaults: [f32; 128],
-    /// The parameters a state gave: a load leaves them.
-    pub given: [bool; params::COUNT],
     /// The path the engine was built from.
     pub loaded: String,
     pub active: bool,
@@ -54,13 +52,44 @@ pub(crate) struct Main {
 
 pub(crate) struct Shared {
     params: [AtomicU64; params::COUNT],
+    /// The parameters a state or the host gave: a load leaves them.
+    given: [AtomicBool; params::COUNT],
     main: Mutex<Main>,
-    tail: TailCell,
 }
 
 impl Shared {
     pub(crate) fn main(&self) -> MutexGuard<'_, Main> {
         self.main.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Stores a value nobody gave.
+    pub(crate) fn put(&self, index: usize, value: f64) {
+        self.params[index].store(value.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn given(&self, id: u32) -> bool {
+        params::index_of(id).is_some_and(|i| self.given[i].load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn set_given(&self, index: usize, given: bool) {
+        self.given[index].store(given, Ordering::Relaxed);
+    }
+
+    /// What the file in memory says: the values of the controllers nobody gave, the names,
+    /// the defaults and the fingerprint.
+    pub(crate) fn apply(&self, main: &mut Main) {
+        let Some(Ok(found)) = &main.report else {
+            return;
+        };
+        for (cc, &start) in (0..).zip(&found.controls) {
+            let id = params::CC_BASE + cc;
+            if let Some(index) = params::index_of(id).filter(|_| !self.given(id)) {
+                self.put(index, f64::from(start));
+            }
+        }
+        main.fingerprint = found.fingerprint.clone();
+        main.names = found.labels.clone();
+        main.defaults = found.controls;
     }
 }
 
@@ -81,7 +110,8 @@ impl PluginParams for Shared {
 
     fn set_value(&self, id: u32, value: f64) {
         if let Some(i) = params::index_of(id) {
-            self.params[i].store(value.to_bits(), Ordering::Relaxed);
+            self.put(i, value);
+            self.set_given(i, true);
         }
     }
 
@@ -121,12 +151,6 @@ impl PluginParams for Shared {
     }
 }
 
-impl PluginTail for Shared {
-    fn tail(&self) -> &TailCell {
-        &self.tail
-    }
-}
-
 /// The instance behind `plugin_data`.
 type Plugin = Instance<Shared, AudioState>;
 
@@ -143,17 +167,16 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             let spec = params::id_at(i as u32).and_then(params::spec);
             AtomicU64::new(spec.map_or(0.0, |s| s.default).to_bits())
         }),
+        given: std::array::from_fn(|_| AtomicBool::new(false)),
         main: Mutex::new(Main {
             path: String::new(),
             fingerprint: String::new(),
             names: BTreeMap::new(),
             defaults: [0.0; 128],
-            given: [false; params::COUNT],
             loaded: String::new(),
             active: false,
             report: None,
         }),
-        tail: TailCell::default(),
     };
     ClapPlugin {
         desc,
@@ -173,7 +196,8 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 
 /// Loads the state's `.sfz` unless the engine already holds it; its values and names go into
 /// the parameters. A file that does not load leaves the player silent and says why.
-unsafe fn load_asked_for(plugin: *const ClapPlugin, sample_rate: f32) {
+/// `true` when a file came in.
+unsafe fn load_asked_for(plugin: *const ClapPlugin, sample_rate: f32) -> bool {
     let shared = Plugin::shared_of(plugin);
     let audio = Plugin::audio_of(plugin);
     let (path, loaded) = {
@@ -184,33 +208,50 @@ unsafe fn load_asked_for(plugin: *const ClapPlugin, sample_rate: f32) {
         if let Some(engine) = &mut audio.engine {
             engine.set_sample_rate(sample_rate);
         }
-        return;
+        return false;
     }
     audio.engine = None;
     let result = (!path.is_empty()).then(|| {
-        let (cancel, progress) = (AtomicBool::new(false), AtomicU64::new(0));
+        let (cancel, progress) = (AtomicBool::new(false), load::Progress::default());
         load::load(Path::new(&path), sample_rate, &cancel, &progress)
     });
-    let mut main = shared.main();
-    main.loaded = String::new();
-    main.report = None;
-    match result {
-        Some(Ok((engine, found))) => {
+    let report = result.map(|loaded| {
+        loaded.map(|(engine, found)| {
             audio.engine = Some(engine);
-            main.loaded = path;
-            for cc in 0..128 {
-                let id = params::CC_BASE + cc as u32;
-                if !params::index_of(id).is_some_and(|i| main.given[i]) {
-                    shared.set_value(id, f64::from(found.controls[cc]));
-                }
-            }
-            main.fingerprint = found.fingerprint.clone();
-            main.names = found.labels.clone();
-            main.defaults = found.controls;
-            main.report = Some(Ok(found));
+            found
+        })
+    });
+    if let Some(report) = &report {
+        say(Plugin::host_of(plugin), report);
+    }
+    let mut main = shared.main();
+    main.loaded = if audio.engine.is_some() {
+        path
+    } else {
+        String::new()
+    };
+    main.report = report;
+    shared.apply(&mut main);
+    audio.engine.is_some()
+}
+
+/// A load that failed or left sounds out, to the host's log and stderr.
+unsafe fn say(host: *const ClapHost, report: &Result<load::Description, String>) {
+    let (severity, what) = match report {
+        Err(why) => (CLAP_LOG_ERROR, why.clone()),
+        Ok(found) if !found.missing.is_empty() => {
+            let count = found.missing.len();
+            let noun = if count == 1 { "sound" } else { "sounds" };
+            let names = found.missing.join(", ");
+            (CLAP_LOG_WARNING, format!("{count} {noun} missing: {names}"))
         }
-        Some(Err(why)) => main.report = Some(Err(why)),
-        None => {}
+        Ok(_) => return,
+    };
+    let text = format!("Slim SoundFont Player: {what}");
+    eprintln!("{text}");
+    if let Some(log) = host_extension::<ClapHostLog>(host, CLAP_EXT_LOG) {
+        let text = CString::new(text.replace('\0', "")).unwrap_or_default();
+        (log.log)(host, severity, text.as_ptr());
     }
 }
 
@@ -222,26 +263,14 @@ unsafe extern "C" fn plugin_activate(
 ) -> bool {
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
-        let before = {
-            let main = shared.main();
-            (main.names.clone(), main.defaults)
-        };
-        load_asked_for(plugin, sample_rate as f32);
-        let (initial, release, changed) = {
+        let came_in = load_asked_for(plugin, sample_rate as f32);
+        let initial = {
             let mut main = shared.main();
             main.active = true;
-            let release = match &main.report {
-                Some(Ok(found)) => found.release_secs,
-                _ => 0.0,
-            };
-            let changed = before != (main.names.clone(), main.defaults);
-            (main.defaults, release, changed)
+            main.defaults
         };
-        shared
-            .tail
-            .set(tail_frames(f64::from(release), sample_rate));
         Plugin::audio_of(plugin).activate(shared, sample_rate as f32, initial);
-        if changed {
+        if came_in {
             rescan(Plugin::host_of(plugin));
         }
         true
@@ -275,7 +304,6 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&state::STATE_EXT)),
-            (CLAP_EXT_TAIL, ext(&TAIL_EXT)),
         ],
     )
 }
@@ -295,8 +323,6 @@ impl PluginNotePorts for Shared {
 static NOTE_PORTS_EXT: ClapPluginNotePorts = Plugin::note_ports_ext();
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
-
-static TAIL_EXT: ClapPluginTail = Plugin::tail_ext();
 
 const PLUGIN_ID: &CStr = c"com.slimphonic.soundfont";
 

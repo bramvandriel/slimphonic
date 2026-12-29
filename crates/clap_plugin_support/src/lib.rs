@@ -109,7 +109,10 @@ pub use sleep::{
     is_quiet, passes_to_fall, request_process, tail_frames, PluginTail, SleepGap, TailCell,
     INFINITE_TAIL, QUIET_PEAK,
 };
-pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
+pub use state::{
+    apply_f64_values, load_f64_params, read_f64_values, read_str, read_u32, save_f64_params,
+    write_str, write_u32,
+};
 pub use stream::{stream_read_exact, stream_write_all};
 pub use transport::{host_transport, Bar, HostTransport};
 

@@ -390,7 +390,7 @@ impl PluginSource {
                 let state_refused = restore_clap_state(main.as_deref_mut(), state);
                 // A state may rename parameters; saved values find theirs by name.
                 if let Some(main) = main.as_deref_mut() {
-                    main.apply_param_rescan(&controls);
+                    main.reread_after_state_load(&controls);
                 }
                 if let (Some(buffer), Some(main)) = (sample, main) {
                     main.load_sample(buffer);

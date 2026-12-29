@@ -162,6 +162,74 @@ fn a_file_with_a_knob_called_release_reopens_with_both_values_and_names() {
     assert_eq!(again.save().expect("save"), saved);
 }
 
+const RELEASE_AT_32: &str = "<control> label_cc72=Release set_cc72=32";
+
+#[test]
+fn a_state_saved_before_the_sounds_are_in_leaves_the_files_start_values() {
+    let (_dir, path) = instrument(&format!("{RELEASE_AT_32} {A}"));
+    let knob = params::CC_BASE + 72;
+    let waiting = new();
+    assert!(waiting.load(&state_of(&path)));
+    waiting.flush_values(&[(knob + 1, 0.5)]);
+    let reopened = with_state(&waiting.save().expect("save"));
+    assert_eq!(reopened.get_value(knob), Some(info(&reopened, knob).1));
+    assert!(info(&reopened, knob).1 > 0.2);
+    assert_eq!(reopened.get_value(knob + 1), Some(0.5), "the host's stays");
+}
+
+#[test]
+fn a_path_alone_for_the_file_in_memory_gives_its_start_values_and_names() {
+    let (_dir, path) = instrument(&format!("{RELEASE_AT_32} {A}"));
+    let knob = params::CC_BASE + 72;
+    let plugin = playing(&path);
+    let saved = plugin.save().expect("save");
+    plugin.flush_values(&[(knob, 1.0), (params::TUNE, 50.0)]);
+    assert!(plugin.load(&state_of(&path)));
+    assert_eq!(plugin.get_value(knob), Some(info(&plugin, knob).1));
+    assert_eq!(plugin.get_value(params::TUNE), Some(0.0));
+    assert_eq!(plugin.param_name(knob).as_deref(), Some("Release (CC 72)"));
+    assert_eq!(plugin.save().expect("save"), saved);
+}
+
+#[test]
+fn a_value_from_the_host_is_held_in_its_range() {
+    let plugin = new();
+    plugin.flush_values(&[(params::CC_BASE + 72, 5.0), (params::LEVEL, -100.0)]);
+    assert_eq!(plugin.get_value(params::CC_BASE + 72), Some(1.0));
+    assert_eq!(plugin.get_value(params::LEVEL), Some(-24.0));
+}
+
+#[test]
+fn controller_121_starts_nothing_and_centres_the_wheel() {
+    let (_dir, path) = instrument(&format!(
+        "{A} <region> sample=b.wav key=-1 on_locc70=64 on_hicc70=127"
+    ));
+    let plugin = playing(&path);
+    plugin.flush_values(&[(params::CC_BASE + 70, 1.0)]);
+    plugin.reset();
+    let reset = TimedEvent::Midi(0, 0xB0, 121, 0);
+    assert_eq!(peak(&plugin.render(&[reset], 512, 256)), 0.0);
+    let bent = [
+        TimedEvent::Midi(0, 0xE0, 127, 127),
+        reset.at(1),
+        TimedEvent::On(2, 69, 1.0),
+    ];
+    assert!((pitch(&plugin.render(&bent, 4_800, 256).0) - 440.0).abs() < 5.0);
+}
+
+#[test]
+fn a_long_label_gives_way_to_the_controllers_number() {
+    let label = "é".repeat(200);
+    let (_dir, path) = instrument(&format!("<control> label_cc72={label} {A}"));
+    let name = playing(&path)
+        .param_name(params::CC_BASE + 72)
+        .expect("a name");
+    assert!(
+        name.starts_with("éé") && name.ends_with("é (CC 72)"),
+        "{name}"
+    );
+}
+
 #[test]
 fn what_is_not_there_is_silent_and_said_and_the_rest_plays() {
     let note = [TimedEvent::On(0, 69, 1.0)];

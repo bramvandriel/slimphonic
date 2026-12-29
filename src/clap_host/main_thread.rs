@@ -575,6 +575,20 @@ impl ClapMainThread {
             .collect()
     }
 
+    /// [`Self::apply_param_rescan`] right after a state load: the new names and values now,
+    /// while a parameter the load cleared stays asked for, since only the frame's pass knows
+    /// the lanes on it.
+    pub fn reread_after_state_load(&mut self, controls: &[EffectControl]) {
+        // SAFETY: main thread, here and below.
+        let cleared = std::mem::take(&mut unsafe { self.core.gui_host() }.cleared_params);
+        self.apply_param_rescan(controls);
+        if !cleared.is_empty() {
+            unsafe { self.core.gui_host() }.cleared_params = cleared;
+            let readouts = &self.core.host_data.readouts;
+            readouts.request_param_rescan(crate::plugin_readouts::RESCAN_CLEAR_PENDING);
+        }
+    }
+
     /// The plugin's side of `clap_host_params`, called through the real
     /// host extension table, as the plugin would.
     #[cfg(test)]

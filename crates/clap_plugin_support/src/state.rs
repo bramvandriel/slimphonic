@@ -6,6 +6,51 @@
 use crate::{stream_read_exact, stream_write_all, Instance, PluginParams};
 use clap_abi::{ffi_guard, ClapIStream, ClapOStream, ClapPlugin, ClapPluginState};
 
+/// The longest string [`read_str`] takes: far above any real path or label, far below a
+/// corrupt length's gigabytes.
+const MAX_STRING: u32 = 1 << 16;
+
+/// Writes `value`, little-endian.
+///
+/// # Safety
+/// `stream` must be a valid host output stream for the call.
+pub unsafe fn write_u32(stream: *const ClapOStream, value: u32) -> bool {
+    stream_write_all(stream, &value.to_le_bytes())
+}
+
+/// Writes `s` as a u32 length plus its bytes.
+///
+/// # Safety
+/// As for [`write_u32`].
+pub unsafe fn write_str(stream: *const ClapOStream, s: &str) -> bool {
+    write_u32(stream, s.len() as u32) && stream_write_all(stream, s.as_bytes())
+}
+
+/// Reads what [`write_u32`] wrote.
+///
+/// # Safety
+/// `stream` must be a valid host input stream for the call.
+pub unsafe fn read_u32(stream: *const ClapIStream) -> Option<u32> {
+    let mut b = [0u8; 4];
+    stream_read_exact(stream, &mut b).then(|| u32::from_le_bytes(b))
+}
+
+/// Reads what [`write_str`] wrote; `None` when cut short, too long or not UTF-8.
+///
+/// # Safety
+/// As for [`read_u32`].
+pub unsafe fn read_str(stream: *const ClapIStream) -> Option<String> {
+    let len = read_u32(stream)?;
+    if len > MAX_STRING {
+        return None;
+    }
+    let mut b = vec![0u8; len as usize];
+    if !stream_read_exact(stream, &mut b) {
+        return None;
+    }
+    String::from_utf8(b).ok()
+}
+
 /// Writes `params` in the format above.
 ///
 /// # Safety

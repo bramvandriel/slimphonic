@@ -141,15 +141,11 @@ impl AudioState {
                     }
                 }
                 Step::Param(id, v) => {
-                    if v.is_finite() {
-                        if let Some(spec) = params::spec(id) {
-                            let v = v.clamp(spec.min, spec.max);
-                            shared.apply_value(id, v);
-                            if let Some(cc) = params::cc_of(id) {
-                                self.seen[usize::from(cc)] = v as f32;
-                                self.controller(u16::from(cc), v as f32);
-                            }
-                        }
+                    shared.apply_value(id, v);
+                    if let Some(cc) = params::cc_of(id) {
+                        let v = value(shared, id) as f32;
+                        self.seen[usize::from(cc)] = v;
+                        self.controller(u16::from(cc), v);
                     }
                 }
                 Step::Note(event) => self.note(shared, event),
@@ -224,11 +220,12 @@ impl AudioState {
         let (a, b) = (a & 0x7F, b & 0x7F);
         match (status & 0xF0, a) {
             (0xB0, CC_SOUND_OFF) => self.send(Event::AllSoundOff),
+            // Not `ResetControllers`: from the file's values the parameters' own would
+            // count as moves, and a move can start a sound.
             (0xB0, CC_RESET) => {
-                self.send(Event::ResetControllers);
-                self.seen = self.initial;
-                self.midi_moved = 0;
-                self.sync(shared);
+                self.forget_midi(shared);
+                self.controller(BEND, 0.0);
+                self.controller(PRESSURE, 0.0);
             }
             (0xB0, CC_NOTES_OFF) => self.send(Event::AllNotesOff),
             (0xB0, cc) => {
