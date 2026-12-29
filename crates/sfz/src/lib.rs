@@ -648,8 +648,9 @@ impl Budget {
     }
 }
 
-/// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive,
-/// relative to each file's directory) and `#define` substitution first.
+/// Reads and parses the `.sfz` at `path`, resolving `#include` (recursive; a
+/// name is looked for from the top file's folder first, then from the
+/// including file's) and `#define` substitution first.
 ///
 /// `Err` if `path` itself can't be read or is not a regular file, if the
 /// kit's files and expansion pass [`MAX_SFZ_BYTES`], or if it has too many
@@ -659,17 +660,23 @@ impl Budget {
 /// the user chose reading as empty would say "empty kit" where
 /// "something's wrong" is meant.
 pub fn parse_file(path: &Path) -> Result<SfzInstrument, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    parse_expanded(&open(path)?.1.out)
+}
+
+/// `path` made absolute (so `..` has folders to leave), and its expansion.
+fn open(path: &Path) -> Result<(PathBuf, Expansion), String> {
+    let path = needs::absolute(path)?;
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("not a regular file".to_string());
     }
-    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    let root = path.parent().ok_or("not a regular file")?.to_path_buf();
     let mut expansion = Expansion {
-        root: root.to_path_buf(),
+        root,
         ..Default::default()
     };
-    expand(path, 0, &mut expansion)?;
-    parse_expanded(&expansion.out)
+    expand(&path, 0, &mut expansion)?;
+    Ok((path, expansion))
 }
 
 const MAX_INCLUDE_DEPTH: usize = 8;

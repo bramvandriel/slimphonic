@@ -424,6 +424,7 @@ name = "sfz"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "sha2",
 ]
 
 [[package]]

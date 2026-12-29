@@ -2,8 +2,7 @@
 //! saving and packing an instrument, and the one way a name in a file is
 //! found on disk.
 
-use crate::{expand, parse_expanded, parse_file, quoted, read_text};
-use crate::{Budget, Expansion, MAX_INCLUDE_DEPTH, MAX_SFZ_BYTES};
+use crate::{open, parse_expanded, parse_file};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -81,7 +80,7 @@ fn list(dir: &Path) -> HashMap<String, Vec<String>> {
 
 /// `path` made absolute with `.` and `..` taken out of its text, so links
 /// keep the caller's spelling.
-fn absolute(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf, String> {
     let mut out = PathBuf::new();
     for part in std::path::absolute(path)
         .map_err(|e| e.to_string())?
@@ -98,16 +97,19 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// Why `top` may not be an instrument's folder; all three as real paths.
+/// Why `top` may not be an instrument's folder. `real_top` and `home` have
+/// their links resolved; `limit_root` is compared with `top` as spelled, so a
+/// folder the user linked into a library counts as inside it.
 pub(crate) fn refusal(
     top: &Path,
+    real_top: &Path,
     home: Option<&Path>,
     limit_root: Option<&Path>,
 ) -> Option<&'static str> {
-    if top.parent().is_none() {
+    if real_top.parent().is_none() {
         Some("its files are spread over a whole drive")
-    } else if home.is_some_and(|home| home.starts_with(top)) {
-        Some("its files are spread over the whole home folder")
+    } else if home.is_some_and(|home| home != real_top && home.starts_with(real_top)) {
+        Some("its files are spread over more than the home folder")
     } else if limit_root.is_some_and(|root| !top.starts_with(root)) {
         Some("it uses files outside its library")
     } else {
@@ -124,19 +126,8 @@ pub fn needs(
     limit_root: Option<&Path>,
     audio_extensions: &[&str],
 ) -> Result<Needs, String> {
-    let path = absolute(path)?;
-    if !std::fs::metadata(&path)
-        .map_err(|e| e.to_string())?
-        .is_file()
-    {
-        return Err("not a regular file".to_string());
-    }
-    let dir = path.parent().ok_or("not a regular file")?;
-    let mut expansion = Expansion {
-        root: dir.to_path_buf(),
-        ..Default::default()
-    };
-    expand(&path, 0, &mut expansion)?;
+    let (path, mut expansion) = open(path)?;
+    let dir = expansion.root.clone();
     let instrument = parse_expanded(&expansion.out)?;
     let names: BTreeSet<&str> = instrument
         .regions
@@ -152,24 +143,21 @@ pub fn needs(
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| audio_extensions.iter().any(|a| e.eq_ignore_ascii_case(a)));
-        match audio.then(|| expansion.disk.find(dir, name)).flatten() {
+        match audio.then(|| expansion.disk.find(&dir, name)).flatten() {
             Some(file) => found.push((name, file)),
             None => missing.push(name.to_string()),
         }
     }
 
-    let mut top = dir.to_path_buf();
+    let mut top = dir;
     for file in expansion.files.iter().chain(found.iter().map(|(_, f)| f)) {
         while !file.starts_with(&top) && top.pop() {}
     }
     let real = |p: &Path| std::fs::canonicalize(p).ok();
     let real_top = real(&top).ok_or("its folder can't be read")?;
     let home = std::env::home_dir().and_then(|h| real(&h));
-    let limit = match limit_root {
-        Some(root) => Some(real(root).ok_or("its library's folder can't be read")?),
-        None => None,
-    };
-    if let Some(why) = refusal(&real_top, home.as_deref(), limit.as_deref()) {
+    let limit = limit_root.map(absolute).transpose()?;
+    if let Some(why) = refusal(&top, &real_top, home.as_deref(), limit.as_deref()) {
         return Err(why.to_string());
     }
 
@@ -221,26 +209,10 @@ pub fn needs(
     })
 }
 
-/// The files `path`'s `#include` lines name, without reading any of them: a
-/// list of instruments hides these. A fragment's own includes are relative
-/// to an instrument's folder, not known here, so the folders above are tried.
+/// Every file `path` includes, at any depth, found as loading it would: a
+/// list of instruments hides these.
 pub fn includes(path: &Path) -> Vec<PathBuf> {
-    let Ok(text) = read_text(path, &mut Budget(MAX_SFZ_BYTES)) else {
-        return Vec::new();
-    };
-    let Ok(path) = absolute(path) else {
-        return Vec::new();
-    };
-    let mut disk = Disk::default();
-    text.lines()
-        .filter_map(|line| quoted(line.trim_start().strip_prefix("#include")?))
-        .filter_map(|name| {
-            path.ancestors()
-                .skip(1)
-                .take(MAX_INCLUDE_DEPTH)
-                .find_map(|dir| disk.find(dir, name))
-        })
-        .collect()
+    open(path).map(|(_, x)| x.files).unwrap_or_default()
 }
 
 /// Whether the file has a region with a sample once its includes and macros

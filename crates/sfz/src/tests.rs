@@ -580,6 +580,8 @@ fn a_named_sound_is_found_across_backslashes_case_and_parent_folders() {
         ("../Samples/snare.wav", false),
         ("../Samples/notes.txt", false),
         (absolute, false),
+        (r"C:\x.wav", false),
+        (r"\\server\share\x.wav", false),
     ] {
         let text = format!("<region> sample={written}\n<region> sample=*sine");
         lay_out(
@@ -598,7 +600,7 @@ fn a_named_sound_is_found_across_backslashes_case_and_parent_folders() {
             assert!(n.missing.is_empty());
         } else {
             assert!(n.sounds.is_empty(), "{written}");
-            assert_eq!(n.missing, [written]);
+            assert_eq!(n.missing, [written.replace('\\', "/")]);
             assert_eq!(n.top, dir.join("Lib/Programs"));
         }
     }
@@ -619,6 +621,39 @@ fn a_link_that_leads_out_of_the_folder_is_not_followed() {
     let n = needs_of(dir.join("in/a.sfz"));
     assert!(n.sounds.is_empty());
     assert_eq!(n.missing, ["out.wav"]);
+
+    // A whole folder the user linked into a library stays in the library.
+    lay_out(
+        &dir,
+        &[
+            ("disk/kit/a.sfz", "<region> sample=b.wav"),
+            ("disk/kit/b.wav", "x"),
+        ],
+    );
+    std::os::unix::fs::symlink(dir.join("disk/kit"), dir.join("in/kit")).unwrap();
+    let n = needs(&dir.join("in/kit/a.sfz"), Some(&dir.join("in")), &["wav"]).unwrap();
+    assert_eq!(n.sounds.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_path_still_finds_an_include_above_it() {
+    let dir = temp_dir("relative");
+    lay_out(
+        &dir,
+        &[("a/main.sfz", ""), ("i.txt", "<region> sample=b.wav key=1")],
+    );
+    let under_root = |p: std::path::PathBuf| p.to_str().unwrap()[1..].to_string();
+    // More `..` than the folder is deep: they stop at the root.
+    let above = "../".repeat(dir.join("a").components().count());
+    dir.file(
+        "a/main.sfz",
+        format!("#include \"{above}{}\"", under_root(dir.join("i.txt"))),
+    );
+    let to_root = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+    let relative = to_root + &under_root(dir.join("a/main.sfz"));
+    let regions = parse_file(Path::new(&relative)).unwrap().regions;
+    assert_eq!(regions.len(), 1);
 }
 
 #[test]
@@ -628,15 +663,17 @@ fn a_top_folder_at_a_drive_the_home_folder_or_above_the_library_is_refused() {
     for (top, limit, refused) in [
         ("/", None, true),
         ("/home", None, true),
-        ("/home/me", None, true),
+        // A kit lying in the home folder itself.
+        ("/home/me", None, false),
         ("/home/me/lib", library, false),
         ("/home/me/lib/piano", library, false),
         ("/home/me/music", library, true),
         ("/home/me/music", None, false),
         ("/mnt/usb", None, false),
     ] {
-        let why = needs::refusal(Path::new(top), home, limit);
-        assert_eq!(why.is_some(), refused, "{top} {limit:?}");
+        let top = Path::new(top);
+        let why = needs::refusal(top, top, home, limit);
+        assert_eq!(why.is_some(), refused, "{top:?} {limit:?}");
     }
     let dir = temp_dir("limit");
     lay_out(
@@ -684,11 +721,10 @@ fn an_included_text_file_is_needed_and_is_known_as_a_fragment() {
         ["a.sfz", "inc/keys.txt", "inc/one.sfz"]
     );
     assert_eq!(below(&n, &n.sounds), ["b.wav"]);
-    assert_eq!(includes(&dir.join("a.sfz")), [dir.join("inc/keys.txt")]);
-    // A fragment's own include is relative to the instrument's folder.
+    // At any depth, so the inner file is hidden too.
     assert_eq!(
-        includes(&dir.join("inc/keys.txt")),
-        [dir.join("inc/one.sfz")]
+        includes(&dir.join("a.sfz")),
+        [dir.join("inc/keys.txt"), dir.join("inc/one.sfz")]
     );
     assert!(is_instrument(&dir.join("a.sfz")));
     dir.file("a.sfz", "<control> default_path=s/");
