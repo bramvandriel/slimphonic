@@ -130,7 +130,7 @@ fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
             sum[k] += x[k] * (a[k] + (b[k] - a[k]) * t);
         }
     }
-    (sum[0] + sum[2]) + (sum[1] + sum[3])
+    sum[0] + sum[1] + sum[2] + sum[3]
 }
 
 /// +3 dB, so that a centred stereo sound is 3 dB down, as a mono one is.
@@ -164,6 +164,11 @@ fn envelope_params(region: &Region, velocity: f32, routed: &[f32; 6]) -> (AdsrPa
     let [delay, attack, hold, decay_by, sustain_by, release] = *routed;
     let at = |base: f32, more: f32, by: f32| (base + velocity * more + by).max(0.0);
     let sustain = at(s.sustain, v.sustain, sustain_by).min(1.0);
+    let sustain = if sustain <= FREE_SUSTAIN {
+        0.0
+    } else {
+        sustain
+    };
     // `ampeg_decay` is the time to the bottom of the fall; the envelope takes
     // the time to the sustain.
     let mut decay = at(s.decay, v.decay, decay_by);
@@ -438,9 +443,6 @@ impl Voice {
                 self.env_before = self.env;
                 let target = self.env.advance(CELL as f32 / self.rate, &self.params);
                 self.step = (target - self.level) / CELL as f32;
-                if self.env.stage() == Stage::Sustain && self.params.sustain_level <= FREE_SUSTAIN {
-                    self.env.release();
-                }
             }
             let mut ratio = bounded(self.ratio * tune);
             // The fastest the playhead gets in these frames.

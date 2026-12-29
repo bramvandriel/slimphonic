@@ -208,6 +208,18 @@ fn decay_and_release_fall_90_db_over_their_time() {
     let mut quiet = fall(0.002).0;
     render(&mut quiet, 48_000);
     assert!(quiet.silent());
+    // Sustain 0 ends with the decay, however long the release.
+    let mut short = engine(
+        vec![looped(1000, |r| {
+            r.eg.stages.decay = 0.1;
+            r.eg.stages.sustain = 0.0;
+            r.eg.stages.release = 5.0;
+        })],
+        flat(0.5),
+    );
+    on(&mut short, 0, 60, 1);
+    render(&mut short, 9_600);
+    assert!(short.silent());
 
     let (mut e, _) = fall(1.0);
     off(&mut e, 0, 60, 1);
@@ -598,16 +610,28 @@ fn a_long_storm_of_events_neither_allocates_nor_panics_and_ends_in_silence() {
 fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
     // (set, silent)
     type Set = fn(&mut Region);
-    let table: [(Set, bool); 4] = [
+    let table: [(Set, bool); 5] = [
         // A key above the centre then reads the sound at a ratio of 0.
         (|r| r.pitch.key_track = -1e6, false),
         (|r| r.amp.pan = f32::NAN, true),
         (|r| r.amp.gain_db = f32::INFINITY, true),
         (|r| r.amp.width = f32::INFINITY, true),
+        // A controller's voice on a centre past the keys, which the note
+        // then silences.
+        (
+            |r| {
+                r.pitch.key_center = 200;
+                r.on_controllers = vec![(1, 0.5..=1.0)];
+                r.off_by = Some(0);
+            },
+            false,
+        ),
     ];
     for (row, (set, silent)) in table.into_iter().enumerate() {
         let data = SoundData::new(Frames::Float(vec![0.5; 2000].into()), 2, RATE as u32);
         let mut e = engine(vec![looped(1000, set)], data.unwrap());
+        let value = 1.0;
+        e.event(0, Event::Controller { number: 1, value });
         on(&mut e, 0, 61, 1);
         let (left, right) = render(&mut e, 1000);
         assert!(left.iter().chain(&right).all(|x| x.is_finite()), "{row}");

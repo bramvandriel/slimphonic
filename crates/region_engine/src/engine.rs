@@ -36,7 +36,8 @@ pub enum Event {
         number: u16,
         value: f32,
     },
-    /// CC 121.
+    /// CC 121. A release sample that waited for a pedal is usually lost,
+    /// because its note is released at once.
     ResetControllers,
     Program(u8),
     /// A note's own expression, in a host's ranges. A key of `None` is any.
@@ -322,12 +323,12 @@ impl Engine {
                 if !chokes {
                     continue;
                 }
-                let note = &mut silenced[usize::from(voice.key)];
-                if voice.origin == Origin::Note
-                    && start.key.is_some()
-                    && note.is_none_or(|(age, _)| voice.age > age)
-                {
-                    *note = Some((voice.age, voice.velocity));
+                // Only a note's key is one of the 128.
+                if voice.origin == Origin::Note && start.key.is_some() {
+                    let note = &mut silenced[usize::from(voice.key)];
+                    if note.is_none_or(|(age, _)| voice.age > age) {
+                        *note = Some((voice.age, voice.velocity));
+                    }
                 }
                 voice.end(other.off_mode);
             }
