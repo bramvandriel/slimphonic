@@ -815,7 +815,16 @@ fn on_download(serial: u64, tab: usize, args: &ICoreWebView2DownloadStartingEven
             args.SetCancel(true)
         });
     };
-    let planned = with(serial, |e| e.logic.download_starting(Some(tab), &suggested));
+    let mut url = PWSTR::null();
+    // SAFETY: as above.
+    let url = unsafe {
+        let read = args.DownloadOperation().and_then(|d| d.Uri(&mut url));
+        note(serial, "reading a download's address", read);
+        take_pwstr(url)
+    };
+    let planned = with(serial, |e| {
+        e.logic.download_starting(Some(tab), &suggested, &url)
+    });
     let (id, incoming, started) = match planned.unwrap_or(Err(Vec::new())) {
         Ok(planned) => planned,
         Err(actions) => return cancel(actions),

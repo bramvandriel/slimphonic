@@ -129,7 +129,7 @@ fn a_download_arrives_when_completed_fails_when_interrupted_and_goes_on_otherwis
         (COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, Some("failed")),
     ] {
         let actions = with(serial, |e| {
-            let (id, incoming, _) = e.logic.download_starting(Some(0), "kick.wav").unwrap();
+            let (id, incoming, _) = e.logic.download_starting(Some(0), "kick.wav", "").unwrap();
             std::fs::write(incoming, b"RIFF").unwrap();
             download_state(&mut e.logic, id, state)
         });

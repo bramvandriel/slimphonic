@@ -643,6 +643,7 @@ impl SlimphonicApp {
             }),
             declick_clip_edges: self.declick_clip_edges,
             samples_choice: self.save.samples,
+            collect_anyway: self.save.collect_anyway.clone(),
             tempo_instances: instances(&self.tempo_row.instances),
             tempo_clips: self
                 .automation_indices(true)

@@ -1692,7 +1692,7 @@ mod regions;
 mod write;
 pub use drums::is_drum_kit;
 pub use modulators::{LfoParam, SfzEg, SfzLfoN};
-pub use needs::{includes, is_instrument, needs, NeededFile, Needs};
+pub use needs::{includes, is_instrument, needs, source_file, NeededFile, Needs, SOURCE_FILE};
 pub use regions::{regions, RegionSet};
 pub use write::write;
 

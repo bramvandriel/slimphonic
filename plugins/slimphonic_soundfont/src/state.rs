@@ -1,5 +1,6 @@
 //! `clap.state`: what was asked for, never what sounds. Magic, version, the `.sfz`'s path
-//! (through the host's `com.slimphonic.state-paths`, as is without it) and fingerprint,
+//! (through the host's `com.slimphonic.state-paths`, as is without it), fingerprint, name,
+//! size on disk and `source.json`'s text (what an instrument that is gone is known by),
 //! parameter values by id, and the controllers' names, so they are right before the sounds are
 //! in and when the file is gone. Before the sounds are in only the parameters a state or the
 //! host gave are written: the rest take the file's start values. Strings are a u32 length +
@@ -15,7 +16,7 @@ use clap_plugin_support::{
 use std::collections::BTreeMap;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     ffi_guard(false, || {
@@ -35,6 +36,9 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
             && write_u32(stream, VERSION)
             && write_str(stream, &path)
             && write_str(stream, &main.fingerprint)
+            && write_str(stream, &main.name)
+            && stream_write_all(stream, &main.size.to_le_bytes())
+            && write_str(stream, &main.source)
             && write_u32(stream, ids.len() as u32))
         {
             return false;
@@ -56,6 +60,9 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
 struct Saved {
     path: String,
     fingerprint: String,
+    name: String,
+    size: u64,
+    source: String,
     values: Vec<(u32, f64)>,
     names: BTreeMap<u8, String>,
 }
@@ -66,6 +73,12 @@ unsafe fn read(stream: *const ClapIStream) -> Option<Saved> {
     }
     let path = read_str(stream)?;
     let fingerprint = read_str(stream)?;
+    let name = read_str(stream)?;
+    let mut size = [0u8; 8];
+    if !stream_read_exact(stream, &mut size) {
+        return None;
+    }
+    let source = read_str(stream)?;
     let count = read_u32(stream)?;
     if count > params::COUNT as u32 {
         return None;
@@ -91,6 +104,9 @@ unsafe fn read(stream: *const ClapIStream) -> Option<Saved> {
     Some(Saved {
         path,
         fingerprint,
+        name,
+        size: u64::from_le_bytes(size),
+        source,
         values,
         names,
     })
@@ -143,6 +159,9 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             }
             main.path = path.clone();
             main.fingerprint = saved.fingerprint;
+            main.name = saved.name;
+            main.size = saved.size;
+            main.source = saved.source;
             main.names = saved.names;
             if held {
                 if main.path == main.loaded {

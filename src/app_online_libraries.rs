@@ -272,6 +272,8 @@ pub(crate) const SHOW_AFTER_ARRIVAL_SECS: f64 = 4.0;
 pub(crate) struct Transfer {
     pub(crate) site: String,
     pub(crate) name: String,
+    /// The address it comes from, for a pack's `source.json`.
+    pub(crate) url: String,
     /// Bytes so far, from the child's progress lines; 0 until the first.
     pub(crate) received: u64,
     /// The response's length, when it has one.
@@ -713,7 +715,7 @@ impl OnlineLibraries {
                     self.pages[tab] = Some(page);
                 }
             }
-            Event::DownloadStarted { site, name } => {
+            Event::DownloadStarted { site, name, url } => {
                 notices.push(Notice::Status(format!(
                     "Downloading {name} from {}…",
                     self.name_of(&site)
@@ -721,6 +723,7 @@ impl OnlineLibraries {
                 self.transfers.push(Transfer {
                     site,
                     name,
+                    url,
                     received: 0,
                     total: None,
                     started_at: self.now,
@@ -750,12 +753,14 @@ impl OnlineLibraries {
             } => {
                 let path = PathBuf::from(path);
                 let now = self.now;
+                let mut url = String::new();
                 if let Some(t) = self
                     .transfers
                     .iter_mut()
                     .find(|t| t.finished_at.is_none() && t.site == site && t.name == planned)
                 {
                     t.finished_at = Some(now);
+                    url = t.url.clone();
                 }
                 let for_project = path_is_inside(&path, &self.project_staging);
                 let inside = for_project
@@ -769,7 +774,7 @@ impl OnlineLibraries {
                         // when single sounds go to the project.
                         DownloadKind::Archive(_) => {
                             notices.push(Notice::Status(format!("Unpacking {name}…")));
-                            self.start_unpack(site, path, notices);
+                            self.start_unpack(site, path, url, notices);
                         }
                         DownloadKind::Sound if for_project => {
                             notices.push(Notice::ForProject { path })
@@ -856,7 +861,13 @@ impl OnlineLibraries {
 
     /// Unpacks a downloaded pack on a thread of its own (the catalogue's worker may be busy
     /// for hours with a plugin download); `poll` collects the result.
-    fn start_unpack(&mut self, site: String, archive: PathBuf, notices: &mut Vec<Notice>) {
+    fn start_unpack(
+        &mut self,
+        site: String,
+        archive: PathBuf,
+        url: String,
+        notices: &mut Vec<Notice>,
+    ) {
         let Some(tab) = self.tab_of(&site) else {
             return;
         };
@@ -873,8 +884,9 @@ impl OnlineLibraries {
                     .join(crate::online_libraries::downloads::today())
             });
         let incoming = self.download_root.join(INCOMING_DIR);
+        let name = self.name_of(&site);
         match OneShot::spawn("online-unpack", move || {
-            unpack_pack(&archive, &folder, &incoming)
+            unpack_pack(&archive, &folder, &incoming, &url, &name)
         }) {
             Ok(job) => self.unpacks.push((site, job)),
             Err(why) => notices.push(Notice::Status(why)),
@@ -975,13 +987,15 @@ impl crate::SlimphonicApp {
 /// Unpacks a downloaded sound pack into its service's folder (plan section 7.9): listed and
 /// checked like a plugin archive, extracted whole into `.incoming/<stem>.tmp`, verified,
 /// macOS litter removed, renamed to `<folder>/<stem>` (replacing an earlier download of the
-/// same pack), and only then the
-/// archive deleted (Bram's D4). On any failure the temporary folder goes and the archive
-/// stays. Blocking: run on its own thread.
+/// same pack), given its `source.json` (`url` it came from, the service's name `site`), and
+/// only then the archive deleted (Bram's D4). On any failure the temporary folder goes and
+/// the archive stays. Blocking: run on its own thread.
 pub(crate) fn unpack_pack(
     archive: &Path,
     folder: &Path,
     incoming: &Path,
+    url: &str,
+    site: &str,
 ) -> Result<PathBuf, String> {
     let (tmp, _) = extract_pack_to_temp(archive, incoming)?;
     let name = crate::plugin_file_drop::file_name(archive);
@@ -1000,6 +1014,15 @@ pub(crate) fn unpack_pack(
     })();
     match placed {
         Ok(()) => {
+            // Without it a song has no address for this pack; nothing else is lost.
+            let noted = crate::project::hash_file(archive).and_then(|sha256| {
+                let bytes = std::fs::metadata(archive)?.len();
+                let today = crate::online_libraries::downloads::today();
+                crate::soundfont_item::write_source(&target, url, site, &sha256, bytes, &today)
+            });
+            if let Err(e) = noted {
+                eprintln!("[online] no source.json for {name}: {e}");
+            }
             let _ = std::fs::remove_file(archive);
             Ok(target)
         }

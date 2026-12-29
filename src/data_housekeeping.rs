@@ -193,10 +193,16 @@ impl SlimphonicApp {
             Some(Ok(named)) => named,
             None => HashSet::new(),
         };
-        let used: HashSet<PathBuf> = old
+        let mut used: HashSet<PathBuf> = old
             .into_iter()
             .filter(|f| !unused.contains(f) || named.contains(f))
             .collect();
+        // A version or an unsaved song names only the `.sfz`; its sounds are as used.
+        let needed: Vec<PathBuf> = (used.iter())
+            .filter(|f| crate::soundfont_item::is_sfz(f))
+            .flat_map(|f| crate::soundfont_item::files_of(f))
+            .collect();
+        used.extend(needed);
         let removed = prune_staged_downloads(&staging, &used, now);
         if !removed.is_empty() {
             eprintln!(

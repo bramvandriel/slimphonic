@@ -46,7 +46,8 @@ fn state_of(path: &Path) -> Vec<u8> {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
     bytes.extend_from_slice(path.as_bytes());
-    bytes.extend_from_slice(&[0; 12]);
+    // No fingerprint, name, size, source, values or controller names.
+    bytes.extend_from_slice(&[0; 28]);
     bytes
 }
 

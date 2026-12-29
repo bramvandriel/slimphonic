@@ -728,7 +728,13 @@ unsafe extern "C" fn on_decide_destination(
         // SAFETY: the signal's string, valid for this call.
         let suggested = unsafe { borrowed_str(suggested) }.unwrap_or_default();
         let tab = download_tab(web, download);
-        let planned = with_state(|s| s.logic.download_starting(tab, &suggested));
+        // SAFETY: a live download; its request and the request's address outlive this call.
+        let url = unsafe {
+            let request = (web.webkit_download_get_request)(download);
+            let url = (!request.is_null()).then(|| (web.webkit_uri_request_get_uri)(request));
+            url.and_then(|url| borrowed_str(url)).unwrap_or_default()
+        };
+        let planned = with_state(|s| s.logic.download_starting(tab, &suggested, &url));
         // Never left to WebKit's own default folder: a download we cannot place is cancelled.
         let cancel = |actions: Vec<Action>| {
             perform(actions);

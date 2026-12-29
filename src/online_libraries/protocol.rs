@@ -43,14 +43,14 @@ pub(crate) enum Command {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Event {
     /// Started; the web engine's name and version as the child reports it, for the Info tab.
-    Ready {
-        engine: String,
-    },
+    Ready { engine: String },
     /// A tab's page changed or settled.
     Page(Page),
     DownloadStarted {
         site: String,
         name: String,
+        /// The address asked for, empty when too long to carry.
+        url: String,
     },
     /// A running download's progress, sent when a whole percent or (size unknown) 64 KiB
     /// more arrived: the bytes so far and the response's length, `None` when it has none.
@@ -81,10 +81,7 @@ pub(crate) enum Event {
         missing: Vec<String>,
     },
     /// The web process of a tab died (WebKit's `web-process-terminated`).
-    PageCrashed {
-        site: String,
-        reason: String,
-    },
+    PageCrashed { site: String, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

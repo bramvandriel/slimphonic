@@ -443,8 +443,16 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
             ("Drums/.DS_Store", b"junk"),
         ],
     );
-    let target = super::unpack_pack(&zip, &folder, &incoming).unwrap();
+    let (url, bytes) = ("https://x/drums.zip", std::fs::read(&zip).unwrap());
+    let target = super::unpack_pack(&zip, &folder, &incoming, url, "Splice").unwrap();
     assert_eq!(target, folder.join("Drums [Vol 1]"));
+    let note: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(target.join(sfz::SOURCE_FILE)).unwrap()).unwrap();
+    assert_eq!(
+        (&note["source"], &note["site"], &note["archive_bytes"]),
+        (&url.into(), &"Splice".into(), &bytes.len().into())
+    );
+    assert_eq!(note["archive_sha256"].as_str().map(str::len), Some(64));
     assert_eq!(
         std::fs::read(target.join("Drums/Kick [Dry].wav")).unwrap(),
         b"kick"
@@ -459,7 +467,7 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
     // The same pack again replaces the first.
     write_zip(&zip, &[("Drums/Kick [Dry].wav", b"kick 2")]);
     assert_eq!(
-        super::unpack_pack(&zip, &folder, &incoming).unwrap(),
+        super::unpack_pack(&zip, &folder, &incoming, "", "Splice").unwrap(),
         folder.join("Drums [Vol 1]")
     );
     assert_eq!(
@@ -482,7 +490,7 @@ fn an_unsafe_pack_is_refused_and_kept() {
     std::fs::create_dir_all(&incoming).unwrap();
     let zip = dir.join("evil.zip");
     write_zip(&zip, &[("ok.wav", b"x"), ("../escape.wav", b"x")]);
-    let why = super::unpack_pack(&zip, &folder, &incoming).unwrap_err();
+    let why = super::unpack_pack(&zip, &folder, &incoming, "", "Splice").unwrap_err();
     assert!(why.contains("unsafe member name"), "{why}");
     assert!(zip.exists(), "a refused archive stays");
     assert!(!dir.join("escape.wav").exists());
@@ -608,6 +616,7 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
     f.say(&Event::DownloadStarted {
         site: site.clone(),
         name: "kick.wav".into(),
+        url: String::new(),
     });
     f.say(&Event::DownloadProgress {
         site: site.clone(),
@@ -638,6 +647,7 @@ fn a_running_download_is_tracked_from_start_to_arrival() {
     f.say(&Event::DownloadStarted {
         site,
         name: "snare.wav".into(),
+        url: String::new(),
     });
     f.poll_until(|o| o.transfers.len() == 1);
     f.say(&Event::DownloadsActive(0));
@@ -683,6 +693,7 @@ fn a_download_that_arrives_at_once_still_shows_for_its_minimum_time() {
     f.say(&Event::DownloadStarted {
         site: site.clone(),
         name: "kick.wav".into(),
+        url: String::new(),
     });
     f.say(&Event::Downloaded {
         site,
@@ -718,6 +729,7 @@ fn a_transfer_shows_its_bytes_or_its_fraction_and_a_failure_goes_at_once() {
     f.say(&Event::DownloadStarted {
         site: site.clone(),
         name: name(),
+        url: String::new(),
     });
     f.say(&Event::DownloadProgress {
         site: site.clone(),

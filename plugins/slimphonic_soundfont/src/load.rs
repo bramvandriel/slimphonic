@@ -19,9 +19,12 @@ const DECODERS: usize = 4;
 /// the extension to hand them to the app.
 #[derive(Debug, Clone)]
 pub(crate) struct Description {
-    #[allow(dead_code)]
     pub name: String,
     pub fingerprint: String,
+    /// What the files take on disk.
+    pub size: u64,
+    /// The text of the instrument's `source.json`, empty without one.
+    pub source: String,
     /// `label_ccN`, short enough that a parameter's name keeps its number.
     pub labels: BTreeMap<u8, String>,
     /// Every controller's value at load, 0 to 1.
@@ -50,6 +53,8 @@ impl Default for Description {
         Self {
             name: String::new(),
             fingerprint: String::new(),
+            size: 0,
+            source: String::new(),
             labels: BTreeMap::new(),
             controls: [0.0; 128],
             switches: Vec::new(),
@@ -249,6 +254,15 @@ pub(crate) fn load(
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default(),
         fingerprint: needs.fingerprint.clone(),
+        size: needs
+            .texts
+            .iter()
+            .chain(&needs.sounds)
+            .map(|f| f.size)
+            .sum(),
+        source: sfz::source_file(path)
+            .and_then(|note| std::fs::read_to_string(note).ok())
+            .unwrap_or_default(),
         labels: needs
             .instrument
             .cc_labels

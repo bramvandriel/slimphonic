@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::Durability;
+use crate::soundfont_item;
 
 /// What the active scope does with a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ enum Mode {
 pub(crate) struct Gather {
     pub(crate) all: bool,
     pub(crate) owned: Vec<PathBuf>,
+    /// SoundFonts, by fingerprint, `all` copies although they are over the limit.
+    pub(crate) anyway: BTreeSet<String>,
 }
 
 impl Gather {
@@ -210,9 +213,15 @@ impl ProjectFiles {
             Mode::Open => None,
             Mode::List => {
                 let listed = self.copies.borrow().get(path).cloned();
-                self.named
-                    .borrow_mut()
-                    .insert(listed.unwrap_or_else(|| path.to_path_buf()));
+                let listed = listed.unwrap_or_else(|| path.to_path_buf());
+                if soundfont_item::is_sfz(&listed) {
+                    // Every file the instrument needs is in use, not only the `.sfz`.
+                    self.named
+                        .borrow_mut()
+                        .extend(soundfont_item::files_of(&listed));
+                } else {
+                    self.named.borrow_mut().insert(listed);
+                }
                 None
             }
             Mode::Save => {
@@ -221,13 +230,16 @@ impl ProjectFiles {
                 }
                 // An earlier copy answers when the original is gone, or when it sits in this
                 // project and the original still has its length: copying again would take
-                // a new numbered name for a file that did not change.
+                // a new numbered name for a file that did not change. A SoundFont's equal
+                // `.sfz` says nothing of its sounds: it is compared file by file.
                 let earlier = self.copies.borrow().get(path).cloned();
                 let source = match earlier {
                     Some(copy)
                         if copy.is_file()
                             && (!path.is_file()
-                                || (copy.starts_with(&self.dir) && same_length(path, &copy))) =>
+                                || (!soundfont_item::is_sfz(path)
+                                    && copy.starts_with(&self.dir)
+                                    && same_length(path, &copy))) =>
                     {
                         copy
                     }
@@ -278,39 +290,88 @@ impl ProjectFiles {
             path.to_path_buf()
         } else if !path.is_file() {
             return None;
+        } else if soundfont_item::is_sfz(path) {
+            self.copy_instrument(path)?
         } else {
             match crate::project::copy_into_samples_counting(&self.dir, path, Durability::Synced) {
                 Ok(done) => {
-                    let mut counts = self.copied.get();
-                    if done.written > 0 {
-                        counts.files += 1;
-                        counts.bytes += done.written;
-                    }
-                    if done.checked {
-                        counts.checked += 1;
-                        counts.read += done.read;
-                    }
-                    self.copied.set(counts);
+                    self.count(CopyCounts {
+                        files: u32::from(done.written > 0),
+                        bytes: done.written,
+                        checked: u32::from(done.checked),
+                        read: if done.checked { done.read } else { 0 },
+                    });
                     done.path
                 }
-                Err(e) => {
-                    let what = format!(
-                        "{}: could not be copied into the project ({e})",
-                        path.display()
-                    );
-                    if self.gather.owns(path) {
-                        // A save that went on would delete the file's only copy.
-                        self.failure.borrow_mut().get_or_insert(what);
-                    } else {
-                        self.warnings.borrow_mut().push(what);
-                    }
-                    return None;
-                }
+                Err(e) => return self.not_copied(path, e),
             }
         };
         let relative = crate::project::relative_to(&self.dir, &inside);
         self.named.borrow_mut().insert(inside);
         Some(relative)
+    }
+
+    /// The `.sfz` at `path` with every file it needs, copied into `samples/`. `None` to keep
+    /// the path: an instrument over the limit that nobody asked to be copied anyway, or one
+    /// that could not be copied.
+    fn copy_instrument(&self, path: &Path) -> Option<PathBuf> {
+        let done = soundfont_item::needs(path).and_then(|needs| {
+            // A folder this save removes holds the only copy, whatever its size.
+            if !self.gather.owns(path)
+                && soundfont_item::size(&needs) > soundfont_item::COLLECT_LIMIT
+                && !self.gather.anyway.contains(&needs.fingerprint)
+            {
+                return Ok(None);
+            }
+            let samples = crate::project::samples_dir(&self.dir);
+            let stored = soundfont_item::store(&samples, &needs).map_err(|e| e.to_string())?;
+            Ok(Some((stored, needs.missing.len())))
+        });
+        match done {
+            Ok(Some((stored, missing))) => {
+                let lost = missing + stored.gone;
+                if lost > 0 {
+                    let noun = if lost == 1 { "sound" } else { "sounds" };
+                    self.warnings
+                        .borrow_mut()
+                        .push(format!("{}: {lost} {noun} missing", path.display()));
+                }
+                self.count(stored.counts);
+                Some(stored.sfz)
+            }
+            Ok(None) => {
+                self.named.borrow_mut().insert(path.to_path_buf());
+                None
+            }
+            Err(e) => {
+                self.not_copied(path, e);
+                None
+            }
+        }
+    }
+
+    fn count(&self, more: CopyCounts) {
+        let mut counts = self.copied.get();
+        counts.files += more.files;
+        counts.bytes += more.bytes;
+        counts.checked += more.checked;
+        counts.read += more.read;
+        self.copied.set(counts);
+    }
+
+    /// Says why `path` stays where it is; always `None`.
+    fn not_copied(&self, path: &Path, e: impl std::fmt::Display) -> Option<String> {
+        let what = format!(
+            "{}: could not be copied into the project ({e})",
+            path.display()
+        );
+        if self.gather.owns(path) {
+            // A save that went on would delete the file's only copy.
+            self.failure.borrow_mut().get_or_insert(what);
+        } else {
+            self.warnings.borrow_mut().push(what);
+        }
+        None
     }
 
     fn absolute_path(&self, stored: &str) -> Option<String> {
@@ -392,6 +453,7 @@ mod tests {
         let gather = Gather {
             all: true,
             owned: vec![outside.to_path_buf()],
+            ..Default::default()
         };
         let save = ProjectFiles::saving(&project, FileCopies::new(), gather);
         let mapped = save.run(|| abstract_path(&kick.to_string_lossy()));

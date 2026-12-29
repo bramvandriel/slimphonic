@@ -8,7 +8,7 @@
 //! the SHA-256 of its file's bytes, so it changes when the piece or any file it names does.
 //! Parsing is untrusted input: one warning per refused piece, never a panic.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -267,6 +267,9 @@ pub struct Song {
     pub key: Option<KeyData>,
     pub declick_clip_edges: bool,
     pub samples_choice: SamplesChoice,
+    /// The SoundFonts (by fingerprint) a Collect copies although they are over the limit.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub collect_anyway: BTreeSet<String>,
     /// The tempo row's placements (its height and whether it is shown are per machine).
     pub tempo_instances: Vec<AutomationInstanceData>,
     /// The automation clips of the tempo domain: they belong to the song, not to a lane.
@@ -1350,9 +1353,44 @@ pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
         .max()
 }
 
+/// What `samples/` of the song in `dir` holds, each entry relative to `dir` with its files: a
+/// file by itself, or a SoundFont's folder (`<name>-<hash>`) with everything in it. Links are
+/// not followed; hidden folders (`.cleaned`) are not the song's.
+pub fn sample_entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let is_folder = |p: &Path| std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir());
+    let mut found = Vec::new();
+    for name in entries(&dir.join("samples"), warnings) {
+        let entry = Path::new("samples").join(&name);
+        let folder = is_folder(&entry);
+        if folder && name.starts_with('.') {
+            continue;
+        }
+        let mut files = Vec::new();
+        if folder && sample_asset::split_trailing_hash(&name).is_some() {
+            let mut folders = vec![entry.clone()];
+            while let Some(folder) = folders.pop() {
+                for name in entries(&dir.join(&folder), warnings) {
+                    let path = folder.join(name);
+                    if is_folder(&path) {
+                        folders.push(path);
+                    } else if is_real(&dir.join(&path), false, warnings) {
+                        files.push(path);
+                    }
+                }
+            }
+        } else if is_real(&dir.join(&entry), false, warnings) {
+            files.push(entry.clone());
+        } else {
+            continue;
+        }
+        found.push((entry, files));
+    }
+    found
+}
+
 /// Every file of the song in `dir`, relative to it and sorted: the pieces, the companion files
-/// their manifests name that exist, and the files in `samples/` (write-once, but for the note
-/// names' `notes.json`). Locks, people, versions and the rest are not the song's (a package adds
+/// their manifests name that exist, and the files in `samples/` and its SoundFont folders
+/// (write-once, but for the note names' `notes.json`). Locks, people, versions and the rest are not the song's (a package adds
 /// its kept versions itself:
 /// `app_versions::kept_version_files`). The package, versions, Clean Up and Save As all ask
 /// this one list.
@@ -1372,12 +1410,7 @@ pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
         }
         files.push(PathBuf::from(piece));
     }
-    for name in entries(&dir.join("samples"), warnings) {
-        let sample = Path::new("samples").join(name);
-        if is_real(&dir.join(&sample), false, warnings) {
-            files.push(sample);
-        }
-    }
+    files.extend(sample_entries(dir, warnings).into_iter().flat_map(|e| e.1));
     files.sort();
     files.dedup();
     files

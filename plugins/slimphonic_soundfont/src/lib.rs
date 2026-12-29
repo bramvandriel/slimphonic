@@ -45,6 +45,10 @@ pub(crate) struct Main {
     pub loaded: String,
     /// Of the files when they were last read.
     pub fingerprint: String,
+    /// Then too: the file's name, the files' size on disk and `source.json`'s text.
+    pub name: String,
+    pub size: u64,
+    pub source: String,
     /// The controllers the file names.
     pub names: BTreeMap<u8, String>,
     /// Their values at load.
@@ -98,6 +102,9 @@ impl Shared {
     /// What the file in memory says: the names, the defaults and the fingerprint.
     pub(crate) fn apply(&self, main: &mut Main) {
         main.fingerprint = main.heard.fingerprint.clone();
+        main.name = main.heard.name.clone();
+        main.size = main.heard.size;
+        main.source = main.heard.source.clone();
         main.names = main.heard.labels.clone();
         main.defaults = main.heard.controls;
     }
@@ -182,6 +189,9 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             path: String::new(),
             loaded: String::new(),
             fingerprint: String::new(),
+            name: String::new(),
+            size: 0,
+            source: String::new(),
             names: BTreeMap::new(),
             defaults: [0.0; 128],
             heard: load::Description::default(),

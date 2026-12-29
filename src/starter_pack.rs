@@ -13,7 +13,7 @@ use crate::web_catalog::download::{download, verify_sha256, Download};
 use crate::web_catalog::install::{InstallError, LockFile};
 use crate::web_catalog::manifest::GITHUB_ASSET_HOSTS;
 use crate::web_catalog::tools::ToolCtx;
-use crate::{texts, ui, SlimphonicApp};
+use crate::{soundfont_item, texts, ui, SlimphonicApp};
 
 /// The published zip.
 #[derive(Clone, Copy)]
@@ -144,7 +144,16 @@ fn install(
     let placed = place(&zip, &staging, &samples.join(NAME));
     let _ = std::fs::remove_file(&zip);
     let _ = std::fs::remove_dir_all(&staging);
-    Ok(placed?)
+    placed?;
+    // Without it a song has no address for an instrument of the pack; nothing else is lost.
+    let folder = samples.join(NAME);
+    let today = crate::online_libraries::downloads::today();
+    if let Err(e) =
+        soundfont_item::write_source(&folder, pack.url, NAME, pack.sha256, pack.size, &today)
+    {
+        eprintln!("[starter pack] no source.json: {e}");
+    }
+    Ok(())
 }
 
 /// Unpacks `zip` into `staging` and renames it, less its one top folder, to `folder`.

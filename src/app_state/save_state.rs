@@ -168,6 +168,9 @@ pub(crate) struct SaveState {
     pub(crate) safe_mode_kept: usize,
     /// Whether a Save copies outside samples in (`song.json`'s `samples_choice`).
     pub(crate) samples: crate::project::SamplesChoice,
+    /// The SoundFonts, by fingerprint, a Collect copies whatever their size (`song.json`'s
+    /// `collect_anyway`, kept with the song).
+    pub(crate) collect_anyway: std::collections::BTreeSet<String>,
     /// Sample files the last user's Save left outside the project (the Status line's count).
     pub(crate) left_outside: usize,
     /// A plugin state named a file still in project staging at the last Full or Manual write
@@ -214,6 +217,7 @@ impl SaveState {
             safe_mode: false,
             safe_mode_kept: 0,
             samples: crate::settings::load_samples_choice(),
+            collect_anyway: Default::default(),
             left_outside: 0,
             states_in_staging: false,
             project_id: super::id_counters::new_project_id(),

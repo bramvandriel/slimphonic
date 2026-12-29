@@ -1389,10 +1389,15 @@ pub struct CopyOutcome {
 /// (`names::file_stem`), `hash8` the first 8 hex digits of the SHA-256 of the file's bytes. The
 /// one place a sample entering the project is named.
 fn sample_file_name_with(stem: &str, hash: &str, ext: &str, digits: usize) -> String {
+    format!("{}.{ext}", hashed_stem(stem, hash, digits))
+}
+
+/// `<stem>-<hash>`: a sample's name without its extension, and a SoundFont folder's name.
+pub fn hashed_stem(stem: &str, hash: &str, digits: usize) -> String {
     let stem = crate::names::file_stem(stem);
     // A copy of a copy keeps its name: a hash is not added twice, whatever its length.
     let plain = sample_asset::split_trailing_hash(&stem).map_or(stem.as_str(), |(head, _)| head);
-    format!("{plain}-{}.{ext}", &hash[..digits])
+    format!("{plain}-{}", &hash[..digits])
 }
 
 /// Where `store_sample` puts `file` under `stem` in `samples`, for a test to expect.
@@ -1408,7 +1413,7 @@ pub fn sample_path_for(samples: &Path, stem: &str, file: &Path) -> PathBuf {
 }
 
 /// SHA-256 of a file's bytes, lower-case hex, read in chunks.
-fn hash_file(path: &Path) -> io::Result<String> {
+pub fn hash_file(path: &Path) -> io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
@@ -1572,28 +1577,24 @@ pub fn cleaned_dir(project_dir: &Path) -> PathBuf {
     samples_dir(project_dir).join(".cleaned")
 }
 
-/// The files directly in `<project_dir>/samples/` that aren't in `keep` (absolute,
-/// canonicalized paths), the table of note names apart.
+/// The entries of `<project_dir>/samples/` (`pieces::sample_entries`) none of whose files is
+/// in `keep` (absolute, canonicalized paths), the table of note names apart.
 pub fn unused_samples(
     project_dir: &Path,
     keep: &std::collections::HashSet<PathBuf>,
 ) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(samples_dir(project_dir)) else {
-        return Vec::new();
+    let kept = |file: &PathBuf| {
+        let path = project_dir.join(file);
+        keep.contains(&crate::platform::fs::canonicalize(&path).unwrap_or(path))
     };
-    let mut unused = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() || entry.file_name() == crate::sample_analysis::saved::FILE {
-            continue;
-        }
-        let canonical = crate::platform::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if !keep.contains(&canonical) {
-            unused.push(path);
-        }
-    }
-    unused.sort();
-    unused
+    pieces::sample_entries(project_dir, &mut LoadWarnings::default())
+        .into_iter()
+        .filter(|(entry, files)| {
+            entry.file_name() != Some(crate::sample_analysis::saved::FILE.as_ref())
+                && !files.iter().any(kept)
+        })
+        .map(|(entry, _)| project_dir.join(entry))
+        .collect()
 }
 
 /// Moves `from` to `to` unless something is already at `to` (a symlink counts).
@@ -1635,9 +1636,10 @@ pub fn park_samples(project_dir: &Path, files: &[PathBuf]) -> Vec<ParkedSample> 
     parked
 }
 
-/// Deletes the file `path` if it sits directly in `<project_dir>/samples/.cleaned/`, the
-/// only place this app deletes a sample from. Anything else (another folder, a `..`
-/// path, a directory) is refused. A symlink is removed itself, never followed.
+/// Deletes the file, or the SoundFont's folder, `path` if it sits directly in
+/// `<project_dir>/samples/.cleaned/`, the only place this app deletes a sample from.
+/// Anything else (another folder, a `..` path) is refused. A symlink is removed itself,
+/// never followed.
 pub fn remove_cleaned_file(project_dir: &Path, path: &Path) -> bool {
     let cleaned = cleaned_dir(project_dir);
     let inside = path.parent() == Some(cleaned.as_path())
@@ -1646,8 +1648,9 @@ pub fn remove_cleaned_file(project_dir: &Path, path: &Path) -> bool {
         return false;
     }
     match path.symlink_metadata() {
-        Ok(meta) if !meta.is_dir() => std::fs::remove_file(path).is_ok(),
-        _ => false,
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path).is_ok(),
+        Ok(_) => std::fs::remove_file(path).is_ok(),
+        Err(_) => false,
     }
 }
 

@@ -194,6 +194,9 @@ mod settings;
 mod slice_export;
 mod song_swing;
 mod soundfont;
+mod soundfont_item;
+#[cfg(test)]
+mod soundfont_item_tests;
 #[cfg(test)]
 mod source_audit;
 mod span_edit;

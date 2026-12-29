@@ -319,6 +319,7 @@ impl Tabs {
         &mut self,
         tab: Option<usize>,
         suggested: &str,
+        url: &str,
     ) -> Result<(u64, PathBuf, Vec<Action>), Vec<Action>> {
         let (site, folder) = match tab.map(|t| &self.recipes[t]) {
             Some(recipe) => (recipe.id.as_str(), recipe.name.as_str()),
@@ -343,6 +344,8 @@ impl Tabs {
         let started = Action::Emit(Event::DownloadStarted {
             site: planned.site,
             name: planned.name,
+            // A cut address is no address.
+            url: if url.len() <= 2000 { url } else { "" }.into(),
         });
         Ok((id, planned.incoming, vec![started, self.active()]))
     }

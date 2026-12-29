@@ -242,6 +242,22 @@ pub fn includes(path: &Path) -> Vec<PathBuf> {
     open(path).map(|(_, x)| x.files).unwrap_or_default()
 }
 
+/// The note beside a downloaded instrument saying where it came from.
+pub const SOURCE_FILE: &str = "source.json";
+
+/// The largest note read or carried; a real one is a few hundred bytes.
+const MAX_SOURCE_BYTES: u64 = 16 * 1024;
+
+/// The [`SOURCE_FILE`] of the instrument at `path`: its folder's, or that of
+/// a folder up to three above (an unpacked pack's).
+pub fn source_file(path: &Path) -> Option<PathBuf> {
+    let small = |note: &PathBuf| {
+        std::fs::symlink_metadata(note).is_ok_and(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES)
+    };
+    let folders = path.ancestors().skip(1).take(4);
+    folders.map(|dir| dir.join(SOURCE_FILE)).find(small)
+}
+
 /// Whether the file has a region with a sample once its includes and macros
 /// are expanded.
 pub fn is_instrument(path: &Path) -> bool {

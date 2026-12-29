@@ -1165,6 +1165,7 @@ impl SlimphonicApp {
         self.snap_enabled = true;
         self.declick_clip_edges = true;
         self.save.samples = crate::settings::load_samples_choice();
+        self.save.collect_anyway.clear();
         self.swing = crate::swing::Swing::STRAIGHT;
         self.key = crate::computer_keyboard::DEFAULT_KEY;
         self.count_in = Default::default();
@@ -1272,6 +1273,7 @@ impl SlimphonicApp {
             key,
             declick_clip_edges,
             samples_choice,
+            collect_anyway,
             tempo_instances: _,
             tempo_clips: _,
             sections,
@@ -1364,6 +1366,7 @@ impl SlimphonicApp {
         self.snap_enabled = snap_enabled;
         self.declick_clip_edges = declick_clip_edges;
         self.save.samples = samples_choice;
+        self.save.collect_anyway = collect_anyway;
         self.swing = crate::swing::Swing::STRAIGHT
             .with_amount(swing)
             .unwrap_or_else(|| {
@@ -2288,6 +2291,7 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
+                anyway: self.save.collect_anyway.clone(),
                 // This song's machine `takes/` (copied in; the originals stay for the
                 // 30-day cleanup), and what a Save As leaves: its home, and its machine `takes/` (a
                 // never-saved song's whole machine folder, frozen renders too).
@@ -2853,7 +2857,9 @@ impl SlimphonicApp {
                 unnamed = left;
                 unnamed.retain(|file| {
                     let real = crate::platform::fs::canonicalize(file);
-                    !names_file(&unlisted, file) && !real.is_ok_and(|f| named.contains(&f))
+                    // A SoundFont's folder is named by any file in it.
+                    !names_file(&unlisted, file)
+                        && !real.is_ok_and(|f| named.iter().any(|n| n.starts_with(&f)))
                 });
             }
         }

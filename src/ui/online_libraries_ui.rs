@@ -1183,6 +1183,7 @@ mod tests {
         crate::app_online_libraries::Transfer {
             site: "splice".into(),
             name: name.into(),
+            url: String::new(),
             received,
             total,
             started_at: 0.0,

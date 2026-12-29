@@ -213,6 +213,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
 | `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
+| `soundfont_item.rs` | A SoundFont as one item of the song's `samples/` (its folder, content reuse, the 20 MB limit) and `source.json`. | `docs/session-model.md` |
+| `soundfont_item_tests.rs` | Test-only: a player saved, moved, reopened and played; what each choice copies; Save As, a package, Clean Up. | `docs/session-model.md` |
 | `slice_export.rs` | A Sampler's slices as WAV files in the project's samples folder for Send to Drum Kit: decoded by the app, the Sampler's edits applied, unstretched, reversed where set, the slice fades baked in, named `<sample stem> slice NN.wav` through `project::free_sample_path`; run on a `OneShot` worker. | `docs/session-model.md` |
 | `slice_export/tests.rs` | Test-only: the frames, reverse, fades, channels, names and suffixes, skipped slices and the clean-up after a failed write. | `docs/session-model.md` |
 | `source_audit.rs` | The audits that scan source text (`docs/guards.md`) and their helper: `production_lines` drops every `#[cfg(test)]` item, and a file that is itself a test module has no production code. | `docs/guards.md` |

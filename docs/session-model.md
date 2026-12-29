@@ -1896,7 +1896,22 @@ just to list the files). The plugin reaches the mapping from inside its
 (`clap_abi::ClapHostStatePaths`, `clap_plugin_support::abstract_state_path`/
 `absolute_state_path`, "as is" without it): the bundled Drum Kit uses it.
 The Sampler needs none (its file is the host's `sample_path`, sent as raw
-PCM), and VST3 has no such mechanism. The folder is `project::samples_dir`;
+PCM), and VST3 has no such mechanism. A SoundFont is one item of `samples/`
+(`soundfont_item.rs`): a state that names an `.sfz` gets a folder
+`samples/<name>-<hash8>/` (hash8 of `sfz::needs`' fingerprint) with the
+`.sfz`, its includes and every sound at their places below the instrument's top
+folder, plus `source.json`; written beside its place and renamed, reused only
+when every file holds the same bytes. Under Collect one up to 20 MB
+(`COLLECT_LIMIT`) is copied, a larger one stays a reference unless its
+fingerprint is in `song.json`'s `collect_anyway`; Keep references copies
+nothing; one in a folder the app removes (`Gather::owned`) is always copied.
+The player's own state keeps name, fingerprint, size and the text of
+`source.json` for an instrument that is gone. `pieces::sample_entries` is the
+one walk of `samples/` (files, and the `<name>-<hash>` folders with everything
+in them, no links): Save As, packages and Clean Up use it, the last moving a
+folder as one item; a listing names every file an instrument needs.
+`source.json` (address, site, the archive's SHA-256 and size, date) is written
+into an unpacked pack by the Online libraries and the Starter Pack. The folder is `project::samples_dir`;
 every sample entering the project is named `<stem>-<hash8>.<ext>` (`project::sample_file_name`: the stem through `names::file_stem`, hash8 the first 8 hex of the SHA-256 of the file's bytes) by `project::store_sample`, the one writer: copies on save (`copy_into_samples`, plugin-state files, downloads from the staging folder under the name the user gave), slice files (`slice_export.rs`, `<sample stem> slice NN`), bakes (`<track> baked N`) and a finished take (renamed from the writer's temporary `<track> take <YYMMDD> <NN>`, a looped take's passes `<NN>a`, `<NN>b` ..., NN the day's highest plus one, in `complete_take`). The same bytes arriving twice are one file, whatever stem the first had (an existing file whose name ends in the hash and whose bytes hash the same is reused); a name taken by other bytes is never overwritten, the hash in the name lengthens (8, 16, 32, 64 digits). Deleting a Project sample clip, or discarding an export pass's take, removes or parks the file only when `SlimphonicApp::sample_file_may_go` says nothing else names it (the filter Clean Up uses: the session, plugin states, kept versions). A sample is referenced from its piece, never listed in a manifest; display names drop the suffix (`sample_asset::sample_stem_without_hash`). Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).

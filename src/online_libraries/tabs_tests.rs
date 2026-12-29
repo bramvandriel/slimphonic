@@ -287,6 +287,7 @@ fn a_download_is_announced_reports_its_growth_and_ends_once() {
         Action::Emit(Event::DownloadStarted {
             site: site.into(),
             name: name.into(),
+            url: format!("https://x/{name}"),
         })
     };
     let progress = |site: &str, name: &str, received, total| {
@@ -297,9 +298,13 @@ fn a_download_is_announced_reports_its_growth_and_ends_once() {
             total,
         })]
     };
-    let (kick, kick_path, actions) = tabs.download_starting(Some(0), "Kick.wav").unwrap();
+    let (kick, kick_path, actions) = tabs
+        .download_starting(Some(0), "Kick.wav", "https://x/Kick.wav")
+        .unwrap();
     assert_eq!(actions, [started("s0", "Kick.wav"), active(1)]);
-    let (pad, _, actions) = tabs.download_starting(None, "Pad.wav").unwrap();
+    let (pad, _, actions) = tabs
+        .download_starting(None, "Pad.wav", "https://x/Pad.wav")
+        .unwrap();
     assert_eq!(actions, [started("other", "Pad.wav"), active(2)]);
 
     // A line per whole percent, or per step of bytes while the size is unknown.
@@ -343,7 +348,7 @@ fn a_download_without_a_progress_event_still_arrives() {
     let mut tabs = tabs(1, &dir);
     let project = dir.join("project");
     tabs.download_into(Some(project.clone()));
-    let (id, path, _) = tabs.download_starting(Some(0), "Hat.wav").unwrap();
+    let (id, path, _) = tabs.download_starting(Some(0), "Hat.wav", "").unwrap();
     std::fs::write(path, b"RIFF").unwrap();
     assert_eq!(tabs.finished(id).len(), 2);
     assert!(project.join("Hat.wav").exists());
@@ -353,7 +358,7 @@ fn a_download_without_a_progress_event_still_arrives() {
 fn a_download_that_cannot_be_placed_says_so() {
     let dir = TestDir::new("tabs_unplaced");
     let mut no_file = tabs(1, &dir);
-    let (id, _, _) = no_file.download_starting(Some(0), "Gone.wav").unwrap();
+    let (id, _, _) = no_file.download_starting(Some(0), "Gone.wav", "").unwrap();
     let actions = no_file.finished(id);
     let [Action::Emit(Event::DownloadFailed { error, .. }), last] = actions.as_slice() else {
         panic!("{actions:?}");
@@ -363,7 +368,7 @@ fn a_download_that_cannot_be_placed_says_so() {
 
     let mut no_folder = tabs(1, &dir.file("a file", b""));
     assert_eq!(
-        no_folder.download_starting(Some(0), "Kick.wav"),
+        no_folder.download_starting(Some(0), "Kick.wav", ""),
         Err(vec![failed(
             "s0",
             "Kick.wav",
