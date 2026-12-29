@@ -967,8 +967,10 @@ impl SlimphonicApp {
                 return Err("the Drum Kit did not load".to_string());
             }
             let kit = app.tracks[idx].track.clone();
-            crate::ui::drumkit_ui::import_kit(&kit, path)
-                .map(|said| (app.tracks[idx].name.clone(), said))
+            let said = crate::ui::drumkit_ui::import_kit(&kit, path)?;
+            let bar = crate::ui::preset_ui::BarSnapshot::of_file(path, crate::BUNDLED_DRUMKIT_ID);
+            app.tracks[idx].slot.keep_bar(&bar);
+            Ok((app.tracks[idx].name.clone(), said))
         });
         let file = crate::plugin_file_drop::file_name(path);
         match made {

@@ -135,6 +135,9 @@ fn a_dropped_kit_makes_a_drum_kit_track_with_its_pads_as_one_undo_step() {
         )),
         "{line}"
     );
+    let drum_kit = app.tracks[0].slot.handle().unwrap();
+    let shown = drum_kit.bar.lock().unwrap().name();
+    assert_eq!(shown, "Full_Kit", "the preset bar names the kit");
     app.undo();
     assert!(
         app.tracks.is_empty(),
