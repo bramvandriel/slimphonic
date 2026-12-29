@@ -419,6 +419,43 @@ fn include_and_define_compose_the_way_the_real_tchimera_kit_uses_them() {
 }
 
 #[test]
+fn a_directive_works_anywhere_in_a_line_and_not_in_a_comment() {
+    let dir = temp_dir("inline_directives");
+    dir.file("k.txt", "sample=$KEY.wav");
+    dir.file(
+        "a.sfz",
+        "<region> #define $KEY 21 lokey=$KEY hikey=22 #include \"k.txt\"\n\
+         <region>#include \"k.txt\" key=$KEY #define $KEY 30 lovel=2\n\
+         // <region> #include \"k.txt\"\n/*\n#define $KEY 40\n*/<region> sample=C#3 $KEY.wav\n",
+    );
+    let r = parse_file(&dir.join("a.sfz")).unwrap().regions;
+    let got: Vec<_> = r.iter().map(|r| (r.sample.as_str(), r.lokey)).collect();
+    assert_eq!(
+        got,
+        [
+            ("21.wav", Some(21)),
+            ("21.wav", Some(21)),
+            ("C#3 30.wav", None)
+        ]
+    );
+    assert_eq!((r[0].hikey, r[1].lovel), (Some(22), 2));
+}
+
+#[test]
+fn a_value_is_the_number_it_starts_with() {
+    let r = regions(
+        "<region> sample=a.wav hikey=72offset=320 pan=50ampeg_hold=0.2 volume=-1.6.\n\
+           note_polyphony=0 seq_length=2.0 amplitude=inf",
+    );
+    assert_eq!(
+        (r[0].hikey, r[0].pan, r[0].volume_db),
+        (Some(72), 50.0, -1.6)
+    );
+    assert_eq!(r[0].note_polyphony, Some(1));
+    assert_eq!((r[0].seq_length, r[0].amplitude), (2, 100.0));
+}
+
+#[test]
 fn parse_file_on_a_missing_top_level_file_reports_an_error() {
     assert!(parse_file(Path::new("/nonexistent/does/not/exist.sfz")).is_err());
 }
@@ -797,10 +834,10 @@ fn a_file_past_a_region_cap_is_refused_and_says_which() {
     for (text, refused) in [
         (keys(64_000, 128), None),
         (keys(64_001, 128), Some("more than 64000 regions")),
-        (keys(1_024, 1), None),
-        (keys(1_025, 1), Some("regions on one key")),
+        (keys(16_384, 1), None),
+        (keys(16_385, 1), Some("regions on one key")),
         // A region that names no key sounds on every one.
-        ("<region>\n".repeat(1_025), Some("regions on one key")),
+        ("<region>\n".repeat(16_385), Some("regions on one key")),
     ] {
         match refused {
             Some(why) => assert!(parse(&text).unwrap_err().contains(why)),

@@ -7,7 +7,7 @@ use crate::{Route, Source, Target};
 
 pub const MAX_REGIONS: usize = 64_000;
 /// Also the most one controller may start.
-pub const MAX_REGIONS_PER_KEY: usize = 1_024;
+pub const MAX_REGIONS_PER_KEY: usize = 16_384;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BankError {

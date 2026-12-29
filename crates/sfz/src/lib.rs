@@ -13,7 +13,8 @@
 //! files an instrument takes, and [`regions`] makes the engine's regions.
 
 use opcodes::canonicalize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use region_engine::{MAX_REGIONS, MAX_REGIONS_PER_KEY};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use region_engine::Trigger;
@@ -726,8 +727,8 @@ fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
     let mut points: Vec<(u8, f32)> = Vec::new();
     for (k, v) in opcodes {
         if k == "curve_index" {
-            index = v.parse().ok();
-        } else if let (Some(n), Ok(value)) = (k.strip_prefix('v'), v.parse::<f32>()) {
+            index = whole(v);
+        } else if let (Some(n), Some(value)) = (k.strip_prefix('v'), number(v)) {
             if let Ok(n) = n.parse::<u8>() {
                 points.retain(|(p, _)| *p != n.min(127));
                 points.push((n.min(127), value));
@@ -745,14 +746,9 @@ fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
 /// that doubles itself) can exhaust memory or hang the caller.
 pub const MAX_SFZ_BYTES: usize = 16 * 1024 * 1024;
 
-/// The most bytes of header opcodes and `default_path` a file's regions may
-/// read again between them (the largest real file takes 5.2 MB).
+/// The most bytes of header opcodes and `default_path` a file's headers and
+/// regions may copy between them (the largest real file takes 5.2 MB).
 const MAX_INHERITED_BYTES: usize = 64 * 1024 * 1024;
-
-/// The most regions a file may hold.
-const MAX_REGIONS: usize = 64_000;
-/// The most regions one key may hold, those naming no key included.
-const MAX_REGIONS_PER_KEY: u32 = 1_024;
 
 /// What is left of [`MAX_SFZ_BYTES`] for one parse.
 struct Budget(usize);
@@ -825,23 +821,80 @@ struct Expansion {
 }
 
 impl Expansion {
-    /// Appends one line that is no `#include`. A `#define` only updates the
-    /// macros, for the lines after it (C-preprocessor scoping; the Tchimera
-    /// kit redefines `$SAMPLE_DIR` per drum).
-    fn line(&mut self, line: &str) -> Result<(), String> {
-        if let Some(rest) = line.trim_start().strip_prefix("#define") {
-            let mut parts = rest.trim().splitn(2, char::is_whitespace);
-            if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
-                let mut expanded = String::new();
-                expand_into(&mut expanded, value.trim(), &self.macros, &mut self.budget)?;
-                self.macros.insert(name.to_string(), expanded);
+    /// Appends one line, its `#define`s and `#include`s carried out where
+    /// they stand, as sfizz reads them. A `#define` takes one word, for the
+    /// text after it (the Tchimera kit redefines `$SAMPLE_DIR` per drum).
+    /// Without `from`, the including file's folder, includes are dropped.
+    fn line(&mut self, mut line: &str, from: Option<&Path>, depth: usize) -> Result<(), String> {
+        while let Some((at, include)) = directive(line) {
+            let (before, rest) = line.split_at(at);
+            expand_into(&mut self.out, before, &self.macros, &mut self.budget)?;
+            if include {
+                let Some((written, after)) = quoted(&rest["#include".len()..]) else {
+                    line = rest;
+                    break;
+                };
+                line = after;
+                if let Some(from) = from {
+                    self.out.push('\n');
+                    self.include(written, from, depth)?;
+                }
+            } else {
+                let (name, rest) = word(&rest["#define".len()..]);
+                let (value, rest) = word(rest);
+                line = rest;
+                if !value.is_empty() {
+                    let mut expanded = String::new();
+                    expand_into(&mut expanded, value, &self.macros, &mut self.budget)?;
+                    self.macros.insert(name.to_string(), expanded);
+                }
             }
-            return Ok(());
         }
         expand_into(&mut self.out, line, &self.macros, &mut self.budget)?;
         self.out.push('\n');
         Ok(())
     }
+
+    /// Appends the file `written` names, looked for from the top file's
+    /// folder first, then from `from`.
+    fn include(&mut self, written: &str, from: &Path, depth: usize) -> Result<(), String> {
+        self.budget.spend(INCLUDE_COST)?;
+        let mut name = String::new();
+        expand_into(&mut name, written, &self.macros, &mut self.budget)?;
+        let found = self.disk.find(&self.root, &name);
+        if let Some(inc) = found.or_else(|| self.disk.find(from, &name)) {
+            if self.seen.insert(inc.clone()) {
+                self.files.push(inc.clone());
+            }
+            expand(&inc, depth + 1, self)?;
+        }
+        Ok(())
+    }
+}
+
+/// Where `line`'s first `#define` or `#include` starts, and whether it is
+/// an include.
+fn directive(line: &str) -> Option<(usize, bool)> {
+    line.match_indices('#').find_map(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        if before.is_some_and(|c| !(c.is_whitespace() || c == '>' || c == '"')) {
+            return None;
+        }
+        [("#define", false), ("#include", true)]
+            .into_iter()
+            .find_map(|(name, include)| {
+                let after = line[at..].strip_prefix(name)?;
+                after
+                    .starts_with(|c: char| c.is_whitespace() || c == '"' || c == '$')
+                    .then_some((at, include))
+            })
+    })
+}
+
+/// The first word of `s`, and what follows it.
+fn word(s: &str) -> (&str, &str) {
+    let s = s.trim_start();
+    s.split_at(s.find(char::is_whitespace).unwrap_or(s.len()))
 }
 
 /// Appends `line` to `out` with each `$name` replaced, only as a whole
@@ -893,41 +946,26 @@ fn read_text(path: &Path, budget: &mut Budget) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Appends `path`'s text to the expansion, each `#include` replaced by the
-/// included file's. An include path (its macros expanded) is relative to the
-/// top `.sfz` file's directory, as sfizz and Sforzando read it, else to the
-/// including file's own. A macro set in an included file stays set after it.
+/// Appends `path`'s text to the expansion, without its comments and each
+/// `#include` replaced by the included file's. An include path (its macros
+/// expanded) is relative to the top `.sfz` file's directory, as sfizz and
+/// Sforzando read it, else to the including file's own. A macro set in an
+/// included file stays set after it.
 fn expand(path: &Path, depth: usize, x: &mut Expansion) -> Result<(), String> {
     if depth > MAX_INCLUDE_DEPTH {
         return Ok(());
     }
     let text = read_text(path, &mut x.budget)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    for line in text.lines() {
-        let include = line.trim_start().strip_prefix("#include").and_then(quoted);
-        let Some(written) = include else {
-            x.line(line)?;
-            continue;
-        };
-        x.budget.spend(INCLUDE_COST)?;
-        let mut name = String::new();
-        expand_into(&mut name, written, &x.macros, &mut x.budget)?;
-        let found = x.disk.find(&x.root, &name);
-        if let Some(inc) = found.or_else(|| x.disk.find(base_dir, &name)) {
-            if x.seen.insert(inc.clone()) {
-                x.files.push(inc.clone());
-            }
-            expand(&inc, depth + 1, x)?;
-        }
+    for line in strip_comments(&text).lines() {
+        x.line(line, Some(base_dir), depth)?;
     }
     Ok(())
 }
 
-/// The contents of a `"quoted string"` at the start of `s`.
-fn quoted(s: &str) -> Option<&str> {
-    let s = s.trim_start().strip_prefix('"')?;
-    let end = s.find('"')?;
-    Some(&s[..end])
+/// The contents of a `"quoted string"` at the start of `s`, and what follows.
+fn quoted(s: &str) -> Option<(&str, &str)> {
+    s.trim_start().strip_prefix('"')?.split_once('"')
 }
 
 /// What `<control>` sets for the regions after it.
@@ -945,29 +983,62 @@ struct Control {
 /// key.
 pub fn parse(text: &str) -> Result<SfzInstrument, String> {
     let mut expansion = Expansion::default();
-    for line in text.lines() {
-        expansion.line(line)?;
+    for line in strip_comments(text).lines() {
+        expansion.line(line, None, 0)?;
     }
     parse_expanded(&expansion.out)
 }
 
+/// A header's opcodes applied over those above it, once for all its regions.
+#[derive(Clone, Default)]
+struct Level {
+    region: SfzRegion,
+    /// The opcodes no field holds.
+    missed: BTreeSet<String>,
+    /// The bytes of opcodes it was made from, what a copy of it costs.
+    bytes: usize,
+}
+
+impl Level {
+    /// A copy with `opcodes` applied, paid for, `extra` bytes too, from
+    /// what is left of [`MAX_INHERITED_BYTES`].
+    fn under(
+        &self,
+        opcodes: &[(String, String)],
+        extra: usize,
+        left: &mut usize,
+    ) -> Result<Level, String> {
+        *left = left.checked_sub(self.bytes + extra).ok_or_else(|| {
+            let mb = MAX_INHERITED_BYTES / (1024 * 1024);
+            format!("its headers repeat more than {mb} MB over its regions")
+        })?;
+        let mut level = self.clone();
+        for (k, v) in opcodes {
+            level.bytes += k.len() + v.len() + 1;
+            if !apply_opcode(&mut level.region, k, v) {
+                level.missed.insert(normalized(k));
+            }
+        }
+        Ok(level)
+    }
+}
+
 fn parse_expanded(text: &str) -> Result<SfzInstrument, String> {
-    let cleaned = strip_comments(text);
-    let tags = find_tags(&cleaned);
+    let tags = find_tags(text);
     let mut instrument = SfzInstrument::default();
     let mut control = Control::default();
-    let mut global: Vec<(String, String)> = Vec::new();
-    let mut master: Vec<(String, String)> = Vec::new();
-    let mut group: Vec<(String, String)> = Vec::new();
-    let mut on_key = [0u32; 128];
-    let mut inherited = MAX_INHERITED_BYTES;
+    let mut global = Level::default();
+    let mut master: Option<Level> = None;
+    let mut group: Option<Level> = None;
+    let mut on_key = [0usize; 128];
+    let mut left = MAX_INHERITED_BYTES;
 
     for (idx, tag) in tags.iter().enumerate() {
         let content_end = tags
             .get(idx + 1)
             .map(|t| t.header_start)
-            .unwrap_or(cleaned.len());
-        let mut opcodes = tokenize_opcodes(&cleaned[tag.header_end..content_end]);
+            .unwrap_or(text.len());
+        let mut opcodes = tokenize_opcodes(&text[tag.header_end..content_end]);
         // Here, so that a header's names are rewritten once for all its regions.
         if matches!(tag.name.as_str(), "global" | "master" | "group" | "region") {
             opcodes.iter_mut().for_each(|(k, _)| canonicalize(k));
@@ -979,37 +1050,25 @@ fn parse_expanded(text: &str) -> Result<SfzInstrument, String> {
                 }
             }
             "global" => {
-                global = opcodes;
-                master.clear();
-                group.clear();
+                global = Level::default().under(&opcodes, 0, &mut left)?;
+                master = None;
+                group = None;
             }
             "master" => {
-                master = opcodes;
-                group.clear();
+                master = Some(global.under(&opcodes, 0, &mut left)?);
+                group = None;
             }
-            "group" => group = opcodes,
+            "group" => {
+                let above = master.as_ref().unwrap_or(&global);
+                group = Some(above.under(&opcodes, 0, &mut left)?);
+            }
             "region" => {
-                // Every region reads all its headers' opcodes again.
-                let headers = global.iter().chain(&master).chain(&group);
-                let cost = headers.map(|(k, v)| k.len() + v.len() + 1).sum::<usize>();
-                inherited = inherited
-                    .checked_sub(cost + control.default_path.len())
-                    .ok_or_else(|| {
-                        let mb = MAX_INHERITED_BYTES / (1024 * 1024);
-                        format!("its headers repeat more than {mb} MB over its regions")
-                    })?;
-                let mut region = SfzRegion::default();
-                let mut missed = Vec::new();
-                for (k, v) in global.iter().chain(&master).chain(&group).chain(&opcodes) {
-                    if !apply_opcode(&mut region, k, v) {
-                        missed.push(normalized(k));
-                    }
-                }
-                missed.sort();
-                missed.dedup();
-                for name in missed {
+                let above = group.as_ref().or(master.as_ref()).unwrap_or(&global);
+                let level = above.under(&opcodes, control.default_path.len(), &mut left)?;
+                for name in level.missed {
                     *instrument.unsupported.entry(name).or_insert(0) += 1;
                 }
+                let mut region = level.region;
                 finish_region(&mut region, &control);
                 if instrument.regions.len() == MAX_REGIONS {
                     return Err(format!("it has more than {MAX_REGIONS} regions"));
@@ -1048,15 +1107,14 @@ fn parse_expanded(text: &str) -> Result<SfzInstrument, String> {
 fn apply_control(control: &mut Control, instrument: &mut SfzInstrument, k: &str, v: &str) {
     match k {
         "default_path" => control.default_path = v.replace('\\', "/"),
-        "note_offset" => control.note_offset = v.parse().unwrap_or(0),
-        "octave_offset" => control.octave_offset = v.parse().unwrap_or(0),
+        "note_offset" => control.note_offset = whole(v).unwrap_or(0),
+        "octave_offset" => control.octave_offset = whole(v).unwrap_or(0),
         _ => {
             // A `set_ccN` value is 0..127, a `set_hdccN` value 0..1.
             let hd = numbered(k, "set_hdcc").or_else(|| numbered(k, "set_realcc"));
             let set = numbered(k, "set_cc").map(|cc| (cc, 1.0));
             if let Some((cc, scale)) = set.or(hd.map(|cc| (cc, 127.0))) {
-                let value = v.parse::<f32>().ok().filter(|x| x.is_finite());
-                if let (true, Some(value)) = (cc < CONTROLLERS, value) {
+                if let (true, Some(value)) = (cc < CONTROLLERS, number(v)) {
                     let value = (value * scale).clamp(0.0, 127.0);
                     instrument.cc_defaults.push((cc as u16, value));
                 }
@@ -1084,6 +1142,41 @@ fn numbered(k: &str, prefix: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// The finite number `v` starts with: files carry `72offset=320` and
+/// `-1.6.`, which sfizz reads this far.
+fn leading(v: &str) -> Option<f64> {
+    let v = v.trim_start();
+    let bytes = v.as_bytes();
+    let digits = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        at
+    };
+    let signed = |at: usize| at + usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));
+    let mut end = digits(signed(0));
+    if bytes.get(end) == Some(&b'.') {
+        end = digits(end + 1);
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let at = signed(end + 1);
+        if digits(at) > at {
+            end = digits(at);
+        }
+    }
+    let n: f64 = v[..end].parse().ok()?;
+    (n.abs() <= f64::from(f32::MAX)).then_some(n)
+}
+
+fn number(v: &str) -> Option<f32> {
+    leading(v).map(|n| n as f32)
+}
+
+/// [`leading`] without its fraction, `None` outside `T`.
+fn whole<T: TryFrom<i64>>(v: &str) -> Option<T> {
+    T::try_from(leading(v)? as i64).ok()
+}
+
 /// `k` with every run of digits written `N`, so `amp_velcurve_64` and
 /// `amp_velcurve_127` count as one opcode.
 fn normalized(k: &str) -> String {
@@ -1105,7 +1198,7 @@ fn normalized(k: &str) -> String {
 
 /// Applies one opcode; `false` when the region has no field for it.
 fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
-    let f = || v.parse::<f32>().ok();
+    let f = || number(v);
     match k {
         "sample" => r.sample = v.replace('\\', "/"),
         "key" => {
@@ -1121,14 +1214,14 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "hivel" => r.hivel = parse_u7(v).unwrap_or(r.hivel),
         "lorand" => r.lorand = f().unwrap_or(r.lorand),
         "hirand" => r.hirand = f().unwrap_or(r.hirand),
-        "seq_length" => r.seq_length = v.parse::<u32>().unwrap_or(1).max(1),
-        "seq_position" => r.seq_position = v.parse::<u32>().unwrap_or(1).max(1),
+        "seq_length" => r.seq_length = whole::<u32>(v).unwrap_or(1).max(1),
+        "seq_position" => r.seq_position = whole::<u32>(v).unwrap_or(1).max(1),
         "trigger" => {
             let found = TRIGGERS.iter().find(|(name, _)| *name == v);
             r.trigger = found.map_or(Trigger::Attack, |t| t.1);
         }
-        "group" => r.group = v.parse().unwrap_or(0),
-        "off_by" => r.off_by = v.parse().unwrap_or(0),
+        "group" => r.group = whole(v).unwrap_or(0),
+        "off_by" => r.off_by = whole(v).unwrap_or(0),
         "off_mode" => {
             r.off_mode = match v {
                 "normal" => OffMode::Normal,
@@ -1138,8 +1231,9 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         }
         "off_time" => r.off_time = f().unwrap_or(0.006).max(0.0),
         "sw_last" => r.sw_last = parse_key(v),
-        "note_polyphony" => r.note_polyphony = v.parse().ok(),
-        "polyphony" => r.polyphony = v.parse().ok(),
+        // As sfizz, a note may always sound once.
+        "note_polyphony" => r.note_polyphony = whole::<u32>(v).map(|n| n.max(1)),
+        "polyphony" => r.polyphony = whole(v),
         "sw_default" => r.sw_default = parse_key(v),
         "pitch" => r.tune = f().unwrap_or(0.0),
         "transpose" => r.transpose = f().unwrap_or(0.0),
@@ -1156,14 +1250,14 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "width" => r.width = f().unwrap_or(100.0).clamp(-100.0, 100.0),
         "position" => r.position = f().unwrap_or(0.0).clamp(-100.0, 100.0),
         "amp_veltrack" => r.amp_veltrack = f().unwrap_or(100.0),
-        "offset" => r.offset = v.parse().unwrap_or(0),
+        "offset" => r.offset = whole(v).unwrap_or(0),
         "delay" => r.delay = f().unwrap_or(0.0).max(0.0),
         "delay_random" => r.delay_random = f().unwrap_or(0.0).max(0.0),
-        "offset_random" => r.offset_random = v.parse().unwrap_or(0),
-        "end" => match v.parse::<i64>() {
-            Ok(end) if end < 0 => r.disabled = true,
-            Ok(end) => r.end = Some(end as u64),
-            Err(_) => {}
+        "offset_random" => r.offset_random = whole(v).unwrap_or(0),
+        "end" => match whole::<i64>(v) {
+            Some(end) if end < 0 => r.disabled = true,
+            Some(end) => r.end = Some(end as u64),
+            None => {}
         },
         "region_label" => r.region_label = Some(v.to_string()),
         _ if apply_filter_opcode(r, k, v) => {}
@@ -1190,7 +1284,7 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
 
 /// The filter and EQ opcodes; `false` for any other.
 fn apply_filter_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
-    let f = || v.parse::<f32>().ok();
+    let f = || number(v);
     // `fil_` is the first filter, `fil2_` the second; the cutoff and
     // resonance spell the index after the name.
     let (index, rest) = if let Some(rest) = k.strip_prefix("fil2_") {
@@ -1230,7 +1324,7 @@ fn apply_eq_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         return false;
     };
     let eq = &mut r.eq[(band - b'1') as usize];
-    let value = v.parse::<f32>().unwrap_or(0.0);
+    let value = number(v).unwrap_or(0.0);
     match &rest[2..] {
         "freq" => eq.freq = value,
         "bw" => eq.bw = value.max(0.001),
@@ -1244,7 +1338,7 @@ fn apply_eq_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
 
 fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
     if let Some(vel) = numbered(k, "amp_velcurve_") {
-        if let Ok(gain) = v.parse::<f32>() {
+        if let Some(gain) = number(v) {
             let vel = vel.min(127) as u8;
             r.amp_velcurve.retain(|(pv, _)| *pv != vel);
             r.amp_velcurve.push((vel, gain.clamp(0.0, 1.0)));
@@ -1329,20 +1423,18 @@ fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
             r.mods.len() - 1
         });
     let m = &mut r.mods[index];
-    let value = v.parse::<f32>().ok().filter(|x| x.is_finite());
     match kind {
-        "oncc" => m.amount = Some(value.unwrap_or(0.0)),
-        "curvecc" => m.curve = v.parse().unwrap_or(0),
-        "smoothcc" => m.smooth = value,
-        _ => m.step = value,
+        "oncc" => m.amount = Some(number(v).unwrap_or(0.0)),
+        "curvecc" => m.curve = whole(v).unwrap_or(0),
+        "smoothcc" => m.smooth = number(v),
+        _ => m.step = number(v),
     }
     true
 }
 
 /// A `0..=127` value, clamped.
 fn parse_u7(v: &str) -> Option<u8> {
-    let n: f32 = v.parse().ok()?;
-    Some(n.round().clamp(0.0, 127.0) as u8)
+    Some(number(v)?.round().clamp(0.0, 127.0) as u8)
 }
 
 fn finish_region(r: &mut SfzRegion, control: &Control) {
@@ -1447,10 +1539,7 @@ fn tokenize_opcodes(block: &str) -> Vec<(String, String)> {
 /// A key opcode is a MIDI number (`"60"`) or a note name (`"c4"`,
 /// `"C#3"`, `"Eb2"`), `C4 = 60`.
 pub fn parse_key(s: &str) -> Option<i32> {
-    if let Ok(n) = s.parse::<i32>() {
-        return Some(n);
-    }
-    parse_note_name(s)
+    whole(s).or_else(|| parse_note_name(s))
 }
 
 fn parse_note_name(s: &str) -> Option<i32> {

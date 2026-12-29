@@ -1,7 +1,7 @@
 //! Opcode spellings, and the opcodes that decide when and how a voice plays:
 //! loops, bend, key switches, controller and bend conditions, pedals, LFOs.
 
-use crate::{numbered, parse_key, CcRange, LoopMode, SfzRegion};
+use crate::{number, numbered, parse_key, whole, CcRange, LoopMode, SfzRegion};
 use region_engine::CONTROLLERS;
 
 /// Whole names sfizz reads as another.
@@ -23,7 +23,7 @@ const ALIASES: [(&str, &str); 13] = [
 
 /// Beginnings of names sfizz reads as another, the first filter's index among
 /// them.
-const PREFIXES: [(&str, &str); 13] = [
+const PREFIXES: [(&str, &str); 12] = [
     ("gain_", "volume_"),
     ("tune_", "pitch_"),
     ("cutoff1", "cutoff"),
@@ -35,7 +35,6 @@ const PREFIXES: [(&str, &str); 13] = [
     ("start_hihdcc", "on_hihdcc"),
     ("lorealcc", "lohdcc"),
     ("hirealcc", "hihdcc"),
-    ("set_realcc", "set_hdcc"),
     ("on_lorealcc", "on_lohdcc"),
 ];
 
@@ -86,12 +85,12 @@ pub(crate) const LOOP_MODES: [(&str, LoopMode); 4] = [
 
 /// Applies one of this file's opcodes; `false` for any other.
 pub(crate) fn apply(r: &mut SfzRegion, k: &str, v: &str) -> bool {
-    let f = || v.parse::<f32>().ok().filter(|x| x.is_finite());
+    let f = || number(v);
     let on = |v: &str| v != "off" && v != "0";
     match k {
         "loop_mode" => r.loop_mode = LOOP_MODES.iter().find(|(n, _)| *n == v).map(|m| m.1),
-        "loop_start" => r.loop_start = v.parse().ok(),
-        "loop_end" => r.loop_end = v.parse().ok(),
+        "loop_start" => r.loop_start = whole(v),
+        "loop_end" => r.loop_end = whole(v),
         "loop_crossfade" => r.loop_crossfade = f().unwrap_or(0.0).max(0.0),
         "bend_up" => r.bend_up = f().unwrap_or(200.0),
         "bend_down" => r.bend_down = f().unwrap_or(-200.0),
@@ -100,8 +99,8 @@ pub(crate) fn apply(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "hibend" => r.hibend = f(),
         "lochanaft" => r.lochanaft = f(),
         "hichanaft" => r.hichanaft = f(),
-        "loprog" => r.loprog = v.parse().unwrap_or(0),
-        "hiprog" => r.hiprog = v.parse().unwrap_or(127),
+        "loprog" => r.loprog = whole(v).unwrap_or(0),
+        "hiprog" => r.hiprog = whole(v).unwrap_or(127),
         "sw_lolast" => r.sw_lolast = parse_key(v),
         "sw_hilast" => r.sw_hilast = parse_key(v),
         "sw_lokey" => r.sw_lokey = parse_key(v),
@@ -111,7 +110,7 @@ pub(crate) fn apply(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "sw_vel" => r.sw_vel_previous = v == "previous",
         "sw_label" => r.sw_label = Some(v.to_string()),
         "sustain_cc" => {
-            let cc = v.parse().ok().filter(|&cc| usize::from(cc) < CONTROLLERS);
+            let cc = whole::<u16>(v).filter(|&cc| usize::from(cc) < CONTROLLERS);
             r.sustain_cc = cc.unwrap_or(64);
         }
         "sustain_lo" => r.sustain_lo = f().unwrap_or(1.0),
@@ -134,8 +133,7 @@ fn apply_lfo(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         return false;
     };
     let lfo = &mut r.lfos[i];
-    let value = v.parse::<f32>().ok().filter(|x| x.is_finite());
-    let value = value.unwrap_or(0.0);
+    let value = number(v).unwrap_or(0.0);
     match rest {
         "freq" => lfo.freq = value,
         "depth" => lfo.depth = value,
@@ -163,8 +161,7 @@ fn apply_cc_range(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         let Some(cc) = numbered(name, prefix) else {
             continue;
         };
-        let value = v.parse::<f32>().ok().filter(|x| x.is_finite());
-        let (true, Some(value)) = ((cc as usize) < CONTROLLERS, value) else {
+        let (true, Some(value)) = ((cc as usize) < CONTROLLERS, number(v)) else {
             return true;
         };
         let cc = cc as u16;
