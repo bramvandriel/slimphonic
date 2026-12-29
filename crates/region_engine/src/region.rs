@@ -149,6 +149,20 @@ pub struct Eg {
     pub shapes: Option<[f32; 3]>,
 }
 
+/// The extended controller numbers of a note's velocity and key.
+pub const VELOCITY_CC: u16 = 131;
+pub const KEY_CC: u16 = 133;
+
+/// A value of MIDI's steps as the upper edge of a range: just under the next
+/// step, see [`Region`].
+pub fn upper_edge(value: f32, top: f32) -> f32 {
+    if value < top && value.fract() == 0.0 {
+        ((value + 1.0) / top).next_down()
+    } else {
+        value / top
+    }
+}
+
 /// sfizz's fall: -90 dB.
 pub const SFZ_EG_DEPTH: f32 = 10.3616;
 /// ARIA's `off_shape` when the file says none.

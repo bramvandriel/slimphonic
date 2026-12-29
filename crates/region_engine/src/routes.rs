@@ -14,7 +14,7 @@ pub type Curve = [f32; 128];
 /// The first and the number of the controllers sfizz has for a note's own
 /// values: velocity, release velocity, key (0 to 1), another key held, random
 /// (0 to 1 and -1 to 1), alternate, then at 140 the keys from the note before.
-pub(crate) const NOTE_FIRST: u16 = 131;
+pub(crate) const NOTE_FIRST: u16 = crate::VELOCITY_CC;
 pub(crate) const NOTE_SOURCES: usize = 11;
 /// Routes of one region that glide; the rest of them jump.
 pub(crate) const SMOOTHED: usize = 8;

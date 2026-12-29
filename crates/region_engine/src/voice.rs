@@ -390,6 +390,8 @@ impl Voice {
             head.position += (f64::from(random.next_f32()) * range).floor();
         }
         head.position = (head.position + f64::from(sums.get(Target::Offset)).floor()).max(0.0);
+        let mut playback = birth.playback;
+        playback.reach_back(&head);
         let mut delay = region.delay + sums.get(Target::Delay);
         if region.delay_random > 0.0 {
             delay += random.next_f32() * region.delay_random;
@@ -419,7 +421,7 @@ impl Voice {
             key_down: origin == Origin::Note,
             one_shot: region.sound.loop_mode == LoopMode::OneShot,
             sound: region.sound.index,
-            playback: birth.playback,
+            playback,
             head,
             ratio,
             base_ratio,

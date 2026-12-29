@@ -417,19 +417,9 @@ fn curve_of(
     made.entry(index).or_insert_with(build).clone()
 }
 
-/// A value of MIDI's steps as an upper edge: just under the next step, see
-/// `engine::Region`.
-fn upper(value: f32, top: f32) -> f32 {
-    if value < top && value.fract() == 0.0 {
-        ((value + 1.0) / top).next_down()
-    } else {
-        value / top
-    }
-}
-
 /// `lo..=hi` in 0..127 as the engine's 0..1.
 fn span(lo: f32, hi: f32) -> RangeInclusive<f32> {
-    lo / 127.0..=upper(hi, 127.0)
+    lo / 127.0..=engine::upper_edge(hi, 127.0)
 }
 
 fn key(k: Option<i32>) -> Option<u8> {
@@ -465,7 +455,7 @@ fn region_of(r: &SfzRegion) -> engine::Region {
     let mut conditions = ranges(&r.cc_ranges);
     if r.lobend.is_some() || r.hibend.is_some() {
         let lo = (r.lobend.unwrap_or(-8192.0) / 8191.0).clamp(-1.0, 1.0);
-        let hi = upper(r.hibend.unwrap_or(8191.0), 8191.0).clamp(-1.0, 1.0);
+        let hi = engine::upper_edge(r.hibend.unwrap_or(8191.0), 8191.0).clamp(-1.0, 1.0);
         conditions.push((engine::BEND, lo..=hi));
     }
     if r.lochanaft.is_some() || r.hichanaft.is_some() {

@@ -150,6 +150,11 @@ impl Playback {
         }
     }
 
+    /// A `head` put before the region's start plays from there, not silence.
+    pub(crate) fn reach_back(&mut self, head: &Playhead) {
+        self.start = self.start.min(head.position as i64);
+    }
+
     /// Takes the playhead back into the loop once it has passed the loop end.
     /// A released `loop_sustain` leaves the loop here: before the crossfade,
     /// or else at the jump back, not from within it, where that would click.

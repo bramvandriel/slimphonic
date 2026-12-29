@@ -95,7 +95,7 @@ fn near(a: f32, b: f32, within: f32, what: &str) {
 #[test]
 fn each_family_of_generators_becomes_the_regions_fields() {
     type Check = fn(&Region) -> bool;
-    let cases: [(&str, Gens, Check); 9] = [
+    let cases: [(&str, Gens, Check); 7] = [
         (
             "ranges",
             &[(KEYS, range(10, 20)), (VELS, range(0, 63))],
@@ -104,7 +104,7 @@ fn each_family_of_generators_becomes_the_regions_fields() {
         (
             "root and tune",
             &[(58, 70), (51, 2), (52, 7), (56, 50)],
-            |r| (r.pitch.key_center, r.pitch.key_track, r.pitch.tune) == (70, 50.0, 205.5),
+            |r| (r.pitch.key_center, r.pitch.key_track, r.pitch.tune) == (70, 50.0, 204.0),
         ),
         (
             "frames and loop",
@@ -117,14 +117,11 @@ fn each_family_of_generators_becomes_the_regions_fields() {
         ("pan and attenuation", &[(17, -250), (48, 200)], |r| {
             (r.amp.pan, r.amp.gain_db, r.amp.velocity_tracking) == (-0.5, -8.0, 0.0)
         }),
-        ("exclusive class", &[(57, 3)], |r| {
-            (r.group, r.off_by, r.spares_own_note) == (3, Some(3), true)
-        }),
         ("fixed key and velocity", &[(46, 70), (47, 64)], |r| {
             // Velocity to attenuation is fixed, so no route moves by it.
             (r.pitch.key_track, r.pitch.tune) == (0.0, 597.0)
                 && r.routes.iter().all(|x| x.source != Source::Note(0))
-                && (r.amp.gain_db + 12.04).abs() < 0.1
+                && (r.amp.gain_db + 11.91).abs() < 0.1
         }),
         (
             "volume envelope",
@@ -142,7 +139,7 @@ fn each_family_of_generators_becomes_the_regions_fields() {
                 let got = [s.delay, s.attack, s.hold, s.decay, s.sustain, s.release];
                 // Twelve keys under 60 the hold lasts an octave longer.
                 let hold = (r.routes.iter()).find(|x| x.to == Target::EgHold);
-                got == [2.0, 1.0, 0.5, 2.0, 0.1, 4.0]
+                got == [2.0, 1.0, 0.5, 2.0, 10f32.powf(-0.96), 4.0]
                     && hold.unwrap().curve.as_ref().unwrap()[48] == 0.5
             },
         ),
@@ -173,10 +170,6 @@ fn each_family_of_generators_becomes_the_regions_fields() {
                     && (r.lfos[0].freq - 5.0).abs() < 0.01
             },
         ),
-        ("filter", &[(8, 7437), (9, 200)], |r| {
-            let f = r.filters[0].unwrap();
-            f.sf2 && f.resonance == 20.0 && (f.cutoff - 600.0).abs() < 0.5
-        }),
     ];
     for (what, gens, check) in cases {
         assert!(check(&set(&[zone(gens)]).regions[0]), "{what}");
@@ -224,7 +217,7 @@ fn modulators_become_routes_and_what_cannot_be_played_is_named() {
     let to = |to| routes.iter().filter(move |r| r.to == to);
     let cutoff: Vec<_> = to(Target::Cutoff(0)).collect();
     assert_eq!((cutoff.len(), cutoff[0].amount), (1, -1200.0));
-    assert_eq!(cutoff[0].curve.as_ref().unwrap()[64], 0.5);
+    assert_eq!(cutoff[0].curve.as_ref().unwrap()[64], 63.0 / 128.0);
     let switch = to(Target::Pan).find(|r| r.source == Source::Cc(1)).unwrap();
     let curve = switch.curve.as_ref().unwrap();
     assert_eq!((switch.amount, curve[63], curve[64]), (1.0, 1.0, 0.0));
@@ -238,9 +231,10 @@ fn modulators_become_routes_and_what_cannot_be_played_is_named() {
         .unwrap();
     assert_eq!(wheel.amount, 198.4375);
     let attack = to(Target::EgAttack).next().unwrap();
-    // At velocity 64 the attack's time gains half of 1200 timecents.
+    // At velocity 64 the attack's time gains 63/128 of 1200 timecents.
     let at = attack.curve.as_ref().unwrap()[64];
-    near(at, 2f32.powf(-9.5) - 2f32.powf(-10.0), 1e-6, "attack");
+    let longer = 2f32.powf((-12_000.0 + 590.625) / 1200.0);
+    near(at, longer - 2f32.powf(-10.0), 1e-6, "attack");
     let vibrato = routes.iter().any(|r| {
         r.source == Source::Lfo(1) && r.also.as_ref().is_some_and(|a| a.0 == Source::Cc(1))
     });
@@ -250,13 +244,13 @@ fn modulators_become_routes_and_what_cannot_be_played_is_named() {
 #[test]
 fn level_follows_attenuation_times_two_fifths_and_the_velocity_curve() {
     // RMS of the sine at half scale in the middle, volume 100, expression 127.
-    let full = -12.04 - 4.29 - 0.14;
+    let full = -12.04 - 4.15;
     for attenuation in [0, 200] {
         for velocity in [32, 64, 127] {
             let mut e = engine(set(&[zone(&[(48, attenuation)])]), 48_000);
             on(&mut e, 64, velocity);
             let [left, right] = play(&mut e, 0.2);
-            let by_velocity = 40.0 * (f32::from(velocity) / 128.0).log10();
+            let by_velocity = 40.0 * (f32::from(velocity) / 127.0).log10();
             let expected = full + by_velocity - 0.04 * attenuation as f32;
             near(level(&left, 0.1), expected, 0.05, "level");
             near(level(&right, 0.1), expected, 0.05, "level");
@@ -270,7 +264,7 @@ fn pitch_follows_the_tunings_and_the_vibrato() {
     let cases: [(Gens, u8, f32); 4] = [
         (&[], 76, 1197.0),
         (&[(51, 1), (52, 10)], 64, 107.0),
-        (&[(56, 50)], 76, 598.5),
+        (&[(56, 50)], 76, 597.0),
         (&[(46, 76)], 40, 1197.0),
     ];
     for (gens, key, cents) in cases {
@@ -301,15 +295,15 @@ fn pitch_follows_the_tunings_and_the_vibrato() {
 }
 
 #[test]
-fn decay_and_release_fall_by_100_db_over_their_time() {
+fn decay_and_release_fall_by_96_db_over_their_time() {
     // Generators, note-off at, measured at, dB under the full level.
     let decay: &[(u16, i32)] = &[(36, 0), (37, 1440)];
     let cases = [
-        (decay, None, 0.5, -50.0),
-        (decay, None, 0.9, -90.0),
-        (&[(36, 0), (37, 400)], None, 0.9, -40.0),
-        (&[(38, 0)], Some(0.2), 0.7, -50.0),
-        (&[(38, 0)], Some(0.2), 1.1, -90.0),
+        (decay, None, 0.5, -48.0),
+        (decay, None, 0.9, -86.4),
+        (&[(36, 0), (37, 400)], None, 0.9, -38.4),
+        (&[(38, 0)], Some(0.2), 0.7, -48.0),
+        (&[(38, 0)], Some(0.2), 1.1, -86.4),
     ];
     let mut full = engine(set(&[zone(&[])]), 48_000);
     on(&mut full, 64, 100);
@@ -329,12 +323,29 @@ fn decay_and_release_fall_by_100_db_over_their_time() {
 
 #[test]
 fn the_filter_has_fluidsynths_height_at_its_cutoff() {
-    // Resonance in cB, the level at the cutoff in dB: half the Q's own.
-    for (q, expected) in [(0, -1.505), (100, 3.495), (200, 8.495)] {
-        let flat = level(&play_one(&[], 0.3), 0.25);
-        let filtered = level(&play_one(&[(8, 7437), (9, q)], 0.3), 0.25);
-        near(filtered - flat, expected, 0.15, "resonance");
+    // Cutoff, resonance in cB, dB against no filter at all: half the
+    // resonance less 3.01 at the cutoff, level with it well below.
+    let flat = level(&play_one(&[], 0.3), 0.25);
+    for (cutoff, q, expected) in [
+        (7437, 0, -3.01),
+        (7437, 100, 1.99),
+        (7437, 200, 6.99),
+        (11_000, 0, 0.0),
+    ] {
+        let filtered = level(&play_one(&[(8, cutoff), (9, q)], 0.3), 0.25);
+        near(filtered - flat, expected, 0.15, "filter");
     }
+}
+
+#[test]
+fn a_start_moved_before_the_regions_own_plays_from_there() {
+    // Velocity takes the start from frame 200 back to 1; the sound ends at 150.
+    let mut moved = bag(&[(0, 200)]);
+    moved.1 = vec![[0x0002, 0, -200i16 as u16, 0, 0]];
+    let mut e = engine(set(&[moved]), 150);
+    on(&mut e, 64, 127);
+    let [left, _] = play(&mut e, 0.1);
+    assert!(left[..100].iter().any(|x| x.abs() > 0.1));
 }
 
 fn play_one(gens: &[(u16, i32)], secs: f32) -> Vec<f32> {

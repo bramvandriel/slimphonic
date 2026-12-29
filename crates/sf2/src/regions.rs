@@ -1,7 +1,7 @@
 //! A preset's zones as the engine's regions, playing them as FluidSynth does.
 
 use crate::{generator as gen, Modulator, Preset, Sf2, Zone};
-use region_engine::{self as engine, Curve, Route, Source, Target};
+use region_engine::{self as engine, Curve, Route, Source, Target, KEY_CC, VELOCITY_CC};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -16,11 +16,8 @@ pub struct RegionSet {
     pub unsupported: BTreeMap<String, usize>,
 }
 
-/// The controllers a note's velocity and key are heard under.
-const VELOCITY: u16 = 131;
-const KEY: u16 = 133;
-/// 100 dB as the envelope counts its fall, `exp(-depth)`.
-const DEPTH: f32 = 11.512_925;
+/// 96 dB as the envelope counts its fall, `exp(-depth)`.
+const DEPTH: f32 = 11.052_408;
 /// The modulation envelope's attack: the shape nearest FluidSynth's convex
 /// one, within 0.19 of full (a twentieth of the way in).
 const ATTACK_SHAPE: f32 = -6.5;
@@ -56,27 +53,29 @@ fn concave(v: f32) -> f32 {
     node(low) + (node(low + 1.0) - node(low)) * (v - low)
 }
 
-/// What the source `bits` (section 8.2) make of a controller at `x` of 0 to 1.
+/// What the source `bits` (section 8.2) make of a controller at `x` = n / 128,
+/// as FluidSynth since 2.5: everything ends at 127/128, not 1.
 fn transform(bits: u16, x: f32) -> f32 {
+    const TOP: f32 = 127.0 / 128.0;
     let (negative, bipolar) = (bits & 0x100 != 0, bits & 0x200 != 0);
-    if bits >> 10 == 3 {
-        let up = (x >= 0.5) != negative;
-        return match (up, bipolar) {
-            (true, _) => 1.0,
-            (false, true) => -1.0,
-            (false, false) => 0.0,
-        };
-    }
-    let x = if negative { 1.0 - x } else { x };
+    let x = if negative { TOP - x } else { x };
+    let x = if bipolar && x != TOP {
+        2.0 * x - 1.0
+    } else {
+        x
+    };
     let curve = |x: f32| match bits >> 10 {
-        1 => concave(127.0 * x),
-        2 => 1.0 - concave(127.0 - 127.0 * x),
+        1 => concave(128.0 * x),
+        2 => 1.0 - concave(127.0 - 128.0 * x),
         _ => x,
     };
-    match bipolar {
-        false => curve(x),
-        true if x > 0.5 => curve(2.0 * x - 1.0),
-        true => -curve(1.0 - 2.0 * x),
+    match bits >> 10 {
+        3 if x >= if bipolar { 0.0 } else { 0.5 } => 1.0,
+        3 if bipolar => -1.0,
+        3 => 0.0,
+        0 => x,
+        _ if x >= 0.0 => curve(x).min(TOP),
+        _ => -curve(-x),
     }
 }
 
@@ -105,13 +104,13 @@ fn input(bits: u16, fixed: [f32; 2]) -> Result<Input, &'static str> {
         };
     }
     Ok(match index {
-        0 => Input::Fixed(transform(bits, 1.0)),
-        2 => of(VELOCITY, fixed[1]),
-        3 => of(KEY, fixed[0]),
+        0 => Input::Fixed(1.0),
+        2 => of(VELOCITY_CC, fixed[1]),
+        3 => of(KEY_CC, fixed[0]),
         10 => return Err("poly pressure"),
         // The engine hears the pressure as it is, and the wheel from -1 to 1.
         13 if bits & 0xf00 == 0 => Input::Moving(engine::PRESSURE, bits),
-        14 if bits & 0xe00 == 0x200 => Input::Moving(engine::BEND, bits),
+        14 if bits & 0xf00 == 0x200 => Input::Moving(engine::BEND, bits),
         13 | 14 => return Err("wheel or pressure curve"),
         16 => Input::Fixed(transform(bits, WHEEL_SEMITONES / 128.0)),
         127 => return Err("modulator link"),
@@ -133,7 +132,8 @@ fn engine_value(dest: usize, v: f32) -> f32 {
         26 | 28 | 30 | 34 | 36 => secs(-12_000.0, 8000.0),
         38 => secs(-7200.0, 8000.0),
         29 => 1.0 - (v / 1000.0).clamp(0.0, 1.0),
-        37 => 10.0f32.powf(-v.clamp(0.0, 1440.0) / 200.0),
+        // FluidSynth's envelope is 96 dB high, its sustain a part of that.
+        37 => 10.0f32.powf(-0.96 * v.clamp(0.0, 1000.0) / 200.0),
         _ => v,
     }
 }
@@ -199,7 +199,7 @@ fn modulate(
             dest,
             amount,
             amount_source,
-            transform: shape,
+            transform: absolute,
         } = m;
         // Nothing comes of velocity to cutoff as 2.01 wrote it (FluidSynth),
         // nor is the default CC 91 or 93 a send the file asks for.
@@ -219,7 +219,8 @@ fn modulate(
                 unplayed.insert("modulator link");
                 continue;
             }
-            _ if !matches!(shape, 0 | 2) => {
+            // 2, the absolute value, among them.
+            _ if absolute != 0 => {
                 unplayed.insert("modulator transform");
                 continue;
             }
@@ -229,15 +230,13 @@ fn modulate(
                 continue;
             }
         };
-        // Transform 2 is the absolute value of the product.
-        let abs = |v: f32| if shape == 2 { v.abs() } else { v };
-        let mut amount = abs(amount as f32);
+        let mut amount = amount as f32;
         // Fixed sides go into the amount; up to two move.
         let mut sides = [None; 2];
         let mut n = 0;
         for side in [a, b] {
             match side {
-                Input::Fixed(v) => amount *= abs(v),
+                Input::Fixed(v) => amount *= v,
                 Input::Moving(cc, bits) => {
                     sides[n] = Some((cc, bits));
                     n += 1;
@@ -250,23 +249,15 @@ fn modulate(
                     *v += amount;
                 }
             }
-            [Some(first), also] => moving.push((dest, amount, first, also, shape)),
+            [Some(first), also] => moving.push((dest, amount, first, also)),
         }
     }
 
     let mut routes = Vec::new();
-    for (dest, amount, (cc, bits), also, shape) in moving {
-        let abs = move |v: f32| if shape == 2 { v.abs() } else { v };
+    for (dest, amount, (cc, bits), also) in moving {
         let mut curve = |cc: u16, bits: u16| {
             let as_it_is = matches!(cc, engine::BEND | engine::PRESSURE);
-            (!as_it_is).then(|| curves.make(|i| abs(transform(bits, i / 128.0))))
-        };
-        // The wheel's direction has no curve to live in.
-        let wheel = |cc, bits: u16| cc == engine::BEND && bits & 0x100 != 0 && shape != 2;
-        let amount = if wheel(cc, bits) != also.is_some_and(|a| wheel(a.0, a.1)) {
-            -amount
-        } else {
-            amount
+            (!as_it_is).then(|| curves.make(|i| transform(bits, i / 128.0)))
         };
         let linear = match dest {
             gen::ATTENUATION => Some((Target::Gain, -0.1)),
@@ -296,7 +287,7 @@ fn modulate(
         ) {
             let base = values[dest];
             let table = curves.make(|i| {
-                let by = amount * abs(transform(bits, i / 128.0));
+                let by = amount * transform(bits, i / 128.0);
                 engine_value(dest, base + by) - engine_value(dest, base)
             });
             routes.push(route(cc, Some(table), to, 1.0));
@@ -329,23 +320,26 @@ fn region_of(
         unplayed.insert("reverb send");
     }
     let mut routes = modulate(zone, &mut values, curves, unplayed);
-    let v = |g: usize| values[g];
-
-    let keynum = (zone.values[gen::KEY] >= 0).then(|| v(gen::KEY));
-    // Keys per timecent of hold and decay, from key 60.
+    let keynum = (zone.values[gen::KEY] >= 0).then(|| values[gen::KEY]);
+    // Timecents of hold and decay per key, from key 60. Where velocity moves
+    // the same time too, each route adds its own seconds: not the sum in
+    // timecents.
     for (stage, track) in [(27, 31), (28, 32), (35, 39), (36, 40)] {
-        let (base, per_key) = (v(stage), v(track));
-        let at = |key: f32| engine_value(stage, base + per_key * (60.0 - key));
+        if let Some(key) = keynum {
+            values[stage] += values[track] * (60.0 - key);
+            values[track] = 0.0;
+        }
+        let (base, per_key) = (values[stage], values[track]);
         let Some(to) = timed_target(stage).filter(|_| per_key != 0.0) else {
             continue;
         };
-        let fixed = at(keynum.unwrap_or(60.0)) - engine_value(stage, base);
-        let table = match keynum {
-            Some(_) => curves.make(|_| fixed),
-            None => curves.make(|key| at(key) - engine_value(stage, base)),
-        };
-        routes.push(route(KEY, Some(table), to, 1.0));
+        let table = curves.make(|key| {
+            let at = engine_value(stage, base + per_key * (60.0 - key));
+            at - engine_value(stage, base)
+        });
+        routes.push(route(KEY_CC, Some(table), to, 1.0));
     }
+    let v = |g: usize| values[g];
 
     for g in 0..59 {
         if let Some((source, to, unit)) = depth(g).filter(|_| v(g) != 0.0) {
@@ -383,14 +377,13 @@ fn region_of(
     };
     let mod_eg = used(|s| matches!(s, Source::Eg(_))).then(|| engine::Eg {
         stages: stages(gen::MOD_ENV),
+        // Straight lines but the attack.
         shapes: Some([ATTACK_SHAPE, 0.0, 0.0]),
         ..engine::Eg::default()
     });
 
-    let (cutoff, q) = (
-        v(gen::FILTER_CUTOFF).clamp(1500.0, 13_500.0),
-        v(gen::FILTER_Q),
-    );
+    // The engine bounds the sum with the modulators.
+    let (cutoff, q) = (v(gen::FILTER_CUTOFF), v(gen::FILTER_Q));
     let filtered = cutoff < 13_500.0
         || q > 0.0
         || (routes.iter()).any(|r| matches!(r.to, Target::Cutoff(_) | Target::Resonance(_)));
@@ -408,8 +401,12 @@ fn region_of(
     let scale = v(gen::SCALE_TUNING).clamp(0.0, 1200.0);
     let tune = 100.0 * v(gen::COARSE_TUNE)
         + v(gen::FINE_TUNE)
-        + f32::from(sample.correction) * scale / 100.0
+        + f32::from(sample.correction)
         + keynum.map_or(0.0, |k| scale * (k - f32::from(root)));
+    // Mode 2 is FluidSynth's "start at the release".
+    if zone.values[gen::SAMPLE_MODES] & 3 == 2 {
+        unplayed.insert("sample mode 2");
+    }
     let loop_mode = match (zone.values[gen::SAMPLE_MODES] & 3, zone.loop_frames) {
         (1, Some(_)) => engine::LoopMode::Continuous,
         (3, Some(_)) => engine::LoopMode::Sustain,
@@ -417,10 +414,6 @@ fn region_of(
     };
     let (from, to) = zone.loop_frames.unwrap_or_default();
     let (low, high) = zone.velocities;
-    let top = match high {
-        127.. => 1.0,
-        h => (f32::from(h + 1) / 127.0).next_down(),
-    };
     let class = i64::from(zone.values[gen::EXCLUSIVE_CLASS]);
     let choke = engine::Region {
         group: class,
@@ -439,10 +432,11 @@ fn region_of(
             loop_crossfade: 0.0,
         },
         keys: zone.keys.0..=zone.keys.1,
-        velocity: f32::from(low) / 127.0..=top,
+        velocity: f32::from(low) / 127.0..=engine::upper_edge(high.into(), 127.0),
         sustain_lo: 64.0 / 127.0,
         amp: engine::Amp {
-            gain_db: -v(gen::ATTENUATION).clamp(0.0, 1440.0) / 10.0,
+            // No floor here: velocity and CC 7 add to it.
+            gain_db: -v(gen::ATTENUATION).min(1440.0) / 10.0,
             pan: (v(gen::PAN) / 500.0).clamp(-1.0, 1.0),
             // The velocity is a modulator's, a route.
             velocity_tracking: 0.0,
@@ -460,6 +454,8 @@ fn region_of(
         eg: engine::Eg {
             stages: stages(gen::VOLUME_ENV),
             depth: DEPTH,
+            // Its times follow their controllers as they move.
+            dynamic: true,
             ..engine::Eg::default()
         },
         filters: [filter, None],

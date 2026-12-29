@@ -144,9 +144,7 @@ fn apply_lfo(r: &mut SfzRegion, k: &str, v: &str) -> bool {
     true
 }
 
-/// The extended controller numbers of velocity and key.
-pub(crate) const VELOCITY_CC: u16 = 131;
-pub(crate) const KEY_CC: u16 = 133;
+pub(crate) use region_engine::{KEY_CC, VELOCITY_CC};
 /// The curve opcodes, in the order of [`SfzRegion::fade_gain`].
 pub(crate) const FADE_CURVES: [&str; 3] = ["xf_cccurve", "xf_velcurve", "xf_keycurve"];
 
