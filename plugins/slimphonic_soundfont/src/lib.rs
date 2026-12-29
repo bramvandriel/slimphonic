@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use worker::Loader;
 
@@ -47,8 +47,10 @@ pub(crate) struct Main {
     pub names: BTreeMap<u8, String>,
     /// Their values at load.
     pub defaults: [f32; 128],
-    /// What the last instrument that came in takes in memory.
-    pub bytes: u64,
+    /// The last instrument that came in: what sounds.
+    pub heard: load::Description,
+    /// Counts the changes of what the host is told about.
+    pub revision: u32,
     /// The latest load; `None` while it runs.
     pub report: Option<Result<load::Description, String>>,
 }
@@ -59,6 +61,8 @@ pub(crate) struct Shared {
     given: [AtomicBool; params::COUNT],
     main: Mutex<Main>,
     pub loader: Arc<Loader>,
+    /// The audio thread's: the key switch in force, -1 for none.
+    pub switch: AtomicI32,
 }
 
 impl Shared {
@@ -180,10 +184,12 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             fingerprint: String::new(),
             names: BTreeMap::new(),
             defaults: [0.0; 128],
-            bytes: 0,
+            heard: load::Description::default(),
+            revision: 0,
             report: None,
         }),
         loader: Arc::default(),
+        switch: AtomicI32::new(-1),
     };
     ClapPlugin {
         desc,
@@ -213,8 +219,9 @@ unsafe fn settle(plugin: *const ClapPlugin) {
     {
         let mut main = shared.main();
         if let Ok(found) = &report {
-            main.bytes = found.bytes;
+            main.heard = found.clone();
         }
+        main.revision += 1;
         main.report = Some(report);
         shared.apply(&mut main);
     }
@@ -266,6 +273,7 @@ unsafe extern "C" fn soundfont_load(
             main.path = path.to_string();
             main.fingerprint.clear();
             main.report = None;
+            main.revision += 1;
         }
         shared
             .loader
@@ -292,7 +300,9 @@ unsafe extern "C" fn soundfont_status(
         out.loading = loading;
         out.done = job.progress.done.load(Ordering::Relaxed);
         out.total = job.progress.total.load(Ordering::Relaxed);
-        let old = if out.loading { main.bytes } else { 0 };
+        out.revision = main.revision;
+        out.switch = shared.switch.load(Ordering::Relaxed);
+        let old = if out.loading { main.heard.bytes } else { 0 };
         out.memory = job.progress.memory.load(Ordering::Relaxed) + old;
         let name = Path::new(&main.path).file_stem().unwrap_or_default();
         write_c_string(&mut out.name, &name.to_string_lossy());
@@ -305,9 +315,48 @@ unsafe extern "C" fn soundfont_status(
     })
 }
 
+/// The lines of `describe`; a name's own line breaks become spaces.
+fn describe(main: &Main) -> String {
+    let mut text = String::new();
+    let mut fact = |kind: char, what: &str| {
+        let what = what.replace(['\n', '\r'], " ");
+        text.extend([kind, ' ']);
+        text.push_str(&what);
+        text.push('\n');
+    };
+    let heard = &main.heard;
+    fact('p', &main.path);
+    for name in &heard.missing {
+        fact('m', name);
+    }
+    for (opcode, regions) in &heard.unsupported {
+        fact('u', &format!("{regions} {opcode}"));
+    }
+    for (key, label) in &heard.switches {
+        fact('s', &format!("{key} {label}"));
+    }
+    fact('k', &format!("{} {}", heard.keys as u64, heard.keys >> 64));
+    text
+}
+
+unsafe extern "C" fn soundfont_describe(
+    plugin: *const ClapPlugin,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        let text = describe(&Plugin::shared_of(plugin).main());
+        if !out.is_null() && text.len() <= capacity as usize {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+        }
+        u32::try_from(text.len()).unwrap_or(0)
+    })
+}
+
 static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
     load: soundfont_load,
     status: soundfont_status,
+    describe: soundfont_describe,
 };
 
 /// A load that failed or left sounds out, to the host's log and stderr.

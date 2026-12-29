@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::plugin_gui::FileLoad;
+use crate::soundfont::SoundfontInfo;
 
 /// The main-thread half of a hosted CLAP instance (an effect or an
 /// instrument): every `[main-thread]` call the host makes (`clap.gui`,
@@ -11,6 +12,16 @@ use crate::plugin_gui::FileLoad;
 /// `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
 /// `plugin_gui::NativeGui` trait object, so every call is serialized by
 /// that GUI-only mutex.
+/// The parts of a SoundFont Player's status that change what it describes.
+#[derive(PartialEq)]
+struct SoundfontChanges {
+    revision: u32,
+    loading: bool,
+    /// Done, total, memory.
+    bytes: [u64; 3],
+    switch: i32,
+}
+
 pub struct ClapMainThread {
     pub(super) core: Arc<ClapPluginCore>,
     gui: ClapGui,
@@ -20,6 +31,8 @@ pub struct ClapMainThread {
     /// `clap.note-name`'s list, read once and again only after a change
     /// (a pad edit, a state load, the plugin's own `changed`).
     note_names: Option<Vec<ClapNoteNameEntry>>,
+    /// The SoundFont Player's description, and what it was read at.
+    soundfont: Option<(SoundfontChanges, Arc<SoundfontInfo>)>,
     /// The params the plugin's own param events named, read back first
     /// (`NativeGui::next_dirty_param`), and the param index by CLAP id.
     dirty_params: crate::plugin_readouts::DirtyParamCursor,
@@ -92,6 +105,7 @@ impl ClapMainThread {
             gui,
             params,
             note_names: None,
+            soundfont: None,
             last_latency_query: None,
             voice_info,
             sent_indications: std::collections::HashMap::new(),
@@ -759,6 +773,49 @@ impl ClapMainThread {
         let mut words = [0u64; 2];
         unsafe { ((*ext).get)(self.core.plugin_ptr, &mut words) };
         u128::from(words[0]) | u128::from(words[1]) << 64
+    }
+
+    /// What the SoundFont Player says about itself (`com.slimphonic.soundfont`), built anew
+    /// only when that changed; `None` for other plugins.
+    pub fn soundfont_info(&mut self) -> Option<Arc<SoundfontInfo>> {
+        // The extension table lives as long as the plugin.
+        let ext = unsafe { &*self.core.soundfont_ext? };
+        let plugin = self.core.plugin_ptr;
+        let mut status: ClapSoundfontStatus = unsafe { std::mem::zeroed() };
+        if !unsafe { (ext.status)(plugin, &mut status) } {
+            return None;
+        }
+        let changes = SoundfontChanges {
+            revision: status.revision,
+            loading: status.loading,
+            bytes: [status.done, status.total, status.memory],
+            switch: status.switch,
+        };
+        if let Some((_, info)) = self.soundfont.as_ref().filter(|(of, _)| *of == changes) {
+            return Some(info.clone());
+        }
+        let text = read_grown(1024, |buf: &mut [u8]| unsafe {
+            Some((ext.describe)(plugin, buf.as_mut_ptr(), buf.len() as u32) as usize)
+        })?;
+        let text = String::from_utf8_lossy(&text);
+        let info = Arc::new(SoundfontInfo::read(&status, &text));
+        self.soundfont = Some((changes, info.clone()));
+        Some(info)
+    }
+
+    /// Picks a file for the SoundFont Player; it loads in the background.
+    pub fn load_soundfont(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let Some(ext) = self.core.soundfont_ext else {
+            return Err("the plugin is no SoundFont Player".to_string());
+        };
+        let path = path.to_str().and_then(|p| std::ffi::CString::new(p).ok());
+        let path = path.ok_or("the path is not valid UTF-8")?;
+        // Preset 0: an `.sfz` holds one instrument.
+        if !unsafe { ((*ext).load)(self.core.plugin_ptr, path.as_ptr(), 0) } {
+            return Err("the plugin refused the file".to_string());
+        }
+        self.core.host_changed_state();
+        Ok(())
     }
 
     fn read_note_names(&self) -> Vec<ClapNoteNameEntry> {

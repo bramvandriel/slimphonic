@@ -571,6 +571,7 @@ const CLAP_DOWNCAST_FILES: &[(&str, &str)] = &[
         "ui/effects_ui/instrument_panels.rs",
         "dropped under the sandbox: the context menu",
     ),
+    ("soundfont.rs", "bundled: the SoundFont Player"),
     (
         "ui/effects_ui/generic_panel.rs",
         "dropped under the sandbox: the context menu",

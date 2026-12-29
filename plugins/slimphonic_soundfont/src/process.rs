@@ -235,6 +235,10 @@ impl AudioState {
                 Step::Note(event) => self.note(shared, event),
             }
         }
+        let switch = self.engine.as_ref().and_then(Engine::switch);
+        shared
+            .switch
+            .store(switch.map_or(-1, i32::from), Ordering::Relaxed);
         let waiting = shared.loader.install.has_offer();
         if quiet && !waiting && self.engine.as_ref().is_none_or(Engine::silent) {
             CLAP_PROCESS_SLEEP

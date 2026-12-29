@@ -788,6 +788,10 @@ pub struct ClapSoundfontStatus {
     pub name: [c_char; CLAP_NAME_SIZE],
     /// Why it did not load; empty otherwise.
     pub error: [c_char; CLAP_NAME_SIZE],
+    /// Counts the changes of what `describe` says.
+    pub revision: u32,
+    /// The key switch in force, -1 for none.
+    pub switch: i32,
 }
 
 #[repr(C)]
@@ -796,6 +800,11 @@ pub struct ClapPluginSoundfont {
     /// until the new one is complete. The number picks a preset inside the file, 0 for SFZ.
     pub load: unsafe extern "C" fn(*const ClapPlugin, *const c_char, u32) -> bool,
     pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapSoundfontStatus) -> bool,
+    /// The file asked for and what the instrument last taken in is, UTF-8, one fact a line:
+    /// `p <path>`, `m <missing sound>`, `u <regions> <opcode>`, `s <switch key> <name>`,
+    /// `k <keys 0 to 63> <keys 64 to 127>`. Returns the bytes it needs and writes them when
+    /// `capacity` holds them all.
+    pub describe: unsafe extern "C" fn(*const ClapPlugin, out: *mut u8, capacity: u32) -> u32,
 }
 
 // com.slimphonic.key-range: the keys an instrument sounds, so a keyboard can grey the rest. A

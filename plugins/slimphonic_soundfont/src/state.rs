@@ -153,6 +153,7 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             } else {
                 main.defaults = [0.0; 128];
                 main.report = None;
+                main.revision += 1;
             }
             !held
         };

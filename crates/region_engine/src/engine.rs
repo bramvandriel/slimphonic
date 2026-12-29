@@ -306,6 +306,11 @@ impl Engine {
         self.voices.is_empty() && !self.output.ringing
     }
 
+    /// The key switch in force.
+    pub fn switch(&self) -> Option<u8> {
+        self.chooser.switch()
+    }
+
     /// Voices taken because [`MAX_VOICES`] were sounding.
     pub fn steals(&self) -> u64 {
         self.steals
