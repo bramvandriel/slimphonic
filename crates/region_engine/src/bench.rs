@@ -1,0 +1,95 @@
+//! The engine's render cost per block of 256 frames at 48 kHz:
+//! `cargo test --release bench_ -- --ignored --nocapture --test-threads=1`.
+
+use std::time::Instant;
+
+use crate::{Bank, Engine, Event, Frames, LoopMode, Region, Sound, SoundData};
+
+const BLOCK: usize = 256;
+const BLOCKS: usize = 2_000;
+const FRAMES: u64 = 48_000;
+
+fn sound() -> SoundData {
+    let mut seed = 3u32;
+    let samples: Vec<i16> = (0..2 * FRAMES)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 16) as i16
+        })
+        .collect();
+    SoundData::new(Frames::Int(samples.into()), 2, 48_000).unwrap()
+}
+
+/// `layers` regions per key, looped; `fade` crossfades a loop of 1024 frames,
+/// half of it, so that about half the voices are inside one at any time.
+fn engine(layers: usize, fade: bool) -> Engine {
+    let region = Region {
+        sound: Sound {
+            frames: 0..FRAMES,
+            loop_mode: LoopMode::Continuous,
+            loop_frames: if fade { 1024..2048 } else { 0..FRAMES },
+            loop_crossfade: if fade { 512.0 / 48_000.0 } else { 0.0 },
+            ..Sound::default()
+        },
+        ..Region::default()
+    };
+    let bank = Bank::new(vec![region; layers], &[]).unwrap();
+    Engine::new(bank, vec![sound()], 48_000.0, 1)
+}
+
+fn notes(engine: &mut Engine, count: usize) {
+    for i in 0..count {
+        // Ratios from half to double.
+        let key = 48 + (i * 7 % 25) as u8;
+        let (velocity, id) = (0.8, i as i64);
+        engine.event(Event::NoteOn { key, velocity, id });
+    }
+}
+
+/// Times `BLOCKS` blocks, `each` run first and timed with them.
+fn time(name: &str, engine: &mut Engine, mut each: impl FnMut(&mut Engine, usize)) {
+    let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+    let mut times = Vec::with_capacity(BLOCKS);
+    for block in 0..BLOCKS {
+        let started = Instant::now();
+        each(engine, block);
+        engine.render(&mut left, &mut right);
+        times.push(started.elapsed().as_secs_f64() * 1e6);
+        std::hint::black_box(&left);
+    }
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    let worst = times.iter().copied().fold(0.0, f64::max);
+    println!(
+        "[bench] {name}: mean {mean:.0} us, worst {worst:.0} us, {} voices at the end",
+        engine.voices.len()
+    );
+}
+
+#[test]
+#[ignore = "benchmark: run in release"]
+fn bench_region_engine() {
+    for (count, fade) in [(64, false), (256, false), (64, true), (256, true)] {
+        let mut e = engine(1, fade);
+        notes(&mut e, count);
+        let name = format!(
+            "{count} voices{}",
+            if fade { ", crossfaded loop" } else { "" }
+        );
+        time(&name, &mut e, |_, _| {});
+    }
+    // All stolen every block: 256 sounding, the last 256 fading, and 256
+    // starts to make.
+    let mut e = engine(1, false);
+    notes(&mut e, 256);
+    time("256 sounding, 256 fading, 256 starts", &mut e, |e, _| {
+        notes(e, 256)
+    });
+    let mut e = engine(8, false);
+    time("ten notes of 8 regions on one frame", &mut e, |e, block| {
+        if block % 8 == 0 {
+            notes(e, 10);
+        }
+    });
+}

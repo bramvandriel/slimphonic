@@ -359,6 +359,15 @@ impl SincTable {
         (i0 - self.half_width as i64 + 1, a, b, t)
     }
 
+    /// The two rows of weights around the fraction `frac` (0 to 1) and how far
+    /// between them it lies, for a caller with its own loop: weight `k` is of
+    /// the frame `k + 1 - half_width` from the position's.
+    #[inline]
+    pub fn weights(&self, frac: f64) -> (&[f32], &[f32], f32) {
+        let (_, a, b, t) = self.locate(frac);
+        (a, b, t)
+    }
+
     /// The band-limited sample at `pos`; the table's counterpart of [`sinc_interpolate`].
     #[inline]
     pub fn interpolate<S: PlaybackSource + ?Sized>(

@@ -10,6 +10,10 @@ publish = false
 [workspace]
 
 [dependencies]
+decibel = { path = "../decibel" }
+envelope = { path = "../envelope" }
+note_expression = { path = "../note_expression" }
+resampling = { path = "../resampling" }
 xorshift = { path = "../xorshift" }
 
 [dev-dependencies]

@@ -1,0 +1,408 @@
+//! An instrument playing: events in, stereo out, sample-accurate and without
+//! an allocation or lock after [`Engine::new`]. The [`Chooser`] says which
+//! regions an event starts; what each start silences is here, as sfizz's
+//! `Instrument` and `VoiceManager` do it.
+
+use note_expression::{Kind, NoteExpressions, Tilt};
+use resampling::SincBank;
+use xorshift::XorShift64Star;
+
+use crate::voice::{Birth, Origin, Voice, HALF_WIDTH};
+use crate::{
+    Bank, Chooser, OffMode, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
+    MAX_REGIONS_PER_KEY, NO_LIMIT,
+};
+
+/// Voices that sound at once. As many again may be fading out.
+pub const MAX_VOICES: usize = 256;
+
+/// Velocities and controller values are 0 to 1. An id of -1 is none, and on
+/// the way out matches any.
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    NoteOn {
+        key: u8,
+        velocity: f32,
+        id: i64,
+    },
+    NoteOff {
+        key: u8,
+        id: i64,
+    },
+    /// Bend and channel pressure too, as [`BEND`](crate::BEND) and
+    /// [`PRESSURE`](crate::PRESSURE).
+    Controller {
+        number: u16,
+        value: f32,
+    },
+    /// CC 121.
+    ResetControllers,
+    Program(u8),
+    /// A note's own expression, in a host's ranges. A key of `None` is any.
+    Expression {
+        key: Option<u8>,
+        id: i64,
+        kind: Kind,
+        value: f64,
+    },
+    /// Releases every note, pedals or not; a `one_shot` plays on.
+    AllNotesOff,
+    /// Fades everything at once.
+    AllSoundOff,
+    /// Back to as loaded, silent at once.
+    Reset,
+}
+
+/// One instrument. Never drop it on the audio thread: that frees its sounds.
+/// To swap it for another, call [`Engine::release_all`] and keep rendering it;
+/// at the next swap send it [`Event::AllSoundOff`].
+pub struct Engine {
+    chooser: Chooser,
+    sounds: Vec<SoundData>,
+    /// Per region; `None` when its sound is not there.
+    playbacks: Vec<Option<Playback>>,
+    tables: SincBank,
+    pub(crate) voices: Vec<Voice>,
+    starts: Starts,
+    /// The release regions of a note another start silenced.
+    choked: Starts,
+    /// The id of each key's last note-on, for its release voices.
+    ids: [i64; 128],
+    rate: f32,
+    frames: u64,
+    age: u64,
+    steals: u64,
+    random: XorShift64Star,
+    neutral: (NoteExpressions, Tilt),
+}
+
+/// Sounding and not on its way out.
+fn live(voice: &Voice) -> bool {
+    !voice.done && voice.off.is_none()
+}
+
+fn id_fits(voice: &Voice, id: i64) -> bool {
+    id < 0 || voice.id < 0 || voice.id == id
+}
+
+fn neutral(sample_rate: f32) -> (NoteExpressions, Tilt) {
+    (NoteExpressions::new(sample_rate), Tilt::new(sample_rate))
+}
+
+impl Engine {
+    /// A region whose sound index is not in `sounds` stays silent.
+    pub fn new(bank: Bank, sounds: Vec<SoundData>, sample_rate: f32, seed: u64) -> Self {
+        let playbacks = bank
+            .regions()
+            .iter()
+            .map(|r| {
+                let data = sounds.get(r.sound.index as usize)?;
+                Some(Playback::new(&r.sound, data))
+            })
+            .collect();
+        Engine {
+            chooser: Chooser::new(bank, seed),
+            sounds,
+            playbacks,
+            tables: SincBank::new(HALF_WIDTH),
+            voices: Vec::with_capacity(2 * MAX_VOICES),
+            starts: Starts::with_capacity(MAX_OWED_RELEASES),
+            choked: Starts::with_capacity(MAX_REGIONS_PER_KEY),
+            ids: [-1; 128],
+            rate: sample_rate,
+            frames: 0,
+            age: 0,
+            steals: 0,
+            random: XorShift64Star::new(seed ^ xorshift::GOLDEN_GAMMA),
+            neutral: neutral(sample_rate),
+        }
+    }
+
+    /// For `activate`: every voice and held key is dropped, the sounds stay.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.rate = sample_rate;
+        self.neutral = neutral(sample_rate);
+        self.voices.clear();
+        self.chooser.all_notes_off();
+    }
+
+    /// Takes `event` at the frame the next [`Engine::render`] starts with: the
+    /// caller cuts its block at its events.
+    pub fn event(&mut self, event: Event) {
+        let now = self.frames as f64 / f64::from(self.rate);
+        match event {
+            Event::NoteOn { key, velocity, id } => {
+                if let Some(last) = self.ids.get_mut(key as usize) {
+                    *last = id;
+                }
+                self.chooser.note_on(key, velocity, now, &mut self.starts);
+                self.play_starts();
+            }
+            Event::NoteOff { key, id } => {
+                self.chooser.note_off(key, now, &mut self.starts);
+                // The release samples first: they ask for the note's voice.
+                self.play_starts();
+                for voice in &mut self.voices {
+                    if voice.origin == Origin::Note && voice.key == key && id_fits(voice, id) {
+                        voice.key_down = false;
+                    }
+                }
+                self.release_let_go();
+            }
+            Event::Controller { number, value } => {
+                self.chooser
+                    .controller(number, value, now, &mut self.starts);
+                self.play_starts();
+                self.release_let_go();
+            }
+            Event::ResetControllers => {
+                self.chooser.reset_controllers();
+                self.release_let_go();
+            }
+            Event::Program(program) => self.chooser.program(program),
+            Event::Expression {
+                key,
+                id,
+                kind,
+                value,
+            } => {
+                for voice in &mut self.voices {
+                    if key.is_none_or(|k| k == voice.key) && id_fits(voice, id) {
+                        voice.express(kind, value);
+                    }
+                }
+            }
+            Event::AllNotesOff => self.release_notes(false),
+            Event::AllSoundOff => {
+                self.chooser.all_notes_off();
+                self.voices.iter_mut().for_each(Voice::cut);
+            }
+            Event::Reset => {
+                self.chooser.reset();
+                self.voices.clear();
+            }
+        }
+    }
+
+    /// Fills `left` and `right` with the next frames.
+    pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len().min(right.len());
+        left.fill(0.0);
+        right.fill(0.0);
+        for voice in &mut self.voices {
+            let data = &self.sounds[voice.sound()];
+            voice.render(
+                data,
+                &self.tables,
+                &mut left[..frames],
+                &mut right[..frames],
+            );
+        }
+        self.voices.retain(|v| !v.done);
+        self.frames += frames as u64;
+    }
+
+    /// Nothing sounds: the plugin may sleep.
+    pub fn silent(&self) -> bool {
+        self.voices.is_empty()
+    }
+
+    /// Voices taken because [`MAX_VOICES`] were sounding.
+    pub fn steals(&self) -> u64 {
+        self.steals
+    }
+
+    /// Every note goes into its release now, for good: this instrument is
+    /// being swapped out.
+    pub fn release_all(&mut self) {
+        self.release_notes(true);
+    }
+
+    fn release_notes(&mut self, one_shots: bool) {
+        self.chooser.all_notes_off();
+        for voice in &mut self.voices {
+            voice.key_down = false;
+            if one_shots || !voice.one_shot {
+                voice.release();
+            }
+        }
+    }
+
+    /// Releases the voices whose key is up and that no pedal holds.
+    fn release_let_go(&mut self) {
+        for voice in &mut self.voices {
+            let waits = voice.origin == Origin::Note && !voice.key_down && !voice.one_shot;
+            if waits
+                && voice.off.is_none()
+                && !self
+                    .chooser
+                    .pedal_holds(voice.region, usize::from(voice.key))
+            {
+                voice.release();
+            }
+        }
+    }
+
+    fn play_starts(&mut self) {
+        for i in 0..self.starts.list().len() {
+            self.start(self.starts.list()[i], true);
+        }
+    }
+
+    /// What a start silences, then its voice. `release_samples`: a note it
+    /// silences starts its release regions, once per key, which then start
+    /// none in turn.
+    fn start(&mut self, start: Start, release_samples: bool) {
+        let Some(playback) = self.playbacks[start.region as usize] else {
+            return;
+        };
+        let regions = self.chooser.bank().regions();
+        let region = &regions[start.region as usize];
+        // A release sample needs its note still sounding; without it, it
+        // silences nothing either. `release_key` does not ask.
+        if region.trigger == Trigger::Release
+            && !self
+                .voices
+                .iter()
+                .any(|v| !v.done && v.origin == Origin::Note && Some(v.key) == start.key)
+        {
+            return;
+        }
+        let key = start.key.unwrap_or(region.pitch.key_center);
+        let (group, note_limit, self_mask) =
+            (region.group, region.note_polyphony, region.self_mask);
+        let (limit, group_limit) = (region.polyphony, region.group_polyphony);
+
+        // Per key of a note silenced here, its newest voice's age and velocity.
+        let mut silenced = [None::<(u64, f32)>; 128];
+        if start.chokes {
+            for voice in &mut self.voices {
+                let other = &regions[voice.region as usize];
+                let chokes = live(voice)
+                    && voice.origin != Origin::Release
+                    && other.off_by == Some(group)
+                    && !(other.spares_own_note && voice.event == start.event);
+                if !chokes {
+                    continue;
+                }
+                let note = &mut silenced[usize::from(voice.key)];
+                if voice.origin == Origin::Note
+                    && start.key.is_some()
+                    && note.is_none_or(|(age, _)| voice.age > age)
+                {
+                    *note = Some((voice.age, voice.velocity));
+                }
+                voice.end(other.off_mode);
+            }
+        }
+        for (k, note) in silenced.into_iter().enumerate() {
+            let Some((_, velocity)) = note.filter(|_| release_samples) else {
+                continue;
+            };
+            let now = self.frames as f64 / f64::from(self.rate);
+            self.chooser
+                .released(k as u8, velocity, now, &mut self.choked);
+            for i in 0..self.choked.list().len() {
+                self.start(self.choked.list()[i], false);
+            }
+        }
+
+        // With the self-mask the softest goes, and none louder than the new
+        // note; without it the oldest.
+        self.keep_under(
+            note_limit,
+            |v, r| v.key == key && r.group == group,
+            |v| !self_mask || v.velocity <= start.velocity,
+            |v| if self_mask { v.velocity } else { 0.0 },
+        );
+        self.keep_under(limit, |v, _| v.region == start.region, |_| true, |_| 0.0);
+        self.keep_under(group_limit, |_, r| r.group == group, |_| true, |_| 0.0);
+        self.make_room();
+
+        let region = &self.chooser.bank().regions()[start.region as usize];
+        let birth = Birth {
+            region,
+            data: &self.sounds[region.sound.index as usize],
+            playback,
+            start,
+            id: start.key.map_or(-1, |k| self.ids[usize::from(k)]),
+            age: self.age,
+            rate: self.rate,
+            expressions: self.neutral,
+        };
+        self.age += 1;
+        self.voices.push(Voice::new(birth, &mut self.random));
+    }
+
+    /// A polyphony: while `limit` voices or more that `counts` accepts sound,
+    /// ends one that `may_go`, the lowest by `rank`, then the oldest, together
+    /// with every voice of its note.
+    fn keep_under(
+        &mut self,
+        limit: u32,
+        counts: impl Fn(&Voice, &Region) -> bool,
+        may_go: impl Fn(&Voice) -> bool,
+        rank: impl Fn(&Voice) -> f32,
+    ) {
+        if limit == NO_LIMIT {
+            return;
+        }
+        let regions = self.chooser.bank().regions();
+        let counted = |v: &&Voice| live(v) && counts(v, &regions[v.region as usize]);
+        while self.voices.iter().filter(counted).count() >= limit.max(1) as usize {
+            let victim = self
+                .voices
+                .iter()
+                .filter(counted)
+                .filter(|v| may_go(v))
+                .min_by(|a, b| rank(a).total_cmp(&rank(b)).then(a.age.cmp(&b.age)));
+            let Some(event) = victim.map(|v| v.event) else {
+                break;
+            };
+            for voice in &mut self.voices {
+                if live(voice) && voice.event == event {
+                    voice.end(regions[voice.region as usize].off_mode);
+                }
+            }
+        }
+    }
+
+    /// A place among the sounding voices and among the fading ones.
+    fn make_room(&mut self) {
+        if self.voices.iter().filter(|v| live(v)).count() >= MAX_VOICES {
+            // The quietest in release, else the oldest.
+            let victim = self.voices.iter_mut().filter(|v| live(v)).min_by(|a, b| {
+                let loud = |v: &Voice| if v.released() { v.loudness() } else { 0.0 };
+                (!a.released(), loud(a), a.age)
+                    .partial_cmp(&(!b.released(), loud(b), b.age))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if let Some(victim) = victim {
+                victim.end(OffMode::Fast);
+                self.steals += 1;
+            }
+        }
+        // Cut the one furthest in its fade while the fading places are over.
+        let fading = |v: &Voice| !v.done && v.off.is_some();
+        while self.voices.iter().filter(|v| fading(v)).count() > MAX_VOICES {
+            let furthest = self.voices.iter_mut().filter(|v| fading(v)).max_by(|a, b| {
+                let done = |v: &Voice| v.off.map_or(0.0, |o| o.age as f32 / o.length as f32);
+                done(a).total_cmp(&done(b)).then(b.age.cmp(&a.age))
+            });
+            if let Some(furthest) = furthest {
+                furthest.done = true;
+            }
+        }
+        // The last one into the gap: a full engine would otherwise move half
+        // its voices at every start. Events come in the same order however the
+        // blocks are cut, so the order they leave is the same too.
+        let mut i = 0;
+        while i < self.voices.len() {
+            if self.voices[i].done {
+                self.voices.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}

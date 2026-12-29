@@ -1,4 +1,5 @@
 use std::ops::{Range, RangeInclusive};
+use std::sync::Arc;
 
 use crate::LoopMode;
 
@@ -34,6 +35,95 @@ pub struct Sound {
     pub loop_frames: Range<u64>,
     /// `loop_crossfade`, seconds.
     pub loop_crossfade: f32,
+}
+
+/// How loud a region plays and where it stands.
+#[derive(Clone, Debug)]
+pub struct Amp {
+    /// `volume` and the headers' volumes summed, `amplitude` folded in.
+    pub gain_db: f32,
+    /// `pan`, -1 to 1.
+    pub pan: f32,
+    /// `width`: 1 as recorded, 0 mono, -1 swapped. Stereo sounds only.
+    pub width: f32,
+    /// `position`, -1 to 1. Stereo sounds only.
+    pub position: f32,
+    /// `amp_veltrack`, -1 to 1.
+    pub velocity_tracking: f32,
+    /// `amp_velcurve_N` filled in: the gain at velocity n / 127. None: the
+    /// velocity squared.
+    pub velocity_curve: Option<Arc<[f32; 128]>>,
+}
+
+impl Default for Amp {
+    fn default() -> Self {
+        Amp {
+            gain_db: 0.0,
+            pan: 0.0,
+            width: 1.0,
+            position: 0.0,
+            velocity_tracking: 1.0,
+            velocity_curve: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Pitch {
+    /// `pitch_keycenter`: the key that plays the sound as recorded.
+    pub key_center: u8,
+    /// `pitch_keytrack`, cents per key.
+    pub key_track: f32,
+    /// `tune` and `transpose`, cents.
+    pub tune: f32,
+}
+
+impl Default for Pitch {
+    fn default() -> Self {
+        Pitch {
+            key_center: 60,
+            key_track: 100.0,
+            tune: 0.0,
+        }
+    }
+}
+
+/// The amplitude envelope's values: seconds, and the sustain as 0 to 1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stages {
+    pub delay: f32,
+    pub attack: f32,
+    pub hold: f32,
+    /// To the bottom of the fall, not to the sustain.
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+}
+
+/// `ampeg_*`, with `ampeg_vel2*` as what velocity 127 adds.
+#[derive(Clone, Copy, Debug)]
+pub struct Eg {
+    pub stages: Stages,
+    pub velocity: Stages,
+    /// How far decay and release fall, as `exp(-depth)`.
+    pub depth: f32,
+}
+
+/// sfizz's fall: -90 dB.
+pub const SFZ_EG_DEPTH: f32 = 10.3616;
+
+impl Default for Eg {
+    fn default() -> Self {
+        Eg {
+            stages: Stages {
+                sustain: 1.0,
+                release: 0.03,
+                ..Stages::default()
+            },
+            velocity: Stages::default(),
+            depth: SFZ_EG_DEPTH,
+        }
+    }
 }
 
 /// `trigger`.
@@ -129,6 +219,15 @@ pub struct Region {
     pub sostenuto: bool,
     /// `rt_decay`, dB per second the key was held.
     pub rt_decay: f32,
+    pub amp: Amp,
+    pub pitch: Pitch,
+    pub eg: Eg,
+    /// `delay`, seconds before the voice starts.
+    pub delay: f32,
+    /// `delay_random`, the most added to it.
+    pub delay_random: f32,
+    /// `offset_random`, the most frames a voice starts past the sound's first.
+    pub offset_random: u64,
 }
 
 impl Default for Region {
@@ -159,6 +258,12 @@ impl Default for Region {
             sustain_lo: PEDAL_DOWN,
             sostenuto: true,
             rt_decay: 0.0,
+            amp: Amp::default(),
+            pitch: Pitch::default(),
+            eg: Eg::default(),
+            delay: 0.0,
+            delay_random: 0.0,
+            offset_random: 0,
         }
     }
 }

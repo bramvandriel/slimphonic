@@ -1,0 +1,448 @@
+//! One sounding region: its sound at its pitch, under its envelope, placed by
+//! sfizz's pan, width and position. The envelope is stepped once per [`CELL`]
+//! frames of the voice's own life, so a block cut anywhere renders the same
+//! bits; an event cuts a cell short at its frame. Nothing here allocates.
+
+use std::f32::consts::FRAC_PI_2;
+
+use envelope::{AdsrParams, Envelope, Fall, Stage};
+use note_expression::{Kind, NoteExpressions, Tilt};
+use resampling::SincBank;
+use xorshift::XorShift64Star;
+
+use crate::{LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start};
+
+/// Frames per envelope step.
+pub(crate) const CELL: usize = 16;
+pub(crate) const HALF_WIDTH: usize = 8;
+const TAPS: usize = 2 * HALF_WIDTH;
+/// Frames the kernel reads before the playhead's frame.
+const BEFORE: usize = HALF_WIDTH - 1;
+/// Frames of a sound on the stack at a time: 16 output frames at ratio 16,
+/// fewer at a higher one.
+const BUFFER: usize = 288;
+/// The slowest and fastest a sound is read.
+const MIN_RATIO: f64 = 1e-6;
+const MAX_RATIO: f64 = 64.0;
+/// A sustain at or under this ends by itself once the decay is there, as
+/// sfizz's `sustainFreeRunningThreshold` has it.
+const FREE_SUSTAIN: f32 = 0.0032;
+/// sfizz's `off_mode=fast`, and the fade of a stolen voice.
+pub(crate) const OFF_SECS: f32 = 0.006;
+/// What an exponential off fade has fallen to at its end: -90 dB.
+const OFF_DEPTH: f32 = crate::SFZ_EG_DEPTH;
+
+/// What started a voice: only a note's own answer to note-off and pedals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Note,
+    Release,
+    Controller,
+}
+
+/// A voice on its way out, silenced or stolen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Off {
+    /// Output frames since, and how many it takes.
+    pub age: u32,
+    pub length: u32,
+}
+
+/// What a voice is started from.
+pub(crate) struct Birth<'a> {
+    pub region: &'a Region,
+    pub data: &'a SoundData,
+    pub playback: Playback,
+    pub start: Start,
+    pub id: i64,
+    pub age: u64,
+    pub rate: f32,
+    pub expressions: (NoteExpressions, Tilt),
+}
+
+pub(crate) struct Voice {
+    pub region: u32,
+    pub key: u8,
+    pub id: i64,
+    pub velocity: f32,
+    pub event: u64,
+    /// Larger is newer.
+    pub age: u64,
+    pub origin: Origin,
+    /// Until the note-off, whatever the pedals do after it.
+    pub key_down: bool,
+    pub one_shot: bool,
+    sound: u32,
+    playback: Playback,
+    head: Playhead,
+    /// Frames of the sound per output frame.
+    ratio: f64,
+    rate: f32,
+    /// Output frames of `delay` left: the sound stands still.
+    wait: u32,
+    /// Output frames of `ampeg_delay` left: the sound runs, unheard.
+    silent: u32,
+    sounded: bool,
+    env: Envelope,
+    /// As it was at this cell's start, for an event that cuts the cell short.
+    env_before: Envelope,
+    params: AdsrParams,
+    phase: usize,
+    level: f32,
+    step: f32,
+    /// Left out from left and right in, then right out from left and right in.
+    matrix: [f32; 4],
+    expressions: NoteExpressions,
+    tilt: Tilt,
+    /// The off fade's gain, factor per frame and frames left (0: none).
+    fade: f32,
+    fade_factor: f32,
+    fade_left: u32,
+    pub off: Option<Off>,
+    pub done: bool,
+}
+
+/// The kernel over `x`, `t` of the way from row `a` to row `b`; four sums side
+/// by side, so that it vectorises.
+#[inline]
+fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
+    let mut sum = [0.0f32; 4];
+    let rows = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+    for (x, (a, b)) in x.as_chunks::<4>().0.iter().zip(rows) {
+        for k in 0..4 {
+            sum[k] += x[k] * (a[k] + (b[k] - a[k]) * t);
+        }
+    }
+    (sum[0] + sum[2]) + (sum[1] + sum[3])
+}
+
+fn velocity_gain(region: &Region, velocity: f32) -> f32 {
+    let amp = &region.amp;
+    let curve = amp
+        .velocity_curve
+        .as_ref()
+        .map_or(velocity * velocity, |t| {
+            let at = velocity.clamp(0.0, 1.0) * 127.0;
+            let i = (at as usize).min(126);
+            t[i] + (t[i + 1] - t[i]) * (at - i as f32)
+        });
+    let gain = amp.velocity_tracking.abs() * (1.0 - curve);
+    if amp.velocity_tracking < 0.0 {
+        gain
+    } else {
+        1.0 - gain
+    }
+}
+
+/// +3 dB, so that a centred stereo sound is 3 dB down, as a mono one is.
+const MAKEUP: f32 = 1.412_537_5;
+
+/// sfizz's pan, width and position as one matrix.
+fn matrix(region: &Region, stereo: bool, gain: f32) -> [f32; 4] {
+    let law = |x: f32| {
+        let p = ((x + 1.0) * 0.5).clamp(0.0, 1.0);
+        ((p * FRAC_PI_2).cos(), ((1.0 - p) * FRAC_PI_2).cos())
+    };
+    let amp = &region.amp;
+    let (l, r) = law(amp.pan);
+    if !stereo {
+        return [l * gain, 0.0, 0.0, r * gain];
+    }
+    // Not clamped: a width past 1 widens.
+    let w = (amp.width + 1.0) * 0.5;
+    let (pl, pr) = law(amp.position);
+    let g = gain * MAKEUP;
+    [
+        pl * g * w * l,
+        pl * g * (1.0 - w) * r,
+        pr * g * (1.0 - w) * l,
+        pr * g * w * r,
+    ]
+}
+
+fn envelope_params(region: &Region, velocity: f32) -> (AdsrParams, f32) {
+    let (s, v, depth) = (region.eg.stages, region.eg.velocity, region.eg.depth);
+    let at = |base: f32, more: f32| (base + velocity * more).max(0.0);
+    let sustain = at(s.sustain, v.sustain).min(1.0);
+    // `ampeg_decay` is the time to the bottom of the fall; the envelope takes
+    // the time to the sustain.
+    let mut decay = at(s.decay, v.decay);
+    if sustain > 0.0 {
+        decay *= (-sustain.ln() / depth).min(1.0);
+    }
+    let params = AdsrParams {
+        attack_secs: at(s.attack, v.attack),
+        hold_secs: at(s.hold, v.hold),
+        decay_secs: decay,
+        sustain_level: sustain,
+        release_secs: at(s.release, v.release),
+        fall: Fall::Exponential,
+        exp_depth: depth,
+        release_follows_held: false,
+        end_at_zero_sustain: true,
+        ..AdsrParams::DEFAULT
+    };
+    (params, at(s.delay, v.delay))
+}
+
+impl Voice {
+    pub fn new(birth: Birth, random: &mut XorShift64Star) -> Self {
+        let (region, start, rate) = (birth.region, birth.start, birth.rate);
+        let origin = match (start.key, region.trigger) {
+            (None, _) => Origin::Controller,
+            (_, crate::Trigger::Release | crate::Trigger::ReleaseKey) => Origin::Release,
+            _ => Origin::Note,
+        };
+        let key = start.key.unwrap_or(region.pitch.key_center);
+        let cents = f64::from(region.pitch.key_track)
+            * (f64::from(key) - f64::from(region.pitch.key_center))
+            + f64::from(region.pitch.tune);
+        let ratio = (cents / 1200.0).exp2() * f64::from(birth.data.sample_rate()) / f64::from(rate);
+        // A controller's value is no velocity, unless it asks for the note's.
+        let loudness = match origin {
+            Origin::Controller if !region.previous_velocity => 1.0,
+            _ => velocity_gain(region, start.velocity),
+        };
+        let held_db = region.rt_decay * start.held as f32;
+        let gain = decibel::db_to_gain(region.amp.gain_db - held_db) * loudness;
+        let mut head = birth.playback.playhead();
+        if region.offset_random > 0 {
+            let range = region.offset_random.saturating_add(1) as f64;
+            head.position += (f64::from(random.next_f32()) * range).floor();
+        }
+        let mut delay = region.delay;
+        if region.delay_random > 0.0 {
+            delay += random.next_f32() * region.delay_random;
+        }
+        let (params, eg_delay) = envelope_params(region, start.velocity);
+        let mut env = Envelope::triggered();
+        // No attack is full level on the first frame, not a short ramp.
+        let level = if params.attack_secs <= 0.0 {
+            env.advance(1.0, &params)
+        } else {
+            0.0
+        };
+        let matrix = matrix(region, birth.data.channels() == 2, gain);
+        Voice {
+            region: start.region,
+            key,
+            id: birth.id,
+            velocity: start.velocity,
+            event: start.event,
+            age: birth.age,
+            origin,
+            key_down: origin == Origin::Note,
+            one_shot: region.sound.loop_mode == LoopMode::OneShot,
+            sound: region.sound.index,
+            playback: birth.playback,
+            head,
+            ratio,
+            rate,
+            wait: (delay.max(0.0) * rate) as u32,
+            silent: (eg_delay * rate) as u32,
+            sounded: false,
+            env,
+            env_before: env,
+            params,
+            phase: 0,
+            level,
+            step: 0.0,
+            matrix,
+            expressions: birth.expressions.0,
+            tilt: birth.expressions.1,
+            fade: 1.0,
+            fade_factor: 1.0,
+            fade_left: 0,
+            off: None,
+            // A pan or gain that is no number must not reach the mix.
+            done: !matrix.iter().all(|m| m.is_finite()),
+        }
+    }
+
+    pub fn sound(&self) -> usize {
+        self.sound as usize
+    }
+
+    /// In its envelope's release.
+    pub fn released(&self) -> bool {
+        self.env.stage() == Stage::Release
+    }
+
+    /// What it is heard at now, for picking a voice to steal.
+    pub fn loudness(&self) -> f32 {
+        let widest = self.matrix.iter().fold(0.0f32, |a, m| a.max(m.abs()));
+        self.level * self.fade * widest
+    }
+
+    /// Enters the envelope's release on the frame it is at. A voice still in a
+    /// delay has made no sound and goes.
+    pub fn release(&mut self) {
+        if self.wait > 0 || self.silent > 0 {
+            self.done = true;
+        } else if !self.released() {
+            // The envelope stands at the cell's end: take it to this frame.
+            if self.phase > 0 {
+                self.env = self.env_before;
+                self.env
+                    .advance(self.phase as f32 / self.rate, &self.params);
+                self.phase = 0;
+            }
+            self.env.release();
+        }
+    }
+
+    /// Silenced or stolen: ends the way `mode` says, at once if not yet heard.
+    pub fn end(&mut self, mode: OffMode) {
+        if self.off.is_some() {
+            return;
+        }
+        if !self.sounded {
+            self.done = true;
+            return;
+        }
+        let secs = match mode {
+            OffMode::Fast => self.fade_over(OFF_SECS),
+            OffMode::Normal => {
+                self.release();
+                self.params.release_secs
+            }
+            OffMode::Time(t) => self.fade_over(t.max(OFF_SECS)),
+        };
+        self.off = Some(Off {
+            age: 0,
+            length: ((secs * self.rate) as u32).max(1),
+        });
+    }
+
+    /// All sound off: fades at once, whatever it was doing.
+    pub fn cut(&mut self) {
+        self.off = None;
+        self.end(OffMode::Fast);
+    }
+
+    /// sfizz's exponential fall over `secs`, on top of the envelope; a shorter
+    /// fade already running is kept.
+    fn fade_over(&mut self, secs: f32) -> f32 {
+        let frames = ((secs * self.rate).round() as u32).max(1);
+        if self.fade_left == 0 || frames < self.fade_left {
+            self.fade_left = frames;
+            self.fade_factor = (-OFF_DEPTH / frames as f32).exp();
+        }
+        secs
+    }
+
+    pub fn express(&mut self, kind: Kind, value: f64) {
+        self.expressions.set(kind, value);
+    }
+
+    /// Adds the voice into `left` and `right`, as long as they or it lasts.
+    pub fn render(
+        &mut self,
+        data: &SoundData,
+        tables: &SincBank,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let frames = left.len().min(right.len());
+        if let Some(off) = &mut self.off {
+            off.age = off.age.saturating_add(frames as u32);
+        }
+        let stereo = data.channels() == 2;
+        let (mut source_l, mut source_r) = ([0.0f32; BUFFER], [0.0f32; BUFFER]);
+        let mut at = 0;
+        while at < frames && !self.done {
+            if self.wait > 0 {
+                let n = (frames - at).min(self.wait as usize);
+                self.wait -= n as u32;
+                at += n;
+                continue;
+            }
+            self.expressions.begin_playing();
+            // In this order: no number and 0 become the slowest, so the voice
+            // always moves on.
+            #[allow(clippy::manual_clamp)]
+            let ratio = (self.ratio * f64::from(self.expressions.tune_ratio()))
+                .max(MIN_RATIO)
+                .min(MAX_RATIO);
+            if self.silent > 0 {
+                let n = (frames - at).min(self.silent as usize);
+                // Frame by frame, so the position does not depend on the cut.
+                (0..n).for_each(|_| self.head.position += ratio);
+                self.silent -= n as u32;
+                at += n;
+                continue;
+            }
+            if self.phase == 0 {
+                let released = self.released();
+                self.playback.wrap(&mut self.head, released);
+                self.env_before = self.env;
+                let target = self.env.advance(CELL as f32 / self.rate, &self.params);
+                self.step = (target - self.level) / CELL as f32;
+                if self.env.stage() == Stage::Sustain && self.params.sustain_level <= FREE_SUSTAIN {
+                    self.env.release();
+                }
+            }
+            let fits = ((BUFFER - TAPS - 2) as f64 / ratio) as usize + 1;
+            let n = (frames - at).min(CELL - self.phase).min(fits);
+            let span = ((n - 1) as f64 * ratio) as usize + TAPS + 2;
+            let span_r = if stereo { span } else { 0 };
+            self.playback.fill(
+                data,
+                &self.head,
+                BEFORE,
+                &mut source_l[..span],
+                &mut source_r[..span_r],
+            );
+            let table = tables.pick((1.0 / ratio) as f32);
+            let base = self.head.position.floor();
+            let mut played = 0;
+            while played < n && !self.done {
+                if self.playback.ended(&self.head) {
+                    self.done = true;
+                    break;
+                }
+                let whole = self.head.position.floor();
+                let k = (whole - base) as usize;
+                let (a, b, t) = table.weights(self.head.position - whole);
+                let mut l = convolve(&source_l[k..k + TAPS], a, b, t);
+                let mut r = if stereo {
+                    convolve(&source_r[k..k + TAPS], a, b, t)
+                } else {
+                    l
+                };
+                if !self.expressions.brightness_is_neutral() {
+                    self.expressions.next_brightness();
+                    if self.expressions.brightness_is_neutral() {
+                        self.tilt.reset();
+                    } else {
+                        (l, r) = self.tilt.process(l, r, self.expressions.tilt_gain());
+                    }
+                }
+                self.level += self.step;
+                let mut gain = self.level * self.fade;
+                if self.fade_left > 0 {
+                    self.fade *= self.fade_factor;
+                    self.fade_left -= 1;
+                    self.done = self.fade_left == 0;
+                }
+                let [ll, lr, rl, rr] = self.matrix;
+                let (mut out_l, mut out_r) = (ll * l + lr * r, rl * l + rr * r);
+                if !self.expressions.gains_are_unity() {
+                    let (x, y) = self.expressions.next_gains();
+                    (out_l, out_r) = (out_l * x, out_r * y);
+                }
+                gain = gain.max(0.0);
+                left[at + played] += out_l * gain;
+                right[at + played] += out_r * gain;
+                self.head.position += ratio;
+                played += 1;
+            }
+            self.sounded |= played > 0;
+            at += played;
+            self.phase = (self.phase + played) % CELL;
+            if (self.phase == 0 && self.env.is_idle()) || self.playback.ended(&self.head) {
+                self.done = true;
+            }
+        }
+    }
+}

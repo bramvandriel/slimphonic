@@ -7,10 +7,78 @@ name = "alloc_counter"
 version = "0.1.0"
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+ "smoothing",
+]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
+name = "delay_line"
+version = "0.1.0"
+
+[[package]]
+name = "envelope"
+version = "0.1.0"
+
+[[package]]
+name = "fft"
+version = "0.1.0"
+
+[[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "decibel",
+ "smoothing",
+ "stereo",
+]
+
+[[package]]
 name = "region_engine"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "decibel",
+ "envelope",
+ "note_expression",
+ "resampling",
+ "xorshift",
+]
+
+[[package]]
+name = "resampling"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "envelope",
+ "note_expression",
+ "stretch",
+]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
+]
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
  "xorshift",
 ]
 

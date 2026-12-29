@@ -214,7 +214,9 @@ impl Chooser {
             if !self.note_fits(i, velocity, random) {
                 continue;
             }
-            if !self.pedal_holds(i, k) {
+            // `release_key` plays at the key's release, pedal or not.
+            let trigger = self.bank.regions[i as usize].trigger;
+            if trigger != Trigger::Release || !self.pedal_holds(i, k) {
                 let held = now - self.note_on_at[k];
                 out.push(self.start(i, Some(key), velocity, random, held));
             } else if self.owed.len() < MAX_OWED_RELEASES {
@@ -306,12 +308,14 @@ impl Chooser {
         self.owed.truncate(kept);
     }
 
-    fn pedal_holds(&self, i: u32, key: usize) -> bool {
+    /// Whether a pedal keeps what region `i` does at the release of `key`:
+    /// its release sample, and its voices' own release.
+    pub(crate) fn pedal_holds(&self, i: u32, key: usize) -> bool {
         let region = &self.bank.regions[i as usize];
         let down = |n: u16, lo: f32| self.controllers[n as usize] >= lo;
         let sostenuto = region.sostenuto && self.caught[key] && down(SOSTENUTO, PEDAL_DOWN);
         let sustain = region.sustain && down(region.sustain_controller, region.sustain_lo);
-        region.trigger == Trigger::Release && (sostenuto || sustain)
+        sostenuto || sustain
     }
 
     fn note_fits(&self, i: u32, velocity: f32, random: f32) -> bool {

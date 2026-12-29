@@ -1,0 +1,634 @@
+use std::ops::{Deref, DerefMut};
+
+use note_expression::Kind;
+use xorshift::XorShift64Star;
+
+use crate::voice::Voice;
+use crate::{
+    Bank, Engine, Event, Frames, LoopMode, OffMode, Region, Sound, SoundData, Trigger, MAX_VOICES,
+};
+
+const RATE: f32 = 48_000.0;
+
+/// A region over the whole of a sound of `len` frames, looped over all of it.
+fn looped(len: u64, set: impl FnOnce(&mut Region)) -> Region {
+    let mut region = Region {
+        sound: Sound {
+            frames: 0..len,
+            loop_mode: LoopMode::Continuous,
+            loop_frames: 0..len,
+            ..Sound::default()
+        },
+        ..Region::default()
+    };
+    region.pitch.key_track = 0.0;
+    set(&mut region);
+    region
+}
+
+fn mono(samples: Vec<f32>) -> SoundData {
+    SoundData::new(Frames::Float(samples.into()), 1, RATE as u32).unwrap()
+}
+
+/// 1000 frames of one value.
+fn flat(value: f32) -> SoundData {
+    mono(vec![value; 1000])
+}
+
+/// An engine and the events still to come, by frame from the next block's
+/// first: it cuts its blocks at them, as a plugin does.
+struct Rig {
+    engine: Engine,
+    queue: Vec<(usize, Event)>,
+}
+
+impl Deref for Rig {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl DerefMut for Rig {
+    fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+}
+
+impl Rig {
+    fn event(&mut self, at: usize, event: Event) {
+        let after = self.queue.partition_point(|q| q.0 <= at);
+        self.queue.insert(after, (at, event));
+    }
+
+    fn express(&mut self, at: usize, key: Option<u8>, id: i64, kind: Kind, value: f64) {
+        let event = Event::Expression {
+            key,
+            id,
+            kind,
+            value,
+        };
+        self.event(at, event);
+    }
+
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len();
+        let mut at = 0;
+        loop {
+            while self.queue.first().is_some_and(|q| q.0 <= at) {
+                let (_, event) = self.queue.remove(0);
+                self.engine.event(event);
+            }
+            if at >= frames {
+                break;
+            }
+            let end = self.queue.first().map_or(frames, |q| q.0.min(frames));
+            self.engine.render(&mut left[at..end], &mut right[at..end]);
+            at = end;
+        }
+        self.queue.iter_mut().for_each(|q| q.0 -= frames);
+    }
+}
+
+fn engine(regions: Vec<Region>, sound: SoundData) -> Rig {
+    Rig {
+        engine: Engine::new(Bank::new(regions, &[]).unwrap(), vec![sound], RATE, 7),
+        queue: Vec::with_capacity(1024),
+    }
+}
+
+fn render(engine: &mut Rig, frames: usize) -> (Vec<f32>, Vec<f32>) {
+    let (mut left, mut right) = (vec![9.0; frames], vec![9.0; frames]);
+    engine.render(&mut left, &mut right);
+    (left, right)
+}
+
+fn on(engine: &mut Rig, at: usize, key: u8, id: i64) {
+    let velocity = 1.0;
+    engine.event(at, Event::NoteOn { key, velocity, id });
+}
+
+fn off(engine: &mut Rig, at: usize, key: u8, id: i64) {
+    engine.event(at, Event::NoteOff { key, id });
+}
+
+fn live(engine: &Engine) -> Vec<&Voice> {
+    engine.voices.iter().filter(|v| v.off.is_none()).collect()
+}
+
+fn largest_step(x: &[f32]) -> f32 {
+    x.windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn every_event_lands_on_its_frame_however_the_blocks_are_cut() {
+    let script = |engine: &mut Rig, with_off: bool| {
+        on(engine, 101, 60, 1);
+        on(engine, 733, 67, 2);
+        engine.express(901, None, 2, Kind::Tuning, 0.3);
+        engine.express(950, Some(67), -1, Kind::Brightness, 0.9);
+        if with_off {
+            off(engine, 1203, 60, -1);
+        }
+        engine.event(1500, Event::AllSoundOff);
+    };
+    let make = || {
+        let regions = vec![looped(997, |r| {
+            r.pitch.key_track = 100.0;
+            r.eg.stages.attack = 0.004;
+            r.eg.stages.release = 0.1;
+            r.delay = 0.0005;
+            r.eg.stages.delay = 0.0002;
+        })];
+        engine(regions, noise(997))
+    };
+    let mut whole = make();
+    script(&mut whole, true);
+    let (left, right) = render(&mut whole, 2400);
+
+    // Two delays of 24 and 9 frames after the event at 101.
+    let start = 101 + 24 + 9;
+    assert!(left[..start].iter().all(|x| *x == 0.0));
+    assert_ne!(left[start], 0.0);
+    let mut held = make();
+    script(&mut held, false);
+    let held = render(&mut held, 2400).0;
+    let first = left.iter().zip(&held).position(|(a, b)| a != b);
+    assert_eq!(first, Some(1203));
+
+    let mut rng = XorShift64Star::new(11);
+    for _ in 0..20 {
+        let mut split = make();
+        script(&mut split, true);
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        while l.len() < 2400 {
+            let n = (1 + rng.next_below(90) as usize).min(2400 - l.len());
+            let (a, b) = render(&mut split, n);
+            l.extend(a);
+            r.extend(b);
+        }
+        assert!(l == left && r == right);
+    }
+}
+
+fn noise(len: usize) -> SoundData {
+    let mut rng = XorShift64Star::new(3);
+    mono((0..len).map(|_| rng.next_bipolar() as f32).collect())
+}
+
+#[test]
+fn decay_and_release_fall_90_db_over_their_time() {
+    let db = |x: &[f32], at: usize| 20.0 * (x[at] / x[0]).log10();
+    let fall = |sustain: f32| {
+        let mut e = engine(
+            vec![looped(1000, |r| {
+                r.eg.stages.decay = 1.0;
+                r.eg.stages.sustain = sustain;
+                r.eg.stages.release = 1.0;
+            })],
+            flat(0.5),
+        );
+        on(&mut e, 0, 60, 1);
+        let left = render(&mut e, 48_000).0;
+        (e, left)
+    };
+    let (e, decayed) = fall(0.0);
+    assert!((db(&decayed, 24_000) + 45.0).abs() < 0.2);
+    assert!((db(&decayed, 47_500) + 90.0 * 47_500.0 / 48_000.0).abs() < 0.3);
+    drop(e);
+    // A sustain of -20 dB is reached 2/9 of the way down and held.
+    let held = fall(0.1).1;
+    assert!((db(&held, 47_000) + 20.0).abs() < 0.05);
+    assert!((db(&held, 6_000) + 90.0 / 8.0).abs() < 0.2);
+    // One under -50 dB ends by itself, the key still down.
+    let mut quiet = fall(0.002).0;
+    render(&mut quiet, 48_000);
+    assert!(quiet.silent());
+
+    let (mut e, _) = fall(1.0);
+    off(&mut e, 0, 60, 1);
+    let released = render(&mut e, 48_000).0;
+    assert!((db(&released, 24_000) + 45.0).abs() < 0.2);
+    assert!((db(&released, 47_500) + 90.0 * 47_500.0 / 48_000.0).abs() < 0.3);
+    render(&mut e, 100);
+    assert!(e.silent());
+}
+
+#[test]
+fn pan_width_position_and_velocity_follow_sfizz() {
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    // (channels, pan, width, position, veltrack, velocity, left, right) of a
+    // sound that is 1 on the left and 0 on the right (mono: 1).
+    let table = [
+        (1, 0.0, 1.0, 0.0, 1.0, 1.0, half, half),
+        (1, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
+        (2, 0.0, 1.0, 0.0, 1.0, 1.0, half, 0.0),
+        (2, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0, half),
+        (2, 0.0, 0.0, 0.0, 1.0, 1.0, half / 2.0, half / 2.0),
+        (2, 0.0, 1.0, -1.0, 1.0, 1.0, half * 1.412_537_5, 0.0),
+        (1, -1.0, 1.0, 0.0, 1.0, 0.5, 0.25, 0.0),
+        (1, -1.0, 1.0, 0.0, 0.5, 0.5, 0.625, 0.0),
+        (1, -1.0, 1.0, 0.0, -1.0, 0.5, 0.75, 0.0),
+    ];
+    for (row, (channels, pan, width, position, tracking, velocity, l, r)) in
+        table.into_iter().enumerate()
+    {
+        let frames = if channels == 1 {
+            vec![1.0; 1000]
+        } else {
+            (0..2000).map(|i| (1 - i % 2) as f32).collect()
+        };
+        let data = SoundData::new(Frames::Float(frames.into()), channels, RATE as u32).unwrap();
+        let region = looped(1000, |region| {
+            region.amp.pan = pan;
+            region.amp.width = width;
+            region.amp.position = position;
+            region.amp.velocity_tracking = tracking;
+        });
+        let mut e = engine(vec![region], data);
+        let id = -1;
+        e.event(
+            0,
+            Event::NoteOn {
+                key: 60,
+                velocity,
+                id,
+            },
+        );
+        let (left, right) = render(&mut e, 200);
+        assert!((left[100] - l).abs() < 1e-3, "{row}: left {}", left[100]);
+        assert!((right[100] - r).abs() < 1e-3, "{row}: right {}", right[100]);
+    }
+}
+
+#[test]
+fn a_note_expression_reaches_only_the_voices_it_addresses() {
+    let mut e = engine(vec![looped(1000, |_| {})], flat(0.5));
+    on(&mut e, 0, 60, 1);
+    on(&mut e, 0, 60, 2);
+    e.express(0, Some(60), 2, Kind::Pan, 0.0);
+    let (left, right) = render(&mut e, 2000);
+    // Both voices on the left, only the first on the right.
+    assert!((left[1999] - 2.0 * right[1999]).abs() < 1e-4);
+    assert!(right[1999] > 0.1);
+}
+
+#[test]
+fn a_start_silences_as_off_by_and_off_mode_say() {
+    // (off_by, off_mode, spares_own_note, same key, sounding after 100 ms, after 1 s)
+    let table = [
+        (Some(3), OffMode::Fast, false, false, 2, 2),
+        (Some(2), OffMode::Fast, false, false, 1, 1),
+        (Some(2), OffMode::Normal, false, false, 2, 1),
+        (Some(2), OffMode::Time(0.4), false, false, 2, 1),
+        (Some(2), OffMode::Time(0.01), false, false, 1, 1),
+        // The first voice of the note itself, not yet heard.
+        (Some(2), OffMode::Fast, false, true, 1, 1),
+        (Some(2), OffMode::Fast, true, true, 2, 2),
+    ];
+    for (row, (off_by, off_mode, spares, same_key, early, late)) in table.into_iter().enumerate() {
+        let regions = vec![
+            looped(1000, |r| {
+                r.keys = 60..=60;
+                r.group = 1;
+                r.off_by = off_by;
+                r.off_mode = off_mode;
+                r.spares_own_note = spares;
+                r.eg.stages.release = 0.5;
+            }),
+            looped(1000, |r| {
+                r.keys = if same_key { 60..=60 } else { 62..=62 };
+                r.group = 2;
+            }),
+        ];
+        let mut e = engine(regions, flat(0.5));
+        on(&mut e, 0, 60, 1);
+        if !same_key {
+            on(&mut e, 500, 62, 2);
+        }
+        render(&mut e, 500 + 4_800);
+        assert_eq!(e.voices.len(), early, "row {row}");
+        render(&mut e, 48_000);
+        assert_eq!(e.voices.len(), late, "row {row}");
+    }
+}
+
+#[test]
+fn a_polyphony_takes_the_oldest_and_note_polyphony_masks_the_softer() {
+    // (set on the first layer, layers, two notes as (key, velocity), ids still
+    // sounding)
+    type Set = fn(&mut Region);
+    type Row = (Set, usize, [(u8, f32); 2], &'static [i64]);
+    let note: Set = |r| r.note_polyphony = 1;
+    let unmasked: Set = |r| {
+        r.note_polyphony = 1;
+        r.self_mask = false;
+    };
+    let region: Set = |r| r.polyphony = 1;
+    let group: Set = |r| r.group_polyphony = 1;
+    let table: [Row; 8] = [
+        (note, 1, [(60, 0.5), (60, 1.0)], &[2]),
+        (note, 1, [(60, 1.0), (60, 0.5)], &[1, 2]),
+        (unmasked, 1, [(60, 1.0), (60, 0.5)], &[2]),
+        (note, 1, [(60, 0.5), (62, 1.0)], &[1, 2]),
+        (region, 1, [(60, 1.0), (62, 0.5)], &[2]),
+        (group, 1, [(60, 1.0), (62, 0.5)], &[2]),
+        (|_| {}, 1, [(60, 1.0), (60, 0.5)], &[1, 2]),
+        // The other layer of the first note goes with it.
+        (region, 2, [(60, 1.0), (62, 0.5)], &[2, 2]),
+    ];
+    for (row, (set, layers, notes, sounding)) in table.into_iter().enumerate() {
+        let mut regions = vec![looped(1000, set)];
+        regions.extend((1..layers).map(|_| looped(1000, |_| {})));
+        let mut e = engine(regions, flat(0.5));
+        for (id, (key, velocity)) in (1..).zip(notes) {
+            e.event(100 * id as usize, Event::NoteOn { key, velocity, id });
+        }
+        render(&mut e, 1000);
+        let ids: Vec<i64> = live(&e).iter().map(|v| v.id).collect();
+        assert_eq!(ids, sounding, "row {row}");
+    }
+}
+
+#[test]
+fn a_full_engine_steals_the_released_then_the_oldest_without_a_click() {
+    let make = || {
+        let region = looped(1000, |r| {
+            r.eg.stages.attack = 0.01;
+            r.eg.stages.release = 2.0;
+        });
+        let mut e = engine(vec![region], flat(1.0 / 256.0));
+        for i in 0..MAX_VOICES {
+            on(&mut e, i, (i % 128) as u8, i as i64);
+        }
+        render(&mut e, 2_000);
+        e
+    };
+    let taken = |e: &Engine| -> Vec<i64> {
+        let off = e.voices.iter().filter(|v| v.off.is_some());
+        off.map(|v| v.id).collect()
+    };
+    // The 257th takes the oldest, or the one in release.
+    for (release, victim) in [(None, 0), (Some(100), 100)] {
+        let mut e = make();
+        if let Some(id) = release {
+            off(&mut e, 0, (id % 128) as u8, id);
+        }
+        render(&mut e, 4_800);
+        let before = render(&mut e, 100).0;
+        on(&mut e, 10, 0, 999);
+        let fading = render(&mut e, 100).0;
+        assert_eq!((taken(&e), e.steals()), (vec![victim], 1));
+        let after = render(&mut e, 300).0;
+        let joined = [before, fading, after].concat();
+        assert!(largest_step(&joined) < 5e-4, "{}", largest_step(&joined));
+    }
+    // 600 on one frame: the old ones fade, those of them never heard just go.
+    let mut e = make();
+    let before = render(&mut e, 100).0;
+    for i in 0..600 {
+        on(&mut e, 10, (i % 128) as u8, 1_000 + i);
+    }
+    let after = render(&mut e, 1_000).0;
+    assert_eq!((live(&e).len(), e.steals()), (MAX_VOICES, 600));
+    let joined = [&before[..], &after[..]].concat();
+    assert!(largest_step(&joined) < 0.04, "{}", largest_step(&joined));
+    // Two full sets within a fade: no more than 256 keep fading.
+    for block in 0..2 {
+        for i in 0..MAX_VOICES {
+            on(&mut e, 0, (i % 128) as u8, 2_000 + block);
+        }
+        render(&mut e, 20);
+    }
+    assert_eq!(e.voices.len(), 2 * MAX_VOICES);
+}
+
+#[test]
+fn a_release_sample_starts_only_while_its_note_sounds() {
+    // (frames of the attack sound, release trigger, what happens, voices of
+    // the release region afterwards)
+    type Events = fn(&mut Rig);
+    let tap: Events = |e| off(e, 4_000, 60, -1);
+    let pedal: Events = |e| {
+        let pedal = |value| Event::Controller { number: 64, value };
+        e.event(10, pedal(1.0));
+        off(e, 100, 60, -1);
+        e.event(4_000, pedal(0.0));
+    };
+    // Key 62 silences the note, which is as if it were let go.
+    let choke: Events = |e| on(e, 4_000, 62, 9);
+    let table = [
+        (1_000, Trigger::Release, tap, 0),
+        (48_000, Trigger::Release, tap, 1),
+        (1_000, Trigger::ReleaseKey, tap, 1),
+        (48_000, Trigger::Release, pedal, 1),
+        (48_000, Trigger::Release, choke, 1),
+    ];
+    for (row, (len, trigger, events, released)) in table.into_iter().enumerate() {
+        let regions = vec![
+            looped(len, |r| {
+                r.keys = 60..=60;
+                r.sound.loop_mode = LoopMode::NoLoop;
+                r.off_by = Some(5);
+                r.eg.stages.release = 1.0;
+            }),
+            looped(48_000, |r| {
+                r.keys = 60..=60;
+                r.trigger = trigger;
+            }),
+            looped(48_000, |r| {
+                r.keys = 62..=62;
+                r.group = 5;
+            }),
+        ];
+        let mut e = engine(regions, mono(vec![0.5; 48_000]));
+        on(&mut e, 0, 60, 1);
+        events(&mut e);
+        render(&mut e, 3_999);
+        let started = |e: &Engine| live(e).iter().filter(|v| v.region == 1).count();
+        // Nothing before the key or the pedal lets go.
+        let early = if row == 3 { 0 } else { started(&e) };
+        assert_eq!(early, 0, "row {row}");
+        render(&mut e, 100);
+        assert_eq!(started(&e), released, "row {row}");
+    }
+}
+
+#[test]
+fn a_looped_sine_a_semitone_up_holds_for_ten_seconds() {
+    // Ten periods of 480 Hz.
+    let sine = (0..1000)
+        .map(|i| (i as f32 * std::f32::consts::TAU / 100.0).sin())
+        .collect();
+    let mut e = engine(
+        vec![looped(1000, |r| r.pitch.key_track = 100.0)],
+        mono(sine),
+    );
+    on(&mut e, 0, 61, 1);
+    let left = render(&mut e, 480_000).0;
+    let rising = |x: &[f32]| x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+    let want = 480.0 * 2f32.powf(1.0 / 12.0);
+    for second in [&left[..48_000], &left[432_000..]] {
+        assert!((rising(second) as f32 - want).abs() <= 1.5);
+        let peak = second.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!((peak - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01);
+    }
+}
+
+/// Every kind of region there is, on a handful of keys.
+fn wild(rng: &mut XorShift64Star) -> Vec<Region> {
+    let modes = [
+        LoopMode::NoLoop,
+        LoopMode::OneShot,
+        LoopMode::Continuous,
+        LoopMode::Sustain,
+    ];
+    let triggers = [Trigger::Attack, Trigger::Release, Trigger::ReleaseKey];
+    (0..40)
+        .map(|_| {
+            looped(1 + u64::from(rng.next_below(3_000)), |r| {
+                let key = 60 + rng.next_below(6) as u8;
+                r.keys = key..=key + 2;
+                r.sound.loop_mode = modes[rng.next_below(4) as usize];
+                r.sound.loop_crossfade = rng.next_below(3) as f32 * 0.01;
+                r.trigger = triggers[rng.next_below(5).saturating_sub(2) as usize];
+                r.group = i64::from(rng.next_below(3));
+                r.off_by = (rng.next_below(3) == 0).then(|| i64::from(rng.next_below(3)));
+                r.off_mode = [OffMode::Fast, OffMode::Normal, OffMode::Time(0.05)]
+                    [rng.next_below(3) as usize];
+                r.note_polyphony = 1 + rng.next_below(9);
+                r.polyphony = 1 + rng.next_below(40);
+                r.pitch.key_track = 100.0 * rng.next_below(30) as f32;
+                r.delay = rng.next_below(2) as f32 * 0.01;
+                r.offset_random = u64::from(rng.next_below(2) * 5_000);
+                r.eg.stages.delay = rng.next_below(2) as f32 * 0.005;
+                r.eg.stages.sustain = rng.next_below(3) as f32 * 0.5;
+                r.eg.stages.decay = 0.3;
+                if rng.next_below(10) == 0 {
+                    r.on_controllers = vec![(1, 0.5..=1.0)];
+                }
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_storm_of_events_neither_allocates_nor_panics_and_ends_in_silence() {
+    let mut rng = XorShift64Star::new(23);
+    let mut e = engine(wild(&mut rng), mono(vec![0.2; 3_000]));
+    let (mut left, mut right) = (vec![0.0; 512], vec![0.0; 512]);
+    let count = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let before = count();
+    let mut most = 0;
+    for _ in 0..1_500 {
+        for _ in 0..rng.next_below(12) {
+            let at = rng.next_below(700) as usize;
+            let key = 60 + rng.next_below(8) as u8;
+            let id = i64::from(rng.next_below(4)) - 1;
+            let value = rng.next_f32();
+            let kind = Kind::Brightness;
+            let event = match rng.next_below(40) {
+                0..=17 => Event::NoteOn {
+                    key,
+                    velocity: value,
+                    id,
+                },
+                18..=29 => Event::NoteOff { key, id },
+                30..=32 => Event::Controller { number: 64, value },
+                33 => Event::Controller { number: 66, value },
+                34 => Event::Controller { number: 1, value },
+                35 => Event::Expression {
+                    key: Some(key),
+                    id,
+                    kind,
+                    value: f64::from(value),
+                },
+                36 => Event::AllNotesOff,
+                37 => Event::AllSoundOff,
+                38 => Event::Program(key),
+                _ => Event::Reset,
+            };
+            e.event(at, event);
+        }
+        let n = 1 + rng.next_below(512) as usize;
+        e.render(&mut left[..n], &mut right[..n]);
+        most = most.max(e.voices.len());
+        assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+    }
+    e.event(
+        0,
+        Event::Controller {
+            number: 64,
+            value: 0.0,
+        },
+    );
+    e.event(700, Event::AllNotesOff);
+    for _ in 0..1_000 {
+        e.render(&mut left, &mut right);
+    }
+    assert_eq!(count(), before);
+    assert!(e.silent(), "{} voices", e.voices.len());
+    // The storm was one.
+    assert!(most > 50, "{most}");
+}
+
+#[test]
+fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
+    // (set, silent)
+    type Set = fn(&mut Region);
+    let table: [(Set, bool); 4] = [
+        // A key above the centre then reads the sound at a ratio of 0.
+        (|r| r.pitch.key_track = -1e6, false),
+        (|r| r.amp.pan = f32::NAN, true),
+        (|r| r.amp.gain_db = f32::INFINITY, true),
+        (|r| r.amp.width = f32::INFINITY, true),
+    ];
+    for (row, (set, silent)) in table.into_iter().enumerate() {
+        let data = SoundData::new(Frames::Float(vec![0.5; 2000].into()), 2, RATE as u32);
+        let mut e = engine(vec![looped(1000, set)], data.unwrap());
+        on(&mut e, 0, 61, 1);
+        let (left, right) = render(&mut e, 1000);
+        assert!(left.iter().chain(&right).all(|x| x.is_finite()), "{row}");
+        assert_eq!(left.iter().all(|x| *x == 0.0), silent, "{row}");
+    }
+}
+
+#[test]
+fn resetting_the_controllers_lifts_the_pedal() {
+    let mut e = engine(vec![looped(1000, |_| {})], flat(0.5));
+    let value = 1.0;
+    e.event(0, Event::Controller { number: 64, value });
+    on(&mut e, 0, 60, 1);
+    off(&mut e, 100, 60, 1);
+    render(&mut e, 4_800);
+    assert!(!e.silent());
+    e.event(0, Event::ResetControllers);
+    render(&mut e, 4_800);
+    assert!(e.silent());
+}
+
+#[test]
+fn a_swapped_out_instrument_releases_everything() {
+    let region = looped(48_000, |r| {
+        r.sound.loop_mode = LoopMode::OneShot;
+        r.eg.stages.release = 0.1;
+    });
+    let mut e = engine(vec![region], mono(vec![0.5; 48_000]));
+    on(&mut e, 0, 60, 1);
+    render(&mut e, 100);
+    // A note-off and all notes off leave a one-shot playing.
+    off(&mut e, 0, 60, 1);
+    e.event(0, Event::AllNotesOff);
+    render(&mut e, 9_600);
+    assert!(!e.silent());
+    e.release_all();
+    render(&mut e, 4_900);
+    assert!(e.silent());
+}
