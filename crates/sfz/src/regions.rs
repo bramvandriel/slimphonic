@@ -394,6 +394,7 @@ fn filter_of(f: &SfzFilter) -> Option<engine::Filter> {
         key_track: f.keytrack,
         key_center: f.keycenter.clamp(0, 127) as u8,
         vel_track: f.veltrack,
+        sf2: false,
     })
 }
 

@@ -28,6 +28,10 @@ pub struct Filter {
     pub key_center: u8,
     /// `fil_veltrack`, cents at full velocity.
     pub vel_track: f32,
+    /// A SoundFont's two-pole low pass, as FluidSynth's: `resonance` is the
+    /// peak over a flat filter (Q = that less 3.01 dB), and the whole is
+    /// turned down by half of the Q.
+    pub sf2: bool,
 }
 
 impl Default for Filter {
@@ -41,6 +45,7 @@ impl Default for Filter {
             key_track: 0.0,
             key_center: 60,
             vel_track: 0.0,
+            sf2: false,
         }
     }
 }
@@ -71,6 +76,23 @@ fn coefficients(filter: &Filter, rate: f32) -> BiquadCoeffs {
     let hz = filter.cutoff.max(1.0).min(0.39 * rate);
     let resonance = filter.resonance.max(-60.0).min(60.0);
     let w0 = TAU * hz / rate;
+    if filter.sf2 {
+        let q = decibel::db_to_gain(resonance - 3.01);
+        let params = FilterParams {
+            kind: filter.kind,
+            freq_hz: hz,
+            gain_db: 0.0,
+            q,
+        };
+        let c = BiquadCoeffs::from_params(&params, rate);
+        let gain = f64::from(q).sqrt().recip();
+        return BiquadCoeffs {
+            b0: c.b0 * gain,
+            b1: c.b1 * gain,
+            b2: c.b2 * gain,
+            ..c
+        };
+    }
     // The Q of a bandwidth, the RBJ cookbook's.
     let q_of = |octaves: f32| 0.5 / (0.5 * LN_2 * octaves * w0 / w0.sin()).sinh();
     let gain = filter.gain.max(-120.0).min(60.0);
