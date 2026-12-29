@@ -1,7 +1,7 @@
 //! Opcode spellings, and the opcodes that decide when and how a voice plays:
 //! loops, bend, key switches, controller and bend conditions, pedals, LFOs.
 
-use crate::{number, numbered, parse_key, whole, CcRange, LoopMode, SfzRegion};
+use crate::{number, numbered, parse_key, whole, CcRange, LoopMode, SfzFade, SfzRegion};
 use region_engine::CONTROLLERS;
 
 /// Whole names sfizz reads as another.
@@ -120,7 +120,7 @@ pub(crate) fn apply(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "off_shape" => r.off_shape = f(),
         "ampeg_dynamic" => r.ampeg_dynamic = on(v),
         "rt_decay" => r.rt_decay = f().unwrap_or(0.0).max(0.0),
-        _ => return apply_lfo(r, k, v) || apply_cc_range(r, k, v),
+        _ => return apply_lfo(r, k, v) || apply_cc_range(r, k, v) || apply_fade(r, k, v),
     }
     true
 }
@@ -140,6 +140,60 @@ fn apply_lfo(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "delay" => lfo.delay = value.max(0.0),
         "fade" => lfo.fade = value.max(0.0),
         _ => return false,
+    }
+    true
+}
+
+/// The extended controller numbers of velocity and key.
+pub(crate) const VELOCITY_CC: u16 = 131;
+pub(crate) const KEY_CC: u16 = 133;
+/// The curve opcodes, in the order of [`SfzRegion::fade_gain`].
+pub(crate) const FADE_CURVES: [&str; 3] = ["xf_cccurve", "xf_velcurve", "xf_keycurve"];
+
+/// `xfin_lovel` and the rest of the crossfades.
+fn apply_fade(r: &mut SfzRegion, k: &str, v: &str) -> bool {
+    if let Some(i) = FADE_CURVES.iter().position(|c| *c == k) {
+        r.fade_gain[i] = v == "gain";
+        return true;
+    }
+    let (out, rest) = match (k.strip_prefix("xfin_"), k.strip_prefix("xfout_")) {
+        (Some(rest), _) => (false, rest),
+        (_, Some(rest)) => (true, rest),
+        _ => return false,
+    };
+    let (low, by) = match (rest.strip_prefix("lo"), rest.strip_prefix("hi")) {
+        (Some(by), _) => (true, by),
+        (_, Some(by)) => (false, by),
+        _ => return false,
+    };
+    let (cc, value) = match by {
+        "vel" => (u32::from(VELOCITY_CC), number(v)),
+        "key" => (u32::from(KEY_CC), parse_key(v).map(|k| k as f32)),
+        _ => match numbered(by, "cc") {
+            Some(cc) => (cc, number(v)),
+            None => return false,
+        },
+    };
+    let (true, Some(value)) = ((cc as usize) < CONTROLLERS, value) else {
+        return true;
+    };
+    let cc = cc as u16;
+    let found = r.fades.iter().position(|f| f.cc == cc && f.out == out);
+    let i = found.unwrap_or_else(|| {
+        let at = if out { 127.0 } else { 0.0 };
+        r.fades.push(SfzFade {
+            cc,
+            out,
+            lo: at,
+            hi: at,
+        });
+        r.fades.len() - 1
+    });
+    let value = value.clamp(0.0, 127.0);
+    if low {
+        r.fades[i].lo = value;
+    } else {
+        r.fades[i].hi = value;
     }
     true
 }

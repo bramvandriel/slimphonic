@@ -161,6 +161,24 @@ pub struct SfzRegion {
     /// per target and source. [`SfzInstrument::static_mods`] evaluates them
     /// at the controllers' starting values.
     pub mods: Vec<Modulation>,
+    /// `amp_random` (dB) and `pitch_random` (cents): the most a voice draws.
+    pub amp_random: f32,
+    pub pitch_random: f32,
+    /// `xfin_*` and `xfout_*`, and whether `xf_cccurve`, `xf_velcurve` and
+    /// `xf_keycurve` ask for gain (linear) instead of power.
+    pub fades: Vec<SfzFade>,
+    pub fade_gain: [bool; 3],
+}
+
+/// One crossfade: from `lo` to `hi`, in MIDI's 0..127, of controller `cc`;
+/// 131 is the velocity and 133 the key, as SFZ numbers them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SfzFade {
+    pub cc: u16,
+    /// `xfout`: falls instead of rising.
+    pub out: bool,
+    pub lo: f32,
+    pub hi: f32,
 }
 
 /// `loop_mode`.
@@ -361,6 +379,10 @@ impl Default for SfzRegion {
             filters: [SfzFilter::default(); 2],
             eq: [SfzEq::new(50.0), SfzEq::new(500.0), SfzEq::new(5_000.0)],
             mods: Vec::new(),
+            amp_random: 0.0,
+            pitch_random: 0.0,
+            fades: Vec::new(),
+            fade_gain: [false; 3],
         }
     }
 }
@@ -1285,6 +1307,8 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "delay" => r.delay = f().unwrap_or(0.0).max(0.0),
         "delay_random" => r.delay_random = f().unwrap_or(0.0).max(0.0),
         "offset_random" => r.offset_random = whole(v).unwrap_or(0),
+        "amp_random" => r.amp_random = f().unwrap_or(0.0).clamp(-24.0, 24.0),
+        "pitch_random" => r.pitch_random = f().unwrap_or(0.0).clamp(-12_000.0, 12_000.0),
         "end" => match whole::<i64>(v) {
             Some(end) if end < 0 => r.disabled = true,
             Some(end) => r.end = Some(end as u64),

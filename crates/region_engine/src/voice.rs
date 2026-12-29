@@ -274,7 +274,7 @@ impl Voice {
         let cents = f64::from(region.pitch.key_track)
             * (f64::from(key) - f64::from(region.pitch.key_center))
             + f64::from(region.pitch.tune);
-        let base_ratio =
+        let mut base_ratio =
             (cents / 1200.0).exp2() * f64::from(birth.data.sample_rate()) / f64::from(rate);
         let mut note = birth.note;
         (note[0], note[2]) = (start.velocity, f32::from(key) / 127.0);
@@ -287,6 +287,9 @@ impl Voice {
         sources.read(&region.routes, birth.live, Some(CELL as f32 / rate));
         let sums = sources.with_lfos(&region.routes, birth.live);
         let knobs = birth.knobs;
+        if region.pitch_random != 0.0 {
+            base_ratio = pitched(base_ratio, random.next_f32() * region.pitch_random);
+        }
         let ratio = pitched(base_ratio, sums.get(Target::Pitch) + knobs.tune);
         let filters = std::array::from_fn(|i| {
             let filter = region.filters[i].as_ref()?;
@@ -300,7 +303,10 @@ impl Voice {
             _ => region.amp.velocity_gain(start.velocity),
         };
         let held_db = region.rt_decay * start.held as f32;
-        let gain_db = region.amp.gain_db - held_db;
+        let mut gain_db = region.amp.gain_db - held_db;
+        if region.amp_random != 0.0 {
+            gain_db += random.next_f32() * region.amp_random;
+        }
         let gain = summed_gain(gain_db, loudness, &sums);
         let mut head = birth.playback.playhead();
         if region.offset_random > 0 {

@@ -2,7 +2,7 @@
 //! flat `<region>` per region and an opcode only where it differs from the
 //! parser's default, so `parse(&write(x)) == x` (but for `unsupported`).
 
-use crate::opcodes::{LFOS, LOOP_MODES};
+use crate::opcodes::{FADE_CURVES, KEY_CC, LFOS, LOOP_MODES, VELOCITY_CC};
 use crate::{
     CcRange, OffMode, SfzEq, SfzFilter, SfzInstrument, SfzRegion, Source, AMPEG_STAGES, CC_TARGETS,
     TRIGGERS,
@@ -109,6 +109,22 @@ fn region_opcodes(r: &SfzRegion) -> Opcodes {
         amp_veltrack
     );
     diff!(delay, delay_random, offset, offset_random);
+    diff!(amp_random, pitch_random);
+    for fade in &r.fades {
+        let side = if fade.out { "xfout" } else { "xfin" };
+        let by = match fade.cc {
+            VELOCITY_CC => "vel".to_string(),
+            KEY_CC => "key".to_string(),
+            cc => format!("cc{cc}"),
+        };
+        o.put(format_args!("{side}_lo{by}"), fade.lo);
+        o.put(format_args!("{side}_hi{by}"), fade.hi);
+    }
+    for (name, gain) in FADE_CURVES.iter().zip(r.fade_gain) {
+        if gain {
+            o.put(name, "gain");
+        }
+    }
     if r.trigger != d.trigger {
         let name = TRIGGERS.iter().find(|(_, t)| *t == r.trigger);
         o.put_some("trigger", name.map(|n| n.0));

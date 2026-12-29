@@ -1,7 +1,8 @@
 //! The engine's regions of a parsed instrument, every condition filled in.
 
+use crate::opcodes::{KEY_CC, VELOCITY_CC};
 use crate::{curve_at, normalized, CcRange, LoopMode, ModTarget, OffMode, SfzInstrument};
-use crate::{FilterType, SfzFilter, SfzRegion, Source, Trigger, CC_TARGETS};
+use crate::{FilterType, SfzFilter, SfzRegion, Source, Trigger, CC_TARGETS, DEFAULT_FALL_SHAPE};
 use region_engine::{self as engine, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
@@ -83,6 +84,7 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
     let mut switch_labels = BTreeMap::new();
     let mut made = Vec::with_capacity(instrument.regions.len());
     let mut curves = HashMap::new();
+    let mut fades = HashMap::new();
     let mut unsupported = instrument.unsupported.clone();
     for r in &instrument.regions {
         let name = r.sample.as_str();
@@ -94,6 +96,7 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         region.sound.index = sound;
         let mut unplayed = unplayed(r);
         let lfos = add_lfos(r, &mut region);
+        add_fades(r, &mut region, &mut fades);
         for m in &r.mods {
             let Some(amount) = m.amount else { continue };
             let Source::Cc(cc) = m.source;
@@ -207,6 +210,47 @@ fn destination(target: ModTarget) -> Option<(Target, f32)> {
     })
 }
 
+/// The curves of the crossfades, by what each was made of.
+type Fades = HashMap<(bool, u32, u32, bool), Option<Arc<engine::Curve>>>;
+
+/// sfizz's crossfade over a controller's 128 steps: nothing below `lo`
+/// (rising) or above `hi` (falling), and a square root, or a line, between.
+fn fade_curve(out: bool, lo: f32, hi: f32, gain: bool) -> engine::Curve {
+    let shape = |x: f32| if gain { x } else { x.sqrt() };
+    std::array::from_fn(|i| {
+        let x = i as f32;
+        let along = (x - lo) / (hi - lo);
+        match out {
+            false if x < lo => 0.0,
+            false if x < hi => shape(along),
+            true if hi > lo && x > lo => shape((1.0 - along).max(0.0)),
+            _ => 1.0,
+        }
+    })
+}
+
+/// Gives `region` a route on the amplitude for each crossfade that fades.
+fn add_fades(r: &SfzRegion, region: &mut engine::Region, made: &mut Fades) {
+    for f in &r.fades {
+        let gain = r.fade_gain[match f.cc {
+            VELOCITY_CC => 1,
+            KEY_CC => 2,
+            _ => 0,
+        }];
+        let key = (f.out, f.lo.to_bits(), f.hi.to_bits(), gain);
+        let curve = made.entry(key).or_insert_with(|| {
+            let curve = fade_curve(f.out, f.lo, f.hi, gain);
+            curve.iter().any(|&g| g != 1.0).then(|| Arc::new(curve))
+        });
+        if let Some(curve) = curve {
+            region.routes.push(engine::Route {
+                curve: Some(curve.clone()),
+                ..engine::Route::new(f.cc, Target::Amplitude, 1.0)
+            });
+        }
+    }
+}
+
 /// What `amplfo`, `pitchlfo` and `fillfo` move.
 const LFO_TARGETS: [Target; 3] = [Target::Gain, Target::Pitch, Target::Cutoff(0)];
 
@@ -250,14 +294,15 @@ fn unplayed(r: &SfzRegion) -> BTreeSet<String> {
         names.extend((eq.gain != 0.0).then_some("eqN_gain"));
         names.extend((eq.vel2gain != 0.0).then_some("eqN_vel2gain"));
     }
+    // ARIA's default shapes are the curves the engine plays anyway.
     let shapes = [
-        "ampeg_attack_shape",
-        "ampeg_decay_shape",
-        "ampeg_release_shape",
+        ("ampeg_attack_shape", r.ampeg_shape[0], 0.0),
+        ("ampeg_decay_shape", r.ampeg_shape[1], DEFAULT_FALL_SHAPE),
+        ("ampeg_release_shape", r.ampeg_shape[2], DEFAULT_FALL_SHAPE),
+        ("off_shape", r.off_shape, DEFAULT_FALL_SHAPE),
     ];
-    let set = shapes.iter().zip(r.ampeg_shape);
-    names.extend(set.filter_map(|(name, shape)| shape.map(|_| *name)));
-    names.extend(r.off_shape.map(|_| "off_shape"));
+    let bent = shapes.iter().filter(|s| s.1.is_some_and(|by| by != s.2));
+    names.extend(bent.map(|s| s.0));
     names.into_iter().map(String::from).collect()
 }
 
@@ -406,6 +451,8 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         delay: r.delay,
         delay_random: r.delay_random,
         offset_random: r.offset_random,
+        amp_random: r.amp_random,
+        pitch_random: r.pitch_random,
         ..engine::Region::default()
     }
 }

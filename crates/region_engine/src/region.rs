@@ -267,6 +267,9 @@ pub struct Region {
     pub delay_random: f32,
     /// `offset_random`, the most frames a voice starts past the sound's first.
     pub offset_random: u64,
+    /// `amp_random`, dB, and `pitch_random`, cents: a voice draws up to this.
+    pub amp_random: f32,
+    pub pitch_random: f32,
 }
 
 impl Default for Region {
@@ -306,6 +309,8 @@ impl Default for Region {
             delay: 0.0,
             delay_random: 0.0,
             offset_random: 0,
+            amp_random: 0.0,
+            pitch_random: 0.0,
         }
     }
 }

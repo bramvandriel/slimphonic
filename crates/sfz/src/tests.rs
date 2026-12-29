@@ -1455,10 +1455,139 @@ fn a_file_that_names_volume_or_pan_owns_it() {
 #[test]
 fn an_unsupported_opcode_counts_the_regions_that_use_it() {
     let i = parsed(
-        "<group> amp_random=1 gain_random=2
+        "<group> fil_random=1
          <region> sample=a.wav lfo1_freq=3 lfo2_freq=4
          <region> sample=b.wav",
     );
-    assert_eq!(i.unsupported["amp_random"], 2);
+    assert_eq!(i.unsupported["fil_random"], 2);
     assert_eq!(i.unsupported["lfoN_freq"], 1);
+}
+
+/// The engine playing `text`, every sound of it a value that holds (`ramp`:
+/// that rises by 1e-5 a frame) for two seconds.
+fn player(text: &str, ramp: bool) -> region_engine::Engine {
+    use region_engine::{Bank, Engine, Frames, SoundData};
+    let samples: Vec<f32> = (0..96_000)
+        .map(|i| if ramp { i as f32 * 1e-5 } else { 0.5 })
+        .collect();
+    let data = SoundData::new(Frames::Float(samples.into()), 1, 48_000).unwrap();
+    let i = parsed(text);
+    let set = crate::regions(&i);
+    assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
+    let bank = Bank::new(set.regions, &set.controls).unwrap();
+    Engine::new(bank, vec![data], 48_000.0, 3)
+}
+
+fn note(e: &mut region_engine::Engine, key: u8, velocity: u8) {
+    let velocity = f32::from(velocity) / 127.0;
+    e.event(region_engine::Event::NoteOn {
+        key,
+        velocity,
+        id: -1,
+    });
+}
+
+fn controller(e: &mut region_engine::Engine, number: u16, value: u8) {
+    let value = f32::from(value) / 127.0;
+    e.event(region_engine::Event::Controller { number, value });
+}
+
+/// The left channel of the next `frames`.
+fn heard(e: &mut region_engine::Engine, frames: usize) -> Vec<f32> {
+    let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
+    e.render(&mut left, &mut right);
+    left
+}
+
+/// What a flat sound plays at with nothing on it: centred, 3 dB down.
+const FULL: f32 = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+
+#[test]
+fn a_crossfade_follows_its_curve_at_its_start_middle_and_end() {
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    // Opcodes, then (key, velocity, CC 1) and the share of full level.
+    let rows = [
+        (
+            "xfin_lovel=20 xfin_hivel=60",
+            [(60, 20, 0), (60, 40, 0), (60, 60, 0)],
+            [0.0, half, 1.0],
+        ),
+        (
+            "xfout_lokey=40 xfout_hikey=80",
+            [(40, 100, 0), (60, 100, 0), (80, 100, 0)],
+            [1.0, half, 0.0],
+        ),
+        (
+            "xfin_locc1=0 xfin_hicc1=100 xf_cccurve=gain",
+            [(60, 100, 0), (60, 100, 50), (60, 100, 100)],
+            [0.0, 0.5, 1.0],
+        ),
+        (
+            "xfout_locc1=20 xfout_hicc1=120",
+            [(60, 100, 20), (60, 100, 70), (60, 100, 127)],
+            [1.0, half, 0.0],
+        ),
+    ];
+    for (text, at, want) in rows {
+        for ((key, velocity, cc), share) in at.into_iter().zip(want) {
+            let mut e = player(
+                &format!("<region> sample=a.wav amp_veltrack=0 pitch_keytrack=0 {text}"),
+                false,
+            );
+            controller(&mut e, 1, cc);
+            note(&mut e, key, velocity);
+            let got = heard(&mut e, 1_000)[999] / FULL;
+            assert!(
+                (got - share).abs() < 1e-3,
+                "{text} at {key}, {velocity}, {cc}: {got}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_crossfade_by_controller_moves_a_sounding_note_without_a_step() {
+    let mut e = player(
+        "<region> sample=a.wav amp_veltrack=0 xfin_locc1=0 xfin_hicc1=127 xf_cccurve=gain",
+        false,
+    );
+    note(&mut e, 60, 100);
+    assert_eq!(heard(&mut e, 500)[499], 0.0);
+    controller(&mut e, 1, 127);
+    let after = heard(&mut e, 1_000);
+    assert!((after[999] / FULL - 1.0).abs() < 1e-3);
+    let step = after.windows(2).map(|w| (w[1] - w[0]).abs());
+    assert!(step.fold(0.0, f32::max) < 0.01);
+}
+
+#[test]
+fn a_random_value_stays_in_its_range_differs_per_note_and_repeats_with_the_seed() {
+    // Over a ramp, frame 4_800 of the output says the speed and the start.
+    let rows: [(&str, bool, f32, f32); 4] = [
+        ("amp_random=6", false, FULL, FULL * 1.9953),
+        ("pitch_random=1200", true, 0.048, 0.096),
+        ("offset_random=1000", true, 0.048, 0.058),
+        ("delay_random=0.05", true, 0.024, 0.048),
+    ];
+    for (text, ramp, low, high) in rows {
+        let take = || {
+            let mut e = player(&format!("<region> sample=a.wav {text}"), ramp);
+            (0..12).map(move |_| {
+                note(&mut e, 60, 127);
+                let mut got = heard(&mut e, 4_801)[4_800];
+                if ramp {
+                    got /= std::f32::consts::FRAC_1_SQRT_2;
+                }
+                e.event(region_engine::Event::AllSoundOff);
+                heard(&mut e, 1_000);
+                got
+            })
+        };
+        let values: Vec<f32> = take().collect();
+        let within = |v: &f32| (low - 1e-4..=high + 1e-4).contains(v);
+        assert!(values.iter().all(within), "{text}: {values:?}");
+        let differ = values.windows(2).all(|w| (w[0] - w[1]).abs() > 1e-6);
+        assert!(differ, "{text}: {values:?}");
+        assert_eq!(values, take().collect::<Vec<_>>(), "{text}");
+    }
 }
