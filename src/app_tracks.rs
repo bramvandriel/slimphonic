@@ -1652,8 +1652,9 @@ impl SlimphonicApp {
             return;
         };
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-        let state = track.track.save_instrument_state(heartbeat);
+        // Asked first: asking takes in a load that just finished.
         let params = crate::soundfont::saved_params(&track.track, &handle.controls);
+        let state = track.track.save_instrument_state(heartbeat);
         let source = handle.source.clone();
         let display_name = handle.display_name.clone();
         let sample_path = handle.sample_path.lock_ignore_poison().clone();

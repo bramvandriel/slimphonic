@@ -59,7 +59,12 @@ pub(crate) struct Main {
     pub revision: u32,
     /// The latest load; `None` while it runs.
     pub report: Option<Result<load::Description, String>>,
+    /// The playing file's values, kept while a state that names another one loads.
+    pub before: Option<Values>,
 }
+
+/// Every parameter's value, and whether it was given.
+pub(crate) type Values = [(f64, bool); params::COUNT];
 
 pub(crate) struct Shared {
     params: [AtomicU64; params::COUNT],
@@ -74,6 +79,13 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn main(&self) -> MutexGuard<'_, Main> {
         self.main.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn values(&self) -> Values {
+        std::array::from_fn(|i| {
+            let value = f64::from_bits(self.params[i].load(Ordering::Relaxed));
+            (value, self.given[i].load(Ordering::Relaxed))
+        })
     }
 
     /// Stores a value nobody gave.
@@ -197,6 +209,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             heard: load::Description::default(),
             revision: 0,
             report: None,
+            before: None,
         }),
         loader: Arc::default(),
         switch: AtomicI32::new(-1),
@@ -227,15 +240,24 @@ unsafe fn settle(plugin: *const ClapPlugin) {
     let host = Plugin::host_of(plugin);
     let asked = shared.main().path.clone();
     say(host, &asked, &report);
+    let mut went_back = false;
     {
         let mut main = shared.main();
         match &report {
             Ok(found) => {
                 main.heard = found.clone();
                 main.loaded = asked;
+                main.before = None;
             }
             // What plays is what is kept; with nothing playing, what was asked for.
-            Err(_) if !main.loaded.is_empty() => main.path = main.loaded.clone(),
+            Err(_) if !main.loaded.is_empty() => {
+                main.path = main.loaded.clone();
+                went_back = true;
+                for (i, (value, given)) in main.before.take().into_iter().flatten().enumerate() {
+                    shared.put(i, value);
+                    shared.set_given(i, given);
+                }
+            }
             Err(_) => {}
         }
         main.revision += 1;
@@ -245,6 +267,11 @@ unsafe fn settle(plugin: *const ClapPlugin) {
         }
     }
     rescan(host);
+    // A song saved during the load names the file that failed.
+    let state = host_extension::<ClapHostState>(host, CLAP_EXT_STATE).filter(|_| went_back);
+    if let Some(state) = state {
+        (state.mark_dirty)(host);
+    }
 }
 
 /// Cancels the load and waits for its thread, so none outlives the plugin.

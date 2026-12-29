@@ -456,6 +456,16 @@ fn a_load_that_fails_keeps_the_old_sound_and_says_what_was_asked_for() {
         assert!((pitch(&out.0[1_000..]) - 440.0).abs() < 5.0);
         plugin.reset();
     }
+
+    // Nor do a state's knobs stay when its file does not load.
+    let other = new();
+    assert!(other.load(&state_of(&dir.join("gone.sfz"))));
+    other.flush_values(&[(params::CC_BASE + 20, 0.9), (params::LEVEL, -24.0)]);
+    assert!(plugin.load(&other.save().expect("save")));
+    wait(&plugin);
+    status(&plugin);
+    assert_eq!(plugin.get_value(params::LEVEL), Some(0.0));
+    assert_eq!(plugin.save().expect("save"), saved);
 }
 
 #[test]

@@ -210,6 +210,21 @@ fn a_freeze_asked_for_during_a_load_holds_the_sound_from_its_first_frame() {
 }
 
 #[test]
+fn a_load_that_fails_after_a_save_leaves_the_song_changed() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let path = dir.file("one.sfz", "<region> sample=a.wav key=60");
+    load(&app.tracks[idx].track, &path).expect("asked");
+    settle(&mut app, &mut driver, idx, |i| i.keys[0] == 1 << 60);
+
+    load(&app.tracks[idx].track, &dir.join("gone.sfz")).expect("asked");
+    // As a save leaves it, without asking the player, which would take the failure in.
+    app.mark_saved();
+    assert!(!app.differs_from_saved(), "just saved");
+    settle(&mut app, &mut driver, idx, |i| i.error.is_some());
+    assert!(app.differs_from_saved(), "the path went back");
+}
+
+#[test]
 fn the_status_bar_hears_of_a_load_once() {
     let info = |path: &str, loading: Option<f32>| SoundfontInfo {
         path: path.into(),

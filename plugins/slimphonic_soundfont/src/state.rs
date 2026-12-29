@@ -145,6 +145,13 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             // Asked for already, and playing or on its way: no second load.
             let failed = matches!(main.report, Some(Err(_)));
             let held = path == main.path && (path == main.loaded || !failed);
+            // This state's values are for its file: the playing one's come back if that one
+            // does not load.
+            if path == main.loaded {
+                main.before = None;
+            } else if !main.loaded.is_empty() && main.before.is_none() {
+                main.before = Some(shared.values());
+            }
             // Each written once, so `process` never sees a value in between. A controller
             // nobody gave keeps its value: the sound playing now goes on until the file's
             // start values are in.
