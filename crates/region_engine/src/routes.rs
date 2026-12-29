@@ -88,6 +88,8 @@ pub enum Target {
     /// Added at the voice's birth to a stage of an envelope of
     /// `Region::mod_egs`, the stages counted as `EgDelay` to `EgRelease`.
     ModEg(u8, u8),
+    /// Added at the voice's birth to `Amp::velocity_tracking`.
+    Veltrack,
 }
 
 /// The places of the destinations there are one of, and of the two filters'.
@@ -127,9 +129,11 @@ impl Target {
             Target::EqGain(i) => EQ_GAIN + usize::from(i),
             Target::EqFreq(i) => EQ_FREQ + usize::from(i),
             Target::EqBw(i) => EQ_BW + usize::from(i),
-            Target::LfoDelay(_) | Target::LfoFade(_) | Target::LfoPhase(_) | Target::ModEg(..) => {
-                UNSUMMED
-            }
+            Target::LfoDelay(_)
+            | Target::LfoFade(_)
+            | Target::LfoPhase(_)
+            | Target::ModEg(..)
+            | Target::Veltrack => UNSUMMED,
         }
     }
 }

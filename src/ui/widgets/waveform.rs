@@ -514,7 +514,7 @@ pub(crate) fn played_stages(params: &resampling::AdsrParams) -> PlayedStages {
     };
     let release = match params.fall {
         Fall::Linear => params.release_secs.max(0.0),
-        Fall::Exponential => falling_stage_secs(params.release_secs, params.fall),
+        Fall::Exponential | Fall::Shaped => falling_stage_secs(params.release_secs, params.fall),
     };
     PlayedStages {
         attack: params.attack_secs.max(0.0),

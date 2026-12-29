@@ -5,7 +5,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use envelope::{AdsrParams, Envelope, Fall, Stage};
+use envelope::{shape_curve_inverse, AdsrParams, Envelope, Fall, Stage};
 use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
@@ -13,6 +13,7 @@ use xorshift::XorShift64Star;
 use crate::filter::{band_filter, VoiceFilter};
 use crate::lfo::{LfoState, MAX_LFOS};
 use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
+use crate::SFZ_OFF_SHAPE;
 use crate::{Eg, Filter, LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start, Target};
 
 /// Frames per envelope step.
@@ -179,9 +180,11 @@ pub(crate) struct Voice {
     matrix: [f32; 4],
     expressions: NoteExpressions,
     tilt: Tilt,
-    /// The off fade's gain, factor per frame and frames left (0: none).
+    /// The off fade's gain, factor and addend per frame, and frames left (0:
+    /// none).
     fade: f32,
     fade_factor: f32,
+    fade_add: f32,
     fade_left: u32,
     pub off: Option<Off>,
     pub done: bool,
@@ -253,15 +256,25 @@ fn envelope_params(eg: &Eg, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f3
     // the time to the sustain.
     let mut decay = at(s.decay, v.decay, decay_by);
     if sustain > 0.0 {
-        decay *= (-sustain.ln() / depth).min(1.0);
+        decay *= match eg.shapes {
+            Some([_, shape, _]) => shape_curve_inverse(1.0 - sustain, shape),
+            None => (-sustain.ln() / depth).min(1.0),
+        };
     }
+    let (fall, [attack_shape, decay_shape, release_shape]) = match eg.shapes {
+        Some(shapes) => (Fall::Shaped, shapes),
+        None => (Fall::Exponential, [0.0; 3]),
+    };
     let params = AdsrParams {
+        attack_tension: attack_shape,
+        decay_tension: decay_shape,
+        release_tension: release_shape,
         attack_secs: at(s.attack, v.attack, attack),
         hold_secs: at(s.hold, v.hold, hold),
         decay_secs: decay,
         sustain_level: sustain,
         release_secs: at(s.release, v.release, release),
-        fall: Fall::Exponential,
+        fall,
         exp_depth: depth,
         release_follows_held: false,
         end_at_zero_sustain: true,
@@ -361,7 +374,10 @@ impl Voice {
         // A controller's value is no velocity, unless it asks for the note's.
         let loudness = match origin {
             Origin::Controller if !region.previous_velocity => 1.0,
-            _ => region.amp.velocity_gain(start.velocity),
+            _ => {
+                let more = sources.sum(&region.routes, birth.live, Target::Veltrack);
+                region.amp.velocity_gain_by(start.velocity, more)
+            }
         };
         let held_db = region.rt_decay * start.held as f32;
         let mut gain_db = region.amp.gain_db - held_db;
@@ -438,6 +454,7 @@ impl Voice {
             tilt: birth.expressions.1,
             fade: 1.0,
             fade_factor: 1.0,
+            fade_add: 0.0,
             fade_left: 0,
             off: None,
             // A pan or gain that is no number must not reach the mix.
@@ -536,12 +553,12 @@ impl Voice {
             return;
         }
         let secs = match mode {
-            OffMode::Fast => self.fade_over(OFF_SECS),
+            OffMode::Fast => self.fade_over(OFF_SECS, region.off_shape),
             OffMode::Normal => {
                 self.release(region, knobs);
                 self.params.release_secs
             }
-            OffMode::Time(t) => self.fade_over(t.max(OFF_SECS)),
+            OffMode::Time(t) => self.fade_over(t.max(OFF_SECS), region.off_shape),
         };
         self.off = Some(Off {
             age: 0,
@@ -555,13 +572,26 @@ impl Voice {
         self.end(region, knobs, OffMode::Fast);
     }
 
-    /// sfizz's exponential fall over `secs`, on top of the envelope; a shorter
-    /// fade already running is kept.
-    fn fade_over(&mut self, secs: f32) -> f32 {
+    /// sfizz's fall over `secs` by `off_shape`, on top of the envelope; a
+    /// shorter fade already running is kept.
+    fn fade_over(&mut self, secs: f32, shape: f32) -> f32 {
         let frames = ((secs * self.rate).round() as u32).max(1);
         if self.fade_left == 0 || frames < self.fade_left {
             self.fade_left = frames;
-            self.fade_factor = (-OFF_DEPTH / frames as f32).exp();
+            let n = frames as f32;
+            // A frame on the curve `1 - shape_curve` is one multiply and add.
+            (self.fade_factor, self.fade_add) = if shape == SFZ_OFF_SHAPE {
+                ((-OFF_DEPTH / n).exp(), 0.0)
+            } else if shape.abs() < 1e-3 {
+                (1.0, -self.fade / n)
+            } else {
+                // In this order: no number becomes a bound.
+                #[allow(clippy::manual_clamp)]
+                let shape = shape.max(-80.0).min(80.0);
+                let factor = (shape / n).exp();
+                let top = shape.exp() / shape.exp_m1();
+                (factor, self.fade * top * (1.0 - factor))
+            };
         }
         secs
     }
@@ -762,7 +792,7 @@ impl Voice {
                 self.level += self.step;
                 let mut gain = self.level * self.fade;
                 if self.fade_left > 0 {
-                    self.fade *= self.fade_factor;
+                    self.fade = self.fade * self.fade_factor + self.fade_add;
                     self.fade_left -= 1;
                     self.done = self.fade_left == 0;
                 }

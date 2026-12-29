@@ -1398,7 +1398,6 @@ fn filters_and_lfos_become_the_engines_and_what_does_not_play_is_named() {
     let named = [
         "amplfo_depth_smoothccN",
         "amplfo_depth_stepccN",
-        "ampeg_release_shape",
         "filN_type",
         "fil_type",
     ];
@@ -1458,8 +1457,10 @@ fn an_unsupported_opcode_counts_the_regions_that_use_it() {
     let i = parsed(
         "<group> fil_random=1
          <region> sample=a.wav lfo1_count=3 lfo2_count=4
-         <region> sample=b.wav",
+         <region> sample=b.wav lfo1_flace=1",
     );
+    // A typo that is no opcode anywhere is not counted.
+    assert!(!i.unsupported.contains_key("lfoN_flace"));
     assert_eq!(i.unsupported["fil_random"], 2);
     assert_eq!(i.unsupported["lfoN_count"], 1);
 }
@@ -1698,6 +1699,80 @@ fn an_eq_band_answers_at_its_frequency_by_velocity_controller_and_lfo() {
             let got = peak / (0.1 * std::f32::consts::FRAC_1_SQRT_2);
             assert!((got / want - 1.0).abs() < 0.05, "{text} at {hz} Hz: {got}");
         }
+    }
+}
+
+/// Where `ampeg_*_shape` or `off_shape` of `s` stands, `t` of the way.
+fn shaped(t: f32, s: f32) -> f32 {
+    if s == 0.0 {
+        t
+    } else {
+        ((s * t).exp() - 1.0) / (s.exp() - 1.0)
+    }
+}
+
+#[test]
+fn a_shape_bends_the_attack_the_decay_the_release_and_a_chokes_fade() {
+    for s in [-6.0, 0.0, 3.0] {
+        // Attack to 4_800, hold to 9_600, decay of 0.1 s to a tenth.
+        let mut e = player(
+            &format!(
+                "<region> sample=a.wav ampeg_attack=0.1 ampeg_hold=0.1 ampeg_decay=0.1
+                   ampeg_sustain=10 ampeg_release=0.1 ampeg_attack_shape={s}
+                   ampeg_decay_shape={s} ampeg_release_shape={s}"
+            ),
+            false,
+        );
+        note(&mut e, 60, 127);
+        let mut out = heard(&mut e, 20_000);
+        e.event(region_engine::Event::NoteOff { key: 60, id: -1 });
+        out.extend(heard(&mut e, 4_000));
+        for (at, want) in [
+            (2_400, shaped(0.5, s)),
+            (10_800, (1.0 - shaped(0.25, s)).max(0.1)),
+            (18_000, 0.1),
+            (22_400, 0.1 * (1.0 - shaped(0.5, s))),
+        ] {
+            let got = out[at] / FULL;
+            assert!((got - want).abs() < 1e-2, "{s} at {at}: {got}, not {want}");
+        }
+        // A choke fading over 0.1 s.
+        let mut e = player(
+            &format!(
+                "<region> sample=a.wav key=60 group=1 off_by=2 off_mode=time off_time=0.1
+                   off_shape={s}
+                 <region> sample=a.wav key=61 group=2 volume=-144"
+            ),
+            false,
+        );
+        note(&mut e, 60, 127);
+        heard(&mut e, 1_000);
+        note(&mut e, 61, 127);
+        let out = heard(&mut e, 6_000);
+        for (at, want) in [(2_400, 1.0 - shaped(0.5, s)), (5_000, 0.0)] {
+            let got = out[at] / FULL;
+            assert!(
+                (got - want).abs() < 1e-2,
+                "off {s} at {at}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+#[test]
+fn amp_veltrack_by_controller_is_read_at_the_notes_start() {
+    // Velocity 64 of a squared curve, tracked as much as CC 1 says.
+    let squared = (64.0_f32 / 127.0).powi(2);
+    for (cc, tracking) in [(0, 0.0), (127, 1.0), (64, 64.0 / 127.0)] {
+        let mut e = player(
+            "<region> sample=a.wav amp_veltrack=0 amp_veltrack_oncc1=100",
+            false,
+        );
+        controller(&mut e, 1, cc);
+        note(&mut e, 60, 64);
+        let got = heard(&mut e, 100)[99] / FULL;
+        let want = 1.0 - tracking + tracking * squared;
+        assert!((got - want).abs() < 1e-3, "{cc}: {got}, not {want}");
     }
 }
 

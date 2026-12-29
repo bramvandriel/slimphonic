@@ -223,12 +223,12 @@ fn destination(target: ModTarget) -> Option<(Target, f32)> {
         ModTarget::Ampeg(_) => (Target::EgRelease, 1.0),
         ModTarget::Cutoff(i) => (Target::Cutoff(i as u8), 1.0),
         ModTarget::Resonance(i) => (Target::Resonance(i as u8), 1.0),
+        ModTarget::Veltrack => (Target::Veltrack, PERCENT),
         ModTarget::EqGain(i) => (Target::EqGain(i as u8), 1.0),
         ModTarget::EqFreq(i) => (Target::EqFreq(i as u8), 1.0),
         ModTarget::EqBw(i) => (Target::EqBw(i as u8), 1.0),
         // The LFOs' and envelopes' are made where those are known.
-        ModTarget::Veltrack
-        | ModTarget::LfoDepth(_)
+        ModTarget::LfoDepth(_)
         | ModTarget::LfoFreq(_)
         | ModTarget::EgStage(..)
         | ModTarget::EgDepth(_)
@@ -317,15 +317,6 @@ fn unplayed(r: &SfzRegion) -> BTreeSet<String> {
     if r.filters.iter().any(unbuilt) {
         names.push("fil_type");
     }
-    // ARIA's default shapes are the curves the engine plays anyway.
-    let shapes = [
-        ("ampeg_attack_shape", r.ampeg_shape[0], 0.0),
-        ("ampeg_decay_shape", r.ampeg_shape[1], DEFAULT_FALL_SHAPE),
-        ("ampeg_release_shape", r.ampeg_shape[2], DEFAULT_FALL_SHAPE),
-        ("off_shape", r.off_shape, DEFAULT_FALL_SHAPE),
-    ];
-    let bent = shapes.iter().filter(|s| s.1.is_some_and(|by| by != s.2));
-    names.extend(bent.map(|s| s.0));
     names.into_iter().map(String::from).collect()
 }
 
@@ -452,6 +443,7 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         on_controllers: if silent { Vec::new() } else { ranges(&r.on_cc) },
         group: r.group.into(),
         off_by: (r.off_by != 0).then_some(r.off_by.into()),
+        off_shape: r.off_shape.unwrap_or(engine::SFZ_OFF_SHAPE),
         off_mode: match r.off_mode {
             OffMode::Normal => engine::OffMode::Normal,
             // As sfizz, an `off_time` of its own asks for that fade.
@@ -557,5 +549,14 @@ fn eg_of(r: &SfzRegion) -> engine::Eg {
         },
         depth: d.depth,
         dynamic: r.ampeg_dynamic,
+        shapes: shapes_of(r.ampeg_shape),
     }
+}
+
+/// The three shapes where one differs from ARIA's defaults, which are the
+/// curves the engine plays without them.
+fn shapes_of(said: [Option<f32>; 3]) -> Option<[f32; 3]> {
+    let defaults = [0.0, DEFAULT_FALL_SHAPE, DEFAULT_FALL_SHAPE];
+    let shapes = std::array::from_fn(|i| said[i].unwrap_or(defaults[i]));
+    (shapes != defaults).then_some(shapes)
 }

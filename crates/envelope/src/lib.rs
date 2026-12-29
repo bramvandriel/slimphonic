@@ -53,6 +53,37 @@ pub enum Fall {
     /// [`EXP_FLOOR_DB`] at the Release time. The tension bends time the
     /// same way as in `Linear`. How acoustic sounds die away.
     Exponential,
+    /// SFZ's shaped stages, as sfizz plays them: each stage's tension field
+    /// is its shape `s` ([`shape_curve`]) instead. The attack rises along
+    /// the curve, decay and release fall by it, and a Decay lands on its
+    /// Sustain at the Decay time.
+    Shaped,
+}
+
+/// The largest shape; past it `e^s` leaves `f32`.
+const MAX_SHAPE: f32 = 80.0;
+
+/// SFZ's `ampeg_*_shape` curve over `t` in `0..=1`: `(e^(s t) - 1) / (e^s - 1)`,
+/// a line at 0, slow at first above it and fast at first below.
+#[inline]
+pub fn shape_curve(t: f32, shape: f32) -> f32 {
+    let (t, s) = (t.clamp(0.0, 1.0), shape.clamp(-MAX_SHAPE, MAX_SHAPE));
+    if s.is_nan() || s.abs() < 1e-3 {
+        t
+    } else {
+        (s * t).exp_m1() / s.exp_m1()
+    }
+}
+
+/// [`shape_curve`]'s inverse: the `t` at which it reaches `y`.
+#[inline]
+pub fn shape_curve_inverse(y: f32, shape: f32) -> f32 {
+    let (y, s) = (y.clamp(0.0, 1.0), shape.clamp(-MAX_SHAPE, MAX_SHAPE));
+    if s.is_nan() || s.abs() < 1e-3 {
+        y
+    } else {
+        ((y * s.exp_m1()).ln_1p() / s).clamp(0.0, 1.0)
+    }
 }
 
 /// The default [`AdsrParams::exp_depth`], about -78 dB.
@@ -92,6 +123,10 @@ fn decay_level_with(u: f32, p: &AdsrParams, exponent: f32) -> f32 {
     let sustain = p.sustain_level.clamp(0.0, 1.0);
     let shaped = curve(u, p.decay_tension, exponent);
     match p.fall {
+        Fall::Shaped => {
+            let s = p.decay_tension;
+            1.0 - shape_curve(u * shape_curve_inverse(1.0 - sustain, s), s)
+        }
         Fall::Linear => 1.0 - shaped * (1.0 - sustain),
         Fall::Exponential => {
             if sustain <= 0.0 {
@@ -142,6 +177,7 @@ fn release_factor_with(u: f32, p: &AdsrParams, exponent: f32) -> f32 {
     match p.fall {
         Fall::Linear => 1.0 - shaped,
         Fall::Exponential => (-p.exp_depth * shaped).exp(),
+        Fall::Shaped => 1.0 - shape_curve(u, p.release_tension),
     }
 }
 
@@ -462,7 +498,10 @@ fn advance_held(
             *elapsed += dt;
             let t = (*elapsed / attack_s).min(1.0);
             let exponent = exps.map_or_else(|| curve_exponent(p.attack_tension), |e| e.attack);
-            let curve = curve(t, p.attack_tension, exponent);
+            let curve = match p.fall {
+                Fall::Shaped => shape_curve(t, p.attack_tension),
+                _ => curve(t, p.attack_tension, exponent),
+            };
             // From 0 (every plain trigger) exactly the curve, bit for bit.
             let level = if attack_from == 0.0 {
                 curve
@@ -517,7 +556,7 @@ pub const MIN_EXP_STAGE_SECS: f32 = 0.01;
 pub fn falling_stage_secs(secs: f32, fall: Fall) -> f32 {
     match fall {
         Fall::Linear => min_stage_secs(secs),
-        Fall::Exponential => secs.max(MIN_EXP_STAGE_SECS),
+        Fall::Exponential | Fall::Shaped => secs.max(MIN_EXP_STAGE_SECS),
     }
 }
 
@@ -533,6 +572,19 @@ mod tests {
             let t = i as f32 / 10.0;
             assert!((envelope_curve(t, 0.0) - t).abs() < 1e-5, "t={t}");
         }
+    }
+
+    #[test]
+    fn a_shape_curve_is_sfzs_and_its_inverse_undoes_it() {
+        for s in [-80.0, -10.3616, -1.0, 0.0, 2.0, 30.0] {
+            for y in [0.0, 0.2, 0.9, 1.0] {
+                let t = shape_curve_inverse(y, s);
+                assert!((shape_curve(t, s) - y).abs() < 1e-4, "{s} {y}");
+            }
+        }
+        let e = std::f32::consts::E;
+        assert!((shape_curve(0.5, 1.0) - (e.sqrt() - 1.0) / (e - 1.0)).abs() < 1e-6);
+        assert_eq!(shape_curve(0.5, f32::NAN), 0.5);
     }
 
     #[test]

@@ -339,6 +339,7 @@ pub(crate) fn add_egs(r: &SfzRegion, region: &mut engine::Region) {
             velocity: at(eg.vel2),
             depth: engine::SFZ_EG_DEPTH,
             dynamic: false,
+            shapes: None,
         });
         let route = |amount| engine::Route {
             source: engine::Source::Eg(i as u8),

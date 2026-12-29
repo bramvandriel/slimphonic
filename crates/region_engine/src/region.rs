@@ -59,10 +59,15 @@ pub struct Amp {
 impl Amp {
     /// The gain a velocity of 0 to 1 plays at.
     pub fn velocity_gain(&self, velocity: f32) -> f32 {
+        self.velocity_gain_by(velocity, 0.0)
+    }
+
+    /// With `more` on the tracking (`amp_veltrack_onccN`).
+    pub(crate) fn velocity_gain_by(&self, velocity: f32, more: f32) -> f32 {
         let squared = velocity * velocity;
         let curve = self.velocity_curve.as_ref();
         let curve = curve.map_or(squared, |t| lookup(t, velocity));
-        velocity_law(self.velocity_tracking, curve)
+        velocity_law((self.velocity_tracking + more).clamp(-1.0, 1.0), curve)
     }
 }
 
@@ -139,10 +144,15 @@ pub struct Eg {
     pub depth: f32,
     /// `ampeg_dynamic`: its routes move a sounding voice's envelope.
     pub dynamic: bool,
+    /// `ampeg_attack_shape`, `_decay_shape`, `_release_shape`
+    /// ([`envelope::Fall::Shaped`]); `depth` is not read with them.
+    pub shapes: Option<[f32; 3]>,
 }
 
 /// sfizz's fall: -90 dB.
 pub const SFZ_EG_DEPTH: f32 = 10.3616;
+/// ARIA's `off_shape` when the file says none.
+pub const SFZ_OFF_SHAPE: f32 = -SFZ_EG_DEPTH;
 
 impl Default for Eg {
     fn default() -> Self {
@@ -155,6 +165,7 @@ impl Default for Eg {
             velocity: Stages::default(),
             depth: SFZ_EG_DEPTH,
             dynamic: false,
+            shapes: None,
         }
     }
 }
@@ -243,6 +254,9 @@ pub struct Region {
     /// `off_by`: a start in that group silences this region's voices.
     pub off_by: Option<i64>,
     pub off_mode: OffMode,
+    /// `off_shape` of the fade that ends a silenced voice; [`SFZ_OFF_SHAPE`]
+    /// is sfizz's exponential fall.
+    pub off_shape: f32,
     /// The regions one event starts leave each other alone. SF2's exclusive
     /// class; SFZ, as sfizz and ARIA, silences them like any other voice.
     pub spares_own_note: bool,
@@ -317,6 +331,7 @@ impl Default for Region {
             group: 0,
             off_by: None,
             off_mode: OffMode::Fast,
+            off_shape: SFZ_OFF_SHAPE,
             spares_own_note: false,
             polyphony: NO_LIMIT,
             group_polyphony: NO_LIMIT,

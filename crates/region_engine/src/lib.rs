@@ -32,7 +32,8 @@ pub use chooser::{Chooser, Start, Starts, MAX_OWED_RELEASES};
 pub use engine::{Engine, Event, MAX_VOICES};
 pub use region::{
     velocity_law, Amp, ControllerRange, Eg, EqBand, OffMode, Pitch, Region, Sound, Stages,
-    Switches, Trigger, BEND, CONTROLLERS, NO_LIMIT, PEDAL_DOWN, PRESSURE, SFZ_EG_DEPTH, SOSTENUTO,
+    Switches, Trigger, BEND, CONTROLLERS, NO_LIMIT, PEDAL_DOWN, PRESSURE, SFZ_EG_DEPTH,
+    SFZ_OFF_SHAPE, SOSTENUTO,
 };
 pub use routes::{builtin_curve, Curve, Route, Source, Target};
 pub use sound::{Frames, LoopMode, Playback, Playhead, SoundData};

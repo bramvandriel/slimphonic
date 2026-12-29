@@ -567,6 +567,10 @@ fn wild(rng: &mut XorShift64Star) -> Vec<Region> {
                 if rng.next_below(3) == 0 {
                     set_eg_and_eq(r, 100.0 + 8_000.0 * rng.next_f32());
                 }
+                if rng.next_below(3) == 0 {
+                    r.eg.shapes = Some([20.0 * rng.next_f32() - 10.0; 3]);
+                    r.off_shape = 20.0 * rng.next_f32() - 10.0;
+                }
             })
         })
         .collect()
@@ -700,7 +704,15 @@ fn set_eg_and_eq(r: &mut Region, freq: f32) {
 fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
     // (set, silent)
     type Set = fn(&mut Region);
-    let table: [(Set, bool); 13] = [
+    let table: [(Set, bool); 14] = [
+        (
+            |r| {
+                r.eg.stages.attack = 0.01;
+                r.eg.shapes = Some([f32::NAN, f32::INFINITY, -1e9]);
+                r.off_shape = f32::NAN;
+            },
+            false,
+        ),
         (|r| set_eg_and_eq(r, f32::NAN), false),
         (
             |r| {

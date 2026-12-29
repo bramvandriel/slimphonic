@@ -290,7 +290,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   starts from (silence, or a retrigger's level); at 0 the Delay stage is
   never entered, bit for bit as before. `exp_depth` (how far an exponential fall goes; 9.0),
   `release_follows_held` and `end_at_zero_sustain` are the SoundFont player's to change; their
-  defaults (`AdsrParams::DEFAULT`) are what every other instrument plays. A caller with several envelopes per voice computes
+  defaults (`AdsrParams::DEFAULT`) are what every other instrument plays. `Fall::Shaped` (the
+  SoundFont player's `ampeg_*_shape`) reads each stage's tension field as SFZ's shape
+  (`shape_curve`). A caller with several envelopes per voice computes
   `AdsrParams::exponents` once per block and calls `Envelope::advance_with` (plain `advance` works out only the exponent of the curve it is following, none in Sustain); tension 0 costs no
   `powf`. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT and the two-length band analysis (the

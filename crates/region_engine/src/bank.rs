@@ -160,7 +160,8 @@ impl Bank {
                 | Target::LfoDelay(_)
                 | Target::LfoFade(_)
                 | Target::LfoPhase(_)
-                | Target::ModEg(..) => true,
+                | Target::ModEg(..)
+                | Target::Veltrack => true,
                 Target::EgDelay
                 | Target::EgAttack
                 | Target::EgHold

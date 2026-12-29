@@ -1054,6 +1054,10 @@ pub fn parse(text: &str) -> Result<SfzInstrument, String> {
     parse_expanded(&expansion.out)
 }
 
+/// Typos seen in published files that are no opcode to sfizz or ARIA either,
+/// so nothing goes unplayed.
+const NO_OPCODES: [&str; 1] = ["lfoN_flace"];
+
 /// A header's opcodes applied over those above it, once for all its regions.
 #[derive(Clone, Default)]
 struct Level {
@@ -1081,7 +1085,10 @@ impl Level {
         for (k, v) in opcodes {
             level.bytes += k.len() + v.len() + 1;
             if !apply_opcode(&mut level.region, k, v) {
-                level.missed.insert(normalized(k));
+                let name = normalized(k);
+                if !NO_OPCODES.contains(&name.as_str()) {
+                    level.missed.insert(name);
+                }
             }
         }
         Ok(level)
