@@ -214,6 +214,8 @@ pub(super) struct Extras {
     /// Why there is no picture, when the fetch failed.
     image_failure: Option<String>,
     github: GitHubView,
+    /// What an Install would download now.
+    download: Option<u64>,
 }
 
 /// What a click in the content asked for.
@@ -322,7 +324,7 @@ pub(super) fn draw_content(
     field(ui, "Formats", formats_line(entry));
     if let Some(install) = entry.host_install() {
         let mut parts = Vec::new();
-        if let Some(bytes) = install.size_bytes {
+        if let Some(bytes) = extras.download {
             parts.push(format_size(bytes));
         }
         parts.extend(archive_label(install.archive).map(str::to_string));
@@ -479,6 +481,11 @@ impl SlimphonicApp {
             texture,
             image_failure,
             github,
+            download: self
+                .web_catalog
+                .catalog
+                .entry(id)
+                .and_then(|e| self.web_catalog.download_bytes(e)),
         };
         (extras, waiting)
     }
@@ -573,6 +580,7 @@ mod tests {
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
+            content: None,
         }
     }
 

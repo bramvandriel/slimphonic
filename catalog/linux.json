@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-26",
+  "generated_at": "2026-12-29",
   "min_app_version": "0.7.2",
   "plugins": [
     {
@@ -15,7 +15,7 @@
         "url": "https://github.com/surge-synthesizer/surge",
         "kind": "open-source"
       },
-      "description": "A deep hybrid synthesizer with a flexible modulation system, many oscillator algorithms, a large factory patch library and a built-in effects section. Ships with a separate Surge XT Effects plugin. The factory content pack is a second, larger download.",
+      "description": "A deep hybrid synthesizer with a flexible modulation system, many oscillator algorithms, a large factory patch library and a built-in effects section. Ships with a separate Surge XT Effects plugin. Installs with its factory patches and wavetables, about 350 MB in all.",
       "image": {
         "url": "https://open-audio-stack.github.io/open-audio-stack-registry/plugins/surge-synthesizer/surge/surge.jpg",
         "sha256": ""
@@ -78,7 +78,13 @@
           ]
         }
       },
-      "content": null,
+      "content": {
+        "note": "Factory patches and wavetables.",
+        "url": "https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-portable-content-1.3.4.tar.gz",
+        "sha256": "7ed24822eab69f73101d8558222979b1bceb4882a780292bb7087309b7b101bd",
+        "size_bytes": 252763750,
+        "install_to": "SurgeData"
+      },
       "install": {
         "linux-x86_64": {
           "kind": "github-release-asset",

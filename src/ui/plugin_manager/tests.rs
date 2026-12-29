@@ -32,6 +32,7 @@ fn record_of(entry: &Entry, file: &str) -> Record {
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     }
 }
 

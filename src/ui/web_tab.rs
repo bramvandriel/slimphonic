@@ -178,9 +178,9 @@ pub(crate) fn format_size(bytes: u64) -> String {
 }
 
 /// The weak words after a name: a huge download, an alpha release.
-pub(crate) fn name_suffix(entry: &Entry) -> String {
+pub(crate) fn name_suffix(entry: &Entry, download: Option<u64>) -> String {
     let mut parts = Vec::new();
-    if let Some(bytes) = entry.host_install().and_then(|i| i.size_bytes) {
+    if let Some(bytes) = download {
         if bytes >= CONFIRM_BYTES {
             parts.push(format_size(bytes));
         }
@@ -266,7 +266,7 @@ pub(in crate::ui) fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
     Row {
         id: entry.catalog_id.clone(),
         name: entry.name.clone(),
-        suffix: name_suffix(entry),
+        suffix: name_suffix(entry, app.web_catalog.download_bytes(entry)),
         closed_source: entry.is_closed_source(),
         label,
         hover: state_hover
@@ -670,6 +670,7 @@ mod tests {
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
+            content: None,
         }
     }
 
@@ -908,13 +909,14 @@ mod tests {
         for i in entry.install.values_mut() {
             i.size_bytes = Some(1_000);
         }
-        assert_eq!(name_suffix(&entry), "");
+        let suffix = |entry: &Entry| name_suffix(entry, entry.download_bytes(false));
+        assert_eq!(suffix(&entry), "");
         entry.experimental = true;
-        assert_eq!(name_suffix(&entry), "alpha");
+        assert_eq!(suffix(&entry), "alpha");
         for i in entry.install.values_mut() {
             i.size_bytes = Some(1181116006);
         }
-        assert_eq!(name_suffix(&entry), "1.1 GB · alpha");
+        assert_eq!(suffix(&entry), "1.1 GB · alpha");
     }
 
     #[test]

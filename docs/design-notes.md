@@ -4820,3 +4820,15 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   an entry no row offers any more is dropped. It waits for every install, one the user started by hand
   included.
 - **Not built:** "Don't show again for this song", should a song with a plugin you never install nag.
+
+## Surge XT with its presets (2026-12-29)
+
+- **The ask** (Bram): "start the effort to make surge xt work on windows with presets, and fix tal
+  vocoder too". The plugins-only archives hold no patches or wavetables, on either system.
+- **Shipped:** an entry's `content` is installed by the one Install button (`web_catalog/content.rs`);
+  Surge XT is a one-click install on Windows, with the pack on both; TAL-Vocoder on Windows installs
+  from TAL's ZIP. The pack is one folder in the record, never a file list: the record keeps how many
+  files and bytes were placed, and a folder that no longer has both stays, so a patch saved into it
+  is not lost. No wastebasket: a folder is beyond what the Windows Recycle Bin code can guard.
+- **Not handled:** the official Windows installer's `%ProgramData%\Surge XT` is read before ours;
+  our copy is then unused, not harmful.

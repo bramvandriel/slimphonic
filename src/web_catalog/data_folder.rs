@@ -24,7 +24,8 @@ pub(crate) fn data_root(to: InstallTo) -> Result<PathBuf, String> {
             .ok_or("no home directory found")?
             .join(".u-he")),
         InstallTo::XdgData => dirs::data_dir().ok_or_else(|| "no data folder found".into()),
-        other => Err(format!("{other:?} is not a data-folder target")),
+        // Where Surge XT looks: `%LOCALAPPDATA%` on Windows, the data home elsewhere.
+        InstallTo::SurgeData => dirs::data_local_dir().ok_or_else(|| "no data folder found".into()),
     }
 }
 

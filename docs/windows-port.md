@@ -39,6 +39,13 @@ Before each commit: `scripts/ritual.sh --auto`.
    --test-threads=1`, old against new as it says there.
 5. Do the checks below, and delete each marker that passes.
 
+### On Windows: Surge XT with its presets (2026-12-29, never run there)
+
+On a clean Windows: install Surge XT from the catalogue; its factory patches are listed, and the
+names with accents are right (`µcomputer`, `Digital Café`, `Wavetextures™`), once on a system with
+an East Asian code page if one is at hand. Uninstall removes `%LOCALAPPDATA%\Surge XT`; with a
+file of your own added it stays. TAL-Vocoder installs in one step and loads.
+
 ### The Linux checks
 
 21 `LINUX-CHECK:` markers in 18 files (after `//`); the marker has the full instruction.

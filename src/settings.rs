@@ -513,6 +513,19 @@ pub(crate) struct Record {
     /// written before the list existed: uninstall then keeps the whole folder.
     #[serde(default)]
     pub(crate) data_files: Option<Vec<DataFile>>,
+    /// The content pack's folder (Surge XT's patches), placed and removed whole.
+    #[serde(default)]
+    pub(crate) content: Option<ContentFolder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ContentFolder {
+    pub(crate) dir: PathBuf,
+    /// The pack it was extracted from: an update with the same one downloads nothing.
+    pub(crate) sha256: String,
+    /// What was placed. A folder that no longer has both is kept.
+    pub(crate) files: u64,
+    pub(crate) bytes: u64,
 }
 
 /// One file a download placed in a data folder.
@@ -2663,6 +2676,7 @@ mod tests {
                 installed_at: 0,
                 data_dirs: Vec::new(),
                 data_files: None,
+                content: None,
             }];
             assert_eq!(
                 save_web_installed(&records, WriteKind::Automatic),

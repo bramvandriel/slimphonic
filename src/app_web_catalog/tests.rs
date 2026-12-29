@@ -76,6 +76,7 @@ fn record(catalog_id: &str, version: &str, file: &str) -> Record {
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     }
 }
 
@@ -291,6 +292,7 @@ fn inputs<'a>(
         quarantined: &[],
         quarantine_why: &NO_REASONS,
         missing_tools: &[],
+        content_wanted: false,
         is_loaded,
     }
 }
@@ -364,6 +366,41 @@ fn a_refresh_within_a_day_of_the_last_does_nothing() {
     // Not a repository the catalogue knows: ignored.
     wc.refresh_github("nope");
     assert!(wc.github_fetching.is_empty());
+}
+
+/// Surge XT installed before its pack came with it: same version, no content in the record.
+#[test]
+fn an_install_without_its_content_pack_is_offered_as_an_update() {
+    let data = TestDir::new("slim-tools");
+    let mut web = WebCatalog::for_tests(&[], Vec::new());
+    web.catalog = Catalog::embedded(&mut Default::default());
+    let entry = web.catalog.entry("surge-xt").unwrap().clone();
+    let version = entry.host_install().unwrap().version.clone().unwrap();
+    web.records = vec![record("surge-xt", &version, "/p/Surge XT.clap")];
+    web.content_root = Some(data.path().to_path_buf());
+    // Nothing there yet, then a folder of the user's own.
+    for wanted in [true, false] {
+        web.find_wanted_content();
+        let offered = matches!(
+            web.status_of("surge-xt"),
+            EntryStatus::UpdateAvailable { .. }
+        );
+        assert_eq!(offered, wanted);
+        assert_eq!(web.download_bytes(&entry), entry.download_bytes(wanted));
+        std::fs::create_dir_all(data.path().join("Surge XT")).unwrap();
+        data.file("Surge XT/mine.fxp", b"mine");
+    }
+    // The record names a pack whose folder is gone.
+    std::fs::remove_dir_all(data.path().join("Surge XT")).unwrap();
+    web.records[0].content = Some(crate::settings::ContentFolder {
+        dir: data.path().join("Surge XT"),
+        sha256: entry.content.as_ref().unwrap().sha256.clone(),
+        files: 1,
+        bytes: 4,
+    });
+    web.find_wanted_content();
+    let status = web.status_of("surge-xt");
+    assert!(matches!(status, EntryStatus::UpdateAvailable { .. }));
 }
 
 #[test]
@@ -818,6 +855,7 @@ mod draggable_tests {
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
+            content: None,
         };
         let job = JobState::Probing;
         let yields = |s: &EntryStatus| draggable_plugins(&entry, s, &scanned).len();
@@ -1005,6 +1043,7 @@ mod visibility_tests {
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
+            content: None,
         };
         let web = WebCatalog::for_tests(
             &[],

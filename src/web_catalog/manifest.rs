@@ -212,9 +212,9 @@ pub(crate) struct Vst3Format {
 
 /// Where a content pack (`Content`) or a plugin's data folder (`DataInstall`) is extracted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[allow(clippy::enum_variant_names)] // the manifest's own words
 pub(crate) enum InstallTo {
-    ClapDir,
-    Vst3Dir,
+    /// `Surge XT` in the user's local data folder. Only a `Content` goes there.
     SurgeData,
     /// `~/.u-he/<Name>`, where a u-he plugin finds its presets and skins. Only a
     /// `DataInstall` goes there, never a `Content`.
@@ -281,7 +281,7 @@ pub(crate) fn plain_product_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
 }
 
-/// An optional second download (factory content) behind its own button.
+/// A second download (factory content, a `.tar.gz`) the same Install fetches and places.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Content {
@@ -423,6 +423,13 @@ impl Entry {
     /// Its build for the system this app runs on.
     pub(crate) fn host_install(&self) -> Option<&Install> {
         self.install.get(catalogue_on(Os::CURRENT)?.platform)
+    }
+
+    /// What this system's Install downloads: the build, and `with_pack` the content pack.
+    pub(crate) fn download_bytes(&self, with_pack: bool) -> Option<u64> {
+        let build = self.host_install()?.size_bytes?;
+        let pack = self.content.as_ref().filter(|_| with_pack);
+        Some(build + pack.map_or(0, |c| c.size_bytes))
     }
 
     pub(crate) fn is_closed_source(&self) -> bool {
@@ -701,7 +708,10 @@ impl Checker {
         }
         if let Some(content) = &e.content {
             self.text("content.note", &content.note, MAX_TEXT);
-            // Not installed yet (SurgeData); from where the entry's own kind of download is.
+            // From where the entry's own kind of download is.
+            if !content.url.ends_with(".tar.gz") {
+                self.fail("content.url", "must be a .tar.gz");
+            }
             let hosts = if e.is_closed_source() {
                 InstallKind::VendorDownload
             } else {
@@ -1539,14 +1549,16 @@ mod tests {
     }
 
     #[test]
-    fn accepts_each_known_install_to() {
-        for to in ["ClapDir", "Vst3Dir", "SurgeData"] {
-            check(|e| {
-                e["content"] = json!({"note": "n", "url": "https://github.com/a/b/c.tar.gz",
-                    "sha256": "b".repeat(64), "size_bytes": 5, "install_to": to});
-            })
-            .unwrap();
-        }
+    fn a_content_pack_goes_to_surge_data_as_a_tar_gz() {
+        let content = |url: &str| {
+            json!({"note": "n", "url": url, "sha256": "b".repeat(64), "size_bytes": 5,
+                "install_to": "SurgeData"})
+        };
+        check(|e| e["content"] = content("https://github.com/a/b/c.tar.gz")).unwrap();
+        rejected(
+            |e| e["content"] = content("https://github.com/a/b/c.zip"),
+            "must be a .tar.gz",
+        );
     }
 
     fn closed_source(e: &mut Value) {

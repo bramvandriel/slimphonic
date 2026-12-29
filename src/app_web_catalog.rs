@@ -21,6 +21,7 @@ use crate::plugin_library::{is_skipped, Rescan, QUARANTINED_REASON, QUARANTINED_
 use crate::plugin_prefs::PluginPrefs;
 use crate::settings::WriteKind;
 use crate::texts;
+use crate::web_catalog::content::plan_content;
 use crate::web_catalog::data_folder::data_root;
 use crate::web_catalog::editor_marks::{self, EditorMarks};
 use crate::web_catalog::github::refresh_allowed;
@@ -192,6 +193,10 @@ pub(crate) struct WebCatalog {
     refresh_running: bool,
     /// The machine's answers for `plan_install`; tests replace it.
     plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
+    /// Where a content pack goes (`PlanEnv::content_dir`), and the entries whose pack an
+    /// install would fetch now: worked out after each scan, not every frame.
+    content_root: Option<PathBuf>,
+    content_wanted: HashSet<String>,
     /// Counts every change to what an entry's status is derived from (jobs, records, the scan,
     /// the quarantine, the catalogue), so a view of the statuses is rebuilt only when it moves.
     revision: u64,
@@ -361,8 +366,37 @@ impl WebCatalog {
             refresh_last: None,
             refresh_running: false,
             plan_env,
+            // A test never looks at the developer's own folder.
+            content_root: (!cfg!(test))
+                .then(|| data_root(InstallTo::SurgeData).ok())
+                .flatten(),
+            content_wanted: HashSet::new(),
             revision: 0,
         }
+    }
+
+    fn find_wanted_content(&mut self) {
+        let Some(root) = &self.content_root else {
+            return;
+        };
+        let wanted = |entry: &&Entry| {
+            let record = |r: &&Record| r.catalog_id == entry.catalog_id;
+            let record = self.records.iter().find(record);
+            entry
+                .content
+                .as_ref()
+                .is_some_and(|pack| plan_content(pack, root, record).is_some())
+        };
+        let plugins = self.catalog.plugins.iter();
+        self.content_wanted = plugins
+            .filter(wanted)
+            .map(|e| e.catalog_id.clone())
+            .collect();
+    }
+
+    /// What an Install of `entry` would download now.
+    pub(crate) fn download_bytes(&self, entry: &Entry) -> Option<u64> {
+        entry.download_bytes(self.content_wanted.contains(&entry.catalog_id))
     }
 
     /// Moves when any entry's status may have changed (see the field).
@@ -634,7 +668,9 @@ impl WebCatalog {
         self.revision += 1;
         self.scanned = scanned_paths_by_id(plugins);
         self.scanned_versions = scanned_versions_by_id(plugins);
-        self.adopt_scanned(&install_folders())
+        let notice = self.adopt_scanned(&install_folders());
+        self.find_wanted_content();
+        notice
     }
 
     /// Gives a plugin the web tab installed once, whose record is lost, its record back.
@@ -694,6 +730,7 @@ impl WebCatalog {
             quarantined: &self.quarantined,
             quarantine_why: &self.quarantine_why,
             missing_tools: &self.missing_tools,
+            content_wanted: self.content_wanted.contains(catalog_id),
             is_loaded: &|format, path| format.is_loaded(path),
         })
     }
@@ -703,10 +740,7 @@ impl WebCatalog {
     /// at its current URL. The UI asks once for both, then calls `install_confirmed`.
     pub(crate) fn needs_confirmation(&self, catalog_id: &str) -> Option<InstallAsk> {
         let entry = self.catalog.entry(catalog_id)?;
-        let bytes = entry
-            .host_install()
-            .and_then(|i| i.size_bytes)
-            .filter(|b| *b > CONFIRM_BYTES);
+        let bytes = self.download_bytes(entry).filter(|b| *b > CONFIRM_BYTES);
         let licence_url = (entry.license.kind == LicenseKind::FreeClosedSource
             && self.accepted_licences.get(catalog_id) != Some(&entry.license.url))
         .then(|| entry.license.url.clone());
@@ -883,6 +917,7 @@ impl WebCatalog {
                     );
                     self.prefs.replace_catalog(&catalog);
                     self.catalog = catalog;
+                    self.find_wanted_content();
                     self.revision += 1;
                     None
                 }
@@ -1253,6 +1288,7 @@ pub(crate) fn adopt_unrecorded(
             installed_at: now,
             data_dirs: data_folder_of(entry, &folders.data).into_iter().collect(),
             data_files: None,
+            content: None,
         });
     }
     adopted
@@ -1315,6 +1351,8 @@ pub(crate) struct StatusInputs<'a> {
     pub quarantined: &'a [PathBuf],
     pub quarantine_why: &'a HashMap<PathBuf, String>,
     pub missing_tools: &'a [Tool],
+    /// An install would fetch the entry's content pack.
+    pub content_wanted: bool,
     pub is_loaded: &'a dyn Fn(PluginFormat, &Path) -> bool,
 }
 
@@ -1360,9 +1398,10 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
         if waiting_for_restart {
             return EntryStatus::RestartToLoad(record);
         }
+        // Also when the content pack is still to be fetched.
         if let Some(latest) = install
             .and_then(|i| i.version.as_deref())
-            .filter(|v| *v != record.version)
+            .filter(|v| *v != record.version || input.content_wanted)
         {
             return EntryStatus::UpdateAvailable {
                 installed: record,

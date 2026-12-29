@@ -11,13 +11,14 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | File | Owns |
 |---|---|
 | `catalog/linux.json` | The vendored catalogue manifest, generated in the catalogue repo; never hand-edited. |
-| `catalog/windows.json` | The same for Windows: 36 installs (all ZIP), 31 links. |
+| `catalog/windows.json` | The same for Windows: 38 installs (all ZIP), 29 links. |
 | `src/app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
 | `src/app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`, a temporary settings folder and plugin folder. |
 | `src/ui/web_inspector.rs` | One entry's details in its own OS window, acting through `web_tab::apply`; also in `src/ui/CLAUDE.md`. |
 | `src/ui/web_tab.rs` | The catalogue rows (the plugin tabs' From web section) and their install status; changes things only through `WebCatalog`'s mutators; also in `src/ui/CLAUDE.md`. |
 | `src/web_catalog/archive.rs` | Reading a downloaded archive without trusting it: list, filter safe members, extract, verify what landed. |
 | `src/web_catalog/archive_tests.rs` | Test-only: the member filter, the after-extraction check and `extract_members` against a misbehaving fake `tar`. |
+| `src/web_catalog/content.rs` | A content pack beside a plugin (Surge XT's patches): downloaded by the same Install, one folder, removed only as it was placed. |
 | `src/web_catalog/data_folder.rs` | A vendor data folder (`~/.u-he/<Name>`) beside an installed plugin: placement, updates, what an uninstall may remove. |
 | `src/web_catalog/download.rs` | Fetching the archive with `curl` through `tools.rs` and checking its sha256. |
 | `src/web_catalog/editor_marks.rs` | The editor marker: a web-installed plugin's first GUI creation runs under a marker; one left at start holds that plugin's editor until Retry. |
@@ -148,6 +149,15 @@ checks it; no egui anywhere in it, each file one concern:
   2026-10-12) ship `Support/`, `UserPresets/` and `PresetDatabase/` empty, so an update
   never overwrites the plugin's settings there; they do ship `Data/Scripts/*_Presets.tagsdb`
   and `<Name>default.txt`, which the vendor's own `cp -R` overwrites on an update too.
+- `content` — an entry's `content` (a `.tar.gz`, `InstallTo::SurgeData`): the same Install
+  downloads and verifies it with the build before anything is placed. Its `SurgeXTData` folder is
+  brought beside `Surge XT` in the local data folder, then swapped in. A non-empty `Surge XT` we
+  did not place, or a `surge-xt` with patches, is left and nothing is downloaded; the question and
+  the row count the pack only when it will be (`WebCatalog::download_bytes`, worked out after each
+  scan). The record (`Record::content`) names the folder, the pack's sha256 and the files and
+  bytes placed: the same pack is not fetched again, and uninstall or a newer pack removes the
+  folder only while it has both figures, else it stays. An install whose pack would be fetched
+  (none yet, or its folder gone) is offered as an update.
 - `worker` — the thread installs run on: requests in, replies out, a
   panic is that job's failure, a dead thread respawns on the next send.
 - `images` — fetch, cache (32 MB) and decode a picture to RGBA on the

@@ -154,6 +154,7 @@ impl Rig {
                 .collect(),
             uhe_dir: Ok(self.data.clone()),
             xdg_data_dir: Ok(self.data.clone()),
+            content_dir: Ok(self.data.clone()),
             cache_dir: self.cache.clone(),
             glibc: Some("2.39".into()),
             missing_tools: Vec::new(),
@@ -312,6 +313,7 @@ fn another_entrys_record_does_not_license_a_replacement_either() {
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     };
     let catalog = rig.catalog(|_| {});
     let why = rig.run(&rig.plan(&catalog, &[other])).unwrap_err();
@@ -368,6 +370,7 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     };
     let catalog = rig.catalog(|_| {});
     let record = rig.run(&rig.plan(&catalog, &[previous])).unwrap();
@@ -1624,6 +1627,7 @@ fn record_in(dir: &Path, names: &[&str]) -> Record {
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     }
 }
 
@@ -2202,6 +2206,187 @@ fn live_every_catalogue_archive_lists_safely() {
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+// ---- a content pack beside the plugin -----------------------------------------------
+
+const PATCH: &str = "Surge XT/patches_factory/a.fxp";
+
+/// A plugin and two releases of a content pack, shaped as upstream's (`./` names); the fake
+/// curl serves them by name, `missing` failing instead.
+#[cfg(target_os = "linux")]
+fn content_rig(missing: &str) -> Rig {
+    Rig::with_curl(
+        |pre| {
+            std::fs::copy(bundled_clap(), pre.join("Fake.clap")).unwrap();
+            let root = pre.parent().unwrap().parent().unwrap();
+            for name in ["pack1", "pack2"] {
+                let from = root.join(name);
+                let data = from.join("Surge Synth Team/SurgeXTData/patches_factory");
+                std::fs::create_dir_all(&data).unwrap();
+                std::fs::write(data.join("a.fxp"), name).unwrap();
+                std::fs::write(from.join("README.txt"), "not placed").unwrap();
+                let tar = root.join(format!("{name}.tar.gz"));
+                let args: [OsString; 5] = [
+                    "-czf".into(),
+                    tar.into(),
+                    "-C".into(),
+                    from.into(),
+                    ".".into(),
+                ];
+                tools::run(Invocation::new(Tool::Tar, args.to_vec())).unwrap();
+            }
+        },
+        |archive| {
+            let root = archive.parent().unwrap().display();
+            let missing = match missing {
+                "" => String::new(),
+                name => format!("*{name}*) exit 22;; "),
+            };
+            format!(
+                "case \"$out\" in {missing}*pack*) n=${{out##*/}}; cp '{root}'/\"${{n%.part}}\" \
+                 \"$out\";; *) cp '{}' \"$out\";; esac",
+                archive.display()
+            )
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn pack_path(rig: &Rig, name: &str) -> PathBuf {
+    rig._tmp.path().join(format!("{name}.tar.gz"))
+}
+
+#[cfg(target_os = "linux")]
+fn content_catalog(rig: &Rig, name: &str) -> Validated<Catalog> {
+    let pack = pack_path(rig, name);
+    rig.catalog(|e| {
+        e["content"] = json!({"note": "n", "install_to": "SurgeData",
+            "url": format!("https://github.com/a/b/releases/download/1/{name}.tar.gz"),
+            "sha256": sha_of(&pack), "size_bytes": std::fs::metadata(&pack).unwrap().len()});
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_content_pack_is_installed_with_the_plugin_or_neither_is() {
+    for missing in ["", "pack1", "fake"] {
+        crate::settings::with_temp_config_home(|| {
+            let rig = content_rig(missing);
+            let catalog = content_catalog(&rig, "pack1");
+            let sizes = [
+                rig.size,
+                std::fs::metadata(pack_path(&rig, "pack1")).unwrap().len(),
+            ];
+            let sum: u64 = sizes.iter().sum();
+            let entry = catalog.entry("fake").unwrap();
+            assert_eq!(entry.download_bytes(true), Some(sum));
+            assert_eq!(entry.download_bytes(false), Some(sizes[0]));
+            let mut env = rig.env();
+            env.free_bytes = |_| 0;
+            let refused = plan_install_in(&env, &catalog, "fake", &[], &HashMap::new());
+            let needs = sizes[0] * FREE_SPACE_FACTOR + sizes[1] * CONTENT_SPACE_FACTOR;
+            assert_eq!(refused.unwrap_err(), Refusal::NoSpace { needs, have: 0 });
+
+            let totals = Mutex::new(Vec::new());
+            let plan = rig.plan(&catalog, &[]);
+            let result = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
+                if let Step::Downloading { total, .. } = step {
+                    totals.lock().unwrap().push(total);
+                }
+            });
+            assert!(
+                totals.lock().unwrap().iter().all(|&t| t == sum),
+                "{missing}"
+            );
+            let placed = (
+                rig.target.join("Fake.clap").exists(),
+                rig.data.join(PATCH).exists(),
+            );
+            let ok = missing.is_empty();
+            assert_eq!(placed, (ok, ok), "{missing}");
+            assert_eq!(result.is_ok_and(|r| r.content.is_some()), ok, "{missing}");
+        });
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_content_folder_we_did_not_place_is_left_alone_and_not_downloaded() {
+    for (there, downloads) in [
+        (PATCH, false),
+        ("Surge XT/notes.txt", false),
+        ("surge-xt/patches_3rdparty/b.fxp", false),
+        ("surge-xt/notes.txt", true),
+        ("Surge XT/", true),
+    ] {
+        crate::settings::with_temp_config_home(|| {
+            let rig = content_rig("");
+            let path = rig.data.join(there);
+            if there.ends_with('/') {
+                std::fs::create_dir_all(&path).unwrap();
+            } else {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "mine").unwrap();
+            }
+            let catalog = content_catalog(&rig, "pack1");
+            let plan = rig.plan(&catalog, &[]);
+            assert_eq!(plan.content.is_some(), downloads, "{there}");
+            let record = rig.run(&plan).unwrap();
+            assert_eq!(record.content.is_some(), downloads, "{there}");
+            if !there.ends_with('/') {
+                assert_eq!(std::fs::read(&path).unwrap(), b"mine", "{there}");
+            }
+        });
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_update_and_an_uninstall_remove_the_content_folder_only_as_it_was_placed() {
+    // The same folder again, or with a file of the user's added to it.
+    for added in [false, true] {
+        let rig = content_rig("");
+        let first = content_catalog(&rig, "pack1");
+        let record = rig.run(&rig.plan(&first, &[])).unwrap();
+        if added {
+            std::fs::write(rig.data.join("Surge XT/mine.txt"), "mine").unwrap();
+        }
+        let records = std::slice::from_ref(&record);
+        assert!(rig.plan(&first, records).content.is_none());
+
+        let second = content_catalog(&rig, "pack2");
+        let plan = rig.plan(&second, records);
+        assert_eq!(plan.content.is_none(), added);
+        let updated = rig.run(&plan).unwrap();
+        let patch = std::fs::read_to_string(rig.data.join(PATCH)).unwrap();
+        assert_eq!(patch, if added { "pack1" } else { "pack2" });
+        assert_eq!(updated.content == record.content, added);
+        assert_eq!(names_in(&rig.data), ["Surge XT"]);
+
+        let outcome = uninstall_uhe(&rig, &updated).unwrap();
+        assert_eq!(rig.data.join("Surge XT").exists(), added);
+        assert_eq!(outcome.kept.len(), usize::from(added));
+    }
+}
+
+/// The new pack is brought beside the old one before that one is touched: a file added since
+/// the plan, or a pack that cannot be brought, leaves the old one.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_update_that_cannot_finish_keeps_the_old_content() {
+    let rig = content_rig("");
+    let record = rig.run(&rig.plan(&content_catalog(&rig, "pack1"), &[]));
+    let record = record.unwrap();
+    let plan = rig.plan(&content_catalog(&rig, "pack2"), &[record]);
+    let content = plan.content.unwrap();
+    let staged = rig._tmp.path().join("staged");
+    assert!(content.place(&staged).is_err(), "nothing to bring");
+    std::fs::create_dir(&staged).unwrap();
+    std::fs::write(rig.data.join("Surge XT/mine.txt"), "mine").unwrap();
+    assert_eq!(content.place(&staged).unwrap(), None);
+    assert_eq!(std::fs::read(rig.data.join(PATCH)).unwrap(), b"pack1");
+    assert_eq!(names_in(&rig.data), ["Surge XT"]);
 }
 
 #[test]

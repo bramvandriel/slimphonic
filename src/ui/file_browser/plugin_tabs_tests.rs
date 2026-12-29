@@ -109,6 +109,7 @@ fn app() -> SlimphonicApp {
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     };
     app.web_catalog = crate::app_web_catalog::WebCatalog::for_tests(
         &["clap:org.a.editor", EDITOR_HID_FX.1],
@@ -729,6 +730,7 @@ fn a_record_whose_file_the_project_holds_counts_as_in_use() {
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
+        content: None,
     };
     let inside = PathBuf::from("/home/u/.vst3/X.vst3/Contents/x86_64-linux/X.so");
     assert!(record_in_use(&record, &[inside]));
@@ -1419,6 +1421,7 @@ mod from_web {
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
+            content: None,
         }
     }
 
@@ -1749,6 +1752,7 @@ mod from_web {
                 installed_at: 0,
                 data_dirs: Vec::new(),
                 data_files: None,
+                content: None,
             };
             let mut app = catalog_app(vec![record], Vec::new());
             assert_eq!(
@@ -1791,6 +1795,7 @@ mod from_web {
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
+            content: None,
         }
     }
 

@@ -3,6 +3,7 @@
 //! has the design; `src/web_catalog/CLAUDE.md` names each file's concern.
 
 pub(crate) mod archive;
+pub(crate) mod content;
 pub(crate) mod data_folder;
 pub(crate) mod download;
 pub(crate) mod editor_marks;

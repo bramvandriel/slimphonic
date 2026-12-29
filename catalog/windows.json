@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-26",
+  "generated_at": "2026-12-29",
   "min_app_version": "0.7.2",
   "plugins": [
     {
@@ -62,31 +62,43 @@
             "reverb",
             "multi-effects"
           ],
-          "paths": []
+          "paths": [
+            "Surge XT.clap",
+            "Surge XT Effects.clap"
+          ]
         },
         "vst3": {
           "class_ids": [
             "abcdef019182faeb566d624153675854",
             "abcdef019182faeb566d624153465854"
           ],
-          "bundles": []
+          "bundles": [
+            "Surge XT.vst3",
+            "Surge XT Effects.vst3"
+          ]
         }
       },
-      "content": null,
+      "content": {
+        "note": "Factory patches and wavetables.",
+        "url": "https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-portable-content-1.3.4.tar.gz",
+        "sha256": "7ed24822eab69f73101d8558222979b1bceb4882a780292bb7087309b7b101bd",
+        "size_bytes": 252763750,
+        "install_to": "SurgeData"
+      },
       "install": {
         "windows-x86_64": {
-          "kind": "manual-link",
-          "version": null,
-          "url": null,
-          "sha256": null,
-          "size_bytes": null,
-          "archive": "none",
+          "kind": "github-release-asset",
+          "version": "1.3.4",
+          "url": "https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-win64-1.3.4-pluginsonly.zip",
+          "sha256": "564e162c560af07ad4ed47fe1bfcd827cf97a575de30d06c48249aad2e7c35e6",
+          "size_bytes": 49093875,
+          "archive": "zip",
           "companions": [],
           "min_glibc": null,
           "distro_hint": null,
-          "post_install_notes": "Download the Windows installer, not the plugins-only ZIP: only the installer brings the factory patches and wavetables. Then restart Slimphonic.",
-          "link_url": "https://surge-synthesizer.github.io/",
-          "link_label": "Open surge-synthesizer.github.io"
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
         }
       }
     },
@@ -2981,7 +2993,7 @@
       "vendor": "TAL Software",
       "kind": "effect",
       "experimental": false,
-      "rolling_tag": false,
+      "rolling_tag": true,
       "license": {
         "spdx": "Freeware",
         "url": "https://tal-software.com/products/tal-vocoder",
@@ -2994,7 +3006,7 @@
       "github": null,
       "score": {
         "editors_pick": true,
-        "note": "Free from TAL Software.",
+        "note": "Free from TAL Software; the download link has no version, so it can change under the pinned checksum.",
         "tested_with": null
       },
       "formats": {
@@ -3006,30 +3018,34 @@
             "audio-effect",
             "vocoder"
           ],
-          "paths": []
+          "paths": [
+            "TAL-Vocoder-2.clap/TAL-Vocoder-2.clap"
+          ]
         },
         "vst3": {
           "class_ids": [
             "565354564f433274616c2d766f636f64"
           ],
-          "bundles": []
+          "bundles": [
+            "TAL-Vocoder-2.vst3"
+          ]
         }
       },
       "content": null,
       "install": {
         "windows-x86_64": {
-          "kind": "manual-link",
-          "version": null,
-          "url": null,
-          "sha256": null,
-          "size_bytes": null,
-          "archive": "none",
+          "kind": "vendor-download",
+          "version": "3.0.4",
+          "url": "https://tal-software.com/downloads/plugins/install_TAL-Vocoder-2.zip",
+          "sha256": "27a280f13a9d92dda277d4b66748b9234849e85ef5df72e3c87bab315e3acdd5",
+          "size_bytes": 13444769,
+          "archive": "zip",
           "companions": [],
           "min_glibc": null,
           "distro_hint": null,
-          "post_install_notes": "Download the Windows version from the page and install it, then restart Slimphonic. It appears in the Effects tab.",
-          "link_url": "https://tal-software.com/products/tal-vocoder",
-          "link_label": "Open tal-software.com"
+          "post_install_notes": null,
+          "link_url": null,
+          "link_label": null
         }
       }
     },

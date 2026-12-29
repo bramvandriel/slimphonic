@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::archive::{self, ArchiveRef, Role, SafeMember, Wanted};
+use super::content::{self, ContentPlan};
 use super::download::{self, Download};
 use super::manifest::{Catalog, Entry, Install, InstallKind, InstallTo, Validated};
 use super::probe::{self, ProbeResult};
@@ -34,6 +35,7 @@ use super::data_folder::{
 pub(crate) use super::data_folder::{
     data_root, data_roots, plugin_home, record_saved, record_unsaved, KeptFolder,
 };
+use crate::settings::ContentFolder;
 pub(crate) use crate::settings::{DataFile, Record};
 
 /// An archive this big asks the user to confirm before it is downloaded.
@@ -42,6 +44,8 @@ pub(crate) const CONFIRM_BYTES: u64 = 200 * 1024 * 1024;
 pub(crate) const ARCHIVE_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Free space needed before a download, as a multiple of the archive.
 pub(crate) const FREE_SPACE_FACTOR: u64 = 2;
+/// For a content pack: the archive, unpacked (1.5 times it), and that again copied across disks.
+pub(crate) const CONTENT_SPACE_FACTOR: u64 = 4;
 
 /// Progress the worker reports to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +145,8 @@ pub(crate) struct PlanEnv {
     pub uhe_dir: Result<PathBuf, String>,
     /// The data home (`$XDG_DATA_HOME`, else `~/.local/share`), for `InstallTo::XdgData`.
     pub xdg_data_dir: Result<PathBuf, String>,
+    /// The local data folder, for `InstallTo::SurgeData`.
+    pub content_dir: Result<PathBuf, String>,
     /// `<data dir>/slimphonic/web`.
     pub cache_dir: PathBuf,
     /// `None` where there is no glibc to ask; an unknown version never blocks a build.
@@ -172,6 +178,7 @@ impl PlanEnv {
                 .collect(),
             uhe_dir: data_root(InstallTo::UHeData),
             xdg_data_dir: data_root(InstallTo::XdgData),
+            content_dir: data_root(InstallTo::SurgeData),
             cache_dir: dirs::data_dir()
                 .ok_or(Refusal::NoDataDir)?
                 .join("slimphonic")
@@ -203,6 +210,8 @@ pub(crate) struct PlannedInstall {
     pub data_dir: Option<PathBuf>,
     /// What an earlier install of this entry placed; the only files an install may replace.
     pub previous: Option<Record>,
+    /// The content pack to fetch and place too, when the entry has one that is needed.
+    pub content: Option<ContentPlan>,
     pub tool_path: Option<OsString>,
 }
 
@@ -229,7 +238,17 @@ pub(crate) fn plan_install_in(
             });
         }
     }
-    let needed = std::iter::once(Tool::Curl).chain(archive::tools_needed(install.archive));
+    let previous = installed.iter().find(|r| r.catalog_id == catalog_id);
+    let content = match &entry.content {
+        Some(pack) => {
+            let root = env.content_dir.clone().map_err(Refusal::NoTargetDir)?;
+            content::plan_content(pack, &root, previous)
+        }
+        None => None,
+    };
+    let needed = std::iter::once(Tool::Curl)
+        .chain(archive::tools_needed(install.archive))
+        .chain(content.as_ref().map(|_| Tool::Tar));
     if let Some(missing) = needed.into_iter().find(|t| env.missing_tools.contains(t)) {
         return Err(Refusal::MissingTool(missing));
     }
@@ -256,7 +275,10 @@ pub(crate) fn plan_install_in(
         }
     }
     let size = install.size_bytes.unwrap_or(0);
-    let needs = size.saturating_mul(FREE_SPACE_FACTOR);
+    let pack = content.as_ref().map_or(0, |c| c.pack.size_bytes);
+    let needs = size
+        .saturating_mul(FREE_SPACE_FACTOR)
+        .saturating_add(pack.saturating_mul(CONTENT_SPACE_FACTOR));
     let have = (env.free_bytes)(&env.cache_dir);
     if have < needs {
         return Err(Refusal::NoSpace { needs, have });
@@ -268,10 +290,8 @@ pub(crate) fn plan_install_in(
         data_dir,
         work_dir: env.cache_dir.join(catalog_id),
         archive_cache_dir: env.cache_dir.clone(),
-        previous: installed
-            .iter()
-            .find(|r| r.catalog_id == catalog_id)
-            .cloned(),
+        previous: previous.cloned(),
+        content,
         tool_path: env.tool_path.clone(),
     })
 }
@@ -409,24 +429,36 @@ pub(crate) fn install(
         cancel: cancel.clone(),
     };
 
-    let archive_path = plan.work_dir.join(asset_name(url));
-    // A verified copy from an earlier install is reused (this also re-installs offline).
-    let cached = archive_path.is_file()
-        && download::verify_sha256(&archive_path, sha256, entry.rolling_tag).is_ok();
-    if !cached {
-        let req = Download {
-            url,
-            dest: &archive_path,
-            size_bytes: size,
-            hosts: install.kind.asset_hosts(),
-        };
-        download::download(&ctx, &req, &|bytes| {
-            progress(Step::Downloading { bytes, total: size })
-        })?;
-        check_cancel(cancel)?;
-        progress(Step::Verifying);
-        download::verify_sha256(&archive_path, sha256, entry.rolling_tag)?;
-    }
+    // Both downloads are fetched and checked before anything is placed.
+    let pack = plan.content.as_ref().map(|c| &c.pack);
+    let total = size + pack.map_or(0, |p| p.size_bytes);
+    let fetch = |url: &str, sha256: &str, size_bytes: u64, done: u64| {
+        let dest = plan.work_dir.join(asset_name(url));
+        // A verified copy from an earlier install is reused (this also re-installs offline).
+        let cached =
+            dest.is_file() && download::verify_sha256(&dest, sha256, entry.rolling_tag).is_ok();
+        if !cached {
+            let req = Download {
+                url,
+                dest: &dest,
+                size_bytes,
+                hosts: install.kind.asset_hosts(),
+            };
+            download::download(&ctx, &req, &|bytes| {
+                let bytes = done + bytes;
+                progress(Step::Downloading { bytes, total })
+            })?;
+            check_cancel(cancel)?;
+            progress(Step::Verifying);
+            download::verify_sha256(&dest, sha256, entry.rolling_tag)?;
+        }
+        Ok::<_, InstallError>(dest)
+    };
+    let archive_path = fetch(url, sha256, size, 0)?;
+    let content_path = match pack {
+        Some(p) => Some(fetch(&p.url, &p.sha256, p.size_bytes, size)?),
+        None => None,
+    };
 
     check_cancel(cancel)?;
     progress(Step::Listing);
@@ -457,6 +489,15 @@ pub(crate) fn install(
     let _ = std::fs::remove_dir_all(&extract_dir);
     std::fs::create_dir_all(&extract_dir).map_err(|e| format!("{}: {e}", extract_dir.display()))?;
     archive::extract_members(&ctx, &archive_ref, &safe, &extract_dir)?;
+    let content_dir = plan
+        .work_dir
+        .join(format!("content-{}", std::process::id()));
+    let _content_guard = RemoveOnDrop(content_dir.clone());
+    let _ = std::fs::remove_dir_all(&content_dir);
+    let staged = match (&plan.content, &content_path) {
+        (Some(c), Some(path)) => Some((c, c.stage(&ctx, path, &content_dir)?)),
+        _ => None,
+    };
 
     check_cancel(cancel)?;
     progress(Step::Probing);
@@ -495,8 +536,20 @@ pub(crate) fn install(
 
     check_cancel(cancel)?;
     progress(Step::Placing);
+    // The content goes first: a new folder goes again if the plugin cannot be placed.
+    let mut new_content = NewDataFolder(None);
+    let mut content = plan.previous.as_ref().and_then(|r| r.content.clone());
+    if let Some((c, staged)) = &staged {
+        if let Some(placed) = c.place(staged)? {
+            new_content.0 = c.replaces.is_none().then(|| c.dir.clone());
+            content = Some(placed);
+        }
+    }
+    // A failure here after an update's swap leaves the old figures: that folder then stays
+    // until deleted by hand.
     let files = place_all(plan, &placements)?;
     new_data.0 = None;
+    new_content.0 = None;
     let version = install.version.clone().unwrap_or_default();
     let data_files = match &data {
         Some(_) => Some(merge_previous_data_files(plan, data_files)),
@@ -511,6 +564,7 @@ pub(crate) fn install(
             .map_or(0, |d| d.as_secs()),
         data_dirs: merge_previous_data(plan, data_dirs),
         data_files,
+        content,
     };
 
     evict_cache(&plan.archive_cache_dir, &archive_path, ARCHIVE_CACHE_BYTES);
@@ -939,7 +993,9 @@ pub(crate) fn uninstall(
     let dirs: Vec<_> = PluginFormat::catalogue_formats()
         .map(|f| (f, f.target_dir().ok()))
         .collect();
-    uninstall_in(record, paths_in_use, loaded, &dirs, data_roots)
+    let mut roots = data_roots.to_vec();
+    roots.extend(data_root(InstallTo::SurgeData));
+    uninstall_in(record, paths_in_use, loaded, &dirs, &roots)
 }
 
 /// `uninstall` with the install folders given. A record comes from the settings file, which
@@ -1039,6 +1095,18 @@ pub(crate) fn uninstall_in(
             dir: dir.clone(),
             untouched: files.is_none(),
         });
+    }
+    let there = |c: &&ContentFolder| std::fs::symlink_metadata(&c.dir).is_ok();
+    if let Some(c) = record.content.as_ref().filter(there) {
+        let ours = data_roots.iter().any(|root| content::unchanged(c, root));
+        if ours && remove_installed(&c.dir).is_ok() {
+            outcome.removed.push(c.dir.clone());
+        } else {
+            outcome.kept.push(KeptFolder {
+                dir: c.dir.clone(),
+                untouched: false,
+            });
+        }
     }
     Ok(outcome)
 }
