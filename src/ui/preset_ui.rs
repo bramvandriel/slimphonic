@@ -23,7 +23,7 @@ use eframe::egui;
 use super::file_browser::FileTest;
 use super::icons;
 use super::library_dialog::LibraryEdit;
-use super::preset_picker::{self, Libraries, PickerSource, Place};
+use super::preset_picker::{self, Details, Libraries, More, PickerSource, Place};
 use super::widgets::{dialog_popup_with, PILL_HEIGHT};
 use crate::load_safety::LoadWarnings;
 use crate::param_undo::{load_state_as_user_edit, StateAccess};
@@ -303,6 +303,7 @@ pub(crate) fn preset_bar(
 
     let key = bar_key(ui.ctx());
     ui.memory_mut(|m| m.data.insert_temp(key, last_id));
+    source.settle(ui, last_id);
 
     ui.horizontal(|ui| {
         let spacing = ui.spacing().item_spacing.x;
@@ -332,17 +333,21 @@ pub(crate) fn preset_bar(
         let next =
             cell_button(ui, NEXT_GLYPH, arrow).on_hover_text(crate::texts::text("preset.next"));
         ui.spacing_mut().button_padding.x = padding;
-        if previous.clicked() || next.clicked() {
-            preset_picker::step(ui, source, last_id, next.clicked());
-        }
+        let nothing_to_step = (previous.clicked() || next.clicked())
+            && !preset_picker::step(ui, source, last_id, next.clicked());
         if name_box.clicked() {
-            preset_picker::toggle(ui, source, last_id);
+            if preset_picker::is_open(ui, last_id) {
+                preset_picker::close(ui, last_id);
+            } else {
+                preset_picker::open(ui, source, last_id);
+            }
         }
         preset_picker::draw(ui, &name_box, source, last_id);
-        let info = loaded.map(|loaded| loaded.info()).unwrap_or_default();
-        if !info.is_empty() {
-            ui.label(egui::RichText::new(info).weak());
+        // Opened after the draw: the arrow's own click would close it as one outside.
+        if nothing_to_step {
+            preset_picker::open(ui, source, last_id);
         }
+        info_slot(ui, loaded.map(|loaded| loaded.info()).unwrap_or_default());
         if cell_button(ui, "Init", BAR_CELL)
             .on_hover_text(crate::texts::text("preset.reset_all"))
             .clicked()
@@ -363,6 +368,7 @@ pub(crate) fn preset_bar(
             ))
         });
         if save_resp.clicked() || shortcut {
+            preset_picker::close(ui, last_id);
             let last: LastPreset = ui.memory(|m| m.data.get_temp(last_id)).unwrap_or_default();
             let author = if last.author.is_empty() {
                 settings::load_default_preset_author().unwrap_or_default()
@@ -401,8 +407,27 @@ pub(crate) const BAR_CELL: f32 = 56.0 * 1.1;
 pub(crate) const BAR_GAP: f32 = 6.0;
 /// The name box, the same in every panel; a longer name is cut.
 const NAME_WIDTH: f32 = 220.0;
-/// The bar without its line of info: the arrows around the name box, Init and Save.
-pub(crate) const BAR_WIDTH: f32 = 3.0 * BAR_CELL + 3.0 * BAR_GAP + NAME_WIDTH;
+/// The line of info, a longer one cut; its place is kept while there is none, so Init and
+/// Save never move.
+const INFO_WIDTH: f32 = 130.0;
+/// The whole bar: the arrows around the name box, the info, Init and Save.
+pub(crate) const BAR_WIDTH: f32 = 3.0 * BAR_CELL + 4.0 * BAR_GAP + NAME_WIDTH + INFO_WIDTH;
+
+fn info_slot(ui: &mut egui::Ui, info: String) {
+    let size = egui::vec2(INFO_WIDTH, PILL_HEIGHT);
+    let (rect, slot) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if info.is_empty() {
+        return;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().weak_text_color();
+    let mut job = egui::text::LayoutJob::simple_singleline(info.clone(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(INFO_WIDTH);
+    let galley = ui.painter().layout_job(job);
+    let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+    slot.on_hover_text(info); // not a text: the preset's own category and author
+}
 
 /// A bar button exactly `width` wide.
 fn cell_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
@@ -414,38 +439,37 @@ fn cell_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
 const PREVIOUS_GLYPH: &str = "\u{25C2}";
 const NEXT_GLYPH: &str = "\u{25B8}";
 
-/// The details column's own "label: value" row, blank fields shown as
-/// an em dash rather than an empty gap.
-pub(super) fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).weak());
-        ui.label(if value.is_empty() { "—" } else { value })
-    })
-    .inner
+/// A row of "Where" that is always listed.
+fn listed_place(name: &str, root: PathBuf) -> Place {
+    Place {
+        name: name.to_string(),
+        root,
+        only_with_files: false,
+    }
 }
 
-/// Presets alone: Factory (when it exists), the always-present User folder
-/// and every configured library. The bundled "Init" template is not listed:
-/// the Init button stands in for it.
+/// Factory (when it exists) and the always-present User folder.
+pub(super) fn own_places(plugin_id: &str) -> Vec<Place> {
+    let factory = presets::factory_preset_dir(plugin_id);
+    let mut places: Vec<Place> = factory
+        .map(|dir| listed_place("Factory", dir))
+        .into_iter()
+        .collect();
+    places.push(listed_place("User", presets::user_preset_dir(plugin_id)));
+    places
+}
+
+/// Presets alone: their own folders and every configured library. The bundled
+/// "Init" template is not listed: the Init button stands in for it.
 impl PickerSource for PresetTarget<'_> {
     fn target(&self) -> &PresetTarget<'_> {
         self
     }
 
-    fn places(&self) -> Vec<Place> {
-        let place = |name: &str, root| Place {
-            name: name.to_string(),
-            root,
-            only_with_files: false,
-        };
-        let factory = presets::factory_preset_dir(self.plugin_id);
-        let mut places: Vec<Place> = factory
-            .map(|dir| place("Factory", dir))
-            .into_iter()
-            .collect();
-        places.push(place("User", presets::user_preset_dir(self.plugin_id)));
-        let libraries = settings::load_preset_libraries(self.plugin_id);
-        places.extend(libraries.into_iter().map(|lib| place(&lib.name, lib.path)));
+    fn places(&self, _ui: &egui::Ui) -> Vec<Place> {
+        let mut places = own_places(self.plugin_id);
+        let libraries = settings::load_preset_libraries(self.plugin_id).into_iter();
+        places.extend(libraries.map(|lib| listed_place(&lib.name, lib.path)));
         places
     }
 
@@ -458,28 +482,24 @@ impl PickerSource for PresetTarget<'_> {
         presets::default_load_dir(self.plugin_id)
     }
 
-    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) -> bool {
-        load_preset_file(ui, path, self, last_id)
+    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) {
+        load_preset_file(ui, path, self, last_id);
     }
 
-    fn details(&self, ui: &mut egui::Ui, path: &Path, library: &str) {
-        detail_row(ui, "Name", &file_name_of(path));
-        detail_row(ui, "Library", library);
-        match presets::load_preset(path, self.plugin_id) {
+    fn details(&self, path: &Path, library: &str) -> Details {
+        let mut rows = vec![
+            ("Name", file_name_of(path)),
+            ("Library", library.to_string()),
+        ];
+        let more = match presets::load_preset(path, self.plugin_id) {
             Some(preset) => {
-                detail_row(ui, "Category", &preset.category);
-                detail_row(ui, "Author", &preset.author);
-                ui.label(egui::RichText::new("Comment").weak());
-                ui.label(if preset.comment.is_empty() {
-                    "—"
-                } else {
-                    &preset.comment
-                });
+                rows.push(("Category", preset.category));
+                rows.push(("Author", preset.author));
+                More::Comment(preset.comment)
             }
-            None => {
-                ui.colored_label(ui.visuals().error_fg_color, "Couldn't read this preset.");
-            }
-        }
+            None => More::Unreadable,
+        };
+        Details { rows, more }
     }
 
     fn icon(&self) -> &'static str {

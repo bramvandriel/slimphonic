@@ -1,6 +1,7 @@
 //! What a Drum Kit or Groovebox window says about a load, in two parts: the outcome (what was
 //! done) goes to the app's Status bar, the plugin's own warnings and failures wait behind the
-//! warning mark beside "Browse" until the user has read them. The window shows no message text.
+//! warning mark in the window's preset bar until the user has read them. The window shows no
+//! message text.
 
 use super::*;
 use crate::app_state::Severity;
@@ -13,20 +14,22 @@ pub(crate) struct KitOutcome {
     pub(crate) info: Option<String>,
     /// The plugin's warnings and failures, one per entry.
     pub(crate) problems: Vec<String>,
+    /// The kit file whose import wrote the pads, also when none of its samples loaded.
+    pub(crate) imported: Option<PathBuf>,
 }
 
 impl KitOutcome {
     pub(crate) fn info(text: impl Into<String>) -> Self {
         Self {
             info: Some(text.into()),
-            problems: Vec::new(),
+            ..Default::default()
         }
     }
 
     pub(crate) fn problem(text: impl Into<String>) -> Self {
         Self {
-            info: None,
             problems: vec![text.into()],
+            ..Default::default()
         }
     }
 
@@ -53,12 +56,12 @@ impl KitOutcome {
             Some(info) if n == 0 => Some((Severity::Info, info.clone())),
             Some(info) => Some((
                 Severity::Info,
-                format!("{info} {problems}: see the mark beside Browse."),
+                format!("{info} {problems}: see the warning mark in its window."),
             )),
             None if n == 0 => None,
             None => Some((
                 Severity::Warn,
-                format!("{window}: {problems}, see the mark beside Browse in its window."),
+                format!("{window}: {problems}, see the warning mark in its window."),
             )),
         }
     }
@@ -104,6 +107,19 @@ impl KitWindow {
         .flatten()
     }
 
+    /// An import wrote the pads: the panel's next draw takes the kit's file and the state it
+    /// replaced (`take_imported`).
+    pub(crate) fn keep_imported(&self, ctx: &egui::Context, file: PathBuf, before: Vec<u8>) {
+        ctx.memory_mut(|m| {
+            m.data.insert_temp(self.id.with("imported"), (file, before));
+        });
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn take_imported(&self, ctx: &egui::Context) -> Option<(PathBuf, Vec<u8>)> {
+        ctx.memory_mut(|m| m.data.remove_temp(self.id.with("imported")))
+    }
+
     /// Init: nothing from an earlier kit stays behind.
     pub(crate) fn clear(&self, ctx: &egui::Context) {
         ctx.memory_mut(|m| {
@@ -118,14 +134,17 @@ impl KitWindow {
             .unwrap_or_default()
     }
 
-    /// The warning mark, right after "Browse", while a problem is unread; closing its popup
-    /// drops the message.
+    /// The warning mark, after the preset bar's buttons, while a problem is unread; closing
+    /// its popup drops the message.
     pub(crate) fn problems_mark(&self, ui: &mut egui::Ui) {
         let problems = self.problems(ui.ctx());
         if problems.is_empty() {
             #[cfg(test)]
             ui.ctx()
                 .data_mut(|d| d.remove::<egui::Rect>(self.id.with("mark")));
+            // Its place is kept, so the measured window has room for it.
+            let size = crate::ui::widgets::callout_size(ui, CalloutKind::Warning);
+            ui.allocate_space(size);
             return;
         }
         let closed = callout(

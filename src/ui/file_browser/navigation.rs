@@ -277,6 +277,17 @@ impl<K: PartialEq + Clone> TreeNav<K> {
         }
     }
 
+    /// A leaf row the view does not draw this frame: the keys still step over it.
+    pub(in crate::ui) fn unseen(&mut self, key: K) {
+        self.order.push(NavRow::new(key, 0, None));
+    }
+
+    /// Whether the keys asked to scroll to the selection, once: for a selected row that is
+    /// not drawn (a drawn one scrolls itself).
+    pub(in crate::ui) fn take_scroll(&mut self) -> bool {
+        std::mem::take(&mut self.scroll)
+    }
+
     /// A row `draw` paints; `open` is `None` for a leaf.
     pub(in crate::ui) fn row(
         &mut self,

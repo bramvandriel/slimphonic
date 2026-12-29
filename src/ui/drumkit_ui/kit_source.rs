@@ -1,18 +1,18 @@
 //! What the Drum Kit and the Groovebox hand the preset picker: their presets plus kits
-//! (`.sfz`, `.idf`), the bundled ones, the sample libraries' and the downloaded ones. A picked
-//! kit is imported.
+//! (`.sfz`), the bundled ones, the sample libraries' and the downloaded ones. A picked kit is
+//! imported.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
 
-use super::super::file_browser::{queue_sample_library_edits, FileTest};
+use super::super::file_browser::{cached_listing, queue_sample_library_edits, FileTest};
 use super::super::library_dialog::{folder_name, LibraryEdit};
-use super::super::preset_picker::{Libraries, PickerSource, Place};
-use super::super::preset_ui::{detail_row, show_loaded, PresetTarget};
+use super::super::preset_picker::{Details, Libraries, More, PickerSource, Place};
+use super::super::preset_ui::{own_places, show_loaded, PresetTarget};
 use super::{run_kit_work, KitWindow, KitWork};
-use crate::file_kind::FileKind;
+use crate::file_kind::{has_extension, FileKind};
 use crate::ui::icons;
 
 pub(crate) struct KitSource<'a> {
@@ -32,8 +32,10 @@ impl PickerSource for KitSource<'_> {
         &self.target
     }
 
-    fn places(&self) -> Vec<Place> {
-        let mut places = self.target.places();
+    /// No preset libraries: "Manage libraries…" here is the sample libraries', and every row
+    /// can be managed.
+    fn places(&self, ui: &egui::Ui) -> Vec<Place> {
+        let mut places = own_places(self.target.plugin_id);
         let place = |name: String, root, only_with_files| Place {
             name,
             root,
@@ -48,9 +50,10 @@ impl PickerSource for KitSource<'_> {
         }
         // A folder per service; the half-downloaded ones lie in a hidden folder.
         let downloads = crate::online_libraries::default_download_root();
-        let mut services: Vec<PathBuf> = crate::polled_cache::read_dir_entries(&downloads)
-            .into_iter()
-            .filter_map(|(path, is_dir)| is_dir.then_some(path))
+        let mut services: Vec<PathBuf> = cached_listing(ui, &downloads)
+            .iter()
+            .filter(|(_, is_dir)| *is_dir)
+            .map(|(path, _)| path.clone())
             .collect();
         crate::natural_order::sort_paths(&mut services);
         for service in services {
@@ -59,9 +62,10 @@ impl PickerSource for KitSource<'_> {
         places
     }
 
+    /// Kits are listed by their `.sfz`: an `.idf` cannot load without one.
     fn file_test(&self) -> FileTest {
         let preset = self.target.file_test();
-        Arc::new(move |path| FileKind::Kit.is(path) || preset(path))
+        Arc::new(move |path| has_extension(path, &["sfz"]) || preset(path))
     }
 
     fn start_dir(&self) -> PathBuf {
@@ -73,37 +77,45 @@ impl PickerSource for KitSource<'_> {
         }
     }
 
-    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) -> bool {
+    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) {
         if !FileKind::Kit.is(path) {
-            return self.target.load(ui, path, last_id);
+            self.target.load(ui, path, last_id);
+            return;
         }
-        // One undo step: the state the import replaces, and the name.
-        if let Some(host) = self.target.host {
-            if let Some(before) = host.save_state() {
-                host.state_replaced(before);
-            }
-        }
-        show_loaded(ui, &self.target, last_id, path);
         let import = KitWork::Import {
             file: path.to_path_buf(),
             shows: self.shows,
         };
         run_kit_work(ui.ctx(), self.track, self.window.clone(), import);
-        true
     }
 
-    fn details(&self, ui: &mut egui::Ui, path: &Path, library: &str) {
-        if !FileKind::Kit.is(path) {
-            self.target.details(ui, path, library);
+    /// A kit that was imported (picked or dropped): one undo step, and its name.
+    fn settle(&self, ui: &egui::Ui, last_id: egui::Id) {
+        let Some((path, before)) = self.window.take_imported(ui.ctx()) else {
             return;
+        };
+        if let Some(host) = self.target.host {
+            host.state_replaced(before);
+        }
+        show_loaded(ui, &self.target, last_id, &path);
+    }
+
+    fn details(&self, path: &Path, library: &str) -> Details {
+        if !FileKind::Kit.is(path) {
+            return self.target.details(path, library);
         }
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        detail_row(ui, "Name", &name);
-        detail_row(ui, "Library", library);
         let size = std::fs::metadata(path).map(|meta| meta.len());
         let size = size.map_or_else(|_| String::new(), crate::app_online_libraries::format_size);
         let folder = path.parent().unwrap_or(path).display().to_string();
-        detail_row(ui, "Size", &size).on_hover_text(folder); // not a text: the kit's folder
+        Details {
+            rows: vec![
+                ("Name", name.into_owned()),
+                ("Library", library.to_string()),
+                ("Size", size),
+            ],
+            more: More::RowHover(folder),
+        }
     }
 
     fn icon(&self) -> &'static str {

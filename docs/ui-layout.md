@@ -1294,20 +1294,23 @@ project's key when enough of the sample lies in it (`chords::names_follow_key`),
 
 Triadic Synth, Drum Kit, Groovebox, Schrittmacher and Luthier draw one bar (`ui/preset_ui.rs`):
 ◂, the name box (one width, 220 pt, a longer name cut and shown whole on hover; "No preset", or
-"Init" after Init), ▸, the preset's category and author, Init, Save. The name box opens the picker
+"Init" after Init), ▸, the preset's category and author (one width, 130 pt, cut and whole on
+hover, kept while empty), Init, Save. Opening Save closes the picker. The name box opens the picker
 under it (`ui/preset_picker.rs`): "Where" (Factory, User, the preset libraries added by the user),
 a Filter field over the list, the details of the pick. A subfolder is a row that opens. With text
 in the filter the list holds the hits of every folder of "Where", subfolders included, each with
 its folder. A click or Up/Down loads at once, a double click or Enter also closes, Escape clears
 the filter and then closes; the arrows of the bar step through the list as it stands, filter
-included (never opened: the loaded preset's folder). "Manage libraries…" opens the plugin's
-preset libraries.
+included (never opened: the loaded preset's folder), from the file last tried, so a broken one
+does not stop them; an arrow with nothing to step to opens the picker. The selection follows a
+change of what is loaded (undo, a drop). "Manage libraries…" opens the plugin's preset libraries.
 
-The Drum Kit and the Groovebox list kits (`.sfz`, `.idf`) too (`drumkit_ui/kit_source.rs`):
-"Where" adds the bundled kits and, once they show a preset or kit, the sample libraries and the
-Online libraries' download folders; "Manage libraries…" is the Browser's sample libraries dialog.
-A picked kit is imported, one undo step; a picked `.sfz` is that file, a picked `.idf` names the
-pads of the `.sfz` with its own name, else of the first.
+The Drum Kit and the Groovebox list kits (`.sfz`) too (`drumkit_ui/kit_source.rs`): "Where" is
+Factory, User, the bundled kits and, once they show a preset or kit, the sample libraries and the
+Online libraries' download folders (no preset libraries); "Manage libraries…" is the Browser's
+sample libraries dialog. A picked or dropped kit that wrote the pads is one undo step and the
+bar's name; a file that cannot be read changes neither. The `.idf` beside a `.sfz` with its own
+name, else the first, names the pads; a dropped `.idf` takes the `.sfz` the same way.
 
 ## The Drum Kit's panel
 
@@ -1315,7 +1318,7 @@ pads of the `.sfz` with its own name, else of the first.
 The panel shows pads 1-16 only (the owner, 2026-11-20: a kit holds any number of pads, its
 interface exposes 16; the pages of 2026-11-17 are gone). The plugin keeps up to 128: pads past
 16 keep their samples, keys and layers and play from their keys and from MIDI clips, a kit
-import loads them all. The panel shows no message text (the pinned size is 584.4 x 295.4).
+import loads them all. The panel shows no message text (the pinned size is 688 x 296.4, the preset bar's width).
 A load's result is split in two (`drumkit_ui/kit_report.rs`, `KitOutcome`): what was done goes to
 the app's Status bar as an Info, with, after a kit import or drop, "This window shows 16 pads: the
 other 8 play but are not shown." (`hidden_pads_line`, the one home of the count and the sentence,

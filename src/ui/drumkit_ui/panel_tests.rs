@@ -1,5 +1,5 @@
 //! Tests: the Drum Kit's panel through real frames on the committed `drumkit.clap`: the 16 pads
-//! it shows, the Status line a load leaves and the warning mark beside Browse, files dropped on
+//! it shows, the Status line a load leaves and the warning mark in the preset bar, files dropped on
 //! the pads, a kit import, the selection clamp, and a kit with pads past 16 through save and
 //! reopen.
 
@@ -427,11 +427,11 @@ fn parameters_of_the_first_pads_never_reach_a_pad_past_16() {
 }
 
 /// The panel is back to one preset bar, the 4x4 grid and the panes, with no pill row between:
-/// the size it had before the pages, less the message row (584.4 x 296.4, measured).
+/// as wide as the preset bar with "Export kit…" and the mark's place (688 x 296.4, measured).
 #[test]
 fn the_panel_without_pages_has_its_pinned_size() {
     let size = measure_panel_size();
-    assert!((size.x - 584.4).abs() < 0.5, "{size:?}");
+    assert!((size.x - 688.0).abs() < 0.5, "{size:?}");
     assert!((size.y - 296.4).abs() < 0.5, "{size:?}");
 }
 
@@ -440,6 +440,7 @@ fn post_problems(rig: &mut Rig, problems: &[&str]) {
     let outcome = KitOutcome {
         info: None,
         problems: problems.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
     };
     kit_window(&rig.handle()).post(&rig.ctx, outcome);
     rig.frame(Vec::new());
@@ -553,7 +554,7 @@ fn a_kit_import_with_warnings_keeps_them_behind_the_mark() {
     let (severity, line) = rig.status().expect("the outcome");
     assert_eq!(severity, Severity::Info);
     assert!(line.starts_with("Loaded 1 pad(s)"), "{line}");
-    assert!(line.contains("1 problem: see the mark"), "{line}");
+    assert!(line.contains("1 problem: see the warning mark"), "{line}");
     assert!(rig.mark().is_some());
     assert!(!rig.has("one or more regions had no sample assigned"));
 }

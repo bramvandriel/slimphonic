@@ -952,7 +952,7 @@ impl SlimphonicApp {
     }
 
     /// A kit file dropped on the Tracks pane: a new Drum Kit track with the kit imported
-    /// (`drumkit_ui::import_kit`, as Browse for a Drum Kit does), one undo step. A kit that
+    /// (`drumkit_ui::import_kit`, as a pick in the preset picker does), one undo step. A kit that
     /// does not load takes the track away again, leaving the reason on the Status bar; one
     /// that does names the track and the kit. Whether it loaded.
     pub(crate) fn add_drum_kit_track_with_kit(&mut self, path: &std::path::Path) -> bool {

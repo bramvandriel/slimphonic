@@ -46,19 +46,36 @@ pub(crate) struct Libraries {
     pub(crate) rows: Vec<(String, PathBuf)>,
 }
 
+/// What the details column says about one file.
+pub(crate) struct Details {
+    /// "label value" rows.
+    pub(crate) rows: Vec<(&'static str, String)>,
+    pub(crate) more: More,
+}
+
+/// What follows the rows.
+pub(crate) enum More {
+    Comment(String),
+    /// A hover text on the last row.
+    RowHover(String),
+    Unreadable,
+}
+
 /// What a panel hands the picker.
 pub(crate) trait PickerSource {
     /// The plugin instance Init and Save act on.
     fn target(&self) -> &PresetTarget<'_>;
-    fn places(&self) -> Vec<Place>;
+    fn places(&self, ui: &egui::Ui) -> Vec<Place>;
     /// Which files are listed; asked on the index worker too.
     fn file_test(&self) -> FileTest;
     /// The folder shown before anything is loaded or browsed.
     fn start_dir(&self) -> PathBuf;
-    /// Loads `path` for the bar keyed `last_id`; `false` if it could not.
-    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) -> bool;
-    /// The details column's rows for `path`, found in the place `library`.
-    fn details(&self, ui: &mut egui::Ui, path: &Path, library: &str);
+    /// Loads `path` for the bar keyed `last_id`.
+    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id);
+    /// Takes in a load that finished since the last frame.
+    fn settle(&self, _ui: &egui::Ui, _last_id: egui::Id) {}
+    /// What the details column says of `path`, found in the place `library`.
+    fn details(&self, path: &Path, library: &str) -> Details;
     fn icon(&self) -> &'static str;
     fn libraries(&self) -> Libraries;
     fn edit_libraries(&self, ctx: &egui::Context, edits: Vec<LibraryEdit>);
@@ -72,6 +89,14 @@ struct State {
     filter: String,
     nav: TreeNav<PathBuf>,
     search: Option<Arc<Mutex<SampleSearch>>>,
+    /// The file last tried, loaded or not: the arrows step from it, so a broken one does not
+    /// stop them.
+    tried: Option<PathBuf>,
+    /// What was loaded when last looked: a change from outside (undo, a drop) moves the
+    /// selection along.
+    loaded: Option<PathBuf>,
+    /// The details of one file, read when the selection comes to it.
+    details: Option<(PathBuf, Arc<Details>)>,
 }
 
 fn state_id(last_id: egui::Id) -> egui::Id {
@@ -90,6 +115,12 @@ fn state_of(
     let mut state: State = ui
         .memory(|m| m.data.get_temp(state_id(last_id)))
         .unwrap_or_default();
+    let loaded = loaded_path(ui, last_id);
+    if loaded != state.loaded {
+        state.loaded = loaded.clone();
+        state.tried = loaded.clone();
+        state.nav.selected = loaded;
+    }
     let search = state
         .search
         .get_or_insert_with(|| Arc::new(Mutex::new(SampleSearch::new(source.file_test()))))
@@ -114,27 +145,32 @@ pub(super) fn is_open(ui: &egui::Ui, last_id: egui::Id) -> bool {
         .unwrap_or(false)
 }
 
-/// The name box was clicked: opens the picker on what is loaded, or closes it.
-pub(super) fn toggle(ui: &egui::Ui, source: &dyn PickerSource, last_id: egui::Id) {
-    let open = !is_open(ui, last_id);
-    if open {
-        let (mut state, search) = state_of(ui, source, last_id);
-        // Files may have come or gone since it was last open.
-        search.lock_ignore_poison().mark_all_stale();
-        state
-            .dir
-            .get_or_insert_with(|| home_dir(ui, source, last_id));
-        state.nav.selected = loaded_path(ui, last_id);
-        keep(ui, last_id, state);
-    }
-    ui.memory_mut(|m| m.data.insert_temp(open_id(last_id), open));
+/// Opens the picker on what was last tried.
+pub(super) fn open(ui: &egui::Ui, source: &dyn PickerSource, last_id: egui::Id) {
+    let (mut state, search) = state_of(ui, source, last_id);
+    // Files may have come or gone since it was last open.
+    search.lock_ignore_poison().mark_all_stale();
+    state.details = None;
+    state
+        .dir
+        .get_or_insert_with(|| home_dir(ui, source, last_id));
+    state.nav.selected = state.tried.clone();
+    keep(ui, last_id, state);
+    ui.memory_mut(|m| m.data.insert_temp(open_id(last_id), true));
+    ui.ctx().request_repaint();
 }
 
-/// The app wrote a file into `dir`: it is listed and found again.
+pub(super) fn close(ui: &egui::Ui, last_id: egui::Id) {
+    ui.memory_mut(|m| m.data.insert_temp(open_id(last_id), false));
+}
+
+/// The app wrote a file into `dir`: it is listed, found and read again.
 pub(super) fn forget(ui: &egui::Ui, source: &dyn PickerSource, last_id: egui::Id, dir: &Path) {
     forget_dir_entries(ui, dir);
-    let (_, search) = state_of(ui, source, last_id);
+    let (mut state, search) = state_of(ui, source, last_id);
     search.lock_ignore_poison().mark_stale_under(dir);
+    state.details = None;
+    keep(ui, last_id, state);
 }
 
 /// What the middle column shows: subfolders, then files, each hit of a filtered list with the
@@ -187,7 +223,8 @@ fn listing(
 }
 
 /// One arrow click: loads the previous or next file of the list as it stands in the picker,
-/// filter included; before it was ever opened, of the loaded preset's folder.
+/// filter included; before it was ever opened, of the loaded preset's folder. `false` with
+/// nothing to step to.
 pub(super) fn step(
     ui: &egui::Ui,
     source: &dyn PickerSource,
@@ -204,7 +241,7 @@ pub(super) fn step(
     let list: Vec<PathBuf> = listing(
         ui,
         &mut search.lock_ignore_poison(),
-        &source.places(),
+        &source.places(ui),
         &dir,
         &state.filter,
     )
@@ -212,13 +249,14 @@ pub(super) fn step(
     .into_iter()
     .map(|(path, _)| path)
     .collect();
-    let current = loaded_path(ui, last_id);
-    let Some(path) = presets::step_preset(&list, current.as_deref(), forward) else {
+    let Some(path) = presets::step_preset(&list, state.tried.as_deref(), forward) else {
         return false;
     };
+    state.tried = Some(path.clone());
     state.nav.selected = Some(path.clone());
     keep(ui, last_id, state);
-    source.load(ui, &path, last_id)
+    source.load(ui, &path, last_id);
+    true
 }
 
 /// The place `path` lies under, the deepest one.
@@ -276,7 +314,7 @@ pub(super) fn draw(
     }
     let (mut state, search) = state_of(ui, source, last_id);
     let mut search = search.lock_ignore_poison();
-    let places = source.places();
+    let places = source.places(ui);
     for place in &places {
         search.index(&place.root);
     }
@@ -337,16 +375,23 @@ pub(super) fn draw(
                         dir_up_header(ui, &mut dir);
                     }
                     let list = listing(ui, &mut search, &places, &dir, &state.filter);
-                    picked = draw_list(ui, source, last_id, &mut state.nav, &list, &search);
+                    picked = draw_list(ui, source, last_id, &mut state, &list, &search);
                 });
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width(DETAILS_WIDTH);
                     ui.strong("Details");
-                    match state.nav.selected.as_deref().filter(|p| search.takes(p)) {
+                    let selected = state.nav.selected.clone();
+                    match selected.filter(|path| search.takes(path)) {
                         Some(path) => {
-                            let library = place_of(&places, path).map_or("—", |p| &p.name);
-                            source.details(ui, path, library);
+                            if state.details.as_ref().is_none_or(|(of, _)| *of != path) {
+                                let library = place_of(&places, &path).map_or("—", |p| &p.name);
+                                let details = Arc::new(source.details(&path, library));
+                                state.details = Some((path, details));
+                            }
+                            if let Some((_, details)) = &state.details {
+                                draw_details(ui, details);
+                            }
                         }
                         None => {
                             ui.weak("Select a preset to see its details.");
@@ -362,82 +407,142 @@ pub(super) fn draw(
     }
     drop(search);
 
-    state.dir = Some(picked.into.unwrap_or(dir));
-    keep(ui, last_id, state.clone());
+    let dir = picked.into.unwrap_or(dir);
+    state.dir = Some(dir.clone());
+    if let Some(path) = &picked.load {
+        state.tried = Some(path.clone());
+    }
+    keep(ui, last_id, state);
     if manage {
-        let start = state.dir.unwrap_or_default();
         ui.memory_mut(|m| {
             m.data
-                .insert_temp(manage_id, LibraryDialog::new_adding(start))
+                .insert_temp(manage_id, LibraryDialog::new_adding(dir))
         });
     }
     if let Some(path) = picked.load {
         source.load(ui, &path, last_id);
     }
     if picked.close || !open {
-        ui.memory_mut(|m| m.data.insert_temp(open_id(last_id), false));
+        close(ui, last_id);
     }
 }
 
-/// The folder and file rows, and what a click or a key on them asks for.
+fn draw_details(ui: &mut egui::Ui, details: &Details) {
+    for (at, (label, value)) in details.rows.iter().enumerate() {
+        let row = ui
+            .horizontal(|ui| {
+                ui.label(egui::RichText::new(*label).weak());
+                ui.label(if value.is_empty() { "—" } else { value })
+            })
+            .inner;
+        if let More::RowHover(hover) = &details.more {
+            if at + 1 == details.rows.len() {
+                row.on_hover_text(hover); // not a text: the kit's folder
+            }
+        }
+    }
+    match &details.more {
+        More::Comment(comment) => {
+            ui.label(egui::RichText::new("Comment").weak());
+            ui.label(if comment.is_empty() { "—" } else { comment });
+        }
+        More::Unreadable => {
+            ui.colored_label(ui.visuals().error_fg_color, "Couldn't read this preset.");
+        }
+        More::RowHover(_) => {}
+    }
+}
+
+/// The folder and file rows, and what a click or a key on them asks for. Only the rows in view
+/// are drawn; the keys step over all of them.
 fn draw_list(
     ui: &mut egui::Ui,
     source: &dyn PickerSource,
     last_id: egui::Id,
-    nav: &mut TreeNav<PathBuf>,
+    state: &mut State,
     list: &Listing,
     search: &SampleSearch,
 ) -> Picked {
     let mut picked = Picked::default();
+    let nav = &mut state.nav;
     nav.begin();
+    let folders = list.folders.len();
+    let total = folders + list.files.len();
+    let key = |at: usize| {
+        if at < folders {
+            &list.folders[at]
+        } else {
+            &list.files[at - folders].0
+        }
+    };
+    let row_height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body));
     ui.allocate_ui(egui::vec2(LIST_WIDTH, LIST_HEIGHT), |ui| {
-        egui::ScrollArea::vertical()
+        let area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .id_salt((last_id, "list"))
-            .show(ui, |ui| {
-                let active = nav.active;
-                for folder in &list.folders {
-                    let name = library_dialog::folder_name(folder);
-                    let row = nav.row(folder.clone(), 0, None, |selected| {
-                        selectable_row(ui, selected, active, |ui| {
-                            let icon = icons::PaintedIcon::Folder;
-                            icon_label(ui, icon, &name, egui::Sense::click())
+            .id_salt((last_id, "list"));
+        area.show_rows(ui, row_height, total, |ui, shown| {
+            if total == 0 {
+                ui.weak(if search.is_indexing() {
+                    "Indexing…"
+                } else {
+                    "Nothing found"
+                });
+            }
+            // A selection the keys moved out of view is scrolled to by its place.
+            let selected = (0..total).find(|&at| Some(key(at)) == nav.selected.as_ref());
+            if let Some(at) = selected.filter(|at| !shown.contains(at)) {
+                if nav.take_scroll() {
+                    let step = row_height + ui.spacing().item_spacing.y;
+                    let top = ui.cursor().top() + (at as f32 - shown.start as f32) * step;
+                    let min = egui::pos2(ui.cursor().left(), top);
+                    let size = egui::vec2(LIST_WIDTH, row_height);
+                    ui.scroll_to_rect(egui::Rect::from_min_size(min, size), None);
+                }
+            }
+            let active = nav.active;
+            for at in 0..total {
+                if !shown.contains(&at) {
+                    nav.unseen(key(at).clone());
+                    continue;
+                }
+                let path = key(at).clone();
+                let row = nav.row(path.clone(), 0, None, |selected| {
+                    selectable_row(ui, selected, active, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(row_height);
+                            if at < folders {
+                                let name = library_dialog::folder_name(&path);
+                                let icon = icons::PaintedIcon::Folder;
+                                return icon_label(ui, icon, &name, egui::Sense::click());
+                            }
+                            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                            let row = icon_label(ui, source.icon(), &name, egui::Sense::click());
+                            if let Some(folder) = &list.files[at - folders].1 {
+                                let folder = egui::RichText::new(folder).weak();
+                                truncating_label(ui, folder, egui::Sense::hover());
+                            }
+                            row
                         })
-                    });
+                        .inner
+                    })
+                });
+                if at < folders {
                     if row.clicked() {
-                        picked.into = Some(folder.clone());
+                        picked.into = Some(path);
                     }
+                    continue;
                 }
-                for (file, folder) in &list.files {
-                    let name = file.file_stem().unwrap_or_default().to_string_lossy();
-                    let row = nav.row(file.clone(), 0, None, |selected| {
-                        selectable_row(ui, selected, active, |ui| {
-                            ui.horizontal(|ui| {
-                                let row =
-                                    icon_label(ui, source.icon(), &name, egui::Sense::click());
-                                if let Some(folder) = folder {
-                                    let folder = egui::RichText::new(folder).weak();
-                                    truncating_label(ui, folder, egui::Sense::hover());
-                                }
-                                row
-                            })
-                            .inner
-                        })
-                    });
-                    match list_click(ui, egui::Id::new(("preset_picker", file)), &row) {
-                        ListClick::Single => picked.load = Some(file.clone()),
-                        ListClick::Double => picked.close = true,
-                        ListClick::None => {}
-                    }
+                match list_click(ui, egui::Id::new(("preset_picker", &path)), &row) {
+                    ListClick::Single => picked.load = Some(path),
+                    ListClick::Double => picked.close = true,
+                    ListClick::None => {}
                 }
-                if list.folders.is_empty() && list.files.is_empty() {
-                    ui.weak(if search.is_indexing() {
-                        "Indexing…"
-                    } else {
-                        "Nothing found"
-                    });
-                }
-            });
+            }
+        });
     });
     // The keys work from the filter field too.
     let keys = BrowserKeys {
@@ -454,8 +559,8 @@ fn draw_list(
             picked.into = Some(path);
         }
     } else if out.enter {
-        // Already loaded when Up/Down or a click got here.
-        if loaded_path(ui, last_id).as_ref() != Some(&path) {
+        // Already tried when Up/Down or a click got here.
+        if state.tried.as_ref() != Some(&path) {
             picked.load = Some(path);
         }
         picked.close = true;

@@ -134,7 +134,7 @@ struct Columns {
     clear_pill: f32,
     top_pill: f32,
     slot_pill: f32,
-    /// The warning mark that may follow "Browse": its slot is always reserved.
+    /// The warning mark that may follow the preset bar: its slot is always reserved.
     mark: f32,
 }
 
@@ -330,7 +330,7 @@ pub(crate) fn draw_panel(
         }
         // Files from the file manager fill the rows' pads from the selected one down (their
         // rows follow, `grow_groovebox_rows_to_filled_pads`), or import a kit as the Drum Kit
-        // does; what it did goes to the Status bar, its problems behind the mark by Browse.
+        // does; what it did goes to the Status bar, its problems behind the mark in the bar.
         if !drag.dropped_files().is_empty() {
             let work = super::drumkit_ui::KitWork::Drop {
                 files: drag.dropped_files().to_vec(),
@@ -526,9 +526,9 @@ fn header_row(
     renamed
 }
 
-/// The bar: the kit presets with "Browse" over the sound and timing blocks,
-/// then Length over the steps and, right-aligned to the window, Clear, the slots and
-/// Bake MIDI. The kit's warnings and failures sit behind a mark right after "Browse".
+/// The bar: the preset bar over the sound and timing blocks, then Length over the steps
+/// and, right-aligned to the window, Clear, the slots and Bake MIDI. The kit's warnings and
+/// failures sit behind a mark right after the preset bar.
 #[allow(clippy::too_many_arguments)]
 fn top_bar(
     ui: &mut egui::Ui,

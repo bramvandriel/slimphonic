@@ -392,6 +392,11 @@ pub(crate) struct KitJob {
 
 impl KitJob {
     pub(crate) fn run(self, ctx: &egui::Context) {
+        // For the undo step of a kit import.
+        let before = match self.work {
+            KitWork::Export { .. } => None,
+            _ => self.track.save_instrument_state(None),
+        };
         let (mut outcome, shows) = match self.work {
             KitWork::Export { dir, name, handle } => {
                 let pads = running_kit_pads(&self.track);
@@ -412,6 +417,9 @@ impl KitJob {
         {
             info.push(' ');
             info.push_str(&line);
+        }
+        if let (Some(file), Some(before)) = (outcome.imported.take(), before) {
+            self.window.keep_imported(ctx, file, before.encode());
         }
         self.window.post(ctx, outcome);
     }
@@ -531,15 +539,17 @@ fn import_kit_from_dir_impl(
         ));
     };
     let files = kit_files(dir);
-    let of = |extension: &'static str| files.iter().filter(move |p| has_extension(p, &[extension]));
-    // A picked `.sfz` is the kit; a picked `.idf` names the pads of the `.sfz` beside it with
-    // its own name, else of the first.
+    // The file beside `picked` with `extension`: the one of its own name, else the first.
+    let beside = |extension: &str| {
+        let of = || files.iter().filter(|p| has_extension(p, &[extension]));
+        let same = of().find(|p| p.file_stem() == picked.file_stem());
+        same.or_else(|| of().next()).cloned()
+    };
+    // A picked `.sfz` is the kit, a picked `.idf` the pads' names; the other is beside it.
     let (sfz_path, idf_path) = if has_extension(picked, &["idf"]) {
-        let same = of("sfz").find(|p| p.file_stem() == picked.file_stem());
-        let sfz = same.or_else(|| of("sfz").next()).cloned();
-        (sfz, Some(picked.to_path_buf()))
+        (beside("sfz"), Some(picked.to_path_buf()))
     } else {
-        (Some(picked.to_path_buf()), of("idf").next().cloned())
+        (Some(picked.to_path_buf()), beside("idf"))
     };
 
     let Some(sfz_path) = sfz_path else {
@@ -680,6 +690,7 @@ fn import_kit_from_dir_impl(
             sfz_path.file_name().unwrap_or_default().to_string_lossy()
         )),
         problems: warnings.into_list(),
+        imported: Some(picked.to_path_buf()),
     };
     if loaded == 0 {
         Err(outcome)
@@ -932,7 +943,7 @@ impl DragState {
 }
 
 /// Rebuilt from a bare skeleton after an unresolved egui rendering bug
-/// in the previous Pad Settings pane: a "Browse for a Drum Kit…" row,
+/// in the previous Pad Settings pane: the preset bar,
 /// then the pad grid, the "Pad settings" pane and the "Output" pane.
 /// `app_drag`: the app's own in-flight Browser-pane sample drag, if any
 /// — see `AppDrag`'s own doc comment for why this needs to be

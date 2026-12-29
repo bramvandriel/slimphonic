@@ -719,7 +719,7 @@ fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
     });
 }
 
-/// A kit file dropped on the Drum Kit's window imports the kit as Browse for a Drum Kit does
+/// A kit file dropped on the Drum Kit's window imports the kit as a pick in the preset picker does
 /// (the real plugin), instead of loading onto a pad as a sample.
 #[test]
 fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {

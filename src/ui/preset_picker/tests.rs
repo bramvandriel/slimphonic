@@ -115,9 +115,13 @@ fn user_dir() -> PathBuf {
 fn a_click_or_an_arrow_key_loads_at_once_and_enter_also_closes() {
     with_temp_config_home(|| {
         preset(&user_dir(), "Aa");
-        preset(&user_dir(), "Bb");
+        let by = r#"{"format_version":1,"plugin_id":"com.slimphonic.triadic_synth",
+            "author":"Somebody with a very long name indeed","params":{}}"#;
+        std::fs::write(user_dir().join("Bb.triadic"), by).unwrap();
         let target = triadic();
         let w = Window::new(&target);
+        let save = || find_text(&w.frame(Vec::new()), "Save").unwrap();
+        let bare = save();
         w.click("No preset");
         w.wait_for(&row("Bb"));
         assert!(!w.ctx.egui_wants_keyboard_input(), "notes still play");
@@ -126,10 +130,23 @@ fn a_click_or_an_arrow_key_loads_at_once_and_enter_also_closes() {
         w.key(egui::Key::ArrowDown);
         assert_eq!(w.loaded(), "Bb");
         assert!(w.open(), "browsing keeps it open");
+        assert_eq!(save(), bare, "the author's line has its own place");
         w.click(&row("Aa"));
         assert_eq!(w.loaded(), "Aa");
         assert!(w.open());
         w.key(egui::Key::Enter);
+        assert!(!w.open());
+
+        // Opening Save closes the picker.
+        w.click("Aa");
+        assert!(w.open());
+        w.frame(vec![egui::Event::Key {
+            key: egui::Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
         assert!(!w.open());
     });
 }
@@ -211,6 +228,10 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
             std::fs::write(kits.join(format!("{name}.sfz")), region).unwrap();
         }
         std::fs::write(kits.join("two.idf"), "").unwrap();
+        // Past the parser's size limit: unreadable.
+        let bad = std::fs::File::create(kits.join("bad.sfz")).unwrap();
+        bad.set_len(17 * 1024 * 1024).unwrap();
+        std::fs::write(kits.join("empty.sfz"), "<region> sample=nope.wav key=36\n").unwrap();
         let library = |name: &str, path: &Path| crate::settings::SampleLibraryEntry {
             name: name.to_string(),
             path: path.to_path_buf(),
@@ -249,6 +270,37 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
         assert_eq!(first_pad(), "three_pad");
         assert!(host.replaced.borrow().is_some(), "the state to undo to");
         assert!(host.bar_replaced.borrow().is_some());
+
+        // An unreadable file changes nothing: no name, no undo step.
+        host.replaced.take();
+        host.bar_replaced.take();
+        w.click(&format!("{} bad", icons::DRUM_KIT));
+        assert_eq!(w.loaded(), "three");
+        assert!(host.replaced.borrow().is_none());
+        assert!(host.bar_replaced.borrow().is_none());
+
+        // One without samples empties the pads, so it is an undo step. The arrow steps from
+        // the file last tried.
+        w.click("\u{25B8}");
+        assert_eq!(w.loaded(), "empty");
+        assert!(host.replaced.take().is_some());
+
+        // A dropped kit is named too, and the state it replaced brings the pads back.
+        w.click("empty"); // the name box
+        w.click(&format!("{} three", icons::DRUM_KIT));
+        host.replaced.take();
+        let drop = crate::ui::drumkit_ui::KitWork::Drop {
+            files: vec![kits.join("one.sfz")],
+            pads: 0..16,
+            shows: 16,
+        };
+        crate::ui::drumkit_ui::run_kit_work(&w.ctx, &track, window.clone(), drop);
+        w.frame(Vec::new());
+        assert_eq!(w.loaded(), "one");
+        assert_eq!(first_pad(), "one_pad");
+        let before = host.replaced.take().expect("an undo step");
+        assert!(crate::param_undo::StateAccess::load_state(&host, &before));
+        assert_eq!(first_pad(), "three_pad");
 
         // A picked `.idf` opens the `.sfz` of its own name.
         let said = crate::ui::drumkit_ui::import_kit(&track, &kits.join("two.idf")).unwrap();

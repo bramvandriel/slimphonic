@@ -705,9 +705,8 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
 }
 
 #[test]
-fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
-    // The preset bar grows by a loaded preset's name; nothing may then push the window wider
-    // or be pushed out of it.
+fn the_rows_set_the_width_and_the_preset_bar_fits_in_it() {
+    // The bar has one width, loaded or not: it must not be pushed out of the window.
     for scale in [1.0_f32, 1.5] {
         let ctx = crate::fonts::context_at(scale);
         let mut clip = MidiClip::new(0, "probe".to_string());
@@ -740,28 +739,14 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
             });
         });
         let (size, bar1, bar2, bar3) = found.unwrap();
-        let name = "Four-on-the-floor and then some";
-        let name_room = text_width_of(&ctx, name);
         assert!(
-            bar1.width() + name_room <= size.x,
-            "{scale}: the preset bar ({}) and a long name ({name_room}) must fit {}",
+            bar1.width() <= size.x,
+            "{scale}: the preset bar ({}) must fit {}",
             bar1.width(),
             size.x
         );
         assert!(bar2.width() <= size.x && bar3.width() <= size.x, "{scale}");
     }
-}
-
-fn text_width_of(ctx: &egui::Context, text: &str) -> f32 {
-    ctx.fonts_mut(|f| {
-        f.layout_no_wrap(
-            text.to_string(),
-            egui::FontId::proportional(crate::UI_FONT_SIZE),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x
-    })
 }
 
 // --------------------------------------------------------------- the step marker

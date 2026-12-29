@@ -364,9 +364,12 @@ pub(crate) fn factory_preset_dir(plugin_id: &str) -> Option<PathBuf> {
 /// of that plugin, but not the bundled Factory `Init` (the Init button
 /// stands in for it). The arrows step through the same list.
 pub(crate) fn is_listed_preset(plugin_id: &str, path: &Path) -> bool {
-    let factory_init = factory_preset_dir(plugin_id)
-        .map(|dir| dir.join(format!("Init.{}", preset_extension(plugin_id))));
-    is_preset_file(plugin_id, path) && factory_init.as_deref() != Some(path)
+    // The extension first: the factory folder is looked up on disk.
+    is_preset_file(plugin_id, path)
+        && factory_preset_dir(plugin_id)
+            .map(|dir| dir.join(format!("Init.{}", preset_extension(plugin_id))))
+            .as_deref()
+            != Some(path)
 }
 
 /// The presets listed in `dir` (no subfolders), sorted by path: what the

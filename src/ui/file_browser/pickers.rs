@@ -11,8 +11,7 @@ use crate::ui::widgets::icon_label;
 /// The default folder a standalone sample picker (`draw_sample_picker`)
 /// should start in: the first configured sample library, else home.
 /// Never `assets/drumkits` (kit definitions, which would show as empty
-/// here) — the Drum Kit's own "Browse for a Drum Kit…" button, a
-/// different picker entirely, is what starts there.
+/// here): the preset picker lists those.
 pub(crate) fn default_sample_browse_dir() -> PathBuf {
     settings::load_sample_libraries()
         .into_iter()
