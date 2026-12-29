@@ -39,8 +39,10 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 /// What only the main thread touches; `process` never locks it.
 pub(crate) struct Main {
-    /// The `.sfz` asked for; empty for none.
+    /// The `.sfz` asked for, and after a failed load the one that plays; empty for none.
     pub path: String,
+    /// The one `heard` was built from.
+    pub loaded: String,
     /// Of the files when they were last read.
     pub fingerprint: String,
     /// The controllers the file names.
@@ -95,12 +97,9 @@ impl Shared {
 
     /// What the file in memory says: the names, the defaults and the fingerprint.
     pub(crate) fn apply(&self, main: &mut Main) {
-        let Some(Ok(found)) = &main.report else {
-            return;
-        };
-        main.fingerprint = found.fingerprint.clone();
-        main.names = found.labels.clone();
-        main.defaults = found.controls;
+        main.fingerprint = main.heard.fingerprint.clone();
+        main.names = main.heard.labels.clone();
+        main.defaults = main.heard.controls;
     }
 }
 
@@ -181,6 +180,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         given: std::array::from_fn(|_| AtomicBool::new(false)),
         main: Mutex::new(Main {
             path: String::new(),
+            loaded: String::new(),
             fingerprint: String::new(),
             names: BTreeMap::new(),
             defaults: [0.0; 128],
@@ -215,15 +215,24 @@ unsafe fn settle(plugin: *const ClapPlugin) {
         return;
     };
     let host = Plugin::host_of(plugin);
-    say(host, &report);
+    let asked = shared.main().path.clone();
+    say(host, &asked, &report);
     {
         let mut main = shared.main();
-        if let Ok(found) = &report {
-            main.heard = found.clone();
+        match &report {
+            Ok(found) => {
+                main.heard = found.clone();
+                main.loaded = asked;
+            }
+            // What plays is what is kept; with nothing playing, what was asked for.
+            Err(_) if !main.loaded.is_empty() => main.path = main.loaded.clone(),
+            Err(_) => {}
         }
         main.revision += 1;
         main.report = Some(report);
-        shared.apply(&mut main);
+        if main.path == main.loaded {
+            shared.apply(&mut main);
+        }
     }
     rescan(host);
 }
@@ -302,10 +311,11 @@ unsafe extern "C" fn soundfont_status(
         out.total = job.progress.total.load(Ordering::Relaxed);
         out.revision = main.revision;
         out.switch = shared.switch.load(Ordering::Relaxed);
-        let old = if out.loading { main.heard.bytes } else { 0 };
-        out.memory = job.progress.memory.load(Ordering::Relaxed) + old;
-        let name = Path::new(&main.path).file_stem().unwrap_or_default();
-        write_c_string(&mut out.name, &name.to_string_lossy());
+        out.pending = main.path != main.loaded;
+        out.memory = match main.report {
+            None => job.progress.memory.load(Ordering::Relaxed),
+            Some(_) => main.heard.bytes,
+        };
         let why = match &main.report {
             Some(Err(why)) => why,
             _ => "",
@@ -365,23 +375,22 @@ static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
     describe: soundfont_describe,
 };
 
-/// A load that failed or left sounds out, to the host's log and stderr.
-unsafe fn say(host: *const ClapHost, report: &Result<load::Description, String>) {
-    let (severity, what) = match report {
-        Err(why) => (CLAP_LOG_ERROR, why.clone()),
+/// A load of `path` that failed or left sounds out, to the host's log and stderr.
+unsafe fn say(host: *const ClapHost, path: &str, report: &Result<load::Description, String>) {
+    let name = Path::new(path).file_stem().unwrap_or_default();
+    let name = name.to_string_lossy();
+    let (severity, text) = match report {
+        Err(why) => (CLAP_LOG_ERROR, format!("{name} could not be loaded: {why}")),
         Ok(found) if !found.missing.is_empty() => {
             let count = found.missing.len();
             let noun = if count == 1 { "sound" } else { "sounds" };
             let names = found.missing[..count.min(3)].join(", ");
             let more = if count > 3 { ", ..." } else { "" };
-            (
-                CLAP_LOG_WARNING,
-                format!("{count} {noun} missing: {names}{more}"),
-            )
+            let text = format!("{name}: {count} {noun} missing: {names}{more}");
+            (CLAP_LOG_WARNING, text)
         }
         Ok(_) => return,
     };
-    let text = format!("Slim SoundFont Player: {what}");
     eprintln!("{text}");
     if let Some(log) = host_extension::<ClapHostLog>(host, CLAP_EXT_LOG) {
         let text = CString::new(text.replace('\0', "")).unwrap_or_default();

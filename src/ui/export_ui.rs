@@ -635,7 +635,6 @@ pub(crate) struct LoadRun {
     /// The range, in beats.
     pub range: (f64, f64),
     pub pass: Option<crate::app_export::ExportPass>,
-    pub fraction: f32,
     pub cancelling: bool,
 }
 
@@ -1588,8 +1587,7 @@ fn draw_footer(
             });
         }
         Stage::Loading(run) => {
-            let phase = rendering_text(&run.request);
-            progress_row(ui, m, &phase, run.fraction, None, None);
+            ui.label("Loading SoundFonts…");
             buttons(ui, &mut |ui| {
                 if super::widgets::pill_button_enabled(ui, "Cancel", !run.cancelling).clicked() {
                     action = Some(Action::CancelRun);

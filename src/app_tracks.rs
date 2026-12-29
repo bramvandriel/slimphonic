@@ -1653,11 +1653,7 @@ impl SlimphonicApp {
         };
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let state = track.track.save_instrument_state(heartbeat);
-        let params: Vec<(String, f32)> = handle
-            .controls
-            .iter()
-            .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-            .collect();
+        let params = crate::soundfont::saved_params(&track.track, &handle.controls);
         let source = handle.source.clone();
         let display_name = handle.display_name.clone();
         let sample_path = handle.sample_path.lock_ignore_poison().clone();

@@ -220,9 +220,8 @@ impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
         self.replaced.borrow_mut().get_or_insert(before);
     }
 
-    fn reread_names(&self, controls: &[effects::EffectControl]) {
-        self.track
-            .with_clap_main_thread(|main| main.reread_after_state_load(controls));
+    fn params_current(&self, controls: &[effects::EffectControl]) -> bool {
+        crate::soundfont::params_current(self.track, controls)
     }
 
     fn bar_replaced(&self, before: super::preset_ui::BarSnapshot) {

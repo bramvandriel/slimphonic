@@ -4,14 +4,6 @@ use super::*;
 use crate::plugin_gui::FileLoad;
 use crate::soundfont::SoundfontInfo;
 
-/// The main-thread half of a hosted CLAP instance (an effect or an
-/// instrument): every `[main-thread]` call the host makes (`clap.gui`,
-/// param reads and adoption, state save and load, latency, note names,
-/// presets, the context menu, `on_main_thread`, and the bundled plugins'
-/// pad and sample calls), all without the audio mutex. Owned by
-/// `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
-/// `plugin_gui::NativeGui` trait object, so every call is serialized by
-/// that GUI-only mutex.
 /// The parts of a SoundFont Player's status that change what it describes.
 #[derive(PartialEq)]
 struct SoundfontChanges {
@@ -22,6 +14,14 @@ struct SoundfontChanges {
     switch: i32,
 }
 
+/// The main-thread half of a hosted CLAP instance (an effect or an
+/// instrument): every `[main-thread]` call the host makes (`clap.gui`,
+/// param reads and adoption, state save and load, latency, note names,
+/// presets, the context menu, `on_main_thread`, and the bundled plugins'
+/// pad and sample calls), all without the audio mutex. Owned by
+/// `TrackHandle::native_gui`/`EffectSlot::native_gui` behind the
+/// `plugin_gui::NativeGui` trait object, so every call is serialized by
+/// that GUI-only mutex.
 pub struct ClapMainThread {
     pub(super) core: Arc<ClapPluginCore>,
     gui: ClapGui,
@@ -778,16 +778,33 @@ impl ClapMainThread {
         u128::from(words[0]) | u128::from(words[1]) << 64
     }
 
+    /// The SoundFont Player's status; asking takes in a load that has just finished. `None`
+    /// for other plugins.
+    fn soundfont_status(&self) -> Option<ClapSoundfontStatus> {
+        // The extension table lives as long as the plugin.
+        let ext = unsafe { &*self.core.soundfont_ext? };
+        let mut status: ClapSoundfontStatus = unsafe { std::mem::zeroed() };
+        unsafe { (ext.status)(self.core.plugin_ptr, &mut status) }.then_some(status)
+    }
+
+    /// For a SoundFont Player, whose names and values change with its file: reads them anew,
+    /// after a state load and before they are saved beside a state. `false` while the file
+    /// asked for is not taken in, as they are still the last file's.
+    pub fn current_params(&mut self, controls: &[EffectControl]) -> bool {
+        let Some(status) = self.soundfont_status() else {
+            return true;
+        };
+        self.reread_after_state_load(controls);
+        !status.pending
+    }
+
     /// What the SoundFont Player says about itself (`com.slimphonic.soundfont`), built anew
     /// only when that changed; `None` for other plugins.
     pub fn soundfont_info(&mut self) -> Option<Arc<SoundfontInfo>> {
-        // The extension table lives as long as the plugin.
+        let status = self.soundfont_status()?;
+        // As above.
         let ext = unsafe { &*self.core.soundfont_ext? };
         let plugin = self.core.plugin_ptr;
-        let mut status: ClapSoundfontStatus = unsafe { std::mem::zeroed() };
-        if !unsafe { (ext.status)(plugin, &mut status) } {
-            return None;
-        }
         let changes = SoundfontChanges {
             revision: status.revision,
             loading: status.loading,

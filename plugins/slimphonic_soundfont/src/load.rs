@@ -222,6 +222,10 @@ pub(crate) fn load(
     }
 
     let regions = set.regions;
+    // Silence must not take the place of the sound that plays.
+    if regions.iter().all(|r| r.sound.index == u32::MAX) {
+        return Err("none of its sounds could be read".into());
+    }
     let playable = regions.iter().filter(|r| r.sound.index != u32::MAX);
     let keys = playable.fold(0u128, |keys, r| {
         r.keys.clone().fold(keys, |keys, k| keys | 1 << (k & 127))

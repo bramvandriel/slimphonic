@@ -13,7 +13,6 @@ use clap_plugin_support::{
     stream_write_all, write_str, write_u32, PluginParams,
 };
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
 pub(crate) const VERSION: u32 = 1;
@@ -27,8 +26,7 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         } else {
             abstract_state_path(Plugin::host_of(plugin), &main.path)
         };
-        let loader = &shared.loader;
-        let inside = loader.installed.load(Ordering::SeqCst) == loader.seq.load(Ordering::SeqCst);
+        let inside = main.path == main.loaded;
         let ids: Vec<u32> = (0..params::COUNT as u32)
             .filter_map(params::id_at)
             .filter(|&id| inside || shared.given(id))
@@ -128,8 +126,9 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
         }
         let load = {
             let mut main = shared.main();
-            // Asked for already, and not failed: no second load.
-            let held = path == main.path && !matches!(main.report, Some(Err(_)));
+            // Asked for already, and playing or on its way: no second load.
+            let failed = matches!(main.report, Some(Err(_)));
+            let held = path == main.path && (path == main.loaded || !failed);
             // Each written once, so `process` never sees a value in between. A controller
             // nobody gave keeps its value: the sound playing now goes on until the file's
             // start values are in.
@@ -146,10 +145,10 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             main.fingerprint = saved.fingerprint;
             main.names = saved.names;
             if held {
-                if let Some(Ok(found)) = &main.report {
-                    shared.start_values(&found.controls);
+                if main.path == main.loaded {
+                    shared.start_values(&main.heard.controls);
+                    shared.apply(&mut main);
                 }
-                shared.apply(&mut main);
             } else {
                 main.defaults = [0.0; 128];
                 main.report = None;

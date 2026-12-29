@@ -56,9 +56,12 @@ pub(crate) trait PresetHost: StateAccess {
     /// The files the last state load referred to but couldn't load (the
     /// Drum Kit's pad samples), as "what: path"; empty for most plugins.
     fn missing_files(&self) -> Vec<String>;
-    /// After a state load: the parameters' new names, for values that are saved by name (the
-    /// SoundFont Player renames its knobs per file).
-    fn reread_names(&self, _controls: &[effects::EffectControl]) {}
+    /// Reads the parameters' names and values anew, after a state load and before values are
+    /// saved by name (the SoundFont Player renames its knobs per file). `false` while they are
+    /// not the state's and none may be saved.
+    fn params_current(&self, _controls: &[effects::EffectControl]) -> bool {
+        true
+    }
 }
 
 /// Loads `bytes` as the plugin's state, handing the state it replaces to
@@ -654,7 +657,7 @@ fn load_preset_file(path: &Path, target: &PresetTarget<'_>) -> bool {
     let mut missing = LoadWarnings::default();
     apply_preset_state(target, &preset, &mut warnings, &mut missing);
     if let Some(host) = target.host {
-        host.reread_names(target.controls);
+        host.params_current(target.controls);
     }
     presets::apply_preset(&preset, target.controls);
     let messages: Vec<String> = [
@@ -764,12 +767,17 @@ fn perform_save(draft: &SaveDraft, target: &PresetTarget<'_>) -> Result<PathBuf,
     } else {
         None
     };
+    // Beside a state, a file still coming in takes no values: they are the last one's.
+    let current = target
+        .host
+        .is_none_or(|host| host.params_current(target.controls));
+    let controls = if current { target.controls } else { &[] };
     let mut preset = presets::PresetFile::new(
         plugin_id.to_string(),
         draft.author.trim().to_string(),
         draft.category.clone(),
         draft.comment.trim().to_string(),
-        presets::capture_params(target.controls),
+        presets::capture_params(controls),
     );
     preset.state = state;
     presets::save_preset(&path, &preset).map(|()| path)

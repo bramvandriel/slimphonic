@@ -2,8 +2,8 @@
 //! through `com.slimphonic.soundfont` (`ClapMainThread`), what the Status bar says of a load and
 //! whether one is still running. Its knobs are ordinary parameters.
 
-use crate::app_routing::plural;
 use crate::audio::TrackHandle;
+use crate::effects::EffectControl;
 use crate::ui::preset_ui::PresetHost;
 use crate::SlimphonicApp;
 use clap_abi::ClapSoundfontStatus;
@@ -96,6 +96,24 @@ pub(crate) fn load(track: &TrackHandle, path: &Path) -> Result<(), String> {
         .unwrap_or_else(|| Err("the track has no SoundFont Player".to_string()))
 }
 
+/// Whether the parameters of `track`'s instrument may be saved beside its state, read anew
+/// first: not while a SoundFont Player has yet to take in the file asked for.
+pub(crate) fn params_current(track: &TrackHandle, controls: &[EffectControl]) -> bool {
+    track.with_clap_main_thread(|player| player.current_params(controls)) != Some(false)
+}
+
+/// An instrument's parameters by name, as they are saved beside its state; none while
+/// [`params_current`] says no, so the reopened file has its own start values.
+pub(crate) fn saved_params(track: &TrackHandle, controls: &[EffectControl]) -> Vec<(String, f32)> {
+    if !params_current(track, controls) {
+        return Vec::new();
+    }
+    let by_name = controls
+        .iter()
+        .map(|c| (c.name().to_string(), c.value.get()));
+    by_name.collect()
+}
+
 /// [`load`] from the player's window: one step of its undo, which loads like a pick.
 pub(crate) fn pick(host: &dyn PresetHost, track: &TrackHandle, path: &Path) -> Result<(), String> {
     let before = host.save_state();
@@ -111,46 +129,30 @@ pub(crate) fn pick(host: &dyn PresetHost, track: &TrackHandle, path: &Path) -> R
 pub(crate) struct Said {
     path: PathBuf,
     memory: bool,
-    outcome: bool,
 }
 
 impl Said {
-    /// The warnings `info` calls for and that have not been given; `free` reads the memory the
-    /// machine has left.
+    /// The memory warning, if `info` calls for one that has not been given; `free` reads the
+    /// memory the machine has left. A load's failure and missing sounds reach the Status bar
+    /// through the plugin's log.
     pub(crate) fn news(
         &mut self,
         info: &SoundfontInfo,
         free: impl FnOnce() -> Option<u64>,
     ) -> Option<String> {
-        if self.path != info.path {
+        if info.loading.is_none() || self.path != info.path {
             *self = Said {
                 path: info.path.clone(),
-                ..Said::default()
+                memory: false,
             };
         }
-        let name = info.path.file_stem().unwrap_or_default().to_string_lossy();
-        if info.loading.is_some() {
-            self.outcome = false;
-            if self.memory {
-                return None;
-            }
-            let warning = memory_warning(&name, info.memory, free()?);
-            self.memory = warning.is_some();
-            return warning;
-        }
-        self.memory = false;
-        if self.outcome || info.path.as_os_str().is_empty() {
+        if info.loading.is_none() || self.memory {
             return None;
         }
-        let news = match &info.error {
-            Some(why) => Some(format!("{name} could not be loaded: {why}")),
-            None => (!info.missing.is_empty()).then(|| {
-                let missing = plural(info.missing.len(), "sound", "sounds");
-                format!("{name}: {missing} missing")
-            }),
-        };
-        self.outcome = news.is_some();
-        news
+        let name = info.path.file_stem().unwrap_or_default().to_string_lossy();
+        let warning = memory_warning(&name, info.memory, free()?);
+        self.memory = warning.is_some();
+        warning
     }
 }
 
@@ -181,13 +183,11 @@ impl SlimphonicApp {
         }
     }
 
-    /// How far the least advanced player's load is; `None` when none runs. A render waits for
-    /// it.
-    pub(crate) fn soundfonts_loading(&self) -> Option<f32> {
+    /// Whether a player is still loading: a render waits.
+    pub(crate) fn soundfonts_loading(&self) -> bool {
         self.tracks
             .iter()
-            .filter_map(|track| info(&track.track)?.loading)
-            .reduce(f32::min)
+            .any(|track| info(&track.track).is_some_and(|i| i.loading.is_some()))
     }
 }
 

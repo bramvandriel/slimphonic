@@ -238,12 +238,11 @@ impl SlimphonicApp {
         (start_beats, end_beats): (f64, f64),
         pass: Option<ExportPass>,
     ) -> Stage {
-        if let Some(fraction) = self.soundfonts_loading() {
+        if self.soundfonts_loading() {
             return Stage::Loading(LoadRun {
                 request,
                 range: (start_beats, end_beats),
                 pass,
-                fraction,
                 cancelling: false,
             });
         }
@@ -362,7 +361,7 @@ impl SlimphonicApp {
     }
 
     /// Waiting for the SoundFonts: the render starts once none loads.
-    fn poll_load_stage(&mut self, dlg: &mut ExportDialog, mut run: LoadRun) -> Stage {
+    fn poll_load_stage(&mut self, dlg: &mut ExportDialog, run: LoadRun) -> Stage {
         if run.cancelling {
             if let Some(pass) = run.pass {
                 self.end_export_pass(pass);
@@ -370,13 +369,10 @@ impl SlimphonicApp {
             dlg.notice = Some("Export cancelled.".to_string());
             return Stage::Setup;
         }
-        match self.soundfonts_loading() {
-            Some(fraction) => {
-                run.fraction = fraction;
-                Stage::Loading(run)
-            }
-            None => self.start_render(dlg, run.request, run.range, run.pass),
+        if self.soundfonts_loading() {
+            return Stage::Loading(run);
         }
+        self.start_render(dlg, run.request, run.range, run.pass)
     }
 
     fn poll_render_stage(&mut self, dlg: &mut ExportDialog, run: RenderRun) -> Stage {

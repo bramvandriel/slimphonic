@@ -87,7 +87,11 @@ impl Held<'_> {
         };
         let (name, params) = match self {
             Held::Effect(slot) => (&slot.display_name, params(&slot.controls)),
-            Held::Instrument(_, handle) => (&handle.display_name, params(&handle.controls)),
+            Held::Instrument(track, handle) => {
+                let current = crate::soundfont::params_current(&track.track, &handle.controls);
+                let values = current.then(|| params(&handle.controls));
+                (&handle.display_name, values.unwrap_or_default())
+            }
             Held::Missing(_, plugin) => (&plugin.display_name, plugin.saved.params.clone()),
         };
         let source = self.source();

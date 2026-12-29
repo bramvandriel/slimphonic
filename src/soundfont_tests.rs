@@ -83,7 +83,7 @@ fn the_app_loads_a_file_and_reads_what_the_player_says_about_it() {
 
     load(&app.tracks[idx].track, &dir.join("no.sfz")).expect("asked");
     let failed = settle(&mut app, &mut driver, idx, |i| i.error.is_some());
-    assert_eq!(failed.path, dir.join("no.sfz"));
+    assert_eq!(failed.path, path, "what plays is what is kept");
     assert_eq!(failed.switches, heard.switches, "the old sound stays");
 }
 
@@ -229,19 +229,28 @@ fn the_status_bar_hears_of_a_load_once() {
     assert_eq!(small(6_000_000_000), None, "half is no more than half");
     assert_eq!(Said::default().news(&big, || None), None, "no reading");
 
-    let failed = SoundfontInfo {
-        error: Some("no file".to_string()),
-        ..info("/x/Grand.sfz", None)
+    assert_eq!(said.news(&info("/x/Grand.sfz", None), free), None);
+    assert!(said.news(&big, free).is_some(), "the next load");
+}
+
+#[test]
+fn a_song_saved_during_a_load_opens_with_the_new_files_own_knobs() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let file = |name: &str, value: u8, key: u8| {
+        let text =
+            format!("<control> label_cc20=Air set_cc20={value} <region> sample=a.wav key={key}");
+        dir.file(name, &text)
     };
-    let gaps = SoundfontInfo {
-        missing: vec!["a.wav".into(), "b.wav".into()],
-        ..info("/x/Organ.sfz", None)
-    };
-    for (heard, news) in [
-        (failed, "Grand could not be loaded: no file"),
-        (gaps, "Organ: 2 sounds missing"),
-    ] {
-        assert_eq!(said.news(&heard, free).as_deref(), Some(news));
-        assert_eq!(said.news(&heard, free), None, "once");
-    }
+    let (low, high) = (file("low.sfz", 32, 60), file("high.sfz", 127, 61));
+    let on = |key: u8| move |i: &SoundfontInfo| i.keys[0] == 1 << key;
+    load(&app.tracks[idx].track, &low).expect("asked");
+    settle(&mut app, &mut driver, idx, on(60));
+
+    load(&app.tracks[idx].track, &high).expect("asked");
+    let song = dir.join("song");
+    app.save_project_as_into(song.clone(), None, Some("song"))
+        .expect("saved");
+    assert!(app.open_project_reporting(song), "opened");
+    settle(&mut app, &mut driver, 0, on(61));
+    assert_eq!(knob(&app, 0, "Air (CC 20)"), Some(1.0));
 }

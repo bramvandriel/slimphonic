@@ -429,7 +429,7 @@ fn the_last_pick_wins_with_what_was_moved_while_it_loaded() {
     plugin.on_main_thread();
     let done = status(&plugin);
     assert!(!done.loading && done.done == done.total && done.total > 0);
-    assert!(done.memory > 0 && text(&done.name) == "other" && text(&done.error).is_empty());
+    assert!(done.memory > 0 && !done.pending && text(&done.error).is_empty());
     assert_eq!(plugin.get_value(release), Some(info(&plugin, release).1));
     assert!(info(&plugin, release).1 > 0.7, "the new file's start value");
     assert_eq!(plugin.get_value(wheel), Some(0.25), "the knob's");
@@ -442,14 +442,19 @@ fn the_last_pick_wins_with_what_was_moved_while_it_loaded() {
 fn a_load_that_fails_keeps_the_old_sound_and_says_what_was_asked_for() {
     let (dir, path) = instrument(A);
     let plugin = playing(&path);
-    pick(&plugin, &dir.join("gone.sfz"));
-    wait(&plugin);
-    // Said without a block processed.
-    let failed = status(&plugin);
-    assert!(!text(&failed.error).is_empty());
-    assert_eq!(text(&failed.name), "gone");
-    let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 4_800, 256);
-    assert!((pitch(&out.0[1_000..]) - 440.0).abs() < 5.0);
+    let saved = plugin.save().expect("save");
+    let silent = dir.file("silent.sfz", "<region> sample=nowhere.wav");
+    for next in [dir.join("gone.sfz"), silent] {
+        pick(&plugin, &next);
+        wait(&plugin);
+        // Said without a block processed, and what plays is what is kept.
+        let failed = status(&plugin);
+        assert!(!text(&failed.error).is_empty() && !failed.pending);
+        assert_eq!(plugin.save().expect("save"), saved);
+        let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 4_800, 256);
+        assert!((pitch(&out.0[1_000..]) - 440.0).abs() < 5.0);
+        plugin.reset();
+    }
 }
 
 #[test]

@@ -782,10 +782,11 @@ pub struct ClapSoundfontStatus {
     /// Bytes of the sound files read, of `total`.
     pub done: u64,
     pub total: u64,
-    /// What the sounds take in memory while loading, the old instrument's counted in.
+    /// What the sounds of the latest pick take in memory, the one playing's once it failed.
     pub memory: u64,
-    /// The file asked for.
-    pub name: [c_char; CLAP_NAME_SIZE],
+    /// The file asked for is not the one `process` plays: its parameters are still the last
+    /// file's.
+    pub pending: bool,
     /// Why it did not load; empty otherwise.
     pub error: [c_char; CLAP_NAME_SIZE],
     /// Counts the changes of what `describe` says.

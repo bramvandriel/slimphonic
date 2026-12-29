@@ -549,11 +549,7 @@ impl SlimphonicApp {
                         InstrumentSlot::Plugin(handle) => SlotSnap::Plugin {
                             source: handle.source.clone(),
                             display_name: handle.display_name.clone(),
-                            params: handle
-                                .controls
-                                .iter()
-                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                                .collect(),
+                            params: crate::soundfont::saved_params(&c.track, &handle.controls),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
                             state_path: None,
                             bar: handle.bar.lock_ignore_poison().clone(),
