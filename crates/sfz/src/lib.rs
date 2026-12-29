@@ -12,7 +12,7 @@
 //! resolves includes first, and [`needs`] says which files an instrument
 //! takes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A `<region>` resolved against every header above it.
@@ -620,6 +620,10 @@ fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
 /// that doubles itself) can exhaust memory or hang the caller.
 pub const MAX_SFZ_BYTES: usize = 16 * 1024 * 1024;
 
+/// The most bytes of header opcodes and `default_path` a file's regions may
+/// read again between them (the largest real file takes 5.2 MB).
+const MAX_INHERITED_BYTES: usize = 64 * 1024 * 1024;
+
 /// The most regions a file may hold.
 const MAX_REGIONS: usize = 64_000;
 /// The most regions one key may hold, those naming no key included.
@@ -627,6 +631,12 @@ const MAX_REGIONS_PER_KEY: u32 = 1_024;
 
 /// What is left of [`MAX_SFZ_BYTES`] for one parse.
 struct Budget(usize);
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self(MAX_SFZ_BYTES)
+    }
+}
 
 impl Budget {
     fn spend(&mut self, bytes: usize) -> Result<(), String> {
@@ -654,29 +664,78 @@ pub fn parse_file(path: &Path) -> Result<SfzInstrument, String> {
         return Err("not a regular file".to_string());
     }
     let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut expansion = Expansion::default();
-    let text = resolve_includes(path, root, 0, &mut expansion)?;
-    parse_within(&text, &mut expansion.budget)
+    let mut expansion = Expansion {
+        root: root.to_path_buf(),
+        ..Default::default()
+    };
+    expand(path, 0, &mut expansion)?;
+    parse_expanded(&expansion.out)
 }
 
 const MAX_INCLUDE_DEPTH: usize = 8;
+/// What one `#include` line spends on top of the text it brings in, so a
+/// loop of empty files ends too.
+const INCLUDE_COST: usize = 1024;
 
-/// What resolving one file's includes spends and collects.
+/// A file's text with its includes and macros expanded, and what that took.
+#[derive(Default)]
 struct Expansion {
+    /// The top `.sfz` file's folder.
+    root: PathBuf,
     budget: Budget,
     disk: needs::Disk,
+    macros: HashMap<String, String>,
+    out: String,
     /// Every file included, each once, in the order first met.
     files: Vec<PathBuf>,
+    seen: HashSet<PathBuf>,
 }
 
-impl Default for Expansion {
-    fn default() -> Self {
-        Self {
-            budget: Budget(MAX_SFZ_BYTES),
-            disk: needs::Disk::default(),
-            files: Vec::new(),
+impl Expansion {
+    /// Appends one line that is no `#include`. A `#define` only updates the
+    /// macros, for the lines after it (C-preprocessor scoping; the Tchimera
+    /// kit redefines `$SAMPLE_DIR` per drum).
+    fn line(&mut self, line: &str) -> Result<(), String> {
+        if let Some(rest) = line.trim_start().strip_prefix("#define") {
+            let mut parts = rest.trim().splitn(2, char::is_whitespace);
+            if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
+                let mut expanded = String::new();
+                expand_into(&mut expanded, value.trim(), &self.macros, &mut self.budget)?;
+                self.macros.insert(name.to_string(), expanded);
+            }
+            return Ok(());
         }
+        expand_into(&mut self.out, line, &self.macros, &mut self.budget)?;
+        self.out.push('\n');
+        Ok(())
     }
+}
+
+/// Appends `line` to `out` with each `$name` replaced, only as a whole
+/// identifier, so `$v5` never eats the front of `$v51h`. Every piece is paid
+/// for before it is appended: macros can grow a line without bound.
+fn expand_into(
+    out: &mut String,
+    mut line: &str,
+    macros: &HashMap<String, String>,
+    budget: &mut Budget,
+) -> Result<(), String> {
+    let mut add = |piece: &str| {
+        budget.spend(piece.len())?;
+        out.push_str(piece);
+        Ok::<_, String>(())
+    };
+    while let Some(at) = line.find('$') {
+        let after = &line[at + 1..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        let name = &line[at..at + 1 + len];
+        add(&line[..at])?;
+        add(macros.get(name).map_or(name, String::as_str))?;
+        line = &line[at + 1 + len..];
+    }
+    add(line)
 }
 
 /// `path`'s text, empty when it can't be read or is not a regular file.
@@ -704,39 +763,34 @@ fn read_text(path: &Path, budget: &mut Budget) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// `path`'s text with every `#include` replaced by the included file's.
-/// An include path is relative to the top `.sfz` file's directory (`root`),
-/// as sfizz and Sforzando read it, else to the including file's own.
-fn resolve_includes(
-    path: &Path,
-    root: &Path,
-    depth: usize,
-    expansion: &mut Expansion,
-) -> Result<String, String> {
+/// Appends `path`'s text to the expansion, each `#include` replaced by the
+/// included file's. An include path (its macros expanded) is relative to the
+/// top `.sfz` file's directory, as sfizz and Sforzando read it, else to the
+/// including file's own. A macro set in an included file stays set after it.
+fn expand(path: &Path, depth: usize, x: &mut Expansion) -> Result<(), String> {
     if depth > MAX_INCLUDE_DEPTH {
-        return Ok(String::new());
+        return Ok(());
     }
-    let text = read_text(path, &mut expansion.budget)?;
+    let text = read_text(path, &mut x.budget)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut out = String::new();
     for line in text.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("#include") {
-            if let Some(name) = quoted(rest) {
-                let disk = &mut expansion.disk;
-                if let Some(inc) = disk.find(root, name).or_else(|| disk.find(base_dir, name)) {
-                    if !expansion.files.contains(&inc) {
-                        expansion.files.push(inc.clone());
-                    }
-                    out.push_str(&resolve_includes(&inc, root, depth + 1, expansion)?);
-                }
-                out.push('\n');
-                continue;
+        let include = line.trim_start().strip_prefix("#include").and_then(quoted);
+        let Some(written) = include else {
+            x.line(line)?;
+            continue;
+        };
+        x.budget.spend(INCLUDE_COST)?;
+        let mut name = String::new();
+        expand_into(&mut name, written, &x.macros, &mut x.budget)?;
+        let found = x.disk.find(&x.root, &name);
+        if let Some(inc) = found.or_else(|| x.disk.find(base_dir, &name)) {
+            if x.seen.insert(inc.clone()) {
+                x.files.push(inc.clone());
             }
+            expand(&inc, depth + 1, x)?;
         }
-        out.push_str(line);
-        out.push('\n');
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The contents of a `"quoted string"` at the start of `s`.
@@ -744,58 +798,6 @@ fn quoted(s: &str) -> Option<&str> {
     let s = s.trim_start().strip_prefix('"')?;
     let end = s.find('"')?;
     Some(&s[..end])
-}
-
-/// Walks `text` with a macro table reflecting only the `#define`s seen so
-/// far: a later `#define` of the same name replaces it for later lines
-/// only (C-preprocessor scoping; the Tchimera kit redefines `$SAMPLE_DIR`
-/// per drum). A `$name` is replaced only as a whole identifier, so `$v5`
-/// never eats the front of `$v51h`. `#define` lines are dropped.
-fn substitute_defines(text: &str, budget: &mut Budget) -> Result<String, String> {
-    let mut current: Vec<(String, String)> = Vec::new();
-    let mut out = String::new();
-    for line in text.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("#define") {
-            let mut parts = rest.trim().splitn(2, char::is_whitespace);
-            if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
-                let value = expand_line(value.trim(), &current);
-                budget.spend(value.len())?;
-                match current.iter_mut().find(|(n, _)| n == name) {
-                    Some((_, v)) => *v = value,
-                    None => current.push((name.to_string(), value)),
-                }
-            }
-            continue;
-        }
-        let expanded = expand_line(line, &current);
-        budget.spend(expanded.len())?;
-        out.push_str(&expanded);
-        out.push('\n');
-    }
-    Ok(out)
-}
-
-fn expand_line(line: &str, defines: &[(String, String)]) -> String {
-    if defines.is_empty() || !line.contains('$') {
-        return line.to_string();
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(at) = rest.find('$') {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
-        let len = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(after.len());
-        let name = &rest[at..at + 1 + len];
-        match defines.iter().find(|(n, _)| n == name) {
-            Some((_, value)) => out.push_str(value),
-            None => out.push_str(name),
-        }
-        rest = &rest[at + 1 + len..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// What `<control>` sets for the regions after it.
@@ -808,14 +810,19 @@ struct Control {
 
 /// Parses `text` (after `#include`s are resolved), applying its
 /// `#define`s. A malformed file just yields fewer regions; `Err` only when
-/// the `#define` expansion passes [`MAX_SFZ_BYTES`] or there are too many
-/// regions, in all or on one key.
+/// the `#define` expansion passes [`MAX_SFZ_BYTES`], the headers repeat too
+/// much over the regions, or there are too many regions, in all or on one
+/// key.
 pub fn parse(text: &str) -> Result<SfzInstrument, String> {
-    parse_within(text, &mut Budget(MAX_SFZ_BYTES))
+    let mut expansion = Expansion::default();
+    for line in text.lines() {
+        expansion.line(line)?;
+    }
+    parse_expanded(&expansion.out)
 }
 
-fn parse_within(text: &str, budget: &mut Budget) -> Result<SfzInstrument, String> {
-    let cleaned = strip_comments(&substitute_defines(text, budget)?);
+fn parse_expanded(text: &str) -> Result<SfzInstrument, String> {
+    let cleaned = strip_comments(text);
     let tags = find_tags(&cleaned);
     let mut instrument = SfzInstrument::default();
     let mut control = Control::default();
@@ -823,6 +830,7 @@ fn parse_within(text: &str, budget: &mut Budget) -> Result<SfzInstrument, String
     let mut master: Vec<(String, String)> = Vec::new();
     let mut group: Vec<(String, String)> = Vec::new();
     let mut on_key = [0u32; 128];
+    let mut inherited = MAX_INHERITED_BYTES;
 
     for (idx, tag) in tags.iter().enumerate() {
         let content_end = tags
@@ -847,6 +855,15 @@ fn parse_within(text: &str, budget: &mut Budget) -> Result<SfzInstrument, String
             }
             "group" => group = opcodes,
             "region" => {
+                // Every region reads all its headers' opcodes again.
+                let headers = global.iter().chain(&master).chain(&group);
+                let cost = headers.map(|(k, v)| k.len() + v.len() + 1).sum::<usize>();
+                inherited = inherited
+                    .checked_sub(cost + control.default_path.len())
+                    .ok_or_else(|| {
+                        let mb = MAX_INHERITED_BYTES / (1024 * 1024);
+                        format!("its headers repeat more than {mb} MB over its regions")
+                    })?;
                 let mut region = SfzRegion::default();
                 for (k, v) in global.iter().chain(&master).chain(&group).chain(&opcodes) {
                     if !apply_opcode(&mut region, k, v) {
@@ -1254,26 +1271,23 @@ fn find_tags(text: &str) -> Vec<TagPos> {
 fn strip_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    loop {
-        let line_at = rest.find("//");
-        let block_at = rest.find("/*");
-        match (line_at, block_at) {
-            (Some(l), b) if b.is_none_or(|b| l < b) => {
-                out.push_str(&rest[..l]);
-                rest = rest[l..].find('\n').map_or("", |n| &rest[l + n..]);
-            }
-            (_, Some(b)) => {
-                out.push_str(&rest[..b]);
-                out.push(' ');
-                let body = &rest[b + 2..];
-                rest = body.find("*/").map_or("", |e| &body[e + 2..]);
-            }
-            _ => {
-                out.push_str(rest);
-                return out;
-            }
+    // One pass forward: searching ahead for each kind would rescan the file
+    // at every comment.
+    while let Some(at) = rest.find('/') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |n| &rest[n..]);
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            out.push(' ');
+            rest = body.find("*/").map_or("", |e| &body[e + 2..]);
+        } else {
+            out.push('/');
+            rest = &rest[1..];
         }
     }
+    out.push_str(rest);
+    out
 }
 
 /// Splits a tag's content into `(opcode, value)` pairs; a value can

@@ -485,39 +485,66 @@ fn an_include_of_a_device_or_fifo_is_refused_without_reading_it() {
 }
 
 #[test]
-fn doubling_defines_stop_at_the_expansion_cap() {
-    let mut text = String::from("#define $A xxxxxxxx\n");
-    let mut prev = "$A".to_string();
-    for i in 0..40 {
-        let name = format!("$B{i}");
-        text.push_str(&format!("#define {name} {prev}{prev}\n"));
-        prev = name;
+fn a_file_crafted_to_cost_time_or_memory_stops_at_a_budget() {
+    // `$B{n}` is 8 << n bytes.
+    let doubled = |steps: usize| -> String {
+        let next = |i| format!("#define $B{} $B{i}$B{i}\n", i + 1);
+        format!(
+            "#define $B0 xxxxxxxx\n{}",
+            (0..steps).map(next).collect::<String>()
+        )
+    };
+    let long = "x".repeat(100_000);
+    let regions = "<region> key=1\n".repeat(700);
+    for (text, refused) in [
+        (doubled(40), Some("expands past")),
+        // One line naming a megabyte macro two hundred times.
+        (doubled(17) + &"$B17 ".repeat(200), Some("expands past")),
+        (
+            format!("<group> group_label={long}\n{regions}"),
+            Some("headers repeat"),
+        ),
+        (
+            format!("<control> default_path={long}/\n{regions}"),
+            Some("headers repeat"),
+        ),
+        // Empty includes, ten in each of eight levels.
+        ("#include \"main.sfz\"\n".repeat(10), Some("expands past")),
+        (
+            "#include \"empty.sfz\"\n".repeat(100_000),
+            Some("expands past"),
+        ),
+        // Many comments and not one block: quick, not refused.
+        ("//x\n".repeat(150_000), None),
+    ] {
+        let dir = temp_dir("crafted");
+        dir.file("empty.sfz", "");
+        let parsed = parse_file(&dir.file("main.sfz", &text));
+        match refused {
+            Some(why) => assert!(parsed.unwrap_err().contains(why), "{why}"),
+            None => assert!(parsed.is_ok()),
+        }
     }
-    text.push_str("<region> sample=a.wav key=36\n");
-    assert!(parse(&text).unwrap_err().contains("expands past"));
 }
 
 #[test]
-fn include_fan_out_stops_at_the_expansion_cap() {
-    let dir = temp_dir("fan_out");
-    std::fs::write(dir.join("leaf.sfz"), "// ".repeat(100_000)).unwrap();
-    // Each level includes the next ten times: 10^8 reads of the leaf unbounded.
-    for level in (0..8).rev() {
-        let next = if level == 7 {
-            "leaf".to_string()
-        } else {
-            format!("l{}", level + 1)
-        };
-        std::fs::write(
-            dir.join(format!("l{level}.sfz")),
-            format!("#include \"{next}.sfz\"\n").repeat(10),
-        )
-        .unwrap();
-    }
-    std::fs::write(dir.join("main.sfz"), "#include \"l0.sfz\"").unwrap();
-    assert!(parse_file(&dir.join("main.sfz"))
-        .unwrap_err()
-        .contains("expands past"));
+fn a_macro_works_in_an_include_name_and_may_change_between_includes() {
+    let dir = temp_dir("include_macro");
+    lay_out(
+        &dir,
+        &[
+            (
+                "main.sfz",
+                "#define $DIR inc\n#define $N a\n#include \"$DIR/$N.txt\"\n\
+                 #define $N b\n#include \"$DIR/$N.txt\"\n<region> sample=$SET.wav",
+            ),
+            ("inc/a.txt", "<region> sample=a.wav"),
+            ("inc/b.txt", "#define $SET late\n<region> sample=b.wav"),
+        ],
+    );
+    let regions = parse_file(&dir.join("main.sfz")).unwrap().regions;
+    let samples: Vec<_> = regions.iter().map(|r| r.sample.as_str()).collect();
+    assert_eq!(samples, ["a.wav", "b.wav", "late.wav"]);
 }
 
 /// `files` (path below `dir`, text) written with their folders.

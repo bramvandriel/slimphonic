@@ -2,7 +2,7 @@
 //! saving and packing an instrument, and the one way a name in a file is
 //! found on disk.
 
-use crate::{parse_file, parse_within, quoted, read_text, resolve_includes};
+use crate::{expand, parse_expanded, parse_file, quoted, read_text};
 use crate::{Budget, Expansion, MAX_INCLUDE_DEPTH, MAX_SFZ_BYTES};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -132,9 +132,12 @@ pub fn needs(
         return Err("not a regular file".to_string());
     }
     let dir = path.parent().ok_or("not a regular file")?;
-    let mut expansion = Expansion::default();
-    let text = resolve_includes(&path, dir, 0, &mut expansion)?;
-    let instrument = parse_within(&text, &mut expansion.budget)?;
+    let mut expansion = Expansion {
+        root: dir.to_path_buf(),
+        ..Default::default()
+    };
+    expand(&path, 0, &mut expansion)?;
+    let instrument = parse_expanded(&expansion.out)?;
     let names: BTreeSet<&str> = instrument
         .regions
         .iter()
@@ -203,7 +206,7 @@ pub fn needs(
         .collect();
     relative.sort();
     let mut hash = Sha256::new();
-    hash.update(text.as_bytes());
+    hash.update(expansion.out.as_bytes());
     for (name, size) in relative {
         hash.update(format!("\0{name}\0{size}").as_bytes());
     }
