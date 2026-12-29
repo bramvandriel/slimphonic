@@ -394,6 +394,7 @@ pub(crate) fn draw_view(
         width,
         view.playable,
         view.sounding,
+        &|_| None,
     );
     WindsOut { actions, held_key }
 }

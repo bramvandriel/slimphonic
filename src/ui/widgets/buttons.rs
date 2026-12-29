@@ -508,7 +508,21 @@ pub(crate) fn pill_sized(
     enabled: bool,
 ) -> egui::Response {
     let lit = if on { PillLit::Selected } else { PillLit::Off };
-    pill_sized_lit(ui, text, size, lit, accent, enabled)
+    pill_sized_lit(ui, text, size, lit, accent, enabled, None)
+}
+
+/// [`pill_sized`] whose face fills from the left while something loads: the share of the
+/// width and its colour, under the label.
+pub(crate) fn pill_filling(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: egui::Vec2,
+    on: bool,
+    accent: egui::Color32,
+    fill: Option<(f32, egui::Color32)>,
+) -> egui::Response {
+    let lit = if on { PillLit::Selected } else { PillLit::Off };
+    pill_sized_lit(ui, text, size, lit, accent, true, fill)
 }
 
 /// [`pill_sized`] with the whole [`PillLit`] range.
@@ -519,9 +533,15 @@ fn pill_sized_lit(
     lit: PillLit,
     accent: egui::Color32,
     enabled: bool,
+    fill: Option<(f32, egui::Color32)>,
 ) -> egui::Response {
     let pad = ui.spacing().button_padding.x;
     pill_painted_lit(ui, size, lit, accent, enabled, |painter, rect, color| {
+        if let Some((share, shade)) = fill {
+            let mut filled = rect;
+            filled.set_width(rect.width() * share.clamp(0.0, 1.0));
+            painter.rect_filled(filled, PILL_ROUNDING, shade);
+        }
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad).max(0.0));
@@ -572,6 +592,7 @@ pub(crate) fn pill_cycle(ui: &mut egui::Ui, text: &str, lit: PillLit) -> egui::R
         lit,
         crate::theme::palette().daw_accent,
         true,
+        None,
     )
 }
 

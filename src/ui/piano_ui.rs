@@ -302,6 +302,7 @@ pub(crate) fn draw_view(
         row_width,
         u128::MAX,
         view.sounding,
+        &|_| None,
     );
     PianoOut { actions, held_key }
 }

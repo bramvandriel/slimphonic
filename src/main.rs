@@ -809,6 +809,7 @@ const BUNDLED_GROOVEBOX_ID: &str = "com.slimphonic.groovebox";
 const BUNDLED_PIANO_ID: &str = plugin_library::bundled_id("slimphonic_piano");
 /// The Slim Wind Instruments: found by this id, however it was loaded.
 const BUNDLED_WINDS_ID: &str = plugin_library::bundled_id("slimphonic_winds");
+const BUNDLED_SOUNDFONT_ID: &str = plugin_library::bundled_id("slimphonic_soundfont");
 const BUNDLED_GATE_ID: &str = plugin_library::bundled_id("slimphonic_gate");
 const BUNDLED_COMPRESSOR_ID: &str = plugin_library::bundled_id("slimphonic_compressor");
 const BUNDLED_LIMITER_ID: &str = plugin_library::bundled_id("slimphonic_limiter");

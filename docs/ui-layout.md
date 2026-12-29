@@ -1385,6 +1385,23 @@ knob's centre) and, as a sixth column under the caption "Play", one tri-state on
 "Mono" unlit for Chords, lit for Mono, "Glide" bright; one hover) and the key strip with only
 the chosen instrument's keys lit. Texts: `winds.*` in the texts file. A failed set load replaces the knobs with one line.
 
+## The SoundFont Player's panel
+
+`ui/soundfont_ui.rs` (`BundledInstrumentKind::SoundFont`): a read-only `SoundfontView` in, the
+held key out; all it knows is the parameters and `com.slimphonic.soundfont`. The preset bar over
+its own picker source: "Where" is User (own saved versions), then the sample libraries and download
+folders that hold a SoundFont (the kit source's, `preset_ui::library_places`); a picked or dropped
+SoundFont loads as one undo step (nothing changes when the file has no playable sound). The name is
+there at once; a load longer than 0.2 s fills the name box from the left. The line of info is the
+file's size and licence (`source.json` beside it), or the count of missing sounds; the (i) mark
+says the memory, what is not played, the missing sounds and unnamed controllers; a failed load is a
+warning mark. Below: the file's own knobs (parameters it names, eight and a "N more" fold) in a
+pane titled with the instrument's name, the five "Shape" knobs, a row of key switches (eight in
+view, a scrollbar for more; a held pill plays its key) and the key strip, unplayable keys greyed
+and switches dark, the one in force in the accent. Empty: one line. The window follows the panel
+and grows while the picker or the Save dialog is open. Own versions are ordinary presets carrying
+the state.
+
 ## The Chorus's panel
 
 `ui/chorus_ui.rs` (`BundledEffectKind::Chorus`, found by plugin id): one row of three panes in

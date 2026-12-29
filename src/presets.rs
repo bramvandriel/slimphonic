@@ -155,6 +155,7 @@ impl PresetFile {
 pub(crate) fn preset_carries_state(plugin_id: &str) -> bool {
     plugin_id == crate::BUNDLED_LUTHIER_ID
         || plugin_id == crate::BUNDLED_DRUMKIT_ID
+        || plugin_id == crate::BUNDLED_SOUNDFONT_ID
         || crate::midi_generator::is_generator_preset_id(plugin_id)
 }
 

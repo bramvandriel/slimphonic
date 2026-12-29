@@ -1,9 +1,6 @@
 //! The SoundFont Player seen from the app: picking a file and what the player says about itself,
 //! through `com.slimphonic.soundfont` (`ClapMainThread`). Its knobs are ordinary parameters.
 
-// The panel is the only reader.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::audio::TrackHandle;
 use clap_abi::ClapSoundfontStatus;
 use std::ffi::{c_char, CStr};
@@ -29,6 +26,8 @@ pub(crate) struct SoundfontInfo {
     pub switch: Option<u8>,
     /// The playable keys, as `ClapPluginKeyRange` gives them.
     pub keys: [u64; 2],
+    /// The controllers the file uses without naming them.
+    pub unnamed: Vec<u8>,
 }
 
 impl SoundfontInfo {
@@ -68,6 +67,7 @@ impl SoundfontInfo {
                         info.switches.push((key, second.into()));
                     }
                 }
+                "c" => info.unnamed.extend(first.parse::<u8>().ok()),
                 "k" => info.keys = [first, second].map(|word| word.parse().unwrap_or(0)),
                 _ => {}
             }
@@ -94,4 +94,4 @@ pub(crate) fn load(track: &TrackHandle, path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 #[path = "soundfont_tests.rs"]
-mod tests;
+pub(crate) mod tests;

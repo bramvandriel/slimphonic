@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The SoundFont Player window's key for `fit_window_on_change`.
+pub(super) const SOUNDFONT_FIT_KEY: &str = "soundfont_window_size";
+
 /// The Groovebox window's key for `fit_window_on_change`.
 pub(super) const GROOVEBOX_FIT_KEY: &str = "groovebox_window_size";
 
@@ -35,12 +38,19 @@ pub(crate) enum BundledInstrumentKind {
     Piano,
     /// The Slim Wind Instruments: a row of pills per instrument family, five knobs, Play, a key strip.
     Winds,
+    /// The Slim SoundFont Player: a picker over SoundFonts, the file's knobs, switches, keys.
+    SoundFont,
 }
 
 impl BundledInstrumentKind {
     /// Whether its panel draws the preset bar, which a dropped preset file loads through.
     pub(crate) fn has_preset_bar(self) -> bool {
         !matches!(self, Self::Sampler | Self::Piano | Self::Winds)
+    }
+
+    /// Whether a SoundFont dropped on its window is its panel's to load.
+    pub(crate) fn takes_sound_fonts(self) -> bool {
+        self == Self::SoundFont
     }
 
     pub(crate) fn from_plugin_id(plugin_id: &str) -> Option<Self> {
@@ -58,6 +68,8 @@ impl BundledInstrumentKind {
             Some(Self::Piano)
         } else if plugin_id == crate::BUNDLED_WINDS_ID {
             Some(Self::Winds)
+        } else if plugin_id == crate::BUNDLED_SOUNDFONT_ID {
+            Some(Self::SoundFont)
         } else {
             None
         }
@@ -110,6 +122,9 @@ pub(crate) fn panel_knob_formats(
             }
             (Some(BundledInstrumentKind::Winds), _) => {
                 super::super::winds_ui::tapered_knob_format(name)
+            }
+            (Some(BundledInstrumentKind::SoundFont), _) => {
+                super::super::soundfont_ui::tapered_knob_format(name)
             }
             (_, Some(effects::BundledEffectKind::Compressor)) => {
                 super::super::compressor_ui::tapered_knob_format(name)
@@ -223,6 +238,7 @@ pub(super) fn draw_instrument_panel(
     sampler_out: &mut super::super::sampler_ui::SamplerPanelOutput,
     groovebox: GrooveboxPanelIo<'_>,
     generic_head: Option<&mut dyn FnMut(&mut egui::Ui)>,
+    dropped_sound_font: Option<&std::path::Path>,
 ) -> GenericHeadActions {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
@@ -291,6 +307,28 @@ pub(super) fn draw_instrument_panel(
         }
         Some(BundledInstrumentKind::Winds) => {
             held_key = super::super::winds_ui::draw_panel(ui, handle, track);
+        }
+        Some(BundledInstrumentKind::SoundFont) => {
+            let salt = Arc::as_ptr(handle) as usize;
+            let drawn = ui.vertical(|ui| {
+                super::super::soundfont_ui::draw_panel(
+                    ui,
+                    handle,
+                    track,
+                    preset_host,
+                    dropped_sound_font,
+                )
+            });
+            held_key = drawn.inner;
+            // Knobs and switches come and go with the file: the window follows.
+            fit_window_on_change(
+                ui,
+                SOUNDFONT_FIT_KEY,
+                salt,
+                drawn.response.rect.size(),
+                PanelResize::Fixed,
+                MIN_WRAPPER_WIDTH,
+            );
         }
         Some(BundledInstrumentKind::Luthier) => {
             let salt = Arc::as_ptr(handle) as usize;

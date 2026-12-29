@@ -161,13 +161,15 @@ pub(crate) fn piano_strip(
 const UNPLAYABLE_KEY_SHARE: f32 = 0.6;
 
 /// The Sampler's strip `width` wide with the keys outside `playable` (bit `k` for key `k`,
-/// `com.slimphonic.key-range`) greyed; they still play when clicked. The key the pointer holds.
+/// `com.slimphonic.key-range`) greyed; they still play when clicked. A `tint` colours its key
+/// instead. The key the pointer holds.
 pub(crate) fn playable_strip(
     ui: &mut egui::Ui,
     id: egui::Id,
     width: f32,
     playable: u128,
     sounding: u128,
+    tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
 ) -> Option<u8> {
     let grey = (ui.visuals().panel_fill, UNPLAYABLE_KEY_SHARE);
     piano_strip(
@@ -178,7 +180,7 @@ pub(crate) fn playable_strip(
         crate::ui::sampler_ui::STRIP_RANGE,
         None,
         false,
-        &|key| (playable >> key & 1 == 0).then_some(grey),
+        &|key| tint(key).or_else(|| (playable >> key & 1 == 0).then_some(grey)),
         sounding,
     )
     .held
@@ -799,7 +801,7 @@ mod tests {
         for playable in [u128::MAX, range(53..=84), range(29..=89), 0] {
             let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    playable_strip(ui, egui::Id::new("strip"), W, playable, 0);
+                    playable_strip(ui, egui::Id::new("strip"), W, playable, 0, &|_| None);
                 });
             });
             lit.push(crate::ui::panel_probe::lit_white_keys(&out.shapes));

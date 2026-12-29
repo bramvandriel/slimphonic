@@ -335,6 +335,9 @@ fn describe(main: &Main) -> String {
     for (key, label) in &heard.switches {
         fact('s', &format!("{key} {label}"));
     }
+    for cc in &heard.unnamed {
+        fact('c', &cc.to_string());
+    }
     fact('k', &format!("{} {}", heard.keys as u64, heard.keys >> 64));
     text
 }

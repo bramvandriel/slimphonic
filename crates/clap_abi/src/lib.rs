@@ -802,7 +802,7 @@ pub struct ClapPluginSoundfont {
     pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapSoundfontStatus) -> bool,
     /// The file asked for and what the instrument last taken in is, UTF-8, one fact a line:
     /// `p <path>`, `m <missing sound>`, `u <regions> <opcode>`, `s <switch key> <name>`,
-    /// `k <keys 0 to 63> <keys 64 to 127>`. Returns the bytes it needs and writes them when
+    /// `c <controller used but not named>`, `k <keys 0 to 63> <keys 64 to 127>`. Returns the bytes it needs and writes them when
     /// `capacity` holds them all.
     pub describe: unsafe extern "C" fn(*const ClapPlugin, out: *mut u8, capacity: u32) -> u32,
 }

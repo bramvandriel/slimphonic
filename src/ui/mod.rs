@@ -48,6 +48,7 @@ pub(crate) mod people_ui;
 mod phaser_ui;
 mod piano_ui;
 pub(crate) mod point_menu;
+mod soundfont_ui;
 mod stereo_imager_ui;
 mod sweep_panel;
 pub(crate) mod versions_ui;

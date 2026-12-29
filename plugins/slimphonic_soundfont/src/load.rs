@@ -2,8 +2,8 @@
 //! Off the audio thread.
 
 use audio_decode::AudioFileDecoder;
-use region_engine::{Bank, Engine, Frames, SoundData};
-use std::collections::{BTreeMap, HashMap};
+use region_engine::{Bank, Engine, Frames, Region, SoundData, Source};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -40,6 +40,8 @@ pub(crate) struct Description {
     /// What the sounds take in memory.
     #[allow(dead_code)]
     pub bytes: u64,
+    /// The controllers the file uses without a label.
+    pub unnamed: Vec<u8>,
 }
 
 /// No instrument: what the empty path loads.
@@ -55,6 +57,7 @@ impl Default for Description {
             missing: Vec::new(),
             unsupported: BTreeMap::new(),
             bytes: 0,
+            unnamed: Vec::new(),
         }
     }
 }
@@ -90,6 +93,30 @@ fn headers(path: &Path, size: u64) -> (u64, Option<Range<u64>>) {
     (memory, own.map(|(from, to)| from..to.saturating_add(1)))
 }
 
+/// The controllers below 128 that a region listens to and `labels` does not name, in order.
+fn unnamed_controllers(regions: &[Region], labels: &BTreeMap<u16, String>) -> Vec<u8> {
+    let used: BTreeSet<u16> = regions
+        .iter()
+        .flat_map(|region| {
+            let ranges = region.conditions.iter().chain(&region.on_controllers);
+            let routes = region.routes.iter().flat_map(|route| {
+                let also = route.also.iter().map(|(source, _)| source);
+                std::iter::once(&route.source)
+                    .chain(also)
+                    .filter_map(|s| match s {
+                        Source::Cc(cc) => Some(*cc),
+                        _ => None,
+                    })
+            });
+            ranges.map(|(cc, _)| *cc).chain(routes)
+        })
+        .collect();
+    used.into_iter()
+        .filter(|cc| *cc < 128 && !labels.contains_key(cc))
+        .map(|cc| cc as u8)
+        .collect()
+}
+
 /// Loads the `.sfz` at `path`; `cancel` is looked at between two sound files.
 pub(crate) fn load(
     path: &Path,
@@ -98,6 +125,8 @@ pub(crate) fn load(
 ) -> Result<(Engine, Description), String> {
     let needs = sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS)?;
     let mut set = sfz::regions(&needs.instrument);
+    // Before the player's own mix is added: only what the file itself listens to.
+    let unnamed = unnamed_controllers(&set.regions, &needs.instrument.cc_labels);
     set.add_player_mix(!needs.instrument.owns_cc7, !needs.instrument.owns_cc10);
     let going = || match cancel.load(Ordering::Relaxed) {
         true => Err(audio_decode::DECODE_CANCELLED.to_string()),
@@ -229,6 +258,7 @@ pub(crate) fn load(
         missing,
         unsupported: set.unsupported,
         bytes: sounds.iter().map(|s| s.bytes() as u64).sum(),
+        unnamed,
     };
     let bank = Bank::new(regions, &set.controls).map_err(|e| e.to_string())?;
     // The audio thread gives it the host's rate when it takes it.

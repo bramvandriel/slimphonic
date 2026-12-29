@@ -9,7 +9,7 @@ use std::sync::Arc;
 use test_tmp::TestDir;
 
 /// Two seconds of a 16-bit square wave, so the first frame already sounds.
-fn sound(dir: &TestDir) {
+pub(crate) fn sound(dir: &TestDir) {
     let samples: Vec<i32> = (0..96_000)
         .map(|i| if i / 50 % 2 == 0 { 12_000 } else { -12_000 })
         .collect();
@@ -19,7 +19,7 @@ fn sound(dir: &TestDir) {
 }
 
 /// An app with one track playing the player, and its folder with `a.wav`.
-fn app_with_player() -> (SlimphonicApp, FakeDriver, TestDir, usize) {
+pub(crate) fn app_with_player() -> (SlimphonicApp, FakeDriver, TestDir, usize) {
     let (mut app, driver) = app_with_engine();
     let dir = TestDir::new("soundfont-app");
     sound(&dir);
@@ -30,7 +30,7 @@ fn app_with_player() -> (SlimphonicApp, FakeDriver, TestDir, usize) {
 }
 
 /// Runs blocks and callbacks until what the player says passes `done`.
-fn settle(
+pub(crate) fn settle(
     app: &mut SlimphonicApp,
     driver: &mut FakeDriver,
     idx: usize,
@@ -40,6 +40,7 @@ fn settle(
     loop {
         driver.pump_blocks(1, 256);
         app.service_plugin_callbacks();
+        app.poll_plugin_params();
         let info = info(&app.tracks[idx].track).expect("a player");
         if info.loading.is_none() && done(&info) {
             return info;
@@ -54,9 +55,10 @@ fn the_app_loads_a_file_and_reads_what_the_player_says_about_it() {
     let (mut app, mut driver, dir, idx) = app_with_player();
     let path = dir.file(
         "switched.sfz",
-        "<global> sw_lokey=24 sw_hikey=25 sw_default=24 \
+        "<control> label_cc22=Named \
+         <global> sw_lokey=24 sw_hikey=25 sw_default=24 \
          <region> sample=a.wav key=60 sw_last=24 sw_label=Long made_up=1 \
-         <region> sample=a.wav key=61 sw_last=25 sw_label=Short \
+         <region> sample=a.wav key=61 sw_last=25 sw_label=Short volume_oncc21=3 volume_oncc22=3 \
          <region> sample=gone.wav key=62",
     );
     load(&app.tracks[idx].track, &path).expect("asked");
@@ -70,6 +72,7 @@ fn the_app_loads_a_file_and_reads_what_the_player_says_about_it() {
     );
     assert_eq!(heard.switch, Some(24));
     assert_eq!(heard.keys, [3 << 60, 0]);
+    assert_eq!(heard.unnamed, [21], "used, and not labelled");
     assert!(heard.memory > 0 && heard.error.is_none());
     let again = info(&app.tracks[idx].track).expect("a player");
     assert!(Arc::ptr_eq(&heard, &again), "nothing changed");

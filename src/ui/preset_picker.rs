@@ -17,7 +17,7 @@ use super::icons;
 use super::library_dialog::{self, LibraryDialog, LibraryEdit};
 use super::list_click::{list_click, ListClick};
 use super::preset_ui::{loaded_path, PresetTarget};
-use super::widgets::{dialog_popup_with, filter_field, icon_label, pill_button};
+use super::widgets::{dialog_popup_with, filter_field, icon_label, pill_button, CalloutKind};
 use crate::lock::LockIgnorePoison;
 use crate::{natural_order, presets};
 
@@ -61,6 +61,19 @@ pub(crate) enum More {
     Unreadable,
 }
 
+/// What a source's bar says beyond the loaded file's own fields.
+#[derive(Default)]
+pub(crate) struct BarStatus {
+    /// The name box with nothing loaded through the bar, instead of "No preset".
+    pub(crate) unloaded_name: Option<String>,
+    /// The line of info, instead of the loaded preset's own.
+    pub(crate) info: Option<String>,
+    /// The mark after the info, with its text.
+    pub(crate) mark: Option<(CalloutKind, String)>,
+    /// How far a load is, 0 to 1, while one runs.
+    pub(crate) loading: Option<f32>,
+}
+
 /// What a panel hands the picker.
 pub(crate) trait PickerSource {
     /// The plugin instance Init and Save act on.
@@ -74,6 +87,9 @@ pub(crate) trait PickerSource {
     fn load(&self, ui: &egui::Ui, path: &Path);
     /// Takes in a load that finished since the last frame.
     fn settle(&self, _ui: &egui::Ui) {}
+    fn status(&self, _ui: &egui::Ui) -> BarStatus {
+        BarStatus::default()
+    }
     /// What the details column says of `path`, found in the place `library`.
     fn details(&self, path: &Path, library: &str) -> Details;
     fn icon(&self) -> &'static str;
@@ -144,6 +160,11 @@ fn home_dir(source: &dyn PickerSource) -> PathBuf {
 pub(super) fn is_open(ui: &egui::Ui, last_id: egui::Id) -> bool {
     ui.memory(|m| m.data.get_temp(open_id(last_id)))
         .unwrap_or(false)
+}
+
+/// The area the open picker of the bar `last_id` is drawn in.
+pub(super) fn area_id(last_id: egui::Id) -> egui::Id {
+    open_id(last_id).with("area")
 }
 
 /// Opens the picker on what was last tried.
@@ -319,81 +340,74 @@ pub(super) fn draw(
     let mut manage = false;
     let mut open = true;
     let width = WHERE_WIDTH + LIST_WIDTH + DETAILS_WIDTH + 36.0;
-    dialog_popup_with(
-        ui,
-        open_id(last_id).with("area"),
-        &mut open,
-        anchor,
-        width,
-        |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(WHERE_WIDTH);
-                    ui.strong("Where");
-                    let here = place_of(&places, &dir).map(|place| place.root.clone());
-                    egui::ScrollArea::vertical()
-                        .id_salt((last_id, "where"))
-                        .max_height(LIST_HEIGHT)
-                        .min_scrolled_height(LIST_HEIGHT)
-                        .show(ui, |ui| {
-                            for place in &places {
-                                if place.only_with_files && !search.holds(&place.root) {
-                                    continue;
-                                }
-                                let selected = state.filter.is_empty()
-                                    && here.as_deref() == Some(place.root.as_path());
-                                let row = selectable_row(ui, selected, true, |ui| {
-                                    truncating_label(ui, &place.name, egui::Sense::click())
-                                });
-                                if row.clicked() {
-                                    dir = place.root.clone();
-                                    state.filter.clear();
-                                }
+    dialog_popup_with(ui, area_id(last_id), &mut open, anchor, width, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(WHERE_WIDTH);
+                ui.strong("Where");
+                let here = place_of(&places, &dir).map(|place| place.root.clone());
+                egui::ScrollArea::vertical()
+                    .id_salt((last_id, "where"))
+                    .max_height(LIST_HEIGHT)
+                    .min_scrolled_height(LIST_HEIGHT)
+                    .show(ui, |ui| {
+                        for place in &places {
+                            if place.only_with_files && !search.holds(&place.root) {
+                                continue;
                             }
-                        });
-                    manage = pill_button(ui, "Manage libraries…").clicked();
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(LIST_WIDTH);
-                    filter_field(ui, &mut state.filter, "Filter", LIST_WIDTH);
-                    // The field takes its own Escape; this is the one pressed outside it.
-                    if !state.filter.is_empty()
-                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-                    {
-                        state.filter.clear();
-                    }
-                    let at_root = places.iter().any(|place| place.root == dir);
-                    if state.filter.is_empty() && !at_root {
-                        dir_up_header(ui, &mut dir);
-                    }
-                    let list = listing(ui, &mut search, &places, &dir, &state.filter);
-                    picked = draw_list(ui, source, last_id, &mut state, &list, &search);
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(DETAILS_WIDTH);
-                    ui.strong("Details");
-                    let selected = state.nav.selected.clone();
-                    match selected.filter(|path| search.takes(path)) {
-                        Some(path) => {
-                            if state.details.as_ref().is_none_or(|(of, _)| *of != path) {
-                                let library = place_of(&places, &path).map_or("—", |p| &p.name);
-                                let details = Arc::new(source.details(&path, library));
-                                state.details = Some((path, details));
-                            }
-                            if let Some((_, details)) = &state.details {
-                                draw_details(ui, details);
+                            let selected = state.filter.is_empty()
+                                && here.as_deref() == Some(place.root.as_path());
+                            let row = selectable_row(ui, selected, true, |ui| {
+                                truncating_label(ui, &place.name, egui::Sense::click())
+                            });
+                            if row.clicked() {
+                                dir = place.root.clone();
+                                state.filter.clear();
                             }
                         }
-                        None => {
-                            ui.weak("Select a preset to see its details.");
-                        }
-                    }
-                });
+                    });
+                manage = pill_button(ui, "Manage libraries…").clicked();
             });
-        },
-    );
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(LIST_WIDTH);
+                filter_field(ui, &mut state.filter, "Filter", LIST_WIDTH);
+                // The field takes its own Escape; this is the one pressed outside it.
+                if !state.filter.is_empty()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
+                    state.filter.clear();
+                }
+                let at_root = places.iter().any(|place| place.root == dir);
+                if state.filter.is_empty() && !at_root {
+                    dir_up_header(ui, &mut dir);
+                }
+                let list = listing(ui, &mut search, &places, &dir, &state.filter);
+                picked = draw_list(ui, source, last_id, &mut state, &list, &search);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(DETAILS_WIDTH);
+                ui.strong("Details");
+                let selected = state.nav.selected.clone();
+                match selected.filter(|path| search.takes(path)) {
+                    Some(path) => {
+                        if state.details.as_ref().is_none_or(|(of, _)| *of != path) {
+                            let library = place_of(&places, &path).map_or("—", |p| &p.name);
+                            let details = Arc::new(source.details(&path, library));
+                            state.details = Some((path, details));
+                        }
+                        if let Some((_, details)) = &state.details {
+                            draw_details(ui, details);
+                        }
+                    }
+                    None => {
+                        ui.weak("Select a preset to see its details.");
+                    }
+                }
+            });
+        });
+    });
     if search.is_indexing() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));

@@ -148,7 +148,9 @@ fn draw_instrument_window(
     }
     if !editor_visible_now && track.view.embedded_gui.is_none() {
         if let InstrumentSlot::Plugin(handle) = &track.slot {
-            forget_fitted_size(ctx, GROOVEBOX_FIT_KEY, Arc::as_ptr(handle) as usize);
+            for key in [GROOVEBOX_FIT_KEY, SOUNDFONT_FIT_KEY] {
+                forget_fitted_size(ctx, key, Arc::as_ptr(handle) as usize);
+            }
         }
         return outcome;
     }
@@ -243,6 +245,11 @@ fn draw_instrument_window(
                 BundledInstrumentKind::Winds => {
                     (Some(super::super::winds_ui::measure_panel_size()), Fixed)
                 }
+                // A typical file's; the panel then fits the window to its own.
+                BundledInstrumentKind::SoundFont => (
+                    Some(super::super::soundfont_ui::measure_panel_size()),
+                    Fixed,
+                ),
                 // Measured like TriadicSynth's.
                 BundledInstrumentKind::Luthier => {
                     let workshop =
@@ -394,11 +401,14 @@ fn draw_instrument_window(
     // the closure below for what "resolved" means here (either
     // an app-internal drop or real OS file drops), and
     // `apply_wrapper_bar`, after the whole loop, for how they're applied.
-    // A SoundFont is a kit to a Drum Kit's window and nothing to any other.
+    // A SoundFont is a kit to a Drum Kit's window, an instrument to the SoundFont Player's
+    // panel and nothing to any other.
+    let takes_sound_fonts = effective_tab != crate::WrapperTab::Generic
+        && bundled_kind.is_some_and(BundledInstrumentKind::takes_sound_fonts);
     let generic_drag_path = (!is_drumkit)
         .then_some(dragging_wav_path.as_deref())
         .flatten()
-        .filter(|path| !crate::file_kind::is_sound_font(path));
+        .filter(|path| takes_sound_fonts || !crate::file_kind::is_sound_font(path));
     // A file picked through the Sampler's "Browse for Sample": loaded
     // as the sample (`sampler_browses`).
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
@@ -509,6 +519,11 @@ fn draw_instrument_window(
                 }
             }
         }
+        let dropped_sound_font = bar
+            .dropped_files
+            .iter()
+            .position(|path| takes_sound_fonts && crate::file_kind::is_sound_font(path))
+            .map(|at| bar.dropped_files.remove(at));
         // The wrapper bar: `wrapper_first_tab` beside Generic, as in the effect
         // wrapper, or Generic alone for a plugin with neither a GUI nor a panel of ours.
         // A docked GUI covers anything egui paints below the bar.
@@ -672,6 +687,7 @@ fn draw_instrument_window(
                                             layer,
                                         );
                                     }),
+                                    dropped_sound_font.as_deref(),
                                 )
                             },
                         );

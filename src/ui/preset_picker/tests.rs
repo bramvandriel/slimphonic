@@ -391,6 +391,44 @@ fn a_reopened_song_shows_the_loaded_preset_and_the_arrow_steps_on_from_it() {
 /// The picker opens below the name box at the top of the synth window, so it must fit within
 /// the panel's own height or its foot falls outside the window.
 #[test]
+fn the_players_picker_lists_the_folders_that_hold_a_soundfont() {
+    with_temp_config_home(|| {
+        let pianos = TestDir::new("picker-pianos");
+        crate::soundfont::tests::sound(&pianos);
+        pianos.file("Upright.sfz", "<region> sample=a.wav key=60");
+        pianos.file("source.json", r#"{"licence":"CC0","maker":"FreePats"}"#);
+        let loops = TestDir::new("picker-loops");
+        crate::soundfont::tests::sound(&loops);
+        let entry = |name: &str, dir: &TestDir| crate::settings::SampleLibraryEntry {
+            name: name.to_string(),
+            path: dir.to_path_buf(),
+        };
+        let libraries = [entry("Loops", &loops), entry("Pianos", &pianos)];
+        crate::settings::save_sample_libraries(&libraries).unwrap();
+        let track = crate::audio::TrackHandle::new(1);
+        let source = crate::ui::soundfont_ui::SoundfontSource {
+            target: PresetTarget {
+                plugin_id: crate::BUNDLED_SOUNDFONT_ID,
+                controls: &[],
+                host: None,
+            },
+            track: &track,
+            info: Default::default(),
+        };
+        let w = Window::new(&source);
+        w.click("No SoundFont");
+        w.wait_for("Pianos");
+        assert!(w.shows("User"), "own versions");
+        w.click("Pianos");
+        w.click(&format!("{} Upright", icons::SOUND_FONT));
+        assert!(!w.shows("Loops"), "no SoundFont in it");
+        for detail in ["Sounds", "CC0", "FreePats"] {
+            assert!(w.shows(detail), "{detail}");
+        }
+    });
+}
+
+#[test]
 fn the_picker_fits_the_synth_panel() {
     with_temp_config_home(|| {
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);

@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::super::file_browser::{cached_listing, queue_sample_library_edits, FileTest};
-use super::super::library_dialog::{folder_name, LibraryEdit};
+use super::super::file_browser::{queue_sample_library_edits, FileTest};
+use super::super::library_dialog::LibraryEdit;
 use super::super::preset_picker::{Details, Libraries, More, PickerSource, Place};
-use super::super::preset_ui::{own_places, show_loaded, PresetTarget};
+use super::super::preset_ui::{
+    library_places, own_places, sample_libraries, show_loaded, sound_font_test, PresetTarget,
+};
 use super::{run_kit_work, KitWindow, KitWork};
-use crate::file_kind::{is_sound_font, FileKind};
+use crate::file_kind::FileKind;
 use crate::ui::icons;
 
 pub(crate) struct KitSource<'a> {
@@ -36,36 +38,21 @@ impl PickerSource for KitSource<'_> {
     /// can be managed.
     fn places(&self, ui: &egui::Ui) -> Vec<Place> {
         let mut places = own_places(self.target.plugin_id);
-        let place = |name: String, root, only_with_files| Place {
-            name,
-            root,
-            only_with_files,
-        };
         let bundled = bundled_kits();
         if bundled.is_dir() {
-            places.push(place("Bundled kits".to_string(), bundled, false));
+            places.push(Place {
+                name: "Bundled kits".to_string(),
+                root: bundled,
+                only_with_files: false,
+            });
         }
-        for library in crate::settings::load_sample_libraries() {
-            places.push(place(library.name, library.path, true));
-        }
-        // A folder per service; the half-downloaded ones lie in a hidden folder.
-        let downloads = crate::online_libraries::default_download_root();
-        let mut services: Vec<PathBuf> = cached_listing(ui, &downloads)
-            .iter()
-            .filter(|(_, is_dir)| *is_dir)
-            .map(|(path, _)| path.clone())
-            .collect();
-        crate::natural_order::sort_paths(&mut services);
-        for service in services {
-            places.push(place(folder_name(&service), service, true));
-        }
+        places.extend(library_places(ui));
         places
     }
 
     /// Kits are listed by their `.sfz`: an `.idf` cannot load without one.
     fn file_test(&self) -> FileTest {
-        let preset = self.target.file_test();
-        Arc::new(move |path| is_sound_font(path) || preset(path))
+        sound_font_test(&self.target)
     }
 
     fn start_dir(&self) -> PathBuf {
@@ -123,14 +110,7 @@ impl PickerSource for KitSource<'_> {
     }
 
     fn libraries(&self) -> Libraries {
-        Libraries {
-            title: "Sample Libraries",
-            noun: "sample",
-            rows: crate::settings::load_sample_libraries()
-                .into_iter()
-                .map(|l| (l.name, l.path))
-                .collect(),
-        }
+        sample_libraries()
     }
 
     fn edit_libraries(&self, ctx: &egui::Context, edits: Vec<LibraryEdit>) {

@@ -790,6 +790,7 @@ pub(super) fn draw_generic_panel(
                 ui.available_width(),
                 playable,
                 sounding,
+                &|_| None,
             );
         }
         let mut drawn = list.inner;

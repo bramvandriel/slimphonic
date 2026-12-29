@@ -20,11 +20,12 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::file_browser::FileTest;
+use super::file_browser::{cached_listing, FileTest};
 use super::icons;
-use super::library_dialog::LibraryEdit;
+use super::library_dialog::{folder_name, LibraryEdit};
 use super::preset_picker::{self, Details, Libraries, More, PickerSource, Place};
-use super::widgets::{dialog_popup_with, PILL_HEIGHT};
+use super::widgets::{callout, callout_size, dialog_popup_with, CalloutKind, PILL_HEIGHT};
+use crate::file_kind::is_sound_font;
 use crate::load_safety::LoadWarnings;
 use crate::param_undo::{load_state_as_user_edit, StateAccess};
 use crate::{effects, parameters, presets, settings};
@@ -268,6 +269,22 @@ pub(crate) fn take_init_done(ui: &egui::Ui, salt: usize) -> bool {
         .unwrap_or(false)
 }
 
+/// The size of the picker or Save dialog open under the bar `salt`: what a window smaller
+/// than they are has to make room for.
+pub(super) fn popup_size(ui: &egui::Ui, salt: usize) -> Option<egui::Vec2> {
+    let last_id = egui::Id::new((salt, "preset_last"));
+    let save_id = egui::Id::new((salt, "preset_save_open"));
+    let save_open = ui.memory(|m| m.data.get_temp::<bool>(save_id)) == Some(true);
+    let area = if preset_picker::is_open(ui, last_id) {
+        preset_picker::area_id(last_id)
+    } else if save_open {
+        save_id.with("area")
+    } else {
+        return None;
+    };
+    ui.memory(|m| m.area_rect(area)).map(|rect| rect.size())
+}
+
 /// The bar itself: arrows around the name box, a line of info, Init and
 /// Save. Returns the row's own rect so the panel can add its height back
 /// into its total measured size (it's drawn outside the `ScrollArea` whose
@@ -307,14 +324,20 @@ pub(crate) fn preset_bar(
             .on_hover_text(crate::texts::text("preset.previous"));
         ui.spacing_mut().button_padding.x = padding;
         let loaded = shown(target).0;
+        let status = source.status(ui);
         let name = loaded.as_ref().map(|last| last.name());
-        let mut name_box = super::widgets::pill_sized(
+        let name = name.or(status.unloaded_name);
+        let filling = loading_share(ui, last_id, status.loading).map(|share| {
+            let shade = super::tracks::dark(ui.visuals().selection.bg_fill);
+            (share, shade)
+        });
+        let mut name_box = super::widgets::pill_filling(
             ui,
             name.as_deref().unwrap_or("No preset"),
             egui::vec2(NAME_WIDTH, PILL_HEIGHT),
             preset_picker::is_open(ui, last_id),
             crate::theme::palette().daw_accent,
-            true,
+            filling,
         );
         if let Some(name) = name {
             name_box = name_box.on_hover_text(name); // not a text: the preset's own name
@@ -337,7 +360,10 @@ pub(crate) fn preset_bar(
         if nothing_to_step {
             preset_picker::open(ui, source, last_id);
         }
-        info_slot(ui, loaded.map(|loaded| loaded.info()).unwrap_or_default());
+        let info = status
+            .info
+            .unwrap_or_else(|| loaded.map(|loaded| loaded.info()).unwrap_or_default());
+        info_slot(ui, info, status.mark, salt);
         if cell_button(ui, "Init", BAR_CELL)
             .on_hover_text(crate::texts::text("preset.reset_all"))
             .clicked()
@@ -403,20 +429,46 @@ const INFO_WIDTH: f32 = 130.0;
 /// The whole bar: the arrows around the name box, the info, Init and Save.
 pub(crate) const BAR_WIDTH: f32 = 3.0 * BAR_CELL + 4.0 * BAR_GAP + NAME_WIDTH + INFO_WIDTH;
 
-fn info_slot(ui: &mut egui::Ui, info: String) {
+/// A load shows in the name box only once it takes this long, seconds.
+const LOADING_AFTER: f64 = 0.2;
+
+/// The share of the name box to fill for a load `share` of the way.
+fn loading_share(ui: &egui::Ui, last_id: egui::Id, share: Option<f32>) -> Option<f32> {
+    let since_id = last_id.with("loading_since");
+    let Some(share) = share else {
+        ui.memory_mut(|m| m.data.remove::<f64>(since_id));
+        return None;
+    };
+    let now = ui.input(|i| i.time);
+    let since = ui.memory_mut(|m| *m.data.get_temp_mut_or_insert_with(since_id, || now));
+    crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
+    (now - since >= LOADING_AFTER).then_some(share)
+}
+
+fn info_slot(ui: &mut egui::Ui, info: String, mark: Option<(CalloutKind, String)>, salt: usize) {
     let size = egui::vec2(INFO_WIDTH, PILL_HEIGHT);
-    let (rect, slot) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut room = INFO_WIDTH;
+    if let Some((kind, text)) = mark {
+        let width = callout_size(ui, kind).x;
+        room -= width + BAR_GAP;
+        let cell = egui::Rect::from_min_max(egui::pos2(rect.right() - width, rect.top()), rect.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell));
+        callout(&mut child, (salt, "bar_mark"), kind, &text);
+    }
     if info.is_empty() {
         return;
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().weak_text_color();
     let mut job = egui::text::LayoutJob::simple_singleline(info.clone(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(INFO_WIDTH);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let galley = ui.painter().layout_job(job);
     let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, color);
-    slot.on_hover_text(info); // not a text: the preset's own category and author
+    let text = egui::Rect::from_min_size(rect.min, egui::vec2(room, rect.height()));
+    ui.interact(text, ui.id().with("bar_info"), egui::Sense::hover())
+        .on_hover_text(info); // not a text: what the line itself says
 }
 
 /// A bar button exactly `width` wide.
@@ -436,6 +488,46 @@ fn listed_place(name: &str, root: PathBuf) -> Place {
         root,
         only_with_files: false,
     }
+}
+
+/// The sample libraries and the online download folders, each listed once it holds a file the
+/// picker takes.
+pub(super) fn library_places(ui: &egui::Ui) -> Vec<Place> {
+    let place = |name, root| Place {
+        name,
+        root,
+        only_with_files: true,
+    };
+    let libraries = settings::load_sample_libraries().into_iter();
+    let mut places: Vec<Place> = libraries.map(|lib| place(lib.name, lib.path)).collect();
+    // A folder per service; the half-downloaded ones lie in a hidden folder.
+    let downloads = crate::online_libraries::default_download_root();
+    let mut services: Vec<PathBuf> = cached_listing(ui, &downloads)
+        .iter()
+        .filter(|(_, is_dir)| *is_dir)
+        .map(|(path, _)| path.clone())
+        .collect();
+    crate::natural_order::sort_paths(&mut services);
+    places.extend(services.into_iter().map(|at| place(folder_name(&at), at)));
+    places
+}
+
+/// The sample libraries, as "Manage libraries…" edits them.
+pub(super) fn sample_libraries() -> Libraries {
+    Libraries {
+        title: "Sample Libraries",
+        noun: "sample",
+        rows: settings::load_sample_libraries()
+            .into_iter()
+            .map(|l| (l.name, l.path))
+            .collect(),
+    }
+}
+
+/// SoundFonts beside `target`'s own presets.
+pub(super) fn sound_font_test(target: &PresetTarget<'_>) -> FileTest {
+    let preset = target.file_test();
+    Arc::new(move |path| is_sound_font(path) || preset(path))
 }
 
 /// Factory (when it exists) and the always-present User folder.
