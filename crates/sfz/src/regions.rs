@@ -310,12 +310,19 @@ fn add_fades(r: &SfzRegion, region: &mut engine::Region, made: &mut Fades) {
         let curve = made
             .entry(key)
             .or_insert_with(|| Arc::new(fade_curve(f.out, f.lo, f.hi, gain)));
+        // A note's own velocity and key stand still and take no glide.
+        let by_note = matches!(f.cc, VELOCITY_CC | KEY_CC);
         region.routes.push(engine::Route {
             curve: Some(curve.clone()),
+            smooth: if by_note { 0.0 } else { XFADE_SMOOTH_SECS },
             ..engine::Route::new(f.cc, Target::Amplitude, 1.0)
         });
     }
 }
+
+/// The time constant of a crossfade's glide by controller, on top of the ramp
+/// to a step, without which it zips: tuned by measurement to sfizz.
+const XFADE_SMOOTH_SECS: f32 = 0.01;
 
 /// What `amplfo`, `pitchlfo` and `fillfo` move.
 const LFO_TARGETS: [Target; 3] = [Target::Gain, Target::Pitch, Target::Cutoff(0)];

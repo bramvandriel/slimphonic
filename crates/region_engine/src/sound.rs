@@ -173,9 +173,24 @@ impl Playback {
         !head.looping && (head.position >= self.end as f64 || head.position.is_nan())
     }
 
+    /// Whether the region's last frame is silence: a voice that runs out there
+    /// ends without a click.
+    pub fn ends_at_zero(&self, data: &SoundData) -> bool {
+        if self.end <= self.start {
+            return true;
+        }
+        let at = (self.end as usize - 1) * data.channels;
+        let last = at..at + data.channels;
+        match &data.frames {
+            Frames::Int(s) => s[last].iter().all(|&x| x == 0),
+            Frames::Float(s) => s[last].iter().all(|&x| x == 0.0),
+        }
+    }
+
     /// Writes the frames a voice at `head` hears, from `before` frames ahead
     /// of the playhead on: loop wraps and crossfade resolved, 0 before the
-    /// region's start and past its end. A mono sound leaves `right` silent.
+    /// region's start, its last frame held past its end. A mono sound leaves
+    /// `right` silent.
     pub fn fill(
         &self,
         data: &SoundData,
@@ -229,6 +244,8 @@ impl Playback {
                 _ if at < self.start && !head.wrapped => (None, self.start, false),
                 Some(lp) if head.looping => (Some(at), lp.end, true),
                 _ if at < self.end => (Some(at), self.end, false),
+                // Past the end its last frame holds.
+                _ if self.end > self.start => (Some(self.end - 1), self.end, false),
                 _ => (None, i64::MAX, false),
             };
             let run = (stop - frame.unwrap_or(at)).min((wanted - done) as i64) as usize;

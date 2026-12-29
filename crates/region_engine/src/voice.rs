@@ -5,7 +5,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use envelope::{shape_curve_inverse, AdsrParams, Envelope, Fall, Stage};
+use envelope::{shape_curve_inverse, AdsrParams, Envelope, Fall, Stage, MIN_EXP_STAGE_SECS};
 use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
@@ -184,6 +184,8 @@ pub(crate) struct Voice {
     fade_rate: f64,
     fade_step: f64,
     fade_left: u32,
+    /// The sound has run out and its last frame holds while the voice fades.
+    holds: bool,
     pub off: Option<Off>,
     pub done: bool,
 }
@@ -252,7 +254,8 @@ fn envelope_params(eg: &Eg, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f3
     };
     // `ampeg_decay` is the time to the bottom of the fall; the envelope takes
     // the time to the sustain.
-    let mut decay = at(s.decay, v.decay, decay_by);
+    // The shortest fall is one of the whole, as sfizz has it.
+    let mut decay = at(s.decay, v.decay, decay_by).max(MIN_EXP_STAGE_SECS);
     if sustain > 0.0 {
         decay *= match eg.shapes {
             Some([_, shape, _]) => shape_curve_inverse(1.0 - sustain, shape),
@@ -276,6 +279,7 @@ fn envelope_params(eg: &Eg, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f3
         exp_depth: depth,
         release_follows_held: false,
         end_at_zero_sustain: true,
+        floor_decay: false,
         ..AdsrParams::DEFAULT
     };
     (params, at(s.delay, v.delay, delay))
@@ -453,6 +457,7 @@ impl Voice {
             fade_rate: 1.0,
             fade_step: 0.0,
             fade_left: 0,
+            holds: false,
             off: None,
             // A pan or gain that is no number must not reach the mix.
             done: !matrix.iter().all(|m| m.is_finite()),
@@ -745,8 +750,8 @@ impl Voice {
             let base = self.head.position.floor();
             let mut played = 0;
             while played < n && !self.done {
-                if self.playback.ended(&self.head) {
-                    self.done = true;
+                self.run_out(data);
+                if self.done {
                     break;
                 }
                 let whole = self.head.position.floor();
@@ -819,9 +824,25 @@ impl Voice {
             if self.phase == 0 && played > 0 {
                 self.advance_lfos(region, CELL);
             }
-            if (self.phase == 0 && self.env.is_idle()) || self.playback.ended(&self.head) {
+            self.run_out(data);
+            if self.phase == 0 && self.env.is_idle() {
                 self.done = true;
             }
+        }
+    }
+
+    /// Once the playhead has run off the sound: the voice ends, or, where the
+    /// sound does not end at zero, holds its last frame and fades, as sfizz
+    /// does, so that it is not cut dead.
+    fn run_out(&mut self, data: &SoundData) {
+        if self.holds || !self.playback.ended(&self.head) {
+            return;
+        }
+        if self.playback.ends_at_zero(data) {
+            self.done = true;
+        } else {
+            self.holds = true;
+            self.fade_over(OFF_SECS, SFZ_OFF_SHAPE);
         }
     }
 }

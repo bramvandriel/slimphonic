@@ -39,6 +39,10 @@ pub struct AdsrParams {
     /// A Decay that ends at Sustain 0 ends the envelope, instead of holding
     /// silence until the note-off.
     pub end_at_zero_sustain: bool,
+    /// An exponential or shaped Decay lasts [`MIN_EXP_STAGE_SECS`] at least,
+    /// as a Release does. Off where the caller has put that floor on the whole
+    /// fall, of which `decay_secs` is only the way to the Sustain, as in SFZ.
+    pub floor_decay: bool,
 }
 
 /// How an envelope's Decay and Release fall.
@@ -107,7 +111,11 @@ pub fn envelope_curve_inverse(y: f32, tension: f32) -> f32 {
 /// How long the Decay takes to reach the sustain, in seconds: its time,
 /// whichever way it falls.
 pub fn decay_stage_secs(p: &AdsrParams) -> f32 {
-    falling_stage_secs(p.decay_secs, p.fall)
+    if p.floor_decay {
+        falling_stage_secs(p.decay_secs, p.fall)
+    } else {
+        min_stage_secs(p.decay_secs)
+    }
 }
 
 /// The Decay's level `u` of its time (`p.decay_secs`) in, `u` in `0..=1`.
@@ -197,6 +205,7 @@ impl AdsrParams {
         exp_depth: EXP_DEPTH,
         release_follows_held: true,
         end_at_zero_sustain: false,
+        floor_decay: true,
     };
 }
 

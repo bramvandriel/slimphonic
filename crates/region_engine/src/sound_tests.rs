@@ -88,8 +88,11 @@ impl Reader {
         };
         let Some((from, to, fade)) = looped else {
             let first = if wrapped { 0 } else { self.start };
+            // Past the end the last frame holds.
             return if at >= first && at < self.end {
                 data(at)
+            } else if at >= self.end && self.end > self.start {
+                data(self.end - 1)
             } else {
                 0.0
             };

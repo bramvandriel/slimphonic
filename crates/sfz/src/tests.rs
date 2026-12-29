@@ -1556,10 +1556,30 @@ fn a_crossfade_by_controller_moves_a_sounding_note_without_a_step() {
     note(&mut e, 60, 100);
     assert_eq!(heard(&mut e, 500)[499], 0.0);
     controller(&mut e, 1, 127);
-    let after = heard(&mut e, 1_000);
-    assert!((after[999] / FULL - 1.0).abs() < 1e-3);
+    let after = heard(&mut e, 6_000);
+    // A glide of 10 ms on top of the ramp: a value 10 ms on is on its way.
+    let on_the_way = after[479] / FULL;
+    assert!((0.4..0.75).contains(&on_the_way), "{on_the_way}");
+    assert!((after[5_999] / FULL - 1.0).abs() < 1e-3);
     let step = after.windows(2).map(|w| (w[1] - w[0]).abs());
     assert!(step.fold(0.0, f32::max) < 0.01);
+}
+
+#[test]
+fn a_decays_shortest_time_is_one_of_the_whole_fall() {
+    // To half: ln 2 of the 90 dB, so 321 frames of 4_800; no decay at all is
+    // 10 ms too, 33 frames, which a stage's 1 ms makes 48.
+    for (decay, frames) in [("0.1", 321), ("0", 48)] {
+        let mut e = player(
+            &format!("<region> sample=a.wav ampeg_decay={decay} ampeg_sustain=50"),
+            false,
+        );
+        note(&mut e, 60, 127);
+        let out = heard(&mut e, 1_000);
+        let reached = out.iter().position(|x| *x <= 0.5001 * FULL).unwrap();
+        // Within the two cells it is stepped and ramped in.
+        assert!(reached.abs_diff(frames) <= 32, "{decay}: {reached}");
+    }
 }
 
 /// The speed a ramp is read at over the 500 frames from `from` on.
