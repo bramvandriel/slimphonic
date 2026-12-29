@@ -35,7 +35,8 @@ impl Reader {
         let clamp = |frame: u64| frame.min(len as u64) as i64;
         let end = clamp(sound.frames.end);
         let start = clamp(sound.frames.start).min(end);
-        let (from, to) = (clamp(sound.loop_frames.start), clamp(sound.loop_frames.end));
+        let from = clamp(sound.loop_frames.start);
+        let to = clamp(sound.loop_frames.end).min(end);
         let loops = matches!(sound.loop_mode, LoopMode::Continuous | LoopMode::Sustain);
         let fade = (f64::from(sound.loop_crossfade) * f64::from(RATE)).round() as i64;
         Reader {
@@ -43,7 +44,7 @@ impl Reader {
             channels,
             start,
             end,
-            looped: (loops && to - from >= 2 && to <= end && to > start)
+            looped: (loops && to - from >= 2 && to > start)
                 .then(|| (from, to, fade.clamp(0, from.min(to - from)))),
             sustain: sound.loop_mode == LoopMode::Sustain,
             played: start,
@@ -63,10 +64,13 @@ impl Reader {
     }
 
     fn advance(&mut self, by: i64, released: bool) {
+        let before = self.played;
         self.played += by;
-        if let Some((_, to, fade)) = self.looped {
+        if let Some((from, to, fade)) = self.looped {
             let at = self.position();
-            if released && self.sustain && self.left.is_none() && at < to - fade {
+            let lap = |p: i64| if p >= to { (p - from) / (to - from) } else { 0 };
+            let jumped = lap(self.played) > lap(before);
+            if released && self.sustain && self.left.is_none() && (jumped || at < to - fade) {
                 self.left = Some((self.played, at));
             }
         }
@@ -102,8 +106,9 @@ impl Reader {
         if frame < to - fade {
             return data(frame);
         }
-        let t = (frame - (to - fade)) as f32 / fade as f32 * std::f32::consts::FRAC_PI_2;
-        data(frame) * t.cos() + data(frame - (to - from)) * t.sin()
+        let t = (frame - (to - fade)) as f32 / fade as f32 * std::f32::consts::PI;
+        let later = (1.0 + t.cos()) / 2.0;
+        data(frame) * later + data(frame - (to - from)) * (1.0 - later)
     }
 }
 
@@ -154,23 +159,25 @@ fn filling_a_buffer_reads_what_a_frame_by_frame_reader_reads() {
         let mut released = false;
         for step in 0..40 {
             assert_eq!(head.position, reader.position() as f64, "{case}/{step}");
-            let from = reader.position() - i64::from(rng.next_below(9));
+            let before = rng.next_below(9) as usize;
+            let from = reader.position() - before as i64;
             let wanted = 1 + rng.next_below(40) as usize;
             let (mut left, mut right) = ([9.0; 40], [9.0; 40]);
-            let filled = playback.fill(
+            playback.fill(
                 &data,
                 &head,
-                from,
+                before,
                 &mut left[..wanted],
                 &mut right[..wanted],
             );
-            assert_eq!(filled, channels);
             for k in 0..40 {
                 let expect = |channel: i64| {
-                    if k < wanted && channel < channels as i64 {
+                    if k >= wanted {
+                        9.0
+                    } else if channel < channels as i64 {
                         reader.frame(from + k as i64, channel)
                     } else {
-                        9.0
+                        0.0
                     }
                 };
                 let what = format!("{case}/{step}/{k} {sound:?} from {from} released {released}");
@@ -231,12 +238,15 @@ fn nonsense_loop_points_and_data_are_harmless() {
             for fade in [f32::NAN, f32::INFINITY, -1.0, 1e30] {
                 let sound = sound(region, LoopMode::Continuous, lp, fade);
                 let playback = Playback::new(&sound, &data);
-                let mut head = playback.playhead();
-                head.position += 1e12;
-                playback.wrap(&mut head, false);
-                let (mut left, mut right) = ([0.0; 8], [0.0; 8]);
-                playback.fill(&data, &head, -4, &mut left, &mut right);
-                assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+                let inf = f64::INFINITY;
+                for position in [1e12, 1e300, inf, -1e300, -inf, f64::NAN] {
+                    let mut head = playback.playhead();
+                    head.position = position;
+                    playback.wrap(&mut head, false);
+                    let (mut left, mut right) = ([0.0; 8], [0.0; 8]);
+                    playback.fill(&data, &head, 4, &mut left, &mut right);
+                    assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+                }
             }
         }
     }
@@ -257,8 +267,7 @@ fn reading_a_sound_neither_allocates_nor_frees() {
     let mut head = playback.playhead();
     let (mut left, mut right) = ([0.0; 40], [0.0; 40]);
     for step in 0..40 {
-        let from = head.position as i64 - 4;
-        playback.fill(&data, &head, from, &mut left, &mut right);
+        playback.fill(&data, &head, 4, &mut left, &mut right);
         head.position += 16.0;
         playback.wrap(&mut head, step > 30);
     }

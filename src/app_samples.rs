@@ -1122,7 +1122,7 @@ impl SlimphonicApp {
                     return false;
                 }
             };
-        // Only metadata: a non-WAV or an unreadable header is not a problem.
+        // Only metadata: a file without it or an unreadable header is not a problem.
         let meta = match read_wav_meta(path) {
             Ok(meta) => meta,
             Err(e) => {
@@ -1458,8 +1458,9 @@ pub(crate) fn sample_tempo_of(
     .map(|(bpm, _)| bpm)
 }
 
-/// `path`'s WAV metadata, `None` for a file that is not a readable WAV, behind the
-/// `catch_unwind` backstop: `Err` only if the reader panicked on a crafted file.
+/// `path`'s metadata (a WAV's, or what a FLAC kept of one), `None` for a file that is
+/// neither, behind the `catch_unwind` backstop: `Err` only if the reader panicked on a
+/// crafted file.
 fn read_wav_meta(path: &Path) -> Result<Option<wav_meta::WavMeta>, String> {
     crate::load_safety::load_guarded(|| Ok(wav_meta::read(path).ok()))
 }

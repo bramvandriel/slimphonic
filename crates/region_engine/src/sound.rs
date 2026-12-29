@@ -114,15 +114,16 @@ pub struct Playhead {
 }
 
 impl Playback {
-    /// A loop shorter than 2 frames, ending past the region's frames or not
-    /// past their start, is no loop.
+    /// A loop ending past the region's frames stops there; one shorter than 2
+    /// frames, or not ending past their start, is none.
     pub fn new(sound: &Sound, data: &SoundData) -> Self {
         let clamp = |frame: u64| frame.min(data.len as u64) as i64;
         let end = clamp(sound.frames.end);
         let start = clamp(sound.frames.start).min(end);
         let loops = matches!(sound.loop_mode, LoopMode::Continuous | LoopMode::Sustain);
-        let (from, to) = (clamp(sound.loop_frames.start), clamp(sound.loop_frames.end));
-        let looped = (loops && to - from >= 2 && to <= end && to > start).then(|| {
+        let from = clamp(sound.loop_frames.start);
+        let to = clamp(sound.loop_frames.end).min(end);
+        let looped = (loops && to - from >= 2 && to > start).then(|| {
             let wanted = f64::from(sound.loop_crossfade) * f64::from(data.sample_rate);
             // As f64 to i64 saturates and takes NaN to 0.
             let fade = (wanted.round() as i64).clamp(0, from.min(to - from));
@@ -150,39 +151,44 @@ impl Playback {
     }
 
     /// Takes the playhead back into the loop once it has passed the loop end.
-    /// A released `loop_sustain` leaves the loop here, but not from within the
-    /// crossfade, where that would click: it goes round once more first.
+    /// A released `loop_sustain` leaves the loop here: before the crossfade,
+    /// or else at the jump back, not from within it, where that would click.
     pub fn wrap(&self, head: &mut Playhead, released: bool) {
         let Some(lp) = self.looped.filter(|_| head.looping) else {
             return;
         };
-        if head.position >= lp.end as f64 {
+        let jumped = head.position >= lp.end as f64;
+        if jumped {
             head.position =
                 lp.start as f64 + (head.position - lp.start as f64).rem_euclid(lp.len() as f64);
             head.wrapped = true;
         }
-        if released && self.until_release && head.position < (lp.end - lp.fade) as f64 {
+        if released && self.until_release && (jumped || head.position < (lp.end - lp.fade) as f64) {
             head.looping = false;
         }
     }
 
-    /// True once the playhead has run off the region's end.
+    /// True once the playhead has run off the region's end, or is no number.
     pub fn ended(&self, head: &Playhead) -> bool {
-        !head.looping && head.position >= self.end as f64
+        !head.looping && (head.position >= self.end as f64 || head.position.is_nan())
     }
 
-    /// Writes the frames a voice at `head` hears from frame `from` on (a few
-    /// before the playhead up to a few after it): loop wraps and crossfade
-    /// resolved, 0 before the region's start and past its end. Returns the
-    /// channels written; a mono sound leaves `right` alone.
+    /// Writes the frames a voice at `head` hears, from `before` frames ahead
+    /// of the playhead on: loop wraps and crossfade resolved, 0 before the
+    /// region's start and past its end. A mono sound leaves `right` silent.
     pub fn fill(
         &self,
         data: &SoundData,
         head: &Playhead,
-        from: i64,
+        before: usize,
         left: &mut [f32],
         right: &mut [f32],
-    ) -> usize {
+    ) {
+        // Far enough out to stay silent, near enough never to overflow.
+        const REACH: i64 = 1 << 40;
+        let from = (head.position.floor() as i64).clamp(-REACH, REACH) - before as i64;
+        left.fill(0.0);
+        right.fill(0.0);
         match &data.frames {
             Frames::Int(s) => {
                 let to_f32 = |x: i16| f32::from(x) * (1.0 / 32768.0);
@@ -190,7 +196,6 @@ impl Playback {
             }
             Frames::Float(s) => self.runs(s, data.channels, |x| x, head, from, left, right),
         }
-        data.channels
     }
 
     /// Cuts the wanted frames into runs that are consecutive in the sound, so
@@ -217,19 +222,12 @@ impl Playback {
             // The frame of the sound that `at` is (`None`: silence), where
             // that run ends, and whether it is heard as part of the loop.
             let (frame, stop, in_loop) = match self.looped {
-                Some(lp) if head.wrapped && at < lp.start => {
-                    let frame = lp.end - 1 - (lp.start - 1 - at).rem_euclid(lp.len());
+                Some(lp) if (head.wrapped && at < lp.start) || (head.looping && at >= lp.end) => {
+                    let frame = lp.start + (at - lp.start).rem_euclid(lp.len());
                     (Some(frame), lp.end, true)
                 }
                 _ if at < self.start && !head.wrapped => (None, self.start, false),
-                Some(lp) if head.looping => {
-                    let frame = if at < lp.end {
-                        at
-                    } else {
-                        lp.start + (at - lp.start) % lp.len()
-                    };
-                    (Some(frame), lp.end, true)
-                }
+                Some(lp) if head.looping => (Some(at), lp.end, true),
                 _ if at < self.end => (Some(at), self.end, false),
                 _ => (None, i64::MAX, false),
             };
@@ -237,10 +235,6 @@ impl Playback {
             let out = done..done + run;
             done += run;
             let Some(frame) = frame else {
-                left[out.clone()].fill(0.0);
-                if channels == 2 {
-                    right[out].fill(0.0);
-                }
                 continue;
             };
             let first = frame as usize * channels;
@@ -258,13 +252,14 @@ impl Playback {
             let Some(lp) = self.looped.filter(|lp| in_loop && lp.fade > 0) else {
                 continue;
             };
-            // Equal power: towards the loop end the frames one loop earlier,
-            // those leading up to the loop start, take over.
+            // sfizz's S-curve: towards the loop end the frames one loop
+            // earlier, those leading up to the loop start, take over.
             let zone = lp.end - lp.fade;
             for k in (zone - frame).max(0) as usize..run {
                 let at = frame + k as i64;
                 let t = (at - zone) as f32 / lp.fade as f32;
-                let (gain_in, gain_out) = (t * std::f32::consts::FRAC_PI_2).sin_cos();
+                let gain_in = 0.5 - 0.5 * (t * std::f32::consts::PI).cos();
+                let gain_out = 1.0 - gain_in;
                 let earlier = (at - lp.len()) as usize * channels;
                 let i = out.start + k;
                 left[i] = left[i] * gain_out + to_f32(samples[earlier]) * gain_in;

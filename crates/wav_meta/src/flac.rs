@@ -5,8 +5,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::riff::{RiffError, MAX_CHUNKS};
-use crate::{add_smpl, too_large, u32_at, WavMeta, CUT_SHORT, MAX_META_CHUNK};
+use crate::riff::{Chunk, RiffError, MAX_CHUNKS};
+use crate::{add_smpl, payload, too_large, u32_at, WavMeta, CUT_SHORT};
 
 const STREAMINFO: u8 = 0;
 const APPLICATION: u8 = 2;
@@ -33,7 +33,7 @@ pub(crate) fn read<R: Read + Seek>(r: &mut R) -> Result<WavMeta, RiffError> {
         }
         match head[0] & 0x7f {
             STREAMINFO if size >= 34 => stream_info(r, &mut meta)?,
-            APPLICATION if size as usize >= RIFF_HEAD => riff_block(r, size, &mut meta)?,
+            APPLICATION if size as usize >= RIFF_HEAD => riff_block(r, at, size, &mut meta)?,
             _ => {}
         }
         at += u64::from(size);
@@ -57,8 +57,14 @@ fn stream_info<R: Read>(r: &mut R, meta: &mut WavMeta) -> Result<(), RiffError> 
     Ok(())
 }
 
-/// An `APPLICATION` block of `size` bytes, read if it holds the first `smpl`.
-fn riff_block<R: Read>(r: &mut R, size: u32, meta: &mut WavMeta) -> Result<(), RiffError> {
+/// An `APPLICATION` block of `size` bytes at `at`, read if it holds the first
+/// `smpl`.
+fn riff_block<R: Read + Seek>(
+    r: &mut R,
+    at: u64,
+    size: u32,
+    meta: &mut WavMeta,
+) -> Result<(), RiffError> {
     let mut head = [0u8; RIFF_HEAD];
     r.read_exact(&mut head)?;
     if meta.smpl.is_some() || &head[..8] != b"riffsmpl" {
@@ -70,12 +76,14 @@ fn riff_block<R: Read>(r: &mut R, size: u32, meta: &mut WavMeta) -> Result<(), R
         meta.warnings.push(CUT_SHORT.to_string());
         wanted = room;
     }
-    if wanted > MAX_META_CHUNK {
-        meta.warnings.push(too_large("sampler"));
-        return Ok(());
+    let chunk = Chunk {
+        id: *b"smpl",
+        offset: at + RIFF_HEAD as u64,
+        size: wanted,
+    };
+    match payload(r, &chunk)? {
+        Some(b) => add_smpl(meta, &b),
+        None => meta.warnings.push(too_large("sampler")),
     }
-    let mut b = vec![0u8; wanted as usize];
-    r.read_exact(&mut b)?;
-    add_smpl(meta, &b);
     Ok(())
 }
