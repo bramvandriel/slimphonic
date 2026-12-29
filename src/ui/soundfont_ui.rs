@@ -13,6 +13,7 @@ use eframe::egui;
 
 use super::file_browser::{queue_sample_library_edits, read_sound_font, FileTest};
 use super::library_dialog::LibraryEdit;
+use super::pace::{keep_moving, Pace};
 use super::panel_probe::{probe_controls_from, PerScale};
 use super::preset_picker::{BarStatus, Details, Libraries, More, PickerSource, Place};
 use super::preset_ui::{
@@ -52,6 +53,8 @@ const SWITCH_CHARS: usize = 9;
 const SCROLLBAR_HEIGHT: f32 = 8.0;
 /// Missing sounds the (i) mark names.
 const MISSING_SHOWN: usize = 10;
+/// How long frames go on after a load, seconds.
+const SETTLE_SECS: f64 = 0.5;
 
 /// What the panel shows.
 #[derive(Debug, Default, PartialEq)]
@@ -297,6 +300,10 @@ pub(crate) struct SoundfontSource<'a> {
     pub(crate) info: Arc<SoundfontInfo>,
 }
 
+fn settling_id(track: &crate::audio::TrackHandle) -> egui::Id {
+    egui::Id::new(("soundfont_settling", std::ptr::from_ref(track) as usize))
+}
+
 /// The licence and maker the `source.json` beside `path` states.
 fn credit(path: &Path) -> [Option<String>; 2] {
     use std::io::Read;
@@ -378,10 +385,9 @@ impl SoundfontSource<'_> {
         let Some(host) = self.target.host else {
             return;
         };
-        let before = host.save_state();
         let loaded = read_sound_font(path)
             .and_then(|font| font.sound())
-            .and_then(|_| soundfont::load(self.track, path));
+            .and_then(|_| soundfont::pick(host, self.track, path));
         if let Err(why) = loaded {
             let name = file_name(path).unwrap_or_default();
             host.report(texts::fill(
@@ -390,10 +396,16 @@ impl SoundfontSource<'_> {
             ));
             return;
         }
-        if let Some(before) = before {
-            host.state_replaced(before);
-        }
         show_loaded(&self.target, path);
+    }
+
+    /// Frames go on for a moment from now: a finished load's keys, switches and missing sounds
+    /// follow it, with no input to ask for them.
+    fn keep_settling(&self, ui: &egui::Ui) {
+        let id = settling_id(self.track);
+        let now = ui.input(|i| i.time);
+        ui.memory_mut(|m| m.data.insert_temp(id, now));
+        keep_moving(ui.ctx(), Pace::Motion);
     }
 }
 
@@ -423,6 +435,7 @@ impl PickerSource for SoundfontSource<'_> {
         } else {
             self.target.load(ui, path);
         }
+        self.keep_settling(ui);
     }
 
     fn status(&self, ui: &egui::Ui) -> BarStatus {
@@ -501,6 +514,15 @@ pub(crate) fn draw_panel(
         track,
         info: soundfont::info(track).unwrap_or_default(),
     };
+    if source.info.loading.is_some() {
+        source.keep_settling(ui);
+    } else {
+        let now = ui.input(|i| i.time);
+        let since: Option<f64> = ui.memory(|m| m.data.get_temp(settling_id(track)));
+        if since.is_some_and(|since| now - since < SETTLE_SECS) {
+            keep_moving(ui.ctx(), Pace::Motion);
+        }
+    }
     if let Some(path) = dropped {
         source.load(ui, path);
     }

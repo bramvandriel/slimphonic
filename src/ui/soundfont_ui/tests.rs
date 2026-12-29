@@ -263,6 +263,42 @@ fn a_pick_is_one_undo_step_that_brings_the_name_and_the_knobs_back() {
     assert!(knob("Bow"), "the knob's name is back");
     assert!(undo.undo(controls, Some(&host)));
     assert_eq!(host.bar_snapshot(), BarSnapshot::default());
+
+    // Init puts the knobs back to the file's own values and keeps the file.
+    soundfont::load(&track, &second).expect("asked");
+    settle(&mut app, &mut driver, idx, |i| i.path == second);
+    let level = find_control(controls, "Level").expect("Level");
+    crate::parameters::apply_user_edit(level, -6.0);
+    let source = SoundfontSource {
+        target: PresetTarget {
+            plugin_id: crate::BUNDLED_SOUNDFONT_ID,
+            controls,
+            host: Some(&host),
+        },
+        track: &track,
+        info: Arc::default(),
+    };
+    let draw = |events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                preset_bar(ui, &source, 3, None);
+            });
+        });
+        out.shapes
+    };
+    let at = find_text(&draw(Vec::new()), "Init").expect("Init").center();
+    let button = |pressed| button_event(at, egui::PointerButton::Primary, pressed);
+    draw(vec![egui::Event::PointerMoved(at)]);
+    draw(vec![button(true)]);
+    draw(vec![button(false)]);
+    assert_eq!(level.value.get(), 0.0);
+    assert_eq!(host.bar_snapshot().name(), "Init");
+    let kept = settle(&mut app, &mut driver, idx, |_| true);
+    assert_eq!(kept.path, second);
 }
 
 #[test]
