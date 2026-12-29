@@ -1,0 +1,16 @@
+[package]
+name = "region_engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace root: referenced by path from the bundled plugins,
+# which are separate Cargo projects.
+[workspace]
+
+[dependencies]
+xorshift = { path = "../xorshift" }
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
