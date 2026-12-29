@@ -592,6 +592,10 @@ pub struct SfzInstrument {
     /// Starting controller values (`set_ccN`, `set_hdccN`, in 0..127) in
     /// file order; a controller with none starts at 0.
     pub cc_defaults: Vec<(u16, f32)>,
+    /// Whether an opcode's name ends in `cc7` or `cc10`, a label's included:
+    /// the file then owns volume or pan, as sfizz has it.
+    pub owns_cc7: bool,
+    pub owns_cc10: bool,
     /// `label_ccN` and `label_keyN`.
     pub cc_labels: BTreeMap<u16, String>,
     pub key_labels: BTreeMap<u8, String>,
@@ -1039,6 +1043,8 @@ fn parse_expanded(text: &str) -> Result<SfzInstrument, String> {
             .map(|t| t.header_start)
             .unwrap_or(text.len());
         let mut opcodes = tokenize_opcodes(&text[tag.header_end..content_end]);
+        instrument.owns_cc7 |= opcodes.iter().any(|(k, _)| k.ends_with("cc7"));
+        instrument.owns_cc10 |= opcodes.iter().any(|(k, _)| k.ends_with("cc10"));
         // Here, so that a header's names are rewritten once for all its regions.
         if matches!(tag.name.as_str(), "global" | "master" | "group" | "region") {
             opcodes.iter_mut().for_each(|(k, _)| canonicalize(k));

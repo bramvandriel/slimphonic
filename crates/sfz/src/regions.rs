@@ -21,6 +21,10 @@ pub struct RegionSet<'a> {
     pub sounds: Vec<&'a str>,
     /// The controllers' values at load, 0 to 1, for `Bank::new`.
     pub controls: Vec<(u16, f32)>,
+    /// Whether the file owns volume (CC 7) and pan (CC 10): a player adds its
+    /// own only when not.
+    pub owns_cc7: bool,
+    pub owns_cc10: bool,
     /// The `sw_label` of a key switch.
     pub switch_labels: BTreeMap<u8, &'a str>,
     /// The instrument's `unsupported`, and what is read but does not play.
@@ -70,6 +74,8 @@ impl RegionSet<'_> {
 /// `instrument`'s regions for the engine.
 pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
     // A `polyphony` beside a `group` limits that group; the last one said wins.
+    // On a header without one sfizz limits the header's regions together; here
+    // each region on its own (one known file, Dim Cabasa): not built.
     let group_polyphony: HashMap<u32, u32> = instrument
         .regions
         .iter()
@@ -137,12 +143,20 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         }
         region.group_polyphony = *group_polyphony.get(&r.group).unwrap_or(&engine::NO_LIMIT);
         if let (Some(last), Some(label)) = (&region.switches.last, &r.sw_label) {
-            switch_labels.insert(*last.start(), label.as_str());
+            switch_labels.extend(last.clone().map(|key| (key, label.as_str())));
         }
         made.push(region);
     }
-    // sfizz's volume and pan, under the file's own values.
-    let mut controls = vec![(7, 100.0 / 127.0), (10, 0.5)];
+    // sfizz's volume and pan, under the file's own values. A file that names
+    // the controller owns it, and it starts at 0 without a `set_cc`.
+    let owns = [
+        (7, instrument.owns_cc7, 100.0 / 127.0),
+        (10, instrument.owns_cc10, 0.5),
+    ];
+    let mut controls: Vec<(u16, f32)> = owns
+        .into_iter()
+        .filter_map(|(cc, owned, value)| (!owned).then_some((cc, value)))
+        .collect();
     let defaults = instrument.cc_defaults.iter();
     controls.extend(defaults.map(|&(cc, value)| (cc, value / 127.0)));
     RegionSet {
@@ -150,6 +164,8 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         regions: made,
         sounds,
         controls,
+        owns_cc7: instrument.owns_cc7,
+        owns_cc10: instrument.owns_cc10,
         switch_labels,
         unsupported,
     }

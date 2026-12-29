@@ -1151,6 +1151,7 @@ fn an_instrument_becomes_the_engines_regions() {
     assert_eq!(a.switches.last, Some(24..=25));
     assert_eq!(a.switches.default, Some(24));
     assert_eq!(set.switch_labels[&24], "Soft");
+    assert_eq!(set.switch_labels[&25], "Soft");
     assert_eq!((a.group, a.off_by), (1, Some(2)));
     assert_eq!((a.polyphony, a.group_polyphony), (3, 3));
     assert_eq!(a.off_mode, region_engine::OffMode::Time(0.2));
@@ -1379,6 +1380,40 @@ fn the_players_own_volume_and_pan_are_added_where_asked() {
         let added = |n| set.regions[0].routes.iter().any(|r| r.source == n);
         let cc = region_engine::Source::Cc;
         assert_eq!((added(cc(7)), added(cc(10))), (volume, pan));
+    }
+}
+
+#[test]
+fn a_file_that_names_volume_or_pan_owns_it() {
+    for (text, volume, pan) in [
+        ("<region> sample=a.wav", Some(100.0 / 127.0), Some(0.5)),
+        (
+            "<region> sample=a.wav locc7=1 pan_oncc10=1",
+            Some(0.0),
+            Some(0.0),
+        ),
+        (
+            "<control> label_cc7=Mic set_cc10=127 <region> sample=a.wav",
+            Some(0.0),
+            Some(1.0),
+        ),
+        (
+            "<region> sample=a.wav locc107=1 amplitude_oncc110=1",
+            Some(100.0 / 127.0),
+            Some(0.5),
+        ),
+    ] {
+        let i = parsed(text);
+        let set = crate::regions(&i);
+        let at = |n| {
+            let value = set.controls.iter().rev().find(|(cc, _)| *cc == n);
+            value.map_or(0.0, |v| v.1)
+        };
+        assert_eq!((Some(at(7)), Some(at(10))), (volume, pan), "{text}");
+        assert_eq!(
+            (set.owns_cc7, set.owns_cc10),
+            (volume == Some(0.0), pan != Some(0.5))
+        );
     }
 }
 
