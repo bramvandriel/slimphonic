@@ -438,6 +438,7 @@ version = "0.1.0"
 dependencies = [
  "decibel",
  "region_engine",
+ "serde_json",
  "sha2",
 ]
 
