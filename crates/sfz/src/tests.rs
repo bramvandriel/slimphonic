@@ -1218,6 +1218,65 @@ fn a_loop_the_file_of_the_instrument_does_not_give_is_the_sound_files() {
 }
 
 #[test]
+fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
+    use region_engine::Target;
+    let i = parsed(
+        "<curve> curve_index=8 v000=1 v127=0.5
+         <region> sample=a.wav volume_oncc1=-6 amplitude_oncc2=50 pan_oncc3=40 width_oncc4=-100
+           position_oncc5=30 pitch_oncc6=1200 offset_oncc7=500 offset_curvecc7=2 delay_oncc8=0.5
+           ampeg_delay_oncc9=1 ampeg_attack_oncc10=2 ampeg_hold_oncc11=3 ampeg_decay_oncc12=4
+           ampeg_sustain_oncc13=-50 ampeg_release_oncc14=5 ampeg_dynamic=1
+           pan_curvecc3=8 volume_curvecc1=2 pan_smoothcc3=10 pan_stepcc3=20 width_curvecc20=1
+           cutoff_oncc1=100 eq1_gain_oncc1=3 eq2_gain_oncc1=3 bend_up=700 bend_smooth=5",
+    );
+    let set = crate::regions(&i);
+    let region = &set.regions[0];
+    let mut got: Vec<(u16, Target, f32)> = region
+        .routes
+        .iter()
+        .map(|r| (r.source, r.to, r.amount))
+        .collect();
+    got.sort_by_key(|r| r.0);
+    let want = [
+        (1, Target::Gain, -6.0),
+        (2, Target::Amplitude, 0.5),
+        (3, Target::Pan, 0.4),
+        (4, Target::Width, -1.0),
+        (5, Target::Position, 0.3),
+        (6, Target::Pitch, 1200.0),
+        (7, Target::Offset, 500.0),
+        (8, Target::Delay, 0.5),
+        (9, Target::EgDelay, 1.0),
+        (10, Target::EgAttack, 2.0),
+        (11, Target::EgHold, 3.0),
+        (12, Target::EgDecay, 4.0),
+        (13, Target::EgSustain, -0.5),
+        (14, Target::EgRelease, 5.0),
+    ];
+    // A curve alone (CC 20) moves nothing.
+    assert_eq!(got.len(), want.len());
+    for (got, want) in got.iter().zip(want) {
+        assert!(
+            (got.0, got.1) == (want.0, want.1) && (got.2 - want.2).abs() < 1e-6,
+            "{got:?}, not {want:?}"
+        );
+    }
+    let route = |cc| region.routes.iter().find(|r| r.source == cc).unwrap();
+    let ends = |cc| route(cc).curve.as_ref().map(|c| (c[0], c[127]));
+    assert_eq!(
+        (ends(1), ends(3), ends(2), ends(7)),
+        (Some((1.0, 0.0)), Some((1.0, 0.5)), None, None)
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    assert!(near(route(3).smooth, 0.03) && near(route(3).step, 0.2));
+    assert!(region.eg.dynamic);
+    assert_eq!(region.pitch.bend_up, 700.0);
+    assert!(near(region.pitch.bend_smooth, 0.015));
+    assert_eq!(set.unsupported["cutoff_onccN"], 1);
+    assert_eq!(set.unsupported["eqN_gain_onccN"], 1);
+}
+
+#[test]
 fn an_unsupported_opcode_counts_the_regions_that_use_it() {
     let i = parsed(
         "<group> amp_random=1 gain_random=2

@@ -201,6 +201,7 @@ pub enum ModTarget {
     LfoFreq(usize),
     /// Percent, added.
     Width,
+    Position,
     /// Seconds, added to `delay`.
     Delay,
     /// A filter's cutoff in cents, its resonance in dB.
@@ -673,6 +674,7 @@ impl SfzInstrument {
                 ModTarget::EqBw(b) => mods.eq_bw[b] += amount * curved,
                 ModTarget::Ampeg(_)
                 | ModTarget::Veltrack
+                | ModTarget::Position
                 | ModTarget::LfoDepth(_)
                 | ModTarget::LfoFreq(_) => {}
             }
@@ -1259,7 +1261,8 @@ fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
 }
 
 /// Opcode name and target of every modulation `<name>_onccN` can move.
-const CC_TARGETS: [(&str, ModTarget); 33] = [
+const CC_TARGETS: [(&str, ModTarget); 34] = [
+    ("position", ModTarget::Position),
     ("cutoff2", ModTarget::Cutoff(1)),
     ("cutoff", ModTarget::Cutoff(0)),
     ("resonance2", ModTarget::Resonance(1)),

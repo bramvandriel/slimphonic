@@ -1,8 +1,9 @@
 //! The engine's regions of a parsed instrument, every condition filled in.
 
-use crate::{curve_at, CcRange, LoopMode, OffMode, SfzInstrument, SfzRegion, Trigger};
-use region_engine as engine;
-use std::collections::{BTreeMap, HashMap};
+use crate::{curve_at, normalized, CcRange, LoopMode, ModTarget, OffMode, SfzInstrument};
+use crate::{SfzRegion, Source, Trigger, CC_TARGETS};
+use region_engine::{self as engine, Target};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
@@ -10,8 +11,7 @@ use std::sync::Arc;
 pub struct RegionSet<'a> {
     /// The source: region `i` below is made from `instrument.regions[i]`,
     /// which holds what the engine does not take (filter, EQ, LFOs). Its
-    /// `cc_labels` and `key_labels` name controllers and keys, its
-    /// `unsupported` what is not played.
+    /// `cc_labels` and `key_labels` name controllers and keys.
     pub instrument: &'a SfzInstrument,
     /// A region without a sample or with `end=-1` has no key and no
     /// controller, so nothing starts it. A `Sound`'s end of `u64::MAX` is
@@ -23,6 +23,9 @@ pub struct RegionSet<'a> {
     pub controls: Vec<(u16, f32)>,
     /// The `sw_label` of a key switch.
     pub switch_labels: BTreeMap<u8, &'a str>,
+    /// The instrument's `unsupported`, and the modulations the engine has no
+    /// destination for.
+    pub unsupported: BTreeMap<String, usize>,
 }
 
 impl RegionSet<'_> {
@@ -58,6 +61,8 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
     let mut index = HashMap::new();
     let mut switch_labels = BTreeMap::new();
     let mut made = Vec::with_capacity(instrument.regions.len());
+    let mut curves = HashMap::new();
+    let mut unsupported = instrument.unsupported.clone();
     for r in &instrument.regions {
         let name = r.sample.as_str();
         let sound = *index.entry(name).or_insert_with(|| {
@@ -66,6 +71,30 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         });
         let mut region = region_of(r);
         region.sound.index = sound;
+        let mut unrouted = BTreeSet::new();
+        for m in &r.mods {
+            let Some(amount) = m.amount else { continue };
+            let Source::Cc(cc) = m.source;
+            let Some((to, unit)) = destination(m.target) else {
+                let named = CC_TARGETS.iter().find(|(_, t)| *t == m.target);
+                unrouted.extend(named.map(|(name, _)| normalized(&format!("{name}_oncc{cc}"))));
+                continue;
+            };
+            // As sfizz, a start's offset and delay follow the controller
+            // itself.
+            let curve = (!matches!(to, Target::Offset | Target::Delay))
+                .then(|| curve_of(instrument, m.curve, &mut curves))
+                .flatten();
+            region.routes.push(engine::Route {
+                curve,
+                step: m.step.unwrap_or(0.0).max(0.0) * unit,
+                smooth: m.smooth.unwrap_or(0.0).max(0.0) * SMOOTH_SECS,
+                ..engine::Route::new(cc, to, amount * unit)
+            });
+        }
+        for name in unrouted {
+            *unsupported.entry(name).or_insert(0) += 1;
+        }
         region.group_polyphony = *group_polyphony.get(&r.group).unwrap_or(&engine::NO_LIMIT);
         if let (Some(last), Some(label)) = (&region.switches.last, &r.sw_label) {
             switch_labels.insert(*last.start(), label.as_str());
@@ -82,7 +111,61 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         sounds,
         controls,
         switch_labels,
+        unsupported,
     }
+}
+
+/// sfizz's `smooth` opcodes count 3 ms of time constant each.
+const SMOOTH_SECS: f32 = 0.003;
+
+/// The engine's destination of `target` and what one of the opcode's units is
+/// in it; `None` where the engine has none.
+fn destination(target: ModTarget) -> Option<(Target, f32)> {
+    const PERCENT: f32 = 0.01;
+    Some(match target {
+        ModTarget::Volume => (Target::Gain, 1.0),
+        ModTarget::Amplitude => (Target::Amplitude, PERCENT),
+        ModTarget::Pan => (Target::Pan, PERCENT),
+        ModTarget::Width => (Target::Width, PERCENT),
+        ModTarget::Position => (Target::Position, PERCENT),
+        ModTarget::Tune => (Target::Pitch, 1.0),
+        ModTarget::Offset => (Target::Offset, 1.0),
+        ModTarget::Delay => (Target::Delay, 1.0),
+        // `AMPEG_STAGES`' order.
+        ModTarget::Ampeg(0) => (Target::EgDelay, 1.0),
+        ModTarget::Ampeg(1) => (Target::EgAttack, 1.0),
+        ModTarget::Ampeg(2) => (Target::EgHold, 1.0),
+        ModTarget::Ampeg(3) => (Target::EgDecay, 1.0),
+        ModTarget::Ampeg(4) => (Target::EgSustain, PERCENT),
+        ModTarget::Ampeg(_) => (Target::EgRelease, 1.0),
+        ModTarget::Veltrack
+        | ModTarget::LfoDepth(_)
+        | ModTarget::LfoFreq(_)
+        | ModTarget::Cutoff(_)
+        | ModTarget::Resonance(_)
+        | ModTarget::EqGain(_)
+        | ModTarget::EqFreq(_)
+        | ModTarget::EqBw(_) => return None,
+    })
+}
+
+/// Curve `index` as the engine reads it, each made once; `None` is linear.
+fn curve_of(
+    instrument: &SfzInstrument,
+    index: u32,
+    made: &mut HashMap<u32, Option<Arc<engine::Curve>>>,
+) -> Option<Arc<engine::Curve>> {
+    let build = || {
+        let own = instrument.curves.get(&index);
+        let own = own.and_then(|points| engine::Curve::try_from(points.as_slice()).ok());
+        own.or_else(|| {
+            (1..=6)
+                .contains(&index)
+                .then(|| engine::builtin_curve(index))
+        })
+        .map(Arc::new)
+    };
+    made.entry(index).or_insert_with(build).clone()
 }
 
 /// A value of MIDI's steps as an upper edge: just under the next step, see
@@ -226,6 +309,10 @@ fn pitch_of(r: &SfzRegion) -> engine::Pitch {
         key_center,
         key_track: r.pitch_keytrack,
         tune: r.tune + r.transpose * 100.0 + beyond as f32 * r.pitch_keytrack,
+        bend_up: r.bend_up,
+        bend_down: r.bend_down,
+        bend_step: 0.0,
+        bend_smooth: r.bend_smooth * SMOOTH_SECS,
     }
 }
 
@@ -251,5 +338,6 @@ fn eg_of(r: &SfzRegion) -> engine::Eg {
             release: vrelease,
         },
         depth: d.depth,
+        dynamic: r.ampeg_dynamic,
     }
 }
