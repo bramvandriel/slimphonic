@@ -467,7 +467,8 @@ impl Default for SfzFilter {
         Self {
             kind: FilterType::LowPass2,
             cutoff: None,
-            resonance: 0.0,
+            // sfizz's, also a peak's octave and a shelf's slope.
+            resonance: 1.0,
             keytrack: 0.0,
             keycenter: 60,
             veltrack: 0.0,
@@ -1332,9 +1333,14 @@ fn apply_filter_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
     };
     let filter = &mut r.filters[index];
     match rest {
-        "type" => filter.kind = FilterType::parse(v),
+        "type" => {
+            filter.kind = FilterType::parse(v);
+            // `false` names it: `_sv` and other pole counts play as another.
+            let unbuilt = filter.kind == FilterType::Unsupported;
+            return unbuilt || v == filter.kind.name() || v == "peq";
+        }
         "cutoff" => filter.cutoff = f(),
-        "resonance" => filter.resonance = f().unwrap_or(0.0),
+        "resonance" => filter.resonance = f().unwrap_or(1.0),
         "keytrack" => filter.keytrack = f().unwrap_or(0.0),
         "keycenter" => filter.keycenter = parse_key(v).unwrap_or(60),
         "veltrack" => filter.veltrack = f().unwrap_or(0.0),

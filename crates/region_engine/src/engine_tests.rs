@@ -665,7 +665,20 @@ fn set_lfo(r: &mut Region, freq: f32) {
 fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
     // (set, silent)
     type Set = fn(&mut Region);
-    let table: [(Set, bool); 10] = [
+    let table: [(Set, bool); 11] = [
+        // A sweep that blows the filter up.
+        (
+            |r| {
+                set_filter(r, 1_000.0, 30.0);
+                r.filters[0].iter_mut().for_each(|f| f.key_track = 0.0);
+                r.lfos = vec![Lfo {
+                    freq: 1_000.0,
+                    ..Lfo::default()
+                }];
+                r.routes = vec![lfo_route(Target::Cutoff(0), 4_800.0)];
+            },
+            false,
+        ),
         (|r| set_filter(r, 0.0, 0.0), false),
         (|r| set_filter(r, f32::NAN, f32::NAN), false),
         (|r| set_filter(r, 1e9, 1_000.0), false),
@@ -693,7 +706,7 @@ fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
         let value = 1.0;
         e.event(0, Event::Controller { number: 1, value });
         on(&mut e, 0, 61, 1);
-        let (left, right) = render(&mut e, 1000);
+        let (left, right) = render(&mut e, 48_000);
         assert!(left.iter().chain(&right).all(|x| x.is_finite()), "{row}");
         assert_eq!(left.iter().all(|x| *x == 0.0), silent, "{row}");
     }
@@ -946,6 +959,7 @@ fn an_envelope_time_moved_under_a_note_keeps_its_level() {
         ),
         (0.0, 2.0, 0.0, 0.03, Target::EgDecay, 60.0, None, 48_000),
         (0.5, 0.0, 1.0, 0.03, Target::EgAttack, -0.4, None, 4_800),
+        (0.0, 5.0, 0.9, 0.03, Target::EgSustain, -0.8, None, 1_200),
     ];
     for (attack, decay, sustain, release, to, amount, note_off, at) in rows {
         let region = looped(1000, |r| {
@@ -1218,8 +1232,10 @@ fn an_lfos_waves_are_sfizzs() {
 
 #[test]
 fn an_lfo_is_heard_after_its_delay_faded_in_at_its_rate_and_depth() {
-    let heard = |delay, fade, routes: Vec<Route>| {
+    // `wait` is `ampeg_delay`, which the LFO runs through.
+    let heard = |delay, fade, routes: Vec<Route>, wait| {
         let region = looped(1000, |r| {
+            r.eg.stages.delay = wait;
             r.lfos = vec![Lfo {
                 delay,
                 fade,
@@ -1237,12 +1253,14 @@ fn an_lfo_is_heard_after_its_delay_faded_in_at_its_rate_and_depth() {
         move |at: usize| decibel::gain_to_db(out[at] / rest)
     };
     let gain = lfo_route(Target::Gain, -6.0);
-    let db = heard(0.0, 0.0, vec![gain.clone()]);
+    let db = heard(0.0, 0.0, vec![gain.clone()], 0.0);
     for (at, want) in [(6_000, -6.0), (12_000, 0.0), (18_000, 6.0), (30_000, -6.0)] {
         assert!((db(at) - want).abs() < 0.1, "{at}: {}", db(at));
     }
+    let db = heard(0.0, 0.0, vec![gain.clone()], 0.25);
+    assert!((db(18_000) - 6.0).abs() < 0.1, "{}", db(18_000));
     // A quarter period on: half the fade is over.
-    let db = heard(0.25, 0.25, vec![gain.clone()]);
+    let db = heard(0.25, 0.25, vec![gain.clone()], 0.0);
     assert!(
         db(11_999) == 0.0 && (db(18_000) + 3.0).abs() < 0.1,
         "{}",
@@ -1251,13 +1269,13 @@ fn an_lfo_is_heard_after_its_delay_faded_in_at_its_rate_and_depth() {
     // The controller at half: 2 Hz more is twice the rate, and a depth by
     // controller adds to the one without.
     let rate = Route::new(1, Target::LfoRate(0), 4.0);
-    let db = heard(0.0, 0.0, vec![gain.clone(), rate]);
+    let db = heard(0.0, 0.0, vec![gain.clone(), rate], 0.0);
     assert!((db(3_000) + 6.0).abs() < 0.1, "{}", db(3_000));
     let depth = Route {
         also: Some((Source::Cc(1), None)),
         ..lfo_route(Target::Gain, -12.0)
     };
-    let db = heard(0.0, 0.0, vec![gain, depth]);
+    let db = heard(0.0, 0.0, vec![gain, depth], 0.0);
     assert!((db(6_000) + 12.0).abs() < 0.1, "{}", db(6_000));
 }
 
@@ -1296,10 +1314,7 @@ fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
         let out = render(&mut e, 12_000).0;
         let full = std::f32::consts::FRAC_PI_4.cos();
         let part = (0.05 / (0.1 * factor)).min(1.0);
-        assert!(
-            (out[2_399] / full - part * 0.5 / 0.5).abs() < 0.02,
-            "{factor}"
-        );
+        assert!((out[2_399] / full - part).abs() < 0.02, "{factor}");
         // Release is read at the note-off too.
         e.set_release(factor);
         off(&mut e, 0, 60, 1);
@@ -1329,6 +1344,23 @@ fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
         |at: usize| (out[at + 1] - out[at]) / (step * std::f32::consts::FRAC_PI_4.cos());
     assert!((per_frame(64) - 1.5).abs() < 0.2, "{}", per_frame(64));
     assert!((per_frame(1_000) - 2.0).abs() < 0.05);
+}
+
+#[test]
+fn tone_starts_moves_and_opens_without_a_step() {
+    for (from, to) in [(20_000.0, 19_999.0), (1_000.0, 20_000.0), (20.0, 1_000.0)] {
+        let wave = (0..4_800).map(|i| (std::f32::consts::TAU * i as f32 / 480.0).sin());
+        let mut e = engine(vec![looped(4_800, |_| {})], mono(wave.collect()));
+        e.set_tone(from);
+        on(&mut e, 0, 60, 1);
+        // To a peak of the 100 Hz sine, where a step is loudest.
+        let mut out = render(&mut e, 4_920).0;
+        e.set_tone(to);
+        out.extend(render(&mut e, 2_000).0);
+        // The sine's own largest is 0.0093.
+        let step = largest_step(&out[4_000..]);
+        assert!(step < 0.012, "{from} to {to}: {step}");
+    }
 }
 
 #[test]

@@ -10,8 +10,7 @@
 //! Known differences: an attack above 0 lasts 1 ms at least, a decay or release
 //! 10 ms. Two notes on one key with ids of their own are one key: the first
 //! note-off releases it (release samples, `first` and `legato`), though the
-//! other note's voices sound on. A resonance a file leaves unsaid is 0 dB (at
-//! least sfizz's 0.5), where sfizz takes 1.
+//! other note's voices sound on.
 
 mod bank;
 mod chooser;

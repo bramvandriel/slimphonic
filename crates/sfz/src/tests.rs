@@ -300,7 +300,12 @@ fn filters_and_eq_bands_with_their_controller_modulations() {
     let mods = i.static_mods(r);
     assert_eq!(mods.cutoff_cents[0], 1200.0);
     assert_eq!(mods.eq_gain_db[1], 4.0);
-    assert!(i.unsupported.is_empty(), "{:?}", i.unsupported);
+    // The `_sv` type plays as the plain one, and says so.
+    assert!(
+        i.unsupported.keys().eq(["filN_type"]),
+        "{:?}",
+        i.unsupported
+    );
 }
 
 #[test]
@@ -1341,7 +1346,9 @@ fn filters_and_lfos_become_the_engines_and_what_does_not_play_is_named() {
            amplfo_freq=4 amplfo_delay=0.5 amplfo_fade=1 amplfo_depth=-3
            pitchlfo_depthcc1=50 pitchlfo_freqcc2=5 fillfo_freq=2 resonance_oncc3=6
          <region> sample=a.wav cutoff=500 fil_type=comb eq1_gain=3 ampeg_release_shape=0
-         <region> sample=a.wav fil_type=lpf_1p",
+         <region> sample=a.wav fil_type=lpf_1p
+         <region> sample=a.wav fil_type=bpf_4p fil2_type=brf_1p amplfo_depthcc1=1
+           amplfo_depth_smoothcc1=5 amplfo_depth_stepcc1=1",
     );
     let set = crate::regions(&i);
     let a = &set.regions[0];
@@ -1384,8 +1391,19 @@ fn filters_and_lfos_become_the_engines_and_what_does_not_play_is_named() {
     );
     assert_eq!(set.regions[1].filters.map(|f| f.is_some()), [false; 2]);
     assert_eq!(set.regions[2].filters.map(|f| f.is_some()), [false; 2]);
-    let named: Vec<&str> = set.unsupported.keys().map(String::as_str).collect();
-    assert_eq!(named, ["ampeg_release_shape", "eqN_gain", "fil_type"]);
+    // An unsaid resonance is sfizz's 1.
+    assert_eq!(a.filters[1].unwrap().resonance, 1.0);
+    let named = [
+        "amplfo_depth_smoothccN",
+        "amplfo_depth_stepccN",
+        "ampeg_release_shape",
+        "eqN_gain",
+        "filN_type",
+        "fil_type",
+    ];
+    let mut named = named.map(String::from);
+    named.sort();
+    assert!(set.unsupported.keys().eq(&named), "{:?}", set.unsupported);
 }
 
 #[test]

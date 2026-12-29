@@ -1,11 +1,14 @@
 //! A region's filters as sfizz builds them (`sfz_filters.dsp`), from
 //! `biquad`'s coefficients. While the cutoff or the resonance moves, the
-//! coefficients go to their new values frame by frame over a cell: the stable
-//! sets are convex, so every set on the way is stable.
+//! coefficients go to their new values frame by frame. Each set on the way is
+//! stable, the sweep as a whole is not: a high resonance swept fast enough
+//! can blow up, and then the filter starts anew.
 
 use std::f32::consts::{LN_2, SQRT_2, TAU};
 
-use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams};
+use biquad::{
+    narrow_without_subnormals, BiquadCoeffs, FilterKind, FilterParams, DENORMAL_FLOOR_F64,
+};
 
 /// Second-order sections of a 6-pole filter.
 const SECTIONS: usize = 3;
@@ -93,15 +96,19 @@ fn coefficients(filter: &Filter, cents: f32, more: f32, rate: f32) -> BiquadCoef
     BiquadCoeffs::from_params(&params, rate)
 }
 
-/// A voice's side of a [`Filter`].
+/// A cascade of equal sections that can head for other coefficients: a voice's
+/// side of a [`Filter`], and the player's Tone.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct VoiceFilter {
-    /// Left and right; the sections past `stages` are not run.
-    sections: [[Biquad; 2]; SECTIONS],
+    /// Per section the left and the right state; those past `stages` are not
+    /// run.
+    state: [[[f64; 2]; 2]; SECTIONS],
     stages: usize,
-    /// What `to` was made of: the cents and the resonance's dB.
+    /// The cents and the resonance's dB that `to` was made of.
     made: (f32, f32),
-    to: BiquadCoeffs,
+    /// b0, b1, b2, a1, a2: as they are, where they go and by how much a frame.
+    now: [f64; 5],
+    to: [f64; 5],
     step: [f64; 5],
     moving: bool,
 }
@@ -110,62 +117,108 @@ fn parts(c: BiquadCoeffs) -> [f64; 5] {
     [c.b0, c.b1, c.b2, c.a1, c.a2]
 }
 
+/// One sample of a direct form II transposed section, as `Biquad::process_f64`.
+#[inline(always)]
+fn section(c: &[f64; 5], z: &mut [f64; 2], x: f64) -> f64 {
+    let y = c[0] * x + z[0];
+    let z1 = c[1] * x - c[3] * y + z[1];
+    let z2 = c[2] * x - c[4] * y;
+    let quiet = z1.abs() < DENORMAL_FLOOR_F64 && z2.abs() < DENORMAL_FLOOR_F64;
+    *z = if quiet { [0.0; 2] } else { [z1, z2] };
+    y
+}
+
+/// Past this a sweep has blown the filter up: +180 dB.
+const BLOWN: f32 = 1e9;
+
 impl VoiceFilter {
-    fn set(&mut self, coeffs: BiquadCoeffs) {
-        for section in self.sections.iter_mut().flatten() {
-            section.set_coeffs(coeffs);
+    pub fn at(coefficients: BiquadCoeffs, stages: usize) -> Self {
+        VoiceFilter {
+            stages,
+            now: parts(coefficients),
+            to: parts(coefficients),
+            ..VoiceFilter::default()
         }
     }
 
     /// At the voice's birth.
     pub fn new(filter: &Filter, cents: f32, more: f32, rate: f32) -> Self {
-        let mut made = VoiceFilter {
-            stages: usize::from(filter.poles / 2).clamp(1, SECTIONS),
+        let stages = usize::from(filter.poles / 2).clamp(1, SECTIONS);
+        VoiceFilter {
             made: (cents, more),
-            to: coefficients(filter, cents, more, rate),
-            ..VoiceFilter::default()
-        };
-        made.set(made.to);
-        made
+            ..VoiceFilter::at(coefficients(filter, cents, more, rate), stages)
+        }
     }
 
     /// Heads for `cents` and `more` over `frames`, from where it is.
     pub fn aim(&mut self, filter: &Filter, cents: f32, more: f32, rate: f32, frames: usize) {
+        let mut to = self.to;
         if self.made != (cents, more) {
             self.made = (cents, more);
-            self.to = coefficients(filter, cents, more, rate);
+            to = parts(coefficients(filter, cents, more, rate));
         }
-        let now = self.sections[0][0].coeffs();
-        self.moving = now != self.to;
-        let (from, to) = (parts(now), parts(self.to));
-        self.step = std::array::from_fn(|i| (to[i] - from[i]) / frames as f64);
+        self.head(to, frames);
     }
 
-    /// The end of the way [`VoiceFilter::aim`] set out on.
+    pub fn head_for(&mut self, coefficients: BiquadCoeffs, frames: usize) {
+        self.head(parts(coefficients), frames);
+    }
+
+    fn head(&mut self, to: [f64; 5], frames: usize) {
+        self.to = to;
+        self.moving = self.now != self.to;
+        self.step = std::array::from_fn(|i| (self.to[i] - self.now[i]) / frames as f64);
+    }
+
+    /// The end of the way it set out on.
     pub fn land(&mut self) {
-        if self.moving {
-            self.set(self.to);
-            self.moving = false;
-        }
+        self.now = self.to;
+        self.moving = false;
+    }
+
+    /// The state a held input settles to, so that it starts without a step: of
+    /// the first section, Tone's only one.
+    pub fn prime(&mut self, left: f32, right: f32) {
+        let [b0, b1, b2, a1, a2] = self.now;
+        let dc = (b0 + b1 + b2) / (1.0 + a1 + a2);
+        self.state[0] = [left, right].map(|x| {
+            let x = f64::from(x);
+            [x * dc - b0 * x, b2 * x - a2 * x * dc]
+        });
+    }
+
+    pub fn ringing(&self) -> bool {
+        self.state != [[[0.0; 2]; 2]; SECTIONS]
     }
 
     /// One frame; a mono voice's `right` is its `left`.
     #[inline]
-    pub fn process(&mut self, mut left: f32, mut right: f32, stereo: bool) -> (f32, f32) {
+    pub fn process(&mut self, left: f32, right: f32, stereo: bool) -> (f32, f32) {
         if self.moving {
-            let mut c = parts(self.sections[0][0].coeffs());
-            c.iter_mut().zip(self.step).for_each(|(c, by)| *c += by);
-            let [b0, b1, b2, a1, a2] = c;
-            self.set(BiquadCoeffs { b0, b1, b2, a1, a2 });
+            self.now
+                .iter_mut()
+                .zip(self.step)
+                .for_each(|(c, by)| *c += by);
         }
-        for section in &mut self.sections[..self.stages] {
-            left = section[0].process(left);
-            right = if stereo {
-                section[1].process(right)
-            } else {
-                left
-            };
+        let c = self.now;
+        let (mut l, mut r) = (f64::from(left), f64::from(right));
+        for z in &mut self.state[..self.stages] {
+            l = section(&c, &mut z[0], l);
+            if stereo {
+                r = section(&c, &mut z[1], r);
+            }
         }
-        (left, right)
+        let l = narrow_without_subnormals(l);
+        let r = if stereo {
+            narrow_without_subnormals(r)
+        } else {
+            l
+        };
+        // No number fails both.
+        if !(l.abs() < BLOWN && r.abs() < BLOWN) {
+            self.state = Default::default();
+            return (0.0, 0.0);
+        }
+        (l, r)
     }
 }

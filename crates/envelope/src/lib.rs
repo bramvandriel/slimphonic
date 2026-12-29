@@ -349,9 +349,17 @@ impl Envelope {
             Stage::Release => falling_stage_secs(p.release_secs, p.fall),
             Stage::Idle | Stage::Sustain => 0.0,
         };
-        let (old, new) = (secs(old), secs(new));
-        if old > 0.0 && (new / old).is_finite() {
-            self.elapsed *= new / old;
+        let mut by = secs(new) / secs(old);
+        // An exponential Decay's level goes with the sustain too, as `ln`.
+        if self.stage == Stage::Decay && new.fall == Fall::Exponential {
+            let depth = |p: &AdsrParams| match p.sustain_level {
+                s if s > 0.0 => s.ln().max(-p.exp_depth),
+                _ => -p.exp_depth,
+            };
+            by *= depth(old) / depth(new);
+        }
+        if by.is_finite() {
+            self.elapsed *= by;
         }
     }
 

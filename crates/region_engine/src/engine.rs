@@ -150,13 +150,11 @@ impl Engine {
         self.knobs.attack = factor_of(factor);
     }
 
-    /// Release, a factor too: for the notes from here on, and for those that
-    /// are released from here on.
+    /// Release, a factor too: for the notes that are released from here on.
+    /// Where a controller moves an `ampeg_dynamic` envelope, that voice takes
+    /// both factors as they are then, release running or not.
     pub fn set_release(&mut self, factor: f32) {
         self.knobs.release = factor_of(factor);
-        for voice in &mut self.voices {
-            voice.knobs.release = self.knobs.release;
-        }
     }
 
     /// Tune in cents, over a few milliseconds.
@@ -166,9 +164,6 @@ impl Engine {
         } else {
             0.0
         };
-        for voice in &mut self.voices {
-            voice.knobs.tune = self.knobs.tune;
-        }
     }
 
     /// Tone: a low pass at `cutoff` Hz over all voices; 20 kHz and up is open.
@@ -243,7 +238,7 @@ impl Engine {
                 self.chooser.all_notes_off();
                 let regions = self.chooser.bank().regions();
                 for voice in &mut self.voices {
-                    voice.cut(&regions[voice.region as usize]);
+                    voice.cut(&regions[voice.region as usize], &self.knobs);
                 }
             }
             Event::Reset => {
@@ -288,7 +283,7 @@ impl Engine {
             let data = &self.sounds[voice.sound()];
             voice.render(
                 &regions[voice.region as usize],
-                live,
+                (live, &self.knobs),
                 data,
                 &self.tables,
                 &mut left[..frames],
@@ -303,7 +298,7 @@ impl Engine {
 
     /// Nothing sounds: the plugin may sleep.
     pub fn silent(&self) -> bool {
-        self.voices.is_empty() && !self.output.ringing
+        self.voices.is_empty() && !self.output.ringing()
     }
 
     /// The key switch in force.
@@ -328,7 +323,7 @@ impl Engine {
         for voice in &mut self.voices {
             voice.key_down = false;
             if one_shots || !voice.one_shot {
-                voice.release(&regions[voice.region as usize]);
+                voice.release(&regions[voice.region as usize], &self.knobs);
             }
         }
     }
@@ -344,7 +339,7 @@ impl Engine {
                     .chooser
                     .pedal_holds(voice.region, usize::from(voice.key))
             {
-                voice.release(&regions[voice.region as usize]);
+                voice.release(&regions[voice.region as usize], &self.knobs);
             }
         }
     }
@@ -398,7 +393,7 @@ impl Engine {
                         *note = Some((voice.age, voice.velocity));
                     }
                 }
-                voice.end(other, other.off_mode);
+                voice.end(other, &self.knobs, other.off_mode);
             }
         }
         for (k, note) in silenced.into_iter().enumerate() {
@@ -437,7 +432,7 @@ impl Engine {
             expressions: self.neutral,
             live: self.chooser.live(),
             note: self.note,
-            knobs: self.knobs,
+            knobs: &self.knobs,
         };
         self.age += 1;
         self.voices.push(Voice::new(birth, &mut self.random));
@@ -471,7 +466,7 @@ impl Engine {
             for voice in &mut self.voices {
                 if live(voice) && voice.event == event {
                     let region = &regions[voice.region as usize];
-                    voice.end(region, region.off_mode);
+                    voice.end(region, &self.knobs, region.off_mode);
                 }
             }
         }
@@ -489,7 +484,8 @@ impl Engine {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
             if let Some(victim) = victim {
-                victim.end(&regions[victim.region as usize], OffMode::Fast);
+                let region = &regions[victim.region as usize];
+                victim.end(region, &self.knobs, OffMode::Fast);
                 self.steals += 1;
             }
         }

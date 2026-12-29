@@ -218,6 +218,15 @@ impl Sums {
     pub fn eg(&self) -> [f32; 6] {
         std::array::from_fn(|i| self.0[Target::EgDelay.slot() + i])
     }
+
+    /// Gain, amplitude, pan, width, position and pitch: what places a voice.
+    pub fn place(&self) -> [f32; 6] {
+        std::array::from_fn(|i| self.0[i])
+    }
+
+    pub fn lfo_rates(&self) -> [f32; MAX_LFOS] {
+        std::array::from_fn(|i| self.get(Target::LfoRate(i as u8)))
+    }
 }
 
 /// A voice's own side of its routes.

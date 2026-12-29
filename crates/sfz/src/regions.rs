@@ -107,6 +107,13 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
                             also: Some((cc.into(), curve)),
                             ..engine::Route::new(cc, LFO_TARGETS[i], amount)
                         });
+                        // The LFO is not glided or stepped with it.
+                        let name = CC_TARGETS.iter().find(|(_, t)| *t == m.target);
+                        for (by, how) in [(m.smooth, "smooth"), (m.step, "step")] {
+                            let said = name.filter(|_| by.is_some_and(|by| by > 0.0));
+                            let said = said.map(|(name, _)| format!("{name}_{how}cc{cc}"));
+                            unplayed.extend(said.map(|name| normalized(&name)));
+                        }
                     }
                     continue;
                 }

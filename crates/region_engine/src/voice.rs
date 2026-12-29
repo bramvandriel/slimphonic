@@ -67,7 +67,7 @@ pub(crate) struct Birth<'a> {
     pub expressions: (NoteExpressions, Tilt),
     pub live: Live<'a>,
     pub note: [f32; NOTE_SOURCES],
-    pub knobs: Knobs,
+    pub knobs: &'a Knobs,
 }
 
 /// The player's knobs a voice takes: factors on the file's attack and release
@@ -121,9 +121,10 @@ pub(crate) struct Voice {
     filters: [Option<VoiceFilter>; 2],
     /// The file's release time; `params` has it by the knob.
     release_secs: f32,
-    pub knobs: Knobs,
     /// The knob's cents that `ratio_to` was made with.
     tuned: f32,
+    /// The sums that `matrix_to` and `ratio_to` were made of.
+    placed: [f32; 6],
     /// Where `matrix` and `ratio` are going, by how much per frame, and the
     /// frames left (0: they are there).
     matrix_to: [f32; 4],
@@ -239,9 +240,14 @@ fn envelope_params(region: &Region, velocity: f32, routed: &[f32; 6]) -> (AdsrPa
     (params, at(s.delay, v.delay, delay))
 }
 
-/// The cents of `filter` of a voice on `key`, but for its routes.
-fn filter_cents(filter: &Filter, key: u8, velocity: f32) -> f32 {
-    filter.key_track * (f32::from(key) - f32::from(filter.key_center)) + filter.vel_track * velocity
+/// The cents and the resonance's dB of the filter at place `i` of a voice on
+/// `key`.
+fn filter_at(filter: &Filter, i: usize, key: u8, velocity: f32, sums: &Sums) -> (f32, f32) {
+    let keys = f32::from(key) - f32::from(filter.key_center);
+    let cents = filter.key_track * keys + filter.vel_track * velocity;
+    let n = i as u8;
+    let cents = cents + sums.get(Target::Cutoff(n));
+    (cents, sums.get(Target::Resonance(n)))
 }
 
 /// The sound's frames per output frame, `cents` away from `base`.
@@ -284,12 +290,10 @@ impl Voice {
         let ratio = pitched(base_ratio, sums.get(Target::Pitch) + knobs.tune);
         let filters = std::array::from_fn(|i| {
             let filter = region.filters[i].as_ref()?;
-            let n = i as u8;
-            let cents = filter_cents(filter, key, start.velocity) + sums.get(Target::Cutoff(n));
-            let more = sums.get(Target::Resonance(n));
+            let (cents, more) = filter_at(filter, i, key, start.velocity, &sums);
             Some(VoiceFilter::new(filter, cents, more, rate))
         });
-        let lfo_rate = std::array::from_fn(|i| sums.get(Target::LfoRate(i as u8)));
+        let lfo_rate = sums.lfo_rates();
         // A controller's value is no velocity, unless it asks for the note's.
         let loudness = match origin {
             Origin::Controller if !region.previous_velocity => 1.0,
@@ -321,7 +325,7 @@ impl Voice {
         };
         let stereo = birth.data.channels() == 2;
         let matrix = matrix(region, stereo, gain, &sums);
-        Voice {
+        let mut voice = Voice {
             region: start.region,
             key,
             id: birth.id,
@@ -345,8 +349,8 @@ impl Voice {
             seed,
             filters,
             release_secs,
-            knobs,
             tuned: knobs.tune,
+            placed: sums.place(),
             matrix_to: matrix,
             matrix_step: [0.0; 4],
             ratio_to: ratio,
@@ -371,7 +375,10 @@ impl Voice {
             off: None,
             // A pan or gain that is no number must not reach the mix.
             done: !matrix.iter().all(|m| m.is_finite()),
-        }
+        };
+        // The LFOs run while `ampeg_delay` is silent.
+        voice.advance_lfos(region, voice.silent as usize);
+        voice
     }
 
     pub fn sound(&self) -> usize {
@@ -391,7 +398,7 @@ impl Voice {
 
     /// Enters the envelope's release on the frame it is at. A voice still in a
     /// delay has made no sound and goes.
-    pub fn release(&mut self, region: &Region) {
+    pub fn release(&mut self, region: &Region, knobs: &Knobs) {
         if self.wait > 0 || self.silent > 0 {
             self.done = true;
         } else if !self.released() {
@@ -403,7 +410,7 @@ impl Voice {
                 self.advance_lfos(region, self.phase);
                 self.phase = 0;
             }
-            self.params.release_secs = self.release_secs * self.knobs.release;
+            self.params.release_secs = self.release_secs * knobs.release;
             self.env.release();
         }
     }
@@ -415,7 +422,7 @@ impl Voice {
     }
 
     /// Silenced or stolen: ends the way `mode` says, at once if not yet heard.
-    pub fn end(&mut self, region: &Region, mode: OffMode) {
+    pub fn end(&mut self, region: &Region, knobs: &Knobs, mode: OffMode) {
         if self.off.is_some() {
             return;
         }
@@ -426,7 +433,7 @@ impl Voice {
         let secs = match mode {
             OffMode::Fast => self.fade_over(OFF_SECS),
             OffMode::Normal => {
-                self.release(region);
+                self.release(region, knobs);
                 self.params.release_secs
             }
             OffMode::Time(t) => self.fade_over(t.max(OFF_SECS)),
@@ -438,9 +445,9 @@ impl Voice {
     }
 
     /// All sound off: fades at once, whatever it was doing.
-    pub fn cut(&mut self, region: &Region) {
+    pub fn cut(&mut self, region: &Region, knobs: &Knobs) {
         self.off = None;
-        self.end(region, OffMode::Fast);
+        self.end(region, knobs, OffMode::Fast);
     }
 
     /// sfizz's exponential fall over `secs`, on top of the envelope; a shorter
@@ -462,10 +469,10 @@ impl Voice {
     /// or an LFO runs, ramps to what they say now: over sfizz's 128 frames at
     /// 48 kHz for a step, over a cell while a glide or an LFO makes the steps
     /// small.
-    fn follow(&mut self, region: &Region, live: Live) {
+    fn follow(&mut self, region: &Region, live: Live, knobs: &Knobs) {
         let seen = self.sources.seen;
         let routed = live.stamp != seen && region.routes.iter().any(|r| live.moved_since(r, seen));
-        let stepped = routed || self.tuned != self.knobs.tune;
+        let stepped = routed || self.tuned != knobs.tune;
         let gliding = !self.sources.settled;
         if !stepped && !gliding && region.lfos.is_empty() {
             self.sources.seen = live.stamp;
@@ -482,9 +489,9 @@ impl Voice {
             self.sources.read(&region.routes, live, None);
         }
         self.sources.seen = live.stamp;
-        self.tuned = self.knobs.tune;
+        self.tuned = knobs.tune;
         let sums = self.sources.with_lfos(&region.routes, live);
-        self.lfo_rate = std::array::from_fn(|i| sums.get(Target::LfoRate(i as u8)));
+        self.lfo_rate = sums.lfo_rates();
         let frames = if !self.sources.settled {
             CELL as u32
         } else if stepped {
@@ -495,18 +502,21 @@ impl Voice {
         };
         for (i, state) in self.filters.iter_mut().enumerate() {
             if let (Some(state), Some(filter)) = (state, &region.filters[i]) {
-                let (n, key) = (i as u8, self.key);
-                let cents = filter_cents(filter, key, self.velocity) + sums.get(Target::Cutoff(n));
-                let more = sums.get(Target::Resonance(n));
+                let (cents, more) = filter_at(filter, i, self.key, self.velocity, &sums);
                 state.aim(filter, cents, more, self.rate, frames as usize);
             }
         }
-        let gain = summed_gain(self.gain_db, self.loudness_factor, &sums);
-        let to = matrix(region, self.stereo, gain, &sums);
-        if to.iter().all(|m| m.is_finite()) {
-            self.matrix_to = to;
+        // An LFO on the filter alone moves nothing else.
+        let placed = sums.place();
+        if stepped || placed != self.placed {
+            self.placed = placed;
+            let gain = summed_gain(self.gain_db, self.loudness_factor, &sums);
+            let to = matrix(region, self.stereo, gain, &sums);
+            if to.iter().all(|m| m.is_finite()) {
+                self.matrix_to = to;
+            }
+            self.ratio_to = pitched(self.base_ratio, sums.get(Target::Pitch) + self.tuned);
         }
-        self.ratio_to = pitched(self.base_ratio, sums.get(Target::Pitch) + self.tuned);
         for i in 0..4 {
             self.matrix_step[i] = (self.matrix_to[i] - self.matrix[i]) / frames as f32;
         }
@@ -515,8 +525,8 @@ impl Voice {
         if region.eg.dynamic && (routed || gliding) {
             let mut params = envelope_params(region, self.velocity, &sums.eg()).0;
             self.release_secs = params.release_secs;
-            params.attack_secs *= self.knobs.attack;
-            params.release_secs *= self.knobs.release;
+            params.attack_secs *= knobs.attack;
+            params.release_secs *= knobs.release;
             // Elsewise the time run would be another share of the stage.
             self.env.retime(&self.params, &params);
             self.params = params;
@@ -527,7 +537,7 @@ impl Voice {
     pub fn render(
         &mut self,
         region: &Region,
-        live: Live,
+        (live, knobs): (Live, &Knobs),
         data: &SoundData,
         tables: &SincBank,
         left: &mut [f32],
@@ -561,7 +571,7 @@ impl Voice {
             if self.phase == 0 {
                 let released = self.released();
                 self.playback.wrap(&mut self.head, released);
-                self.follow(region, live);
+                self.follow(region, live, knobs);
                 self.env_before = self.env;
                 let target = self.env.advance(CELL as f32 / self.rate, &self.params);
                 self.step = (target - self.level) / CELL as f32;
