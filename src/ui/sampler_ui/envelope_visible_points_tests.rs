@@ -18,6 +18,7 @@ fn params_with(
         sustain_level,
         release_secs,
         release_tension: 0.0,
+        ..Default::default()
     }
 }
 

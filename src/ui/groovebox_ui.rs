@@ -1211,6 +1211,7 @@ fn pad_adsr(handle: &InstrumentHandle, pad: usize) -> resampling::AdsrParams {
         sustain_level: sustain.clamp(0.0, 1.0),
         release_secs: release / 1000.0,
         release_tension: release_t,
+        ..Default::default()
     }
 }
 

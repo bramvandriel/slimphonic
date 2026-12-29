@@ -288,7 +288,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `trigger` is bit for bit as before. `delay_secs` (SFZ's `ampeg_delay`,
   no widget shows it yet) waits before the Attack at the level the Attack
   starts from (silence, or a retrigger's level); at 0 the Delay stage is
-  never entered, bit for bit as before. A caller with several envelopes per voice computes
+  never entered, bit for bit as before. `exp_depth` (how far an exponential fall goes; 9.0),
+  `release_follows_held` and `end_at_zero_sustain` are the SoundFont player's to change; their
+  defaults (`AdsrParams::DEFAULT`) are what every other instrument plays. A caller with several envelopes per voice computes
   `AdsrParams::exponents` once per block and calls `Envelope::advance_with` (plain `advance` works out only the exponent of the curve it is following, none in Sustain); tension 0 costs no
   `powf`. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT and the two-length band analysis (the

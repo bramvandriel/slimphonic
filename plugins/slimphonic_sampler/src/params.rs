@@ -306,6 +306,7 @@ impl Params {
                 sustain_level: 1.0,
                 release_secs: 0.005,
                 release_tension: 0.0,
+                ..Default::default()
             };
         }
         AdsrParams {
@@ -323,6 +324,7 @@ impl Params {
             sustain_level: self.sustain.get().clamp(0.0, 1.0),
             release_secs: self.release.get().max(0.0) / 1000.0,
             release_tension: self.release_tension.get(),
+            ..Default::default()
         }
     }
 

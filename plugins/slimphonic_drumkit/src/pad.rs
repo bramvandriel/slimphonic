@@ -331,6 +331,7 @@ impl LayerRules {
             sustain_level: e[3].clamp(0.0, 1.0),
             release_secs: e[4].max(0.0),
             release_tension: tension[2],
+            ..Default::default()
         })
     }
 }

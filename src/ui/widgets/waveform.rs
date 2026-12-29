@@ -833,6 +833,7 @@ mod envelope_curve_points_tests {
             sustain_level: 0.4,
             release_secs: 0.25,
             release_tension: 0.3,
+            ..Default::default()
         };
         let total = 0.7;
         let release_at = 0.3; // mid-Decay
@@ -881,6 +882,7 @@ mod envelope_curve_points_tests {
                     sustain_level: 0.3,
                     release_secs: 0.25,
                     release_tension: 0.0,
+                    ..Default::default()
                 };
                 let total = 1.0;
                 let points = envelope_curve_points(params, total, total, 4_000);

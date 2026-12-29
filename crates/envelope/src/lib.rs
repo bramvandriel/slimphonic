@@ -28,6 +28,17 @@ pub struct AdsrParams {
     /// How Decay and Release fall: in a straight line or exponentially
     /// (the Attack is linear either way).
     pub fall: Fall,
+    /// How far an exponential fall goes, as `exp(-exp_depth)`: the level a
+    /// Release reaches at its time and the lowest a Decay's Sustain is taken
+    /// to be. 9.0 (-78 dB) is the default.
+    pub exp_depth: f32,
+    /// A Release before Sustain also follows the curve the held note would
+    /// have taken (see [`Envelope`]); off, it falls from the level at that
+    /// moment alone, as SFZ does.
+    pub release_follows_held: bool,
+    /// A Decay that ends at Sustain 0 ends the envelope, instead of holding
+    /// silence until the note-off.
+    pub end_at_zero_sustain: bool,
 }
 
 /// How an envelope's Decay and Release fall.
@@ -44,9 +55,7 @@ pub enum Fall {
     Exponential,
 }
 
-/// The depth an exponential Release reaches at its stage time, and the
-/// lowest a Decay's Sustain is taken to be: `exp(-EXP_DEPTH)`, about
-/// -78 dB, sfizz's `secondsToExpRate`.
+/// The default [`AdsrParams::exp_depth`], about -78 dB.
 const EXP_DEPTH: f32 = 9.0;
 /// [`EXP_DEPTH`] in dB.
 pub const EXP_FLOOR_DB: f32 = -78.2;
@@ -72,7 +81,7 @@ pub fn decay_stage_secs(p: &AdsrParams) -> f32 {
 
 /// The Decay's level `u` of its time (`p.decay_secs`) in, `u` in `0..=1`.
 /// Exponentially it is dB-linear from full level to the sustain (a sustain
-/// under the -78 dB floor counts as the floor).
+/// under the `exp_depth` floor counts as the floor).
 #[inline]
 pub fn decay_level(u: f32, p: &AdsrParams) -> f32 {
     decay_level_with(u, p, curve_exponent(p.decay_tension))
@@ -86,9 +95,9 @@ fn decay_level_with(u: f32, p: &AdsrParams, exponent: f32) -> f32 {
         Fall::Linear => 1.0 - shaped * (1.0 - sustain),
         Fall::Exponential => {
             if sustain <= 0.0 {
-                (-EXP_DEPTH * shaped).exp()
+                (-p.exp_depth * shaped).exp()
             } else {
-                (sustain.max((-EXP_DEPTH).exp()).ln() * shaped).exp()
+                (sustain.max((-p.exp_depth).exp()).ln() * shaped).exp()
             }
         }
     }
@@ -132,24 +141,32 @@ fn release_factor_with(u: f32, p: &AdsrParams, exponent: f32) -> f32 {
     let shaped = curve(u, p.release_tension, exponent);
     match p.fall {
         Fall::Linear => 1.0 - shaped,
-        Fall::Exponential => (-EXP_DEPTH * shaped).exp(),
+        Fall::Exponential => (-p.exp_depth * shaped).exp(),
     }
+}
+
+impl AdsrParams {
+    /// [`Default`], for a constant to fill in from.
+    pub const DEFAULT: AdsrParams = AdsrParams {
+        delay_secs: 0.0,
+        fall: Fall::Linear,
+        attack_secs: 0.005,
+        attack_tension: 0.0,
+        hold_secs: 0.0,
+        decay_secs: 0.05,
+        decay_tension: 0.0,
+        sustain_level: 1.0,
+        release_secs: 0.05,
+        release_tension: 0.0,
+        exp_depth: EXP_DEPTH,
+        release_follows_held: true,
+        end_at_zero_sustain: false,
+    };
 }
 
 impl Default for AdsrParams {
     fn default() -> Self {
-        Self {
-            delay_secs: 0.0,
-            fall: Fall::Linear,
-            attack_secs: 0.005,
-            attack_tension: 0.0,
-            hold_secs: 0.0,
-            decay_secs: 0.05,
-            decay_tension: 0.0,
-            sustain_level: 1.0,
-            release_secs: 0.05,
-            release_tension: 0.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -240,6 +257,7 @@ pub enum Stage {
 /// with a short decay to a low sustain and a long release, a tap would
 /// otherwise release from full level and ring longer and louder than
 /// holding the key. The envelope ends when either curve reaches silence.
+/// [`AdsrParams::release_follows_held`] switches that held curve off.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Envelope {
     stage: Stage,
@@ -350,7 +368,7 @@ impl Envelope {
                     exps.map_or_else(|| curve_exponent(p.release_tension), |e| e.release);
                 self.level = self.release_start_level * release_factor_with(t, p, exponent);
                 let mut held_silent = false;
-                if self.held_stage != Stage::Idle {
+                if p.release_follows_held && self.held_stage != Stage::Idle {
                     let held = advance_held(
                         &mut self.held_stage,
                         &mut self.held_elapsed,
@@ -369,6 +387,10 @@ impl Envelope {
                     self.held_stage = Stage::Idle;
                     self.level = 0.0;
                 }
+            }
+            Stage::Sustain if p.end_at_zero_sustain && p.sustain_level <= 0.0 => {
+                self.stage = Stage::Idle;
+                self.level = 0.0;
             }
             _ => {
                 self.level = advance_held(
@@ -569,6 +591,7 @@ mod tests {
             sustain_level: 0.05,
             release_secs: 1.0,
             release_tension: 0.2,
+            ..AdsrParams::DEFAULT
         }
     }
 
@@ -677,6 +700,7 @@ mod tests {
             sustain_level: 0.9,
             release_secs: 2.0,
             release_tension: 0.0,
+            ..AdsrParams::DEFAULT
         };
         let tap = tapped_curve(&p, 480, 200_000);
         let from = tap[479];
@@ -725,6 +749,7 @@ mod tests {
             sustain_level: 0.6,
             release_secs: 1.0,
             release_tension: 0.2,
+            ..AdsrParams::DEFAULT
         }
     }
 
@@ -1006,6 +1031,46 @@ mod tests {
                     assert_eq!(plain.to_bits(), with.to_bits(), "n={n} tension={tension}");
                 }
             }
+        }
+    }
+
+    /// SFZ's envelope as sfizz plays it: the depth of -90 dB, a release that
+    /// drops the held curve, and a voice that ends where its decay reaches 0.
+    #[test]
+    fn a_deeper_fall_no_held_curve_and_an_end_at_sustain_zero_are_switches() {
+        let p = AdsrParams {
+            release_secs: 1.0,
+            release_tension: 0.0,
+            exp_depth: 10.3616,
+            ..exponential(plucky())
+        };
+        let db = |p: &AdsrParams, after: usize| {
+            let mut env = Envelope::triggered();
+            (0..480).for_each(|_| _ = env.advance(DT, p));
+            let from = env.level();
+            env.release();
+            (0..after).for_each(|_| _ = env.advance(DT, p));
+            20.0 * (env.level() / from).log10()
+        };
+        // Released in the hold, where the held curve soon falls far below.
+        let alone = AdsrParams {
+            release_follows_held: false,
+            ..p
+        };
+        assert!((db(&alone, 24_000) + 45.0).abs() < 0.2);
+        // Just short of the release time, where the envelope ends.
+        assert!((db(&alone, 47_520) + 89.1).abs() < 0.2);
+        assert!(db(&p, 7_200) < db(&alone, 7_200) - 6.0);
+
+        for end in [false, true] {
+            let p = AdsrParams {
+                sustain_level: 0.0,
+                end_at_zero_sustain: end,
+                ..p
+            };
+            let mut env = Envelope::triggered();
+            (0..48_000).for_each(|_| _ = env.advance(DT, &p));
+            assert_eq!(env.is_idle(), end);
         }
     }
 }

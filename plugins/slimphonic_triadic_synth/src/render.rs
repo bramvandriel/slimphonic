@@ -463,6 +463,7 @@ impl AudioState {
             sustain_level: p[osc_env(o, ENV_SUSTAIN)] as f32,
             release_secs: secs(p[osc_env(o, ENV_RELEASE)]),
             release_tension: p[osc_env(o, ENV_RELEASE_TENSION)] as f32,
+            ..Default::default()
         });
         let depths = LfoDepths::new(self);
 

@@ -2153,6 +2153,7 @@ fn read_adsr_params(ui: &egui::Ui, handle: &InstrumentHandle) -> Option<resampli
         sustain_level: get("Sustain")?.clamp(0.0, 1.0),
         release_secs: get("Release")? / 1000.0,
         release_tension: get("Release Tension")?,
+        ..Default::default()
     })
 }
 

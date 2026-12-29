@@ -152,6 +152,7 @@ const RUN_ADSR: AdsrParams = AdsrParams {
     sustain_level: 1.0,
     release_secs: 0.0,
     release_tension: 0.0,
+    ..AdsrParams::DEFAULT
 };
 
 /// The envelope a Gate hit plays: full level while the key is held, a
@@ -167,6 +168,7 @@ const GATE_ADSR: AdsrParams = AdsrParams {
     sustain_level: 1.0,
     release_secs: GATE_RELEASE_MS as f32 / 1000.0,
     release_tension: 0.0,
+    ..AdsrParams::DEFAULT
 };
 
 /// What a pad does with a note-off, its Mode param's value (`0..=2`).
@@ -387,6 +389,7 @@ fn adsr_params(value: impl Fn(u32) -> f32) -> AdsrParams {
         sustain_level: value(ENV_SUSTAIN).clamp(0.0, 1.0),
         release_secs: secs(ENV_RELEASE),
         release_tension: value(ENV_RELEASE_TENSION),
+        ..Default::default()
     }
 }
 
@@ -3060,6 +3063,7 @@ mod handoff_tests {
         sustain_level: 1.0,
         release_secs: 0.0,
         release_tension: 0.0,
+        ..AdsrParams::DEFAULT
     };
 
     /// The renders `kit_and_pre_envelope_render` compares, each its left
