@@ -4,7 +4,7 @@
 //! file is read, so the rules are tested without a plugin.
 
 use clap_abi::*;
-use sfz::{FilterType, OffMode, SfzInstrument, SfzRegion, StaticMods, Trigger};
+use sfz::{FilterType, ModTarget, OffMode, SfzInstrument, SfzRegion, StaticMods, Trigger};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -34,6 +34,9 @@ pub(crate) struct KitImport {
     /// Regions whose filter type no biquad builds (`apf_1p`, `comb`, ...),
     /// played without that filter.
     pub(crate) unbuilt_filters: usize,
+    /// Opcodes the parser reads that a layer has no place for, with the
+    /// regions using each.
+    pub(crate) ignored: BTreeMap<&'static str, usize>,
 }
 
 /// `instrument`'s pads, its sample paths joined to `dir` (the `.sfz`
@@ -59,6 +62,9 @@ pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
             import.regions_without_key += 1;
             continue;
         };
+        for name in ignored(region) {
+            *import.ignored.entry(name).or_insert(0) += 1;
+        }
         for key in lo.max(0)..=hi.min(127) {
             let key = key as u8;
             let pad = by_key.entry(key).or_insert_with(|| KitPad {
@@ -87,6 +93,33 @@ pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
     }
     import.pads = by_key.into_values().collect();
     import
+}
+
+/// What `region` asks for that the kit does not play, by opcode.
+fn ignored(region: &SfzRegion) -> impl Iterator<Item = &'static str> {
+    let d = SfzRegion::default();
+    let moved = |target: ModTarget| region.mods.iter().any(|m| m.target == target);
+    let lfo = |i: usize| {
+        region.lfos[i] != d.lfos[i] || moved(ModTarget::LfoDepth(i)) || moved(ModTarget::LfoFreq(i))
+    };
+    [
+        ("on_loccN", !region.on_cc.is_empty()),
+        ("sw_down", region.sw_down.is_some()),
+        ("sw_previous", region.sw_previous.is_some()),
+        ("amplfo", lfo(0)),
+        ("pitchlfo", lfo(1)),
+        ("fillfo", lfo(2)),
+        ("rt_decay", region.rt_decay != d.rt_decay),
+        ("sustain_sw", region.sustain_sw != d.sustain_sw),
+        ("sustain_cc", region.sustain_cc != d.sustain_cc),
+        ("sustain_lo", region.sustain_lo != d.sustain_lo),
+        ("sostenuto_sw", region.sostenuto_sw != d.sostenuto_sw),
+        ("amp_veltrack_onccN", moved(ModTarget::Veltrack)),
+        ("trigger=first", region.trigger == Trigger::First),
+        ("trigger=legato", region.trigger == Trigger::Legato),
+    ]
+    .into_iter()
+    .filter_map(|(name, used)| used.then_some(name))
 }
 
 /// `region`'s controller ranges a layer can name, in its whole steps.
@@ -566,6 +599,46 @@ mod tests {
         assert_eq!(low.eq[0].gain_db, 0.0, "an untouched band stays off");
         assert_eq!(at(40).filters[0].kind, CLAP_DRUMKIT_FILTER_NONE);
         assert_eq!(kit.unbuilt_filters, 1);
+    }
+
+    #[test]
+    fn what_the_kit_does_not_play_is_named_with_its_regions() {
+        let kit = import(
+            "<group> key=36 rt_decay=3 amp_veltrack_oncc1=5 loop_mode=loop_continuous bend_up=1
+             <region> sample=a.wav trigger=first on_locc64=1 sw_down=20 sw_previous=21
+             <region> sample=b.wav trigger=legato amplfo_freq=5 pitchlfo_depth_oncc1=3 fillfo_freq=1
+             <region> sample=c.wav sustain_sw=off sustain_cc=80 sustain_lo=9 sostenuto_sw=off",
+        );
+        let named: Vec<_> = kit.ignored.into_iter().collect();
+        assert_eq!(
+            named,
+            [
+                ("amp_veltrack_onccN", 3),
+                ("amplfo", 1),
+                ("fillfo", 1),
+                ("on_loccN", 1),
+                ("pitchlfo", 1),
+                ("rt_decay", 3),
+                ("sostenuto_sw", 1),
+                ("sustain_cc", 1),
+                ("sustain_lo", 1),
+                ("sustain_sw", 1),
+                ("sw_down", 1),
+                ("sw_previous", 1),
+                ("trigger=first", 1),
+                ("trigger=legato", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_switch_range_plays_only_with_its_key_held_at_start() {
+        let kit = import(
+            "<global> sw_default=24 key=36
+             <region> sample=a.wav sw_lolast=23 sw_hilast=25
+             <region> sample=b.wav sw_lolast=26 sw_hilast=27",
+        );
+        assert_eq!(kit.pads[0].layers.len(), 1);
     }
 
     #[test]

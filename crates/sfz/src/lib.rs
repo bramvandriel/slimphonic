@@ -369,8 +369,10 @@ impl SfzRegion {
     /// Whether the region plays with only its starting keyswitch held.
     pub fn plays_at_start(&self) -> bool {
         !self.disabled
-            && match (self.sw_last, self.sw_default) {
-                (Some(needed), Some(held)) => needed == held,
+            && match (self.switch_range(), self.sw_default) {
+                (Some(needed), Some(held)) => {
+                    u8::try_from(held).is_ok_and(|held| needed.contains(&held))
+                }
                 _ => true,
             }
     }

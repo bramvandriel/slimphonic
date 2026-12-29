@@ -328,6 +328,18 @@ fn key(k: Option<i32>) -> Option<u8> {
     k.and_then(|k| u8::try_from(k).ok()).filter(|&k| k < 128)
 }
 
+impl SfzRegion {
+    /// The keys of which one must be the last key switch: `sw_lolast` to
+    /// `sw_hilast`, one alone meaning that key, else `sw_last`.
+    pub(crate) fn switch_range(&self) -> Option<RangeInclusive<u8>> {
+        let (low, high) = (key(self.sw_lolast), key(self.sw_hilast));
+        match low.or(high) {
+            Some(one) => Some(low.unwrap_or(one)..=high.unwrap_or(one)),
+            None => key(self.sw_last).map(|k| k..=k),
+        }
+    }
+}
+
 /// `r`'s region, but for what takes the whole file.
 fn region_of(r: &SfzRegion) -> engine::Region {
     let silent = r.disabled || r.sample.is_empty();
@@ -352,12 +364,6 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         let range = span(r.lochanaft.unwrap_or(0.0), r.hichanaft.unwrap_or(127.0));
         conditions.push((engine::PRESSURE, range));
     }
-    // `sw_lolast` and `sw_hilast` replace `sw_last`, one alone meaning that key.
-    let (low, high) = (key(r.sw_lolast), key(r.sw_hilast));
-    let last = match low.or(high) {
-        Some(one) => Some(low.unwrap_or(one)..=high.unwrap_or(one)),
-        None => key(r.sw_last).map(|k| k..=k),
-    };
     engine::Region {
         keys,
         velocity: span(r.lovel.into(), r.hivel.into()),
@@ -367,7 +373,7 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         sequence_position: r.seq_position,
         program: r.loprog..=r.hiprog,
         switches: engine::Switches {
-            last,
+            last: r.switch_range(),
             down: key(r.sw_down),
             previous: key(r.sw_previous),
             default: key(r.sw_default),

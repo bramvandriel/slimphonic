@@ -622,10 +622,12 @@ fn import_kit_from_dir_impl(
     if kit.pads.len() > CLAP_DRUMKIT_MAX_PADS as usize {
         warnings.push("kit uses more keys than the Drum Kit has pads; extras were not imported");
     }
-    if !instrument.unsupported.is_empty() {
-        let mut opcodes: Vec<(&String, &usize)> = instrument.unsupported.iter().collect();
-        opcodes.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-        let names: Vec<&str> = opcodes.iter().take(6).map(|(k, _)| k.as_str()).collect();
+    let unsupported = instrument.unsupported.iter().map(|(k, n)| (k.as_str(), *n));
+    let ignored = kit.ignored.iter().map(|(k, n)| (*k, *n));
+    let mut opcodes: Vec<(&str, usize)> = unsupported.chain(ignored).collect();
+    if !opcodes.is_empty() {
+        opcodes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let names: Vec<&str> = opcodes.iter().take(6).map(|(k, _)| *k).collect();
         let more = opcodes.len().saturating_sub(names.len());
         let more = if more > 0 {
             format!(" and {more} more")
