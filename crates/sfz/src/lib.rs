@@ -1369,8 +1369,10 @@ fn parse_note_name(s: &str) -> Option<i32> {
         .checked_add(semitone)
 }
 
+mod drums;
 mod needs;
 mod write;
+pub use drums::is_drum_kit;
 pub use needs::{includes, is_instrument, needs, NeededFile, Needs};
 pub use write::write;
 

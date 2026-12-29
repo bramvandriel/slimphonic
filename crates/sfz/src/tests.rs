@@ -820,6 +820,32 @@ fn every_field_group_survives_a_round_trip_with_non_default_values() {
 }
 
 #[test]
+fn a_drum_kit_is_told_by_its_name_or_by_two_different_drums_among_its_sounds() {
+    let cases: &[(&str, &[&str], bool)] = &[
+        ("Sams Sonor (drum kit)", &[], true),
+        ("AVL Drumkits", &[], true),
+        ("BigRustyKit", &[], true),
+        ("jSteelDrum", &[], false),
+        ("Hang D Minor", &["hang/D3.wav"], false),
+        ("Tongue Drum", &[], false),
+        ("Upright Piano", &["piano/C4.wav"], false),
+        (
+            "Kitara Bass",
+            &["E1.wav", "kick noise.wav", "bassKick.wav"],
+            false,
+        ),
+        ("Vintage 808", &["BD_1.wav", "Snare/sn.wav"], true),
+    ];
+    for &(name, sounds, expected) in cases {
+        assert_eq!(
+            is_drum_kit(name, sounds.iter().copied()),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_written_region_carries_each_non_default_opcode_once() {
     let text = region_text("<region> sample=a.wav key=36 volume=-6 pan=20 tune=5 transpose=-2");
     assert_eq!(
