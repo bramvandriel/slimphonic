@@ -598,7 +598,8 @@ const AMPEG_DEFAULTS: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 100.0, 0.001];
 /// A `<curve>`'s 128 values from its `vN` points, linear between them,
 /// 0 at 0 and 1 at 127 where the file gives none.
 fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
-    let mut index = None;
+    // A `u8`: every curve takes 512 bytes, so their number needs a bound.
+    let mut index: Option<u8> = None;
     let mut points: Vec<(u8, f32)> = Vec::new();
     for (k, v) in opcodes {
         if k == "curve_index" {
@@ -611,7 +612,8 @@ fn curve_points(opcodes: &[(String, String)]) -> Option<(u32, Vec<f32>)> {
         }
     }
     points.sort_by_key(|(p, _)| *p);
-    Some((index?, (0..=127u8).map(|v| curve_at(&points, v)).collect()))
+    let values = (0..=127u8).map(|v| curve_at(&points, v)).collect();
+    Some((u32::from(index?), values))
 }
 
 /// The most text one kit may read and expand, in bytes: every file read,
@@ -667,6 +669,7 @@ pub fn parse_file(path: &Path) -> Result<SfzInstrument, String> {
 fn open(path: &Path) -> Result<(PathBuf, Expansion), String> {
     let path = needs::absolute(path)?;
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    // Before any read: opening a FIFO would block, reading a device never ends.
     if !meta.is_file() {
         return Err("not a regular file".to_string());
     }
@@ -745,13 +748,10 @@ fn expand_into(
     add(line)
 }
 
-/// `path`'s text, empty when it can't be read or is not a regular file.
+/// `path`'s text, empty when it can't be read. The caller has checked that it
+/// is a regular file.
 fn read_text(path: &Path, budget: &mut Budget) -> Result<String, String> {
     use std::io::Read;
-    // `is_file` before `open`: opening a FIFO would block, reading a device never ends.
-    if !path.is_file() {
-        return Ok(String::new());
-    }
     let Ok(file) = std::fs::File::open(path) else {
         return Ok(String::new());
     };

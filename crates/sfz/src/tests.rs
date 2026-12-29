@@ -514,6 +514,13 @@ fn a_file_crafted_to_cost_time_or_memory_stops_at_a_budget() {
             "#include \"empty.sfz\"\n".repeat(100_000),
             Some("expands past"),
         ),
+        // Curves past index 255 are dropped, not stored.
+        (
+            (0..1_000)
+                .map(|i| format!("<curve> curve_index={i}\n"))
+                .collect(),
+            None,
+        ),
         // Many comments and not one block: quick, not refused.
         ("//x\n".repeat(150_000), None),
     ] {
@@ -522,7 +529,7 @@ fn a_file_crafted_to_cost_time_or_memory_stops_at_a_budget() {
         let parsed = parse_file(&dir.file("main.sfz", &text));
         match refused {
             Some(why) => assert!(parsed.unwrap_err().contains(why), "{why}"),
-            None => assert!(parsed.is_ok()),
+            None => assert!(parsed.unwrap().curves.len() <= 256),
         }
     }
 }

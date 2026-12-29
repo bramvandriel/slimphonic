@@ -62,13 +62,8 @@ impl Disk {
     }
 }
 
-/// `dir`'s entries by lower-case name; a relative path's empty parent is `.`.
+/// `dir`'s entries by lower-case name.
 fn list(dir: &Path) -> HashMap<String, Vec<String>> {
-    let dir = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
     let mut names: HashMap<String, Vec<String>> = HashMap::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if let Ok(name) = entry.file_name().into_string() {
