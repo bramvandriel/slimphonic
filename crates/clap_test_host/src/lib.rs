@@ -761,6 +761,16 @@ impl TestPlugin {
     pub fn on_main_thread(&self) {
         unsafe { ((*self.ptr).on_main_thread)(self.ptr) }
     }
+
+    /// The restart a plugin asked for: off, then on again at 48 kHz.
+    pub fn restart(&self) {
+        unsafe {
+            ((*self.ptr).stop_processing)(self.ptr);
+            ((*self.ptr).deactivate)(self.ptr);
+            assert!(((*self.ptr).activate)(self.ptr, 48_000.0, 1, 4096));
+            assert!(((*self.ptr).start_processing)(self.ptr));
+        }
+    }
 }
 
 impl Drop for TestPlugin {

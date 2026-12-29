@@ -150,9 +150,19 @@ impl ParamSpec {
     }
 }
 
+/// What `params.get_info` reports for one parameter of one instance, beyond its range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamInfo {
+    pub name: Cow<'static, str>,
+    pub module: Cow<'static, str>,
+    /// The full `CLAP_PARAM_IS_*` set.
+    pub flags: u32,
+    pub default: f64,
+}
+
 /// What a plugin's shared state implements for [`Instance::params_ext`]
-/// (and the f64 state format). The text conversions and `names` run on the main thread and
-/// may allocate; `spec`, `value` and `set_value` may run on any thread alongside `process`.
+/// (and the f64 state format). The text conversions, `names` and `info` run on the main thread
+/// and may allocate; `spec`, `value` and `set_value` may run on any thread alongside `process`.
 pub trait PluginParams {
     /// How many parameters there are (indices `0..COUNT`).
     const COUNT: u32;
@@ -179,6 +189,20 @@ pub trait PluginParams {
     fn names(id: u32) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
         let spec = Self::spec(id)?;
         Some((spec.name.into(), spec.module.into()))
+    }
+
+    /// Name, flags and default as this instance has them now, main thread only. By default
+    /// what [`Self::names`] and [`Self::spec`] give; a plugin whose parameters come from a
+    /// loaded file overrides it.
+    fn info(&self, id: u32) -> Option<ParamInfo> {
+        let spec = Self::spec(id)?;
+        let (name, module) = Self::names(id)?;
+        Some(ParamInfo {
+            name,
+            module,
+            flags: spec.flags,
+            default: spec.default,
+        })
     }
 
     /// The one write a value from outside takes (`params.flush`, a block's param events, a
@@ -281,7 +305,7 @@ impl<S: PluginParams, A> Instance<S, A> {
     }
 
     unsafe extern "C" fn params_get_info(
-        _plugin: *const ClapPlugin,
+        plugin: *const ClapPlugin,
         index: u32,
         info: *mut ClapParamInfo,
     ) -> bool {
@@ -299,15 +323,15 @@ impl<S: PluginParams, A> Instance<S, A> {
             let info = &mut *info;
             info.id = id;
             info.cookie = std::ptr::null_mut();
-            let Some((name, module)) = S::names(id) else {
+            let Some(of_instance) = Self::shared_of(plugin).info(id) else {
                 return false;
             };
-            write_c_string(&mut info.name, &name);
-            write_c_string(&mut info.module, &module);
-            info.flags = spec.flags;
+            write_c_string(&mut info.name, &of_instance.name);
+            write_c_string(&mut info.module, &of_instance.module);
+            info.flags = of_instance.flags;
             info.min_value = spec.min;
             info.max_value = spec.max;
-            info.default_value = spec.default;
+            info.default_value = of_instance.default;
             true
         })
     }

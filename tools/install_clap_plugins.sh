@@ -54,6 +54,7 @@ PLUGINS=(
   "slimphonic_sampler:libslimphonic_sampler.so:sampler.clap"
   "slimphonic_saturation:libslimphonic_saturation.so:saturation.clap"
   "slimphonic_triadic_synth:libslimphonic_triadic_synth.so:triadic_synth.clap"
+  "slimphonic_soundfont:libslimphonic_soundfont.so:soundfont.clap"
   "slimphonic_stereo_imager:libslimphonic_stereo_imager.so:stereo_imager.clap"
   "slimphonic_transient_shaper:libslimphonic_transient_shaper.so:transient_shaper.clap"
   "slimphonic_winds:libslimphonic_winds.so:winds.clap"

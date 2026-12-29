@@ -19,7 +19,7 @@ and the UI are strictly separated.
   chain.
 - Hosts **CLAP** (with embedded native GUIs), **VST3** and **LADSPA**
   plugins through hand-written hosts, not SDK crates.
-- Ships its own CLAP plugins: Sampler, Drum Kit, Triadic Synth,
+- Ships its own CLAP plugins: Sampler, Drum Kit, Triadic Synth, a SoundFont Player (SFZ),
   Parametric EQ, Delay, Reverb, Gate, Compressor, Limiter, Saturation,
   Wummsgeber (a sidechain ducker), a Transient Shaper and Zuiver (a pitch corrector: Fast or
   Precise, to a note set, or to the notes you play).

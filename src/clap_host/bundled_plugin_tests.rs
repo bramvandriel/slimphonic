@@ -1472,6 +1472,41 @@ mod piano_hosting_tests {
     }
 }
 
+#[cfg(test)]
+mod soundfont_hosting_tests {
+    use crate::plugin_source::{PluginSource, SavedPluginState};
+
+    /// A preset's and a song's values go by name, so the names must be the state's by then.
+    #[test]
+    fn a_soundfonts_knob_names_are_the_states_before_saved_values_are_applied() {
+        let path = b"/no/such/instrument.sfz";
+        let name = b"Vibrato";
+        let mut state = Vec::new();
+        for word in [0x5446_5353u32, 1, path.len() as u32] {
+            state.extend_from_slice(&word.to_le_bytes());
+        }
+        state.extend_from_slice(path);
+        // No fingerprint, no values, one name: CC 21.
+        for word in [0u32, 0, 1, 21, name.len() as u32] {
+            state.extend_from_slice(&word.to_le_bytes());
+        }
+        state.extend_from_slice(name);
+        let info = super::bundled("slimphonic_soundfont", "soundfont.clap");
+        let source = PluginSource::Clap {
+            path: info.path,
+            plugin_id: info.plugin_id,
+        };
+        let loaded = source
+            .instantiate_instrument("player", 48_000, Some(&SavedPluginState::Clap(state)), None)
+            .expect("hosts");
+        assert!(!loaded.state_refused);
+        assert!(loaded
+            .controls
+            .iter()
+            .any(|c| c.has_name("Vibrato (CC 21)")));
+    }
+}
+
 /// What the Generic tab does with a typed value: `param_value_from_text` on the plugin's own
 /// `text_to_value`, so the plugin must read its own words (not the number it starts with).
 #[cfg(test)]

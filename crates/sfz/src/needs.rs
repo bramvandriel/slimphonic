@@ -2,7 +2,7 @@
 //! saving and packing an instrument, and the one way a name in a file is
 //! found on disk.
 
-use crate::{open, parse_expanded, parse_file, SfzRegion, Trigger};
+use crate::{open, parse_expanded, parse_file, SfzInstrument, SfzRegion, Trigger};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -14,8 +14,12 @@ pub struct NeededFile {
 }
 
 /// What [`needs`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Needs {
+    /// The parsed file, for whoever goes on to load it.
+    pub instrument: SfzInstrument,
+    /// Each region `sample` that was found, as written there.
+    pub files: BTreeMap<String, PathBuf>,
     /// The `.sfz` first, then every file it includes, each once.
     pub texts: Vec<NeededFile>,
     /// Every sound its regions name that is on disk, each once, by path.
@@ -33,9 +37,9 @@ pub struct Needs {
 }
 
 /// The sound a note on middle C at velocity 100 starts, with the default key switch and
-/// attack regions only; else that of the nearest key. `playable` is each region's `sample`
+/// attack regions only; else that of the nearest key. `files` is each region's `sample`
 /// found on disk.
-fn preview_sound(regions: &[SfzRegion], playable: &HashMap<&str, PathBuf>) -> Option<PathBuf> {
+fn preview_sound(regions: &[SfzRegion], files: &BTreeMap<String, PathBuf>) -> Option<PathBuf> {
     regions
         .iter()
         .filter(|r| r.trigger == Trigger::Attack && r.plays_at_start())
@@ -47,7 +51,7 @@ fn preview_sound(regions: &[SfzRegion], playable: &HashMap<&str, PathBuf>) -> Op
                 .max(0);
             // A region that names no key is often a pedal or release noise.
             let unkeyed = r.lokey.is_none() && r.hikey.is_none();
-            Some(((away, unkeyed), playable.get(r.sample.as_str())?))
+            Some(((away, unkeyed), files.get(&r.sample)?))
         })
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, file)| file.clone())
@@ -162,7 +166,7 @@ pub fn needs(
             .and_then(|e| e.to_str())
             .is_some_and(|e| audio_extensions.iter().any(|a| e.eq_ignore_ascii_case(a)));
         match audio.then(|| expansion.disk.find(&dir, name)).flatten() {
-            Some(file) => found.push((name, file)),
+            Some(file) => found.push((name.to_string(), file)),
             None => missing.push(name.to_string()),
         }
     }
@@ -193,13 +197,13 @@ pub fn needs(
         texts.push(sized(file)?);
     }
     let mut sounds = BTreeMap::new();
-    let mut playable = HashMap::new();
+    let mut files = BTreeMap::new();
     for (name, file) in found {
         if inside(&file) {
-            playable.insert(name, file.clone());
-            sounds.insert(file.clone(), sized(file)?);
+            sounds.insert(file.clone(), sized(file.clone())?);
+            files.insert(name, file);
         } else {
-            missing.push(name.to_string());
+            missing.push(name);
         }
     }
     let sounds: Vec<NeededFile> = sounds.into_values().collect();
@@ -221,7 +225,9 @@ pub fn needs(
     let fingerprint = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
 
     Ok(Needs {
-        preview: preview_sound(&instrument.regions, &playable),
+        preview: preview_sound(&instrument.regions, &files),
+        instrument,
+        files,
         texts,
         sounds,
         missing,

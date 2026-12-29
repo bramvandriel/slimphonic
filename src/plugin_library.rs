@@ -627,6 +627,11 @@ pub(crate) const BUNDLED: &[BundledPlugin] = &[
         id: "com.slimphonic.saturation",
     },
     BundledPlugin {
+        dir: "slimphonic_soundfont",
+        file: "soundfont.clap",
+        id: "com.slimphonic.soundfont",
+    },
+    BundledPlugin {
         dir: "slimphonic_stereo_imager",
         file: "stereo_imager.clap",
         id: "com.slimphonic.stereo_imager",
