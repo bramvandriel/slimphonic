@@ -185,6 +185,18 @@ pub struct SfzFade {
     pub hi: f32,
 }
 
+impl SfzFade {
+    /// Whether it fades at all: an `xfin` from 0 to 0 and an `xfout` without
+    /// a span do not.
+    pub fn moves(&self) -> bool {
+        if self.out {
+            self.hi > self.lo
+        } else {
+            self.lo > 0.0 || self.hi > 0.0
+        }
+    }
+}
+
 /// `loop_mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopMode {
@@ -1054,10 +1066,6 @@ pub fn parse(text: &str) -> Result<SfzInstrument, String> {
     parse_expanded(&expansion.out)
 }
 
-/// Typos seen in published files that are no opcode to sfizz or ARIA either,
-/// so nothing goes unplayed.
-const NO_OPCODES: [&str; 1] = ["lfoN_flace"];
-
 /// A header's opcodes applied over those above it, once for all its regions.
 #[derive(Clone, Default)]
 struct Level {
@@ -1085,10 +1093,7 @@ impl Level {
         for (k, v) in opcodes {
             level.bytes += k.len() + v.len() + 1;
             if !apply_opcode(&mut level.region, k, v) {
-                let name = normalized(k);
-                if !NO_OPCODES.contains(&name.as_str()) {
-                    level.missed.insert(name);
-                }
+                level.missed.insert(normalized(k));
             }
         }
         Ok(level)
@@ -1686,7 +1691,7 @@ mod opcodes;
 mod regions;
 mod write;
 pub use drums::is_drum_kit;
-pub use modulators::{LfoDest, LfoParam, SfzEg, SfzLfoN};
+pub use modulators::{LfoParam, SfzEg, SfzLfoN};
 pub use needs::{includes, is_instrument, needs, NeededFile, Needs};
 pub use regions::{regions, RegionSet};
 pub use write::write;

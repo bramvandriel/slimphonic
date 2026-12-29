@@ -8,8 +8,6 @@ use std::f32::consts::{LN_2, SQRT_2, TAU};
 
 use biquad::{narrow_without_subnormals, BiquadCoeffs, FilterKind, FilterParams};
 
-use crate::region::EqBand;
-
 /// Second-order sections of a 6-pole filter.
 const SECTIONS: usize = 3;
 
@@ -48,12 +46,30 @@ impl Default for Filter {
 }
 
 /// `filter` with its cutoff `cents` away and `more` dB on its resonance.
+pub(crate) fn moved(filter: &Filter, cents: f32, more: f32) -> Filter {
+    Filter {
+        cutoff: filter.cutoff * (cents / 1200.0).exp2(),
+        resonance: filter.resonance + more,
+        ..*filter
+    }
+}
+
+/// An EQ band with `more` on its gain (dB), frequency (Hz) and width
+/// (octaves).
+pub(crate) fn moved_band(band: &Filter, [gain, freq, bw]: [f32; 3]) -> Filter {
+    Filter {
+        cutoff: band.cutoff + freq,
+        resonance: band.resonance + bw,
+        gain: band.gain + gain,
+        ..*band
+    }
+}
+
 /// In the order of the bounds, no number becomes the lower one.
 #[allow(clippy::manual_clamp)]
-fn coefficients(filter: &Filter, cents: f32, more: f32, rate: f32) -> BiquadCoeffs {
-    let hz = filter.cutoff * (cents / 1200.0).exp2();
-    let hz = hz.max(1.0).min(0.39 * rate);
-    let resonance = (filter.resonance + more).max(-60.0).min(60.0);
+fn coefficients(filter: &Filter, rate: f32) -> BiquadCoeffs {
+    let hz = filter.cutoff.max(1.0).min(0.39 * rate);
+    let resonance = filter.resonance.max(-60.0).min(60.0);
     let w0 = TAU * hz / rate;
     // The Q of a bandwidth, the RBJ cookbook's.
     let q_of = |octaves: f32| 0.5 / (0.5 * LN_2 * octaves * w0 / w0.sin()).sinh();
@@ -96,19 +112,6 @@ fn coefficients(filter: &Filter, cents: f32, more: f32, rate: f32) -> BiquadCoef
     BiquadCoeffs::from_params(&params, rate)
 }
 
-/// An EQ band as a peaking filter, at `velocity` and with `more` on its
-/// gain (dB), frequency (Hz) and bandwidth (octaves).
-pub(crate) fn band_filter(band: &EqBand, velocity: f32, more: [f32; 3]) -> Filter {
-    let [gain, freq, bw] = more;
-    Filter {
-        kind: FilterKind::Peaking,
-        cutoff: band.freq + velocity * band.vel2freq + freq,
-        resonance: band.bw + bw,
-        gain: band.gain + velocity * band.vel2gain + gain,
-        ..Filter::default()
-    }
-}
-
 /// A cascade of equal sections that can head for other coefficients: a voice's
 /// side of a [`Filter`] or EQ band, and the player's Tone.
 #[derive(Clone, Copy, Default)]
@@ -117,13 +120,18 @@ pub(crate) struct VoiceFilter {
     /// run.
     state: [[[f64; 2]; 2]; SECTIONS],
     stages: usize,
-    /// The cents and the resonance's dB that `to` was made of.
-    made: (f32, f32),
+    /// The cutoff, resonance and gain that `to` was made of.
+    made: [f32; 3],
     /// b0, b1, b2, a1, a2: as they are, where they go and by how much a frame.
     now: [f64; 5],
     to: [f64; 5],
     step: [f64; 5],
     moving: bool,
+}
+
+/// What of a filter a voice can move.
+fn values(filter: &Filter) -> [f32; 3] {
+    [filter.cutoff, filter.resonance, filter.gain]
 }
 
 fn parts(c: BiquadCoeffs) -> [f64; 5] {
@@ -149,32 +157,20 @@ impl VoiceFilter {
     }
 
     /// At the voice's birth.
-    pub fn new(filter: &Filter, cents: f32, more: f32, rate: f32) -> Self {
+    pub fn new(filter: &Filter, rate: f32) -> Self {
         let stages = usize::from(filter.poles / 2).clamp(1, SECTIONS);
         VoiceFilter {
-            made: (cents, more),
-            ..VoiceFilter::at(coefficients(filter, cents, more, rate), stages)
+            made: values(filter),
+            ..VoiceFilter::at(coefficients(filter, rate), stages)
         }
     }
 
-    /// Heads for `cents` and `more` over `frames`, from where it is.
-    pub fn aim(&mut self, filter: &Filter, cents: f32, more: f32, rate: f32, frames: usize) {
+    /// Heads for `filter` as it now is over `frames`, from where it is.
+    pub fn aim(&mut self, filter: &Filter, rate: f32, frames: usize) {
         let mut to = self.to;
-        if self.made != (cents, more) {
-            self.made = (cents, more);
-            to = parts(coefficients(filter, cents, more, rate));
-        }
-        self.head(to, frames);
-    }
-
-    /// As [`VoiceFilter::aim`], for an EQ band whose own values move; `made`
-    /// holds those `to` was made of.
-    pub fn aim_band(&mut self, band: &Filter, made: &mut [f32; 3], rate: f32, frames: usize) {
-        let values = [band.cutoff, band.resonance, band.gain];
-        let mut to = self.to;
-        if *made != values {
-            *made = values;
-            to = parts(coefficients(band, 0.0, 0.0, rate));
+        if self.made != values(filter) {
+            self.made = values(filter);
+            to = parts(coefficients(filter, rate));
         }
         self.head(to, frames);
     }

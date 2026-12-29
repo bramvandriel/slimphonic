@@ -809,7 +809,7 @@ mod import_kit_warning_tests {
                 wav_writer::write_wav_f32(&dir.join(&file), 1, 48_000, &tone).unwrap();
                 sfz.push_str(&format!(
                     "<region> group_label=Drum{key} sample={file} key={key} \
-                     seq_length=2 seq_position={} pitcheg_attack=0.1\n",
+                     seq_length=2 seq_position={} pitcheg_attack=0.1 pitcheg_depth=100\n",
                     layer + 1
                 ));
             }

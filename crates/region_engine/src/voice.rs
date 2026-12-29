@@ -10,7 +10,7 @@ use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
 
-use crate::filter::{band_filter, VoiceFilter};
+use crate::filter::{moved, moved_band, VoiceFilter};
 use crate::lfo::{LfoState, MAX_LFOS};
 use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
 use crate::SFZ_OFF_SHAPE;
@@ -33,8 +33,6 @@ const MAX_RATIO: f64 = 64.0;
 const FREE_SUSTAIN: f32 = 0.0032;
 /// sfizz's `off_mode=fast`, and the fade of a stolen voice.
 pub(crate) const OFF_SECS: f32 = 0.006;
-/// What an exponential off fade has fallen to at its end: -90 dB.
-const OFF_DEPTH: f32 = crate::SFZ_EG_DEPTH;
 /// +48 dB, the most `volume` itself may say: routes that add up past it stop.
 const MAX_GAIN: f32 = 251.2;
 /// sfizz's ramp to a controller's new value.
@@ -102,8 +100,6 @@ pub(crate) struct Extra {
     lfo_rate: [f32; MAX_LFOS],
     egs: [Option<ModEg>; 2],
     eq: [Option<VoiceFilter>; 3],
-    /// The frequency, bandwidth and gain each band was last aimed at.
-    eq_made: [[f32; 3]; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -180,11 +176,13 @@ pub(crate) struct Voice {
     matrix: [f32; 4],
     expressions: NoteExpressions,
     tilt: Tilt,
-    /// The off fade's gain, factor and addend per frame, and frames left (0:
-    /// none).
+    /// The off fade's gain, what it fell from, how far its rising curve is,
+    /// that curve's factor and addend per frame, and frames left (0: none).
     fade: f32,
-    fade_factor: f32,
-    fade_add: f32,
+    fade_from: f32,
+    fade_curve: f64,
+    fade_rate: f64,
+    fade_step: f64,
     fade_left: u32,
     pub off: Option<Off>,
     pub done: bool,
@@ -283,14 +281,13 @@ fn envelope_params(eg: &Eg, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f3
     (params, at(s.delay, v.delay, delay))
 }
 
-/// The cents and the resonance's dB of the filter at place `i` of a voice on
-/// `key`.
-fn filter_at(filter: &Filter, i: usize, key: u8, velocity: f32, sums: &Sums) -> (f32, f32) {
+/// The filter at place `i` as it is for a voice on `key`.
+fn filter_at(filter: &Filter, i: usize, key: u8, velocity: f32, sums: &Sums) -> Filter {
     let keys = f32::from(key) - f32::from(filter.key_center);
     let cents = filter.key_track * keys + filter.vel_track * velocity;
     let n = i as u8;
     let cents = cents + sums.get(Target::Cutoff(n));
-    (cents, sums.get(Target::Resonance(n)))
+    moved(filter, cents, sums.get(Target::Resonance(n)))
 }
 
 /// The sound's frames per output frame, `cents` away from `base`.
@@ -359,16 +356,14 @@ impl Voice {
         let ratio = pitched(base_ratio, sums.get(Target::Pitch) + knobs.tune);
         let filters = std::array::from_fn(|i| {
             let filter = region.filters[i].as_ref()?;
-            let (cents, more) = filter_at(filter, i, key, start.velocity, &sums);
-            Some(VoiceFilter::new(filter, cents, more, rate))
+            let filter = filter_at(filter, i, key, start.velocity, &sums);
+            Some(VoiceFilter::new(&filter, rate))
         });
         if let Some(x) = &mut extra {
             x.lfo_rate = sums.lfo_rates();
             for (i, band) in region.eq.iter().enumerate() {
                 let Some(band) = band else { continue };
-                let filter = band_filter(band, start.velocity, sums.eq(i));
-                x.eq_made[i] = [filter.cutoff, filter.resonance, filter.gain];
-                x.eq[i] = Some(VoiceFilter::new(&filter, 0.0, 0.0, rate));
+                x.eq[i] = Some(VoiceFilter::new(&moved_band(band, sums.eq(i)), rate));
             }
         }
         // A controller's value is no velocity, unless it asks for the note's.
@@ -453,24 +448,18 @@ impl Voice {
             expressions: birth.expressions.0,
             tilt: birth.expressions.1,
             fade: 1.0,
-            fade_factor: 1.0,
-            fade_add: 0.0,
+            fade_from: 1.0,
+            fade_curve: 0.0,
+            fade_rate: 1.0,
+            fade_step: 0.0,
             fade_left: 0,
             off: None,
             // A pan or gain that is no number must not reach the mix.
             done: !matrix.iter().all(|m| m.is_finite()),
         };
-        // The LFOs and envelopes run while `ampeg_delay` is silent; a cap on
-        // the steps keeps a file's endless delay off the audio thread.
+        // The LFOs run while `ampeg_delay` is silent; the envelopes are
+        // stepped through it as it plays.
         voice.advance_lfos(region, voice.silent as usize);
-        if let Some(x) = &mut voice.extra {
-            for eg in x.egs.iter_mut().flatten() {
-                for _ in 0..(voice.silent as usize / CELL).min(30_000) {
-                    eg.advance(CELL as f32 / rate);
-                }
-                eg.before = eg.env;
-            }
-        }
         voice
     }
 
@@ -560,38 +549,45 @@ impl Voice {
             }
             OffMode::Time(t) => self.fade_over(t.max(OFF_SECS), region.off_shape),
         };
+        self.go_off(secs);
+    }
+
+    /// All sound off, and a stolen voice: fades at once, whatever it was
+    /// doing and whatever its `off_shape` says, as sfizz's fast off.
+    pub fn cut(&mut self) {
+        if !self.sounded {
+            self.done = true;
+            return;
+        }
+        let secs = self.fade_over(OFF_SECS, SFZ_OFF_SHAPE);
+        self.go_off(secs);
+    }
+
+    fn go_off(&mut self, secs: f32) {
         self.off = Some(Off {
             age: 0,
             length: ((secs * self.rate) as u32).max(1),
         });
     }
 
-    /// All sound off: fades at once, whatever it was doing.
-    pub fn cut(&mut self, region: &Region, knobs: &Knobs) {
-        self.off = None;
-        self.end(region, knobs, OffMode::Fast);
-    }
-
-    /// sfizz's fall over `secs` by `off_shape`, on top of the envelope; a
-    /// shorter fade already running is kept.
+    /// sfizz's fall over `secs` by `shape`, on top of the envelope; a shorter
+    /// fade already running is kept.
     fn fade_over(&mut self, secs: f32, shape: f32) -> f32 {
         let frames = ((secs * self.rate).round() as u32).max(1);
         if self.fade_left == 0 || frames < self.fade_left {
             self.fade_left = frames;
-            let n = frames as f32;
-            // A frame on the curve `1 - shape_curve` is one multiply and add.
-            (self.fade_factor, self.fade_add) = if shape == SFZ_OFF_SHAPE {
-                ((-OFF_DEPTH / n).exp(), 0.0)
-            } else if shape.abs() < 1e-3 {
-                (1.0, -self.fade / n)
+            let n = f64::from(frames);
+            // In this order: no number becomes a bound.
+            #[allow(clippy::manual_clamp)]
+            let s = f64::from(shape.max(-30.0).min(30.0));
+            // As sfizz, the rising curve is what runs: the falling one would
+            // grow its own rounding where the shape is positive.
+            (self.fade_rate, self.fade_step) = if s.abs() < 1e-3 {
+                (1.0, 1.0 / n)
             } else {
-                // In this order: no number becomes a bound.
-                #[allow(clippy::manual_clamp)]
-                let shape = shape.max(-80.0).min(80.0);
-                let factor = (shape / n).exp();
-                let top = shape.exp() / shape.exp_m1();
-                (factor, self.fade * top * (1.0 - factor))
+                ((s / n).exp(), (s / n).exp_m1() / s.exp_m1())
             };
+            (self.fade_from, self.fade_curve) = (self.fade, 0.0);
         }
         secs
     }
@@ -630,16 +626,15 @@ impl Voice {
         };
         for (i, state) in self.filters.iter_mut().enumerate() {
             if let (Some(state), Some(filter)) = (state, &region.filters[i]) {
-                let (cents, more) = filter_at(filter, i, self.key, self.velocity, &sums);
-                state.aim(filter, cents, more, self.rate, frames as usize);
+                let filter = filter_at(filter, i, self.key, self.velocity, &sums);
+                state.aim(&filter, self.rate, frames as usize);
             }
         }
         if let Some(x) = &mut self.extra {
             x.lfo_rate = sums.lfo_rates();
             for (i, band) in region.eq.iter().enumerate() {
                 if let (Some(state), Some(band)) = (&mut x.eq[i], band) {
-                    let filter = band_filter(band, self.velocity, sums.eq(i));
-                    state.aim_band(&filter, &mut x.eq_made[i], self.rate, frames as usize);
+                    state.aim(&moved_band(band, sums.eq(i)), self.rate, frames as usize);
                 }
             }
         }
@@ -701,7 +696,16 @@ impl Voice {
                 let n = (frames - at).min(self.silent as usize);
                 // Frame by frame, so the position does not depend on the cut.
                 (0..n).for_each(|_| self.head.position += ratio);
+                let cells = |silent: u32| silent as usize / CELL;
+                let before = cells(self.silent);
                 self.silent -= n as u32;
+                if let Some(x) = &mut self.extra {
+                    for eg in x.egs.iter_mut().flatten() {
+                        for _ in cells(self.silent)..before {
+                            eg.advance(CELL as f32 / self.rate);
+                        }
+                    }
+                }
                 at += n;
                 continue;
             }
@@ -792,7 +796,8 @@ impl Voice {
                 self.level += self.step;
                 let mut gain = self.level * self.fade;
                 if self.fade_left > 0 {
-                    self.fade = self.fade * self.fade_factor + self.fade_add;
+                    self.fade_curve = self.fade_curve * self.fade_rate + self.fade_step;
+                    self.fade = self.fade_from * (1.0 - self.fade_curve).max(0.0) as f32;
                     self.fade_left -= 1;
                     self.done = self.fade_left == 0;
                 }

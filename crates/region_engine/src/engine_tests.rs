@@ -7,9 +7,8 @@ use xorshift::XorShift64Star;
 use crate::lfo::LfoState;
 use crate::voice::Voice;
 use crate::{
-    builtin_curve, Bank, Curve, Eg, Engine, EqBand, Event, Filter, FilterKind, Frames, Lfo,
-    LoopMode, OffMode, Region, Route, Sound, SoundData, Source, Stages, Target, Trigger, Wave,
-    MAX_VOICES,
+    builtin_curve, Bank, Curve, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode,
+    OffMode, Region, Route, Sound, SoundData, Source, Stages, Target, Trigger, Wave, MAX_VOICES,
 };
 
 const RATE: f32 = 48_000.0;
@@ -684,12 +683,12 @@ fn set_eg_and_eq(r: &mut Region, freq: f32) {
         },
         ..Eg::default()
     });
-    r.eq[1] = Some(EqBand {
-        freq,
-        bw: 1.0,
+    r.eq[1] = Some(Filter {
+        kind: FilterKind::Peaking,
+        cutoff: freq,
+        resonance: 1.0,
         gain: 6.0,
-        vel2freq: 0.0,
-        vel2gain: 0.0,
+        ..Filter::default()
     });
     let of_eg = |to, amount| Route {
         source: Source::Eg(0),
@@ -717,7 +716,9 @@ fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
         (
             |r| {
                 set_eg_and_eq(r, 1e9);
-                r.eq.iter_mut().flatten().for_each(|b| b.bw = f32::NAN);
+                r.eq.iter_mut()
+                    .flatten()
+                    .for_each(|b| b.resonance = f32::NAN);
                 let eg = r.mod_egs.iter_mut().flatten();
                 eg.for_each(|e| e.stages.attack = f32::NAN);
             },
@@ -1403,6 +1404,19 @@ fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
         |at: usize| (out[at + 1] - out[at]) / (step * std::f32::consts::FRAC_PI_4.cos());
     assert!((per_frame(64) - 1.5).abs() < 0.2, "{}", per_frame(64));
     assert!((per_frame(1_000) - 2.0).abs() < 0.05);
+}
+
+#[test]
+fn all_sound_off_fades_at_once_whatever_off_shape_says() {
+    // Shape 10 would hold the level nearly to the end.
+    let region = looped(1_000, |r| r.off_shape = 10.0);
+    let mut e = engine(vec![region], flat(0.5));
+    on(&mut e, 0, 60, 1);
+    let full = render(&mut e, 500).0[499];
+    e.event(0, Event::AllSoundOff);
+    let out = render(&mut e, 600).0;
+    assert!(out[144] < 0.05 * full, "{} of {full}", out[144]);
+    assert_eq!(out[599], 0.0);
 }
 
 #[test]

@@ -2,16 +2,20 @@
 //! filter envelopes (`pitcheg_*`, `fileg_*`), the numbered LFOs (`lfoN_*`)
 //! and the EQ bands (`eqN_*`).
 
+use crate::opcodes::VELOCITY_CC;
+use crate::regions::{depth_by_cc, destination, unshaped, SMOOTH_SECS};
 use crate::{
-    add_cc_mod, number, numbered, whole, ModTarget, SfzRegion, Source, AMPEG_STAGES, CONTROLLERS,
+    add_cc_mod, number, numbered, whole, ModTarget, SfzRegion, Source, AMPEG_STAGES, CC_TARGETS,
+    CONTROLLERS,
 };
 use region_engine::{self as engine, Target, Wave};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The envelopes' names, in the order of [`SfzRegion::mod_egs`].
 pub(crate) const EGS: [&str; 2] = ["pitcheg", "fileg"];
 /// What each of them moves.
-const EG_TARGETS: [Target; 2] = [Target::Pitch, Target::Cutoff(0)];
+pub(crate) const EG_TARGETS: [Target; 2] = [Target::Pitch, Target::Cutoff(0)];
 
 /// One of `pitcheg_*` and `fileg_*`: seconds, the sustain in percent, the
 /// depths in cents. `None` where the file says nothing.
@@ -29,7 +33,7 @@ pub struct SfzEg {
 pub struct SfzLfoN {
     pub n: u16,
     pub lfo: engine::Lfo,
-    pub depths: Vec<(LfoDest, f32)>,
+    pub depths: Vec<(LfoParam, f32)>,
 }
 
 impl SfzLfoN {
@@ -46,64 +50,35 @@ impl SfzLfoN {
     }
 }
 
-/// What a numbered LFO moves, in the units of the opcode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LfoDest {
-    Pitch,
-    Volume,
-    Pan,
-    Width,
-    Cutoff(u8),
-    Resonance(u8),
-    EqGain(u8),
-    EqFreq(u8),
-    EqBw(u8),
-    /// `lfoN_freq_lfoM`: the rate of LFO `M`, Hz.
-    Rate(u16),
-}
-
-/// What a controller's amount of a numbered LFO is.
+/// What of a numbered LFO an amount is, in the units of the opcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LfoParam {
     Freq,
     Delay,
     Fade,
     Phase,
-    Depth(LfoDest),
+    /// `lfoN_freq_lfoM`: how far it moves the rate of LFO `M`, Hz.
+    Rate(u16),
+    /// How far it moves what this row of the modulations' table names.
+    Depth(usize),
 }
 
-const PERCENT: f32 = 0.01;
+/// A plain value of a numbered LFO: its name, what a controller's amount of it
+/// is where one may move it, and its place.
+type Field = (
+    &'static str,
+    Option<LfoParam>,
+    fn(&mut engine::Lfo) -> &mut f32,
+);
 
-/// Every destination but the other LFO's rate: its name, what the engine
-/// moves and what one unit is there.
-const DESTS: [(&str, LfoDest, Target, f32); 17] = [
-    ("pitch", LfoDest::Pitch, Target::Pitch, 1.0),
-    ("volume", LfoDest::Volume, Target::Gain, 1.0),
-    ("pan", LfoDest::Pan, Target::Pan, PERCENT),
-    ("width", LfoDest::Width, Target::Width, PERCENT),
-    ("cutoff", LfoDest::Cutoff(0), Target::Cutoff(0), 1.0),
-    ("cutoff2", LfoDest::Cutoff(1), Target::Cutoff(1), 1.0),
-    (
-        "resonance",
-        LfoDest::Resonance(0),
-        Target::Resonance(0),
-        1.0,
-    ),
-    (
-        "resonance2",
-        LfoDest::Resonance(1),
-        Target::Resonance(1),
-        1.0,
-    ),
-    ("eq1gain", LfoDest::EqGain(0), Target::EqGain(0), 1.0),
-    ("eq2gain", LfoDest::EqGain(1), Target::EqGain(1), 1.0),
-    ("eq3gain", LfoDest::EqGain(2), Target::EqGain(2), 1.0),
-    ("eq1freq", LfoDest::EqFreq(0), Target::EqFreq(0), 1.0),
-    ("eq2freq", LfoDest::EqFreq(1), Target::EqFreq(1), 1.0),
-    ("eq3freq", LfoDest::EqFreq(2), Target::EqFreq(2), 1.0),
-    ("eq1bw", LfoDest::EqBw(0), Target::EqBw(0), 1.0),
-    ("eq2bw", LfoDest::EqBw(1), Target::EqBw(1), 1.0),
-    ("eq3bw", LfoDest::EqBw(2), Target::EqBw(2), 1.0),
+const FIELDS: [Field; 7] = [
+    ("freq", Some(LfoParam::Freq), |l| &mut l.freq),
+    ("delay", Some(LfoParam::Delay), |l| &mut l.delay),
+    ("fade", Some(LfoParam::Fade), |l| &mut l.fade),
+    ("phase", Some(LfoParam::Phase), |l| &mut l.phase),
+    ("ratio", None, |l| &mut l.ratio),
+    ("scale", None, |l| &mut l.scale),
+    ("offset", None, |l| &mut l.offset),
 ];
 
 /// `lfoN_wave`'s numbers.
@@ -119,34 +94,43 @@ const WAVES: [(u8, Wave); 9] = [
     (12, Wave::SampleHold),
 ];
 
-/// `rest` of an `lfoN_` name as a destination.
-fn dest_of(rest: &str) -> Option<LfoDest> {
-    if let Some(m) = numbered(rest, "freq_lfo") {
-        return u16::try_from(m).ok().map(LfoDest::Rate);
-    }
-    DESTS.iter().find(|d| d.0 == rest).map(|d| d.1)
+/// Whether an LFO may move `target`: not what is read at a voice's birth.
+fn lfo_moves(target: ModTarget) -> bool {
+    use ModTarget as T;
+    let at_birth = matches!(target, T::Offset | T::Delay | T::Ampeg(_) | T::Veltrack);
+    destination(target).is_some() && !at_birth
 }
 
-fn dest_name(dest: LfoDest) -> String {
-    match dest {
-        LfoDest::Rate(m) => format!("freq_lfo{m}"),
-        dest => {
-            let found = DESTS.iter().find(|d| d.1 == dest);
-            found.map_or_else(String::new, |d| d.0.to_string())
+/// `rest` of an `lfoN_` name as what its depth moves.
+fn dest_of(rest: &str) -> Option<LfoParam> {
+    if let Some(m) = numbered(rest, "freq_lfo") {
+        return u16::try_from(m).ok().map(LfoParam::Rate);
+    }
+    // `eq1gain` is the table's `eq1_gain`.
+    let spelled = match rest.split_at_checked(3) {
+        Some((band, what)) if band.starts_with("eq") => format!("{band}_{what}"),
+        _ => rest.to_string(),
+    };
+    let row = CC_TARGETS
+        .iter()
+        .position(|(name, target)| *name == spelled && lfo_moves(*target));
+    row.map(LfoParam::Depth)
+}
+
+fn param_name(param: LfoParam) -> String {
+    match param {
+        LfoParam::Rate(m) => format!("freq_lfo{m}"),
+        LfoParam::Depth(row) => CC_TARGETS[row].0.replace('_', ""),
+        field => {
+            let found = FIELDS.iter().find(|f| f.1 == Some(field));
+            found.map_or_else(String::new, |f| f.0.to_string())
         }
     }
 }
 
 /// The name a controller's amount of LFO `n` is written under.
 pub(crate) fn lfo_target_name(n: u16, param: LfoParam) -> String {
-    let rest = match param {
-        LfoParam::Freq => "freq".to_string(),
-        LfoParam::Delay => "delay".to_string(),
-        LfoParam::Fade => "fade".to_string(),
-        LfoParam::Phase => "phase".to_string(),
-        LfoParam::Depth(dest) => dest_name(dest),
-    };
-    format!("lfo{n}_{rest}")
+    format!("lfo{n}_{}", param_name(param))
 }
 
 /// Applies an envelope or numbered LFO opcode; `false` for any other.
@@ -200,28 +184,21 @@ fn apply_lfo(r: &mut SfzRegion, k: &str, v: &str) -> bool {
             Some((param, kind, cc))
         });
     if let Some((name, kind, cc)) = shaped {
-        let param = match name {
-            "freq" => LfoParam::Freq,
-            "delay" => LfoParam::Delay,
-            "fade" => LfoParam::Fade,
-            "phase" => LfoParam::Phase,
-            _ => match dest_of(name) {
-                Some(dest) => LfoParam::Depth(dest),
-                None => return false,
-            },
+        let field = FIELDS.iter().find(|f| f.0 == name).and_then(|f| f.1);
+        let Some(param) = field.or_else(|| dest_of(name)) else {
+            return false;
         };
         if cc < CONTROLLERS {
             add_cc_mod(r, ModTarget::Lfo(n, param), kind, cc as u16, v);
         }
         return true;
     }
+    let field = FIELDS.iter().find(|f| f.0 == rest);
     let dest = dest_of(&rest);
-    let wave = WAVES.iter().find(|w| Some(w.0) == whole::<u8>(v));
-    let plain = [
-        "freq", "delay", "fade", "phase", "ratio", "scale", "offset", "wave",
-    ];
     // A wave of another number is named, not guessed.
-    if (dest.is_none() && !plain.contains(&rest.as_str())) || (rest == "wave" && wave.is_none()) {
+    let wave = WAVES.iter().find(|w| Some(w.0) == whole::<u8>(v));
+    let wave = wave.filter(|_| rest == "wave");
+    if field.is_none() && dest.is_none() && wave.is_none() {
         return false;
     }
     let found = r.lfo_n.iter().position(|l| l.n == n);
@@ -231,19 +208,13 @@ fn apply_lfo(r: &mut SfzRegion, k: &str, v: &str) -> bool {
     });
     let entry = &mut r.lfo_n[i];
     let value = number(v).unwrap_or(0.0);
-    match (rest.as_str(), dest) {
-        (_, Some(dest)) => {
-            entry.depths.retain(|d| d.0 != dest);
-            entry.depths.push((dest, value));
-        }
-        ("freq", _) => entry.lfo.freq = value,
-        ("delay", _) => entry.lfo.delay = value.max(0.0),
-        ("fade", _) => entry.lfo.fade = value.max(0.0),
-        ("phase", _) => entry.lfo.phase = value,
-        ("ratio", _) => entry.lfo.ratio = value,
-        ("scale", _) => entry.lfo.scale = value,
-        ("offset", _) => entry.lfo.offset = value,
-        _ => entry.lfo.wave = wave.map_or(Wave::Triangle, |w| w.1),
+    if let Some(dest) = dest {
+        entry.depths.retain(|d| d.0 != dest);
+        entry.depths.push((dest, value));
+    } else if let Some(field) = field {
+        *field.2(&mut entry.lfo) = value;
+    } else if let Some(wave) = wave {
+        entry.lfo.wave = wave.1;
     }
     true
 }
@@ -263,24 +234,17 @@ pub(crate) fn opcodes(r: &SfzRegion) -> Vec<(String, f32)> {
         }
     }
     for entry in &r.lfo_n {
-        let (n, l) = (entry.n, entry.lfo);
-        let d = SfzLfoN::new(n).lfo;
+        let (n, mut l) = (entry.n, entry.lfo);
+        let mut d = SfzLfoN::new(n).lfo;
         // Always, so that an LFO of defaults only is read back.
         let wave = WAVES.iter().find(|w| w.1 == l.wave).map_or(0, |w| w.0);
         out.push((format!("lfo{n}_wave"), f32::from(wave)));
-        for (what, value, default) in [
-            ("freq", l.freq, d.freq),
-            ("delay", l.delay, d.delay),
-            ("fade", l.fade, d.fade),
-            ("phase", l.phase, d.phase),
-            ("ratio", l.ratio, d.ratio),
-            ("scale", l.scale, d.scale),
-            ("offset", l.offset, d.offset),
-        ] {
-            out.extend((value != default).then(|| (format!("lfo{n}_{what}"), value)));
+        for (what, _, place) in FIELDS {
+            let value = *place(&mut l);
+            out.extend((value != *place(&mut d)).then(|| (format!("lfo{n}_{what}"), value)));
         }
         for &(dest, value) in &entry.depths {
-            out.push((format!("lfo{n}_{}", dest_name(dest)), value));
+            out.push((lfo_target_name(n, dest), value));
         }
     }
     out
@@ -288,29 +252,42 @@ pub(crate) fn opcodes(r: &SfzRegion) -> Vec<(String, f32)> {
 
 /// Whether anything gives band `i` of `r` a gain.
 fn band_sounds(r: &SfzRegion, i: usize) -> bool {
-    let dest = LfoDest::EqGain(i as u8);
+    let gain = |target: ModTarget| matches!(target, ModTarget::EqGain(b) if b == i);
+    let by_lfo = |param: LfoParam| matches!(param, LfoParam::Depth(row) if gain(CC_TARGETS[row].1));
     let moves = |m: &crate::Modulation| {
-        m.amount.is_some_and(|a| a != 0.0) && matches!(m.target, ModTarget::EqGain(b) if b == i)
-            || matches!(m.target, ModTarget::Lfo(_, LfoParam::Depth(d)) if d == dest)
+        let lfo = matches!(m.target, ModTarget::Lfo(_, param) if by_lfo(param));
+        m.amount.is_some_and(|a| a != 0.0) && (gain(m.target) || lfo)
     };
     r.eq[i].gain != 0.0
         || r.eq[i].vel2gain != 0.0
         || r.mods.iter().any(moves)
-        || r.lfo_n.iter().any(|l| l.depths.iter().any(|d| d.0 == dest))
+        || r.lfo_n.iter().any(|l| l.depths.iter().any(|d| by_lfo(d.0)))
 }
 
 /// Gives `region` the EQ bands of `r` that do something.
 pub(crate) fn add_eq(r: &SfzRegion, region: &mut engine::Region) {
-    region.eq = std::array::from_fn(|i| {
-        let eq = r.eq[i];
-        band_sounds(r, i).then_some(engine::EqBand {
-            freq: eq.freq,
-            bw: eq.bw,
+    for (i, eq) in r.eq.iter().enumerate() {
+        if !band_sounds(r, i) {
+            continue;
+        }
+        region.eq[i] = Some(engine::Filter {
+            kind: engine::FilterKind::Peaking,
+            cutoff: eq.freq,
+            resonance: eq.bw,
             gain: eq.gain,
-            vel2freq: eq.vel2freq,
-            vel2gain: eq.vel2gain,
-        })
-    });
+            ..engine::Filter::default()
+        });
+        let band = i as u8;
+        for (to, amount) in [
+            (Target::EqGain(band), eq.vel2gain),
+            (Target::EqFreq(band), eq.vel2freq),
+        ] {
+            if amount != 0.0 {
+                let route = engine::Route::new(VELOCITY_CC, to, amount);
+                region.routes.push(route);
+            }
+        }
+    }
 }
 
 /// Gives `region` the envelopes of `r` that move something, with their depths
@@ -330,7 +307,7 @@ pub(crate) fn add_egs(r: &SfzRegion, region: &mut engine::Region) {
             attack: stages[1],
             hold: stages[2],
             decay: stages[3],
-            sustain: stages[4] * PERCENT,
+            sustain: stages[4] * 0.01,
             release: stages[5],
         };
         let unsaid = [0.0, 0.0, 0.0, 0.0, 100.0, 0.0];
@@ -357,20 +334,6 @@ pub(crate) fn add_egs(r: &SfzRegion, region: &mut engine::Region) {
     }
 }
 
-/// The route of a controller's amount of envelope `i`'s depth.
-pub(crate) fn eg_depth_route(
-    i: usize,
-    cc: u16,
-    curve: Option<Arc<engine::Curve>>,
-    amount: f32,
-) -> engine::Route {
-    engine::Route {
-        source: engine::Source::Eg(i as u8),
-        also: Some((cc.into(), curve)),
-        ..engine::Route::new(cc, EG_TARGETS[i], amount)
-    }
-}
-
 /// Gives `region` the numbered LFOs of `r` that move something, after those
 /// it has, with every route of theirs. `curve_of` gives a curve by its index;
 /// what is not played is put into `unplayed`.
@@ -378,7 +341,7 @@ pub(crate) fn add_lfos(
     r: &SfzRegion,
     region: &mut engine::Region,
     mut curve_of: impl FnMut(u32) -> Option<Arc<engine::Curve>>,
-    unplayed: &mut std::collections::BTreeSet<String>,
+    unplayed: &mut BTreeSet<String>,
 ) {
     let by_cc = || {
         r.mods.iter().filter_map(|m| match (m.target, m.amount) {
@@ -386,14 +349,16 @@ pub(crate) fn add_lfos(
             _ => None,
         })
     };
+    let depth = |param| matches!(param, LfoParam::Depth(_) | LfoParam::Rate(_));
     let mut moving: Vec<u16> = r
         .lfo_n
         .iter()
         .filter(|l| l.depths.iter().any(|d| d.1 != 0.0))
         .map(|l| l.n)
-        .chain(by_cc().filter_map(|(n, param, amount, _)| {
-            (matches!(param, LfoParam::Depth(_)) && amount != 0.0).then_some(n)
-        }))
+        .chain(
+            by_cc()
+                .filter_map(|(n, param, amount, _)| (depth(param) && amount != 0.0).then_some(n)),
+        )
         .collect();
     moving.sort_unstable();
     moving.dedup();
@@ -403,9 +368,10 @@ pub(crate) fn add_lfos(
         moving.truncate(engine::MAX_LFOS - first);
     }
     let place = |n: u16| moving.binary_search(&n).ok().map(|i| (first + i) as u8);
-    let target = |dest: LfoDest| match dest {
-        LfoDest::Rate(m) => place(m).map(|k| (Target::LfoRate(k), 1.0)),
-        dest => DESTS.iter().find(|d| d.1 == dest).map(|d| (d.2, d.3)),
+    let target = |dest: LfoParam| match dest {
+        LfoParam::Rate(m) => place(m).map(|k| (Target::LfoRate(k), 1.0)),
+        LfoParam::Depth(row) => destination(CC_TARGETS[row].1),
+        _ => None,
     };
     for &n in &moving {
         let entry = r.lfo_n.iter().find(|l| l.n == n);
@@ -428,31 +394,27 @@ pub(crate) fn add_lfos(
         let curve = curve_of(m.curve);
         let to = match param {
             LfoParam::Freq => Target::LfoRate(k),
+            // These three are read at a voice's birth only: a phase, say,
+            // moved under a note would jump.
             LfoParam::Delay => Target::LfoDelay(k),
             LfoParam::Fade => Target::LfoFade(k),
             LfoParam::Phase => Target::LfoPhase(k),
-            LfoParam::Depth(dest) => {
+            dest => {
                 if let Some((to, unit)) = target(dest) {
-                    region.routes.push(engine::Route {
-                        source: engine::Source::Lfo(k),
-                        also: Some((cc.into(), curve)),
-                        ..engine::Route::new(cc, to, amount * unit)
-                    });
-                    // The LFO is not glided or stepped with it.
-                    let name = lfo_target_name(n, param);
-                    for (by, how) in [(m.smooth, "smooth"), (m.step, "step")] {
-                        let said = by.is_some_and(|by| by > 0.0);
-                        let said = said.then(|| format!("{name}_{how}cc{cc}"));
-                        unplayed.extend(said.map(|name| crate::normalized(&name)));
-                    }
+                    let what = (to, amount * unit);
+                    let source = engine::Source::Lfo(k);
+                    depth_by_cc(region, unplayed, m, source, what, curve);
                 }
                 continue;
             }
         };
+        if param != LfoParam::Freq {
+            unshaped(unplayed, m, None, m.step);
+        }
         region.routes.push(engine::Route {
             curve,
             step: m.step.unwrap_or(0.0).max(0.0),
-            smooth: m.smooth.unwrap_or(0.0).max(0.0) * crate::regions::SMOOTH_SECS,
+            smooth: m.smooth.unwrap_or(0.0).max(0.0) * SMOOTH_SECS,
             ..engine::Route::new(cc, to, amount)
         });
     }

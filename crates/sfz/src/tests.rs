@@ -1457,10 +1457,8 @@ fn an_unsupported_opcode_counts_the_regions_that_use_it() {
     let i = parsed(
         "<group> fil_random=1
          <region> sample=a.wav lfo1_count=3 lfo2_count=4
-         <region> sample=b.wav lfo1_flace=1",
+         <region> sample=b.wav",
     );
-    // A typo that is no opcode anywhere is not counted.
-    assert!(!i.unsupported.contains_key("lfoN_flace"));
     assert_eq!(i.unsupported["fil_random"], 2);
     assert_eq!(i.unsupported["lfoN_count"], 1);
 }
@@ -1574,7 +1572,7 @@ fn a_pitch_envelope_moves_the_speed_through_its_stages_and_by_velocity_and_contr
     let octaves = |o: f32| o.exp2();
     // Held 0.25 s, then released. Opcodes after `pitcheg_`, velocity, CC 1,
     // and the speed at frames 2_000, 6_000, 11_000 and 14_000.
-    let rows: [(&str, u8, u8, [f32; 4]); 4] = [
+    let rows: [(&str, u8, u8, [f32; 4]); 5] = [
         (
             "delay=0.1 pitcheg_hold=0.05 pitcheg_decay=0.01 pitcheg_sustain=50 pitcheg_depth=1200",
             127,
@@ -1593,6 +1591,13 @@ fn a_pitch_envelope_moves_the_speed_through_its_stages_and_by_velocity_and_contr
             ],
         ),
         ("depth_oncc1=1200", 100, 127, [2.0, 2.0, 2.0, 1.0]),
+        // The envelope runs on under `ampeg_delay`'s silence.
+        (
+            "hold=0.05 pitcheg_decay=0.01 pitcheg_sustain=50 pitcheg_depth=1200 ampeg_delay=0.1",
+            127,
+            0,
+            [0.0, octaves(0.5), octaves(0.5), 1.0],
+        ),
         (
             "depth=1200 pitcheg_delay_oncc1=0.1",
             127,
@@ -1652,6 +1657,12 @@ fn a_numbered_lfo_moves_what_it_names_and_another_lfos_rate() {
         ),
         ("lfo1_freq=2 lfo1_delay_oncc1=0.1", 127, late, [1.0, up, up]),
         ("lfo1_freq_oncc1=4", 127, late, [up, 1.0, up]),
+        (
+            "lfo1_freq=2 lfo1_volume=0 lfo1_amplitude=50",
+            0,
+            late,
+            [0.5, 0.5, 0.0],
+        ),
         // LFO 2 adds 6 Hz to the 2 Hz of LFO 1 for its first second.
         (
             "lfo1_freq=2 lfo2_wave=3 lfo2_freq=0.5 lfo2_freq_lfo1_oncc1=6",
@@ -1672,6 +1683,28 @@ fn a_numbered_lfo_moves_what_it_names_and_another_lfos_rate() {
             let got = out[at] / FULL;
             assert!((got - want).abs() < 1e-2, "{text} at {at}: {got}");
         }
+    }
+}
+
+#[test]
+fn a_smoothing_or_step_that_nothing_plays_is_named() {
+    let rows = [
+        ("fileg_depth_oncc1=100", "fileg_depth"),
+        ("pitcheg_depth_oncc1=100", "pitcheg_depth"),
+        ("lfo1_volume_oncc1=3", "lfoN_volume"),
+        ("amp_veltrack_oncc1=3", "amp_veltrack"),
+        ("lfo1_volume=3 lfo1_phase_oncc1=1", "lfoN_phase"),
+        ("pitcheg_depth=9 pitcheg_decay_oncc1=1", "pitcheg_decay"),
+    ];
+    for (text, name) in rows {
+        let cc = text.rsplit_once(' ').map_or(text, |t| t.1);
+        let what = cc.split_once("_oncc").unwrap().0;
+        let i = parsed(&format!(
+            "<region> sample=a.wav cutoff=500 {text} {what}_stepcc1=2"
+        ));
+        let named = format!("{name}_stepccN");
+        let got = crate::regions(&i).unsupported;
+        assert!(got.keys().eq([&named]), "{text}: {got:?}");
     }
 }
 
@@ -1713,7 +1746,7 @@ fn shaped(t: f32, s: f32) -> f32 {
 
 #[test]
 fn a_shape_bends_the_attack_the_decay_the_release_and_a_chokes_fade() {
-    for s in [-6.0, 0.0, 3.0] {
+    for (s, fade) in [(-6.0, 0.1), (0.0, 0.1), (3.0, 0.1), (10.0, 0.5)] {
         // Attack to 4_800, hold to 9_600, decay of 0.1 s to a tenth.
         let mut e = player(
             &format!(
@@ -1736,10 +1769,10 @@ fn a_shape_bends_the_attack_the_decay_the_release_and_a_chokes_fade() {
             let got = out[at] / FULL;
             assert!((got - want).abs() < 1e-2, "{s} at {at}: {got}, not {want}");
         }
-        // A choke fading over 0.1 s.
+        // A choke fading over `fade` seconds.
         let mut e = player(
             &format!(
-                "<region> sample=a.wav key=60 group=1 off_by=2 off_mode=time off_time=0.1
+                "<region> sample=a.wav key=60 group=1 off_by=2 off_mode=time off_time={fade}
                    off_shape={s}
                  <region> sample=a.wav key=61 group=2 volume=-144"
             ),
@@ -1748,8 +1781,9 @@ fn a_shape_bends_the_attack_the_decay_the_release_and_a_chokes_fade() {
         note(&mut e, 60, 127);
         heard(&mut e, 1_000);
         note(&mut e, 61, 127);
-        let out = heard(&mut e, 6_000);
-        for (at, want) in [(2_400, 1.0 - shaped(0.5, s)), (5_000, 0.0)] {
+        let frames = (fade * 48_000.0_f32) as usize;
+        let out = heard(&mut e, frames + 1_000);
+        for (at, want) in [(frames / 2, 1.0 - shaped(0.5, s)), (frames + 200, 0.0)] {
             let got = out[at] / FULL;
             assert!(
                 (got - want).abs() < 1e-2,

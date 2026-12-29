@@ -4,7 +4,9 @@
 //! file is read, so the rules are tested without a plugin.
 
 use clap_abi::*;
-use sfz::{FilterType, ModTarget, OffMode, SfzInstrument, SfzRegion, StaticMods, Trigger};
+use sfz::{
+    FilterType, LfoParam, ModTarget, OffMode, SfzInstrument, SfzRegion, StaticMods, Trigger,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -102,21 +104,25 @@ fn ignored(region: &SfzRegion) -> impl Iterator<Item = &'static str> {
     let lfo = |i: usize| {
         region.lfos[i] != d.lfos[i] || moved(ModTarget::LfoDepth(i)) || moved(ModTarget::LfoFreq(i))
     };
-    let eg = |i: usize| {
-        let by_controller = region.mods.iter().any(
-            |m| matches!(m.target, ModTarget::EgStage(e, _) | ModTarget::EgDepth(e) if e == i),
-        );
-        region.mod_egs[i] != d.mod_egs[i] || by_controller
+    // An envelope or numbered LFO moves something only by a depth.
+    let by_controller = |of: &dyn Fn(ModTarget) -> bool| {
+        let deep = |m: &sfz::Modulation| m.amount.is_some_and(|a| a != 0.0) && of(m.target);
+        region.mods.iter().any(deep)
     };
-    let numbered_lfo = !region.lfo_n.is_empty()
-        || region
-            .mods
-            .iter()
-            .any(|m| matches!(m.target, ModTarget::Lfo(..)));
+    let eg = |i: usize| {
+        let eg = region.mod_egs[i];
+        eg.depth != 0.0 || eg.vel2depth != 0.0 || by_controller(&|t| t == ModTarget::EgDepth(i))
+    };
+    let lfo_depth = |p| matches!(p, LfoParam::Depth(_) | LfoParam::Rate(_));
+    let numbered_lfo = region
+        .lfo_n
+        .iter()
+        .any(|l| l.depths.iter().any(|d| d.1 != 0.0))
+        || by_controller(&|t| matches!(t, ModTarget::Lfo(_, p) if lfo_depth(p)));
     [
         ("amp_random", region.amp_random != d.amp_random),
         ("pitch_random", region.pitch_random != d.pitch_random),
-        ("xfin/xfout", !region.fades.is_empty()),
+        ("xfin/xfout", region.fades.iter().any(sfz::SfzFade::moves)),
         ("pitcheg", eg(0)),
         ("fileg", eg(1)),
         ("lfoN", numbered_lfo),

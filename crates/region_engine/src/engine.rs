@@ -11,8 +11,7 @@ use crate::output::Output;
 use crate::routes::NOTE_SOURCES;
 use crate::voice::{Birth, Extra, Knobs, Origin, Voice, HALF_WIDTH};
 use crate::{
-    Bank, Chooser, OffMode, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
-    NO_LIMIT,
+    Bank, Chooser, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES, NO_LIMIT,
 };
 
 /// Voices that sound at once. As many again may be fading out.
@@ -252,10 +251,7 @@ impl Engine {
             Event::AllNotesOff => self.release_notes(false),
             Event::AllSoundOff => {
                 self.chooser.all_notes_off();
-                let regions = self.chooser.bank().regions();
-                for voice in &mut self.voices {
-                    voice.cut(&regions[voice.region as usize], &self.knobs);
-                }
+                self.voices.iter_mut().for_each(Voice::cut);
             }
             Event::Reset => {
                 self.chooser.reset();
@@ -497,7 +493,6 @@ impl Engine {
 
     /// A place among the sounding voices and among the fading ones.
     fn make_room(&mut self) {
-        let regions = self.chooser.bank().regions();
         if self.voices.iter().filter(|v| live(v)).count() >= MAX_VOICES {
             // The quietest in release, else the oldest.
             let victim = self.voices.iter_mut().filter(|v| live(v)).min_by(|a, b| {
@@ -507,8 +502,7 @@ impl Engine {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
             if let Some(victim) = victim {
-                let region = &regions[victim.region as usize];
-                victim.end(region, &self.knobs, OffMode::Fast);
+                victim.cut();
                 self.steals += 1;
             }
         }

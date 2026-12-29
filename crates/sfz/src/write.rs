@@ -3,9 +3,10 @@
 //! parser's default, so `parse(&write(x)) == x` (but for `unsupported`).
 
 use crate::opcodes::{FADE_CURVES, KEY_CC, LFOS, LOOP_MODES, VELOCITY_CC};
+use crate::regions::target_name;
 use crate::{
-    modulators, CcRange, ModTarget, OffMode, SfzEq, SfzFilter, SfzInstrument, SfzRegion, Source,
-    AMPEG_STAGES, CC_TARGETS, TRIGGERS,
+    modulators, CcRange, OffMode, SfzEq, SfzFilter, SfzInstrument, SfzRegion, Source, AMPEG_STAGES,
+    TRIGGERS,
 };
 use std::fmt::{Display, Write};
 
@@ -218,13 +219,7 @@ fn region_opcodes(r: &SfzRegion) -> Opcodes {
         o.put(name, value);
     }
     for m in &r.mods {
-        let name = match m.target {
-            ModTarget::Lfo(n, param) => modulators::lfo_target_name(n, param),
-            target => {
-                let found = CC_TARGETS.iter().find(|(_, t)| *t == target);
-                found.expect("every target has a name").0.to_string()
-            }
-        };
+        let name = target_name(m.target);
         let Source::Cc(cc) = m.source;
         o.put_some(format_args!("{name}_oncc{cc}"), m.amount);
         if m.amount.is_none() || m.curve != 0 {

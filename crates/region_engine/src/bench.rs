@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use crate::{
-    Bank, Eg, Engine, EqBand, Event, Filter, Frames, Lfo, LoopMode, Region, Route, Sound,
+    Bank, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode, Region, Route, Sound,
     SoundData, Source, Stages, Target,
 };
 
@@ -107,12 +107,12 @@ fn everything() -> Engine {
     };
     region.mod_egs = [Some(eg); 2];
     region.eq = [200.0, 1_000.0, 5_000.0].map(|freq| {
-        Some(EqBand {
-            freq,
-            bw: 1.0,
+        Some(Filter {
+            kind: FilterKind::Peaking,
+            cutoff: freq,
+            resonance: 1.0,
             gain: 3.0,
-            vel2freq: 0.0,
-            vel2gain: 0.0,
+            ..Filter::default()
         })
     });
     let lfo = Lfo {

@@ -3,7 +3,8 @@
 use crate::modulators;
 use crate::opcodes::{KEY_CC, VELOCITY_CC};
 use crate::{curve_at, normalized, CcRange, LoopMode, ModTarget, OffMode, SfzInstrument};
-use crate::{FilterType, SfzFilter, SfzRegion, Source, Trigger, CC_TARGETS, DEFAULT_FALL_SHAPE};
+use crate::{FilterType, Modulation, SfzFilter, SfzRegion, Source, Trigger};
+use crate::{CC_TARGETS, DEFAULT_FALL_SHAPE};
 use region_engine::{self as engine, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
@@ -110,26 +111,18 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
                 ModTarget::LfoDepth(i) => {
                     if let Some(k) = lfos[i] {
                         let curve = curve_of(instrument, m.curve, &mut curves);
-                        region.routes.push(engine::Route {
-                            source: engine::Source::Lfo(k),
-                            also: Some((cc.into(), curve)),
-                            ..engine::Route::new(cc, LFO_TARGETS[i], amount)
-                        });
-                        // The LFO is not glided or stepped with it.
-                        let name = CC_TARGETS.iter().find(|(_, t)| *t == m.target);
-                        for (by, how) in [(m.smooth, "smooth"), (m.step, "step")] {
-                            let said = name.filter(|_| by.is_some_and(|by| by > 0.0));
-                            let said = said.map(|(name, _)| format!("{name}_{how}cc{cc}"));
-                            unplayed.extend(said.map(|name| normalized(&name)));
-                        }
+                        let source = engine::Source::Lfo(k);
+                        let what = (LFO_TARGETS[i], amount);
+                        depth_by_cc(&mut region, &mut unplayed, m, source, what, curve);
                     }
                     continue;
                 }
                 ModTarget::EgDepth(i) => {
                     if region.mod_egs[i].is_some() {
                         let curve = curve_of(instrument, m.curve, &mut curves);
-                        let route = modulators::eg_depth_route(i, cc, curve, amount);
-                        region.routes.push(route);
+                        let source = engine::Source::Eg(i as u8);
+                        let what = (modulators::EG_TARGETS[i], amount);
+                        depth_by_cc(&mut region, &mut unplayed, m, source, what, curve);
                     }
                     continue;
                 }
@@ -151,10 +144,14 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
                 target => destination(target),
             };
             let Some((to, unit)) = found else {
-                let named = CC_TARGETS.iter().find(|(_, t)| *t == m.target);
-                unplayed.extend(named.map(|(name, _)| normalized(&format!("{name}_oncc{cc}"))));
+                let name = target_name(m.target);
+                unplayed.insert(normalized(&format!("{name}_oncc{cc}")));
                 continue;
             };
+            // Read once, as the voice is born, without a step.
+            if matches!(to, Target::ModEg(..) | Target::Veltrack) {
+                unshaped(&mut unplayed, m, None, m.step);
+            }
             // As sfizz, a start's offset and delay follow the controller
             // itself.
             let curve = (!matches!(to, Target::Offset | Target::Delay))
@@ -201,9 +198,55 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
 /// sfizz's `smooth` opcodes count 3 ms of time constant each.
 pub(crate) const SMOOTH_SECS: f32 = 0.003;
 
+/// The name a controller's amounts of `target` are written under.
+pub(crate) fn target_name(target: ModTarget) -> String {
+    match target {
+        ModTarget::Lfo(n, param) => modulators::lfo_target_name(n, param),
+        target => {
+            let found = CC_TARGETS.iter().find(|(_, t)| *t == target);
+            found.map_or_else(String::new, |(name, _)| name.to_string())
+        }
+    }
+}
+
+/// Names `_smoothccN` and `_stepccN` of `m`, as given, as not played.
+pub(crate) fn unshaped(
+    unplayed: &mut BTreeSet<String>,
+    m: &Modulation,
+    smooth: Option<f32>,
+    step: Option<f32>,
+) {
+    let Source::Cc(cc) = m.source;
+    for (by, how) in [(smooth, "smooth"), (step, "step")] {
+        if by.is_some_and(|by| by > 0.0) {
+            let name = target_name(m.target);
+            unplayed.insert(normalized(&format!("{name}_{how}cc{cc}")));
+        }
+    }
+}
+
+/// A depth a controller is in: `source`, an LFO or envelope, times the
+/// controller of `m` through `curve`, onto `to`. It is not glided or stepped.
+pub(crate) fn depth_by_cc(
+    region: &mut engine::Region,
+    unplayed: &mut BTreeSet<String>,
+    m: &Modulation,
+    source: engine::Source,
+    (to, amount): (Target, f32),
+    curve: Option<Arc<engine::Curve>>,
+) {
+    let Source::Cc(cc) = m.source;
+    region.routes.push(engine::Route {
+        source,
+        also: Some((cc.into(), curve)),
+        ..engine::Route::new(cc, to, amount)
+    });
+    unshaped(unplayed, m, m.smooth, m.step);
+}
+
 /// The engine's destination of `target` and what one of the opcode's units is
 /// in it; `None` where the engine has none.
-fn destination(target: ModTarget) -> Option<(Target, f32)> {
+pub(crate) fn destination(target: ModTarget) -> Option<(Target, f32)> {
     const PERCENT: f32 = 0.01;
     Some(match target {
         ModTarget::Volume => (Target::Gain, 1.0),
@@ -237,7 +280,7 @@ fn destination(target: ModTarget) -> Option<(Target, f32)> {
 }
 
 /// The curves of the crossfades, by what each was made of.
-type Fades = HashMap<(bool, u32, u32, bool), Option<Arc<engine::Curve>>>;
+type Fades = HashMap<(bool, u32, u32, bool), Arc<engine::Curve>>;
 
 /// sfizz's crossfade over a controller's 128 steps: nothing below `lo`
 /// (rising) or above `hi` (falling), and a square root, or a line, between.
@@ -257,23 +300,20 @@ fn fade_curve(out: bool, lo: f32, hi: f32, gain: bool) -> engine::Curve {
 
 /// Gives `region` a route on the amplitude for each crossfade that fades.
 fn add_fades(r: &SfzRegion, region: &mut engine::Region, made: &mut Fades) {
-    for f in &r.fades {
+    for f in r.fades.iter().filter(|f| f.moves()) {
         let gain = r.fade_gain[match f.cc {
             VELOCITY_CC => 1,
             KEY_CC => 2,
             _ => 0,
         }];
         let key = (f.out, f.lo.to_bits(), f.hi.to_bits(), gain);
-        let curve = made.entry(key).or_insert_with(|| {
-            let curve = fade_curve(f.out, f.lo, f.hi, gain);
-            curve.iter().any(|&g| g != 1.0).then(|| Arc::new(curve))
+        let curve = made
+            .entry(key)
+            .or_insert_with(|| Arc::new(fade_curve(f.out, f.lo, f.hi, gain)));
+        region.routes.push(engine::Route {
+            curve: Some(curve.clone()),
+            ..engine::Route::new(f.cc, Target::Amplitude, 1.0)
         });
-        if let Some(curve) = curve {
-            region.routes.push(engine::Route {
-                curve: Some(curve.clone()),
-                ..engine::Route::new(f.cc, Target::Amplitude, 1.0)
-            });
-        }
     }
 }
 

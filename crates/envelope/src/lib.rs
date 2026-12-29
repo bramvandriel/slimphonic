@@ -394,6 +394,12 @@ impl Envelope {
             };
             by *= depth(old) / depth(new);
         }
+        // A shaped one too: by the share of the curve that ends at the sustain.
+        if self.stage == Stage::Decay && new.fall == Fall::Shaped {
+            let share =
+                |p: &AdsrParams| shape_curve_inverse(1.0 - p.sustain_level, p.decay_tension);
+            by *= share(old) / share(new);
+        }
         if by.is_finite() {
             self.elapsed *= by;
         }
@@ -585,6 +591,34 @@ mod tests {
         let e = std::f32::consts::E;
         assert!((shape_curve(0.5, 1.0) - (e.sqrt() - 1.0) / (e - 1.0)).abs() < 1e-6);
         assert_eq!(shape_curve(0.5, f32::NAN), 0.5);
+    }
+
+    #[test]
+    fn a_shaped_decay_keeps_its_level_when_the_sustain_moves() {
+        let old = AdsrParams {
+            attack_secs: 0.0,
+            decay_secs: 0.5,
+            decay_tension: -3.0,
+            sustain_level: 0.1,
+            fall: Fall::Shaped,
+            ..AdsrParams::DEFAULT
+        };
+        // The time to the sustain goes with the sustain.
+        let secs = |s| 0.5 * shape_curve_inverse(1.0 - s, -3.0) / shape_curve_inverse(0.9, -3.0);
+        for sustain in [0.6, 0.05] {
+            let new = AdsrParams {
+                decay_secs: secs(sustain),
+                sustain_level: sustain,
+                ..old
+            };
+            let mut env = Envelope::triggered();
+            env.advance(1.0, &old);
+            env.advance(1.0, &old);
+            let before = env.advance(0.02, &old);
+            env.retime(&old, &new);
+            let after = env.advance(0.0, &new);
+            assert!((before - after).abs() < 1e-3, "{sustain}: {before} {after}");
+        }
     }
 
     #[test]

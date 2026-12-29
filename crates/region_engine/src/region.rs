@@ -170,16 +170,6 @@ impl Default for Eg {
     }
 }
 
-/// `eqN_*`: a peaking band, Hz, octaves and dB, with what velocity 127 adds.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EqBand {
-    pub freq: f32,
-    pub bw: f32,
-    pub gain: f32,
-    pub vel2freq: f32,
-    pub vel2gain: f32,
-}
-
 /// `trigger`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Trigger {
@@ -286,8 +276,9 @@ pub struct Region {
     /// `pitcheg_*` and `fileg_*`, each the source of its place; what one
     /// moves, and how far, is a route. Their `dynamic` is not read.
     pub mod_egs: [Option<Eg>; 2],
-    /// The EQ's bands, after the filters.
-    pub eq: [Option<EqBand>; 3],
+    /// The EQ's bands, after the filters: peaking ones of two poles, the
+    /// width in octaves as their resonance.
+    pub eq: [Option<Filter>; 3],
     /// What controllers and the note's values move.
     pub routes: Vec<Route>,
     /// `delay`, seconds before the voice starts.
