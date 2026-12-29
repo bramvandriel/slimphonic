@@ -828,6 +828,7 @@ fn a_drum_kit_is_told_by_its_name_or_by_two_different_drums_among_its_sounds() {
         ("jSteelDrum", &[], false),
         ("Hang D Minor", &["hang/D3.wav"], false),
         ("Tongue Drum", &[], false),
+        ("Steel_Drum", &[], false),
         ("Upright Piano", &["piano/C4.wav"], false),
         (
             "Kitara Bass",

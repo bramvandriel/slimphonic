@@ -467,6 +467,34 @@ mod tests {
     }
 
     #[test]
+    fn undo_of_a_removed_row_brings_back_the_kit_s_name_with_its_pads() {
+        use crate::lock::LockIgnorePoison;
+        let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
+        let id = app.tracks[idx].id;
+        app.add_groovebox_row(id);
+        let kits = test_tmp::TestDir::new("groovebox_kit_names");
+        wav_writer::write_wav_f32(&kits.join("hit.wav"), 1, 48_000, &[0.5; 480]).unwrap();
+        let load = |app: &SlimphonicApp, name: &str| {
+            let region = "<region> sample=hit.wav key=36\n<region> sample=hit.wav key=37\n";
+            let kit = kits.file(format!("{name}.sfz"), region);
+            crate::ui::drumkit_ui::import_kit(&app.tracks[idx].track, &kit).unwrap();
+            let bar = crate::ui::preset_ui::BarSnapshot::of_file(&kit, crate::BUNDLED_GROOVEBOX_ID);
+            app.tracks[idx].slot.keep_bar(&bar);
+        };
+        let shown = |app: &SlimphonicApp| {
+            let handle = app.tracks[idx].slot.handle().unwrap();
+            handle.bar.lock_ignore_poison().name()
+        };
+        load(&app, "A");
+        app.remove_groovebox_row(id);
+        load(&app, "B");
+        app.undo();
+        assert_eq!(shown(&app), "A");
+        app.redo();
+        assert_eq!(shown(&app), "B");
+    }
+
+    #[test]
     fn the_window_undoes_and_redoes_its_own_pattern_edit_but_not_a_newer_one_elsewhere() {
         let (mut app, idx) = app_with(crate::BUNDLED_GROOVEBOX_ID);
         let id = app.tracks[idx].id;

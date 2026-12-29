@@ -43,15 +43,13 @@ fn holds(text: &str, word: &str) -> bool {
 /// Whether the file called `name`, whose samples and region and group labels are `sounds`, is
 /// a drum kit: its name says so, or its sounds name two different drums.
 pub fn is_drum_kit<'a>(name: &str, sounds: impl IntoIterator<Item = &'a str>) -> bool {
-    let mut name = words(name);
+    let mut name = words(name).replace(|c: char| !c.is_ascii_alphabetic(), " ");
     for tuned in TUNED_DRUMS {
         for drum in [format!("{tuned} drum"), format!("{tuned}drum")] {
             name = name.replace(&drum, " ");
         }
     }
-    let kit = name
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|word| word == "kit" || word == "kits");
+    let kit = name.split(' ').any(|word| word == "kit" || word == "kits");
     if kit || name.contains("drum") || name.contains("percussion") {
         return true;
     }

@@ -130,7 +130,10 @@ impl BarSnapshot {
             path: Some(path.to_path_buf()),
             ..Default::default()
         };
-        if let Some(preset) = presets::load_preset(path, plugin_id) {
+        // A song may name any path: only a preset that is a plain file is read.
+        let preset = (presets::is_preset_file(plugin_id, path) && path.is_file())
+            .then(|| presets::load_preset(path, plugin_id));
+        if let Some(preset) = preset.flatten() {
             loaded.author = preset.author;
             loaded.category = preset.category;
             loaded.comment = preset.comment;
@@ -778,6 +781,8 @@ fn draw_save_popup(
                 };
                 if let Some(host) = target.host {
                     host.set_bar(&BarSnapshot(Some(Box::new(last))));
+                    // The song saves the name, which no other edit may have marked.
+                    crate::edit_history::note_edit();
                 }
                 preset_picker::forget(ui, source, last_id, &draft.target_dir);
                 close = true;

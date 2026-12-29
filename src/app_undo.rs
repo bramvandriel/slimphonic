@@ -1323,6 +1323,10 @@ impl SlimphonicApp {
                                 self.status
                                     .warn(format!("{} refused its earlier state.", cs.name));
                             }
+                            // The name goes back with the state.
+                            if let SlotSnap::Plugin { bar, .. } = &cs.slot {
+                                track.slot.keep_bar(bar);
+                            }
                         }
                     } else {
                         stash_outgoing(cs.id, self.capture_instrument_state(&track));
