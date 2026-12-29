@@ -102,7 +102,8 @@ pub fn read_regions(sfz_path: &Path) -> Result<Regions, String> {
                         ))
                     }
                 };
-                if region.trigger != sfz::Trigger::Release || region.pitch_keytrack != 0.0 {
+                use sfz::Trigger::{Release, ReleaseKey};
+                if !matches!(region.trigger, Release | ReleaseKey) || region.pitch_keytrack != 0.0 {
                     return Err(format!(
                         "SFZ {}: {file} is not a release trigger without pitch tracking: the \
                          engine plays a release noise as it is",

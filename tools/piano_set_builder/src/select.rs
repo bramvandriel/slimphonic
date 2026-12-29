@@ -157,12 +157,13 @@ pub fn layer_ranges(sfz_path: &Path, notes: &[SourceNote]) -> Result<Vec<Velocit
         let Some((_, layer)) = parse_note_file(name) else {
             continue;
         };
-        let plays_on_note_on = region.trigger == sfz::Trigger::Attack
+        use sfz::Trigger::{Release, ReleaseKey};
+        let plays_on_note_on = !matches!(region.trigger, Release | ReleaseKey)
             && region.plays_at_start()
             && region
                 .cc_ranges
                 .iter()
-                .all(|r| (r.lo..=r.hi).contains(&sfz.cc_default(r.cc)));
+                .all(|r| (r.lo..=r.hi).contains(&f32::from(sfz.cc_default(r.cc))));
         if !plays_on_note_on {
             continue;
         }

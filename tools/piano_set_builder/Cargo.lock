@@ -334,6 +334,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "region_engine"
+version = "0.1.0"
+dependencies = [
+ "xorshift",
+]
+
+[[package]]
 name = "resampling"
 version = "0.1.0"
 dependencies = [
@@ -424,6 +431,7 @@ name = "sfz"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "region_engine",
  "sha2",
 ]
 

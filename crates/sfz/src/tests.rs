@@ -118,7 +118,7 @@ fn round_robin_random_and_trigger_are_read() {
     assert_eq!((r[0].seq_length, r[0].seq_position), (4, 3));
     assert_eq!((r[0].lorand, r[0].hirand), (0.25, 0.5));
     assert_eq!(r[0].trigger, Trigger::Attack);
-    assert_eq!(r[1].trigger, Trigger::Release);
+    assert_eq!(r[1].trigger, Trigger::ReleaseKey);
 }
 
 #[test]
@@ -135,16 +135,16 @@ fn controller_ranges_and_their_starting_values() {
         i.regions[0].cc_ranges,
         [CcRange {
             cc: 4,
-            lo: 90,
-            hi: 127
+            lo: 90.0,
+            hi: 127.0
         }]
     );
     assert_eq!(
         i.regions[1].cc_ranges,
         [CcRange {
             cc: 4,
-            lo: 0,
-            hi: 10
+            lo: 0.0,
+            hi: 10.0
         }]
     );
 }
@@ -912,4 +912,234 @@ fn sample_paths_with_spaces_round_trip_and_backslashes_become_slashes() {
         "{text}"
     );
     assert_eq!(regions(&text)[0].sample, "My Kicks/Big Kick 1.wav");
+}
+
+#[test]
+fn an_alias_is_read_as_the_name_sfizz_gives_it() {
+    for (written, read) in [
+        ("loopmode", "loop_mode"),
+        ("offby", "off_by"),
+        ("polyphony_group", "group"),
+        ("gain", "volume"),
+        ("gain_cc7", "volume_oncc7"),
+        ("tune_oncc1", "pitch_oncc1"),
+        ("cutoff1_cc1", "cutoff_oncc1"),
+        ("fil1_type", "fil_type"),
+        ("start_locc64", "on_locc64"),
+        ("on_lorealcc4", "on_lohdcc4"),
+        ("ampeg_attackcc4", "ampeg_attack_oncc4"),
+        ("ampeg_release_oncc4", "ampeg_release_oncc4"),
+        ("pitchlfo_depthcc1", "pitchlfo_depth_oncc1"),
+        ("eq2_gaincc5", "eq2_gain_oncc5"),
+        ("amplitude_curvecc4", "amplitude_curvecc4"),
+        ("locc64", "locc64"),
+    ] {
+        let mut name = written.to_string();
+        opcodes::canonicalize(&mut name);
+        assert_eq!(name, read, "{written}");
+    }
+}
+
+#[test]
+fn each_playing_opcode_has_its_field() {
+    type Check = fn(&SfzRegion) -> bool;
+    let rows: [(&str, Check); 31] = [
+        ("loop_mode=loop_sustain", |r| {
+            r.loop_mode == Some(LoopMode::Sustain)
+        }),
+        ("loop_start=10 loop_end=99", |r| {
+            (r.loop_start, r.loop_end) == (Some(10), Some(99))
+        }),
+        ("loop_crossfade=0.1", |r| r.loop_crossfade == 0.1),
+        ("bend_up=1200", |r| r.bend_up == 1200.0),
+        ("bend_down=-100 bend_smooth=5", |r| {
+            (r.bend_down, r.bend_smooth) == (-100.0, 5.0)
+        }),
+        ("lobend=0 hibend=100", |r| {
+            (r.lobend, r.hibend) == (Some(0.0), Some(100.0))
+        }),
+        ("lochanaft=1 hichanaft=9", |r| {
+            (r.lochanaft, r.hichanaft) == (Some(1.0), Some(9.0))
+        }),
+        ("loprog=2 hiprog=3", |r| (r.loprog, r.hiprog) == (2, 3)),
+        ("sw_lolast=c1 sw_hilast=26", |r| {
+            (r.sw_lolast, r.sw_hilast) == (Some(24), Some(26))
+        }),
+        ("sw_lokey=24 sw_hikey=30", |r| {
+            (r.sw_lokey, r.sw_hikey) == (Some(24), Some(30))
+        }),
+        ("sw_down=20 sw_previous=21", |r| {
+            (r.sw_down, r.sw_previous) == (Some(20), Some(21))
+        }),
+        ("sw_vel=previous", |r| r.sw_vel_previous),
+        ("sw_label=Long bow", |r| {
+            r.sw_label.as_deref() == Some("Long bow")
+        }),
+        ("on_locc64=126 on_hicc64=127", |r| {
+            let want = CcRange {
+                cc: 64,
+                lo: 126.0,
+                hi: 127.0,
+            };
+            r.on_cc == [want] && r.cc_ranges.is_empty()
+        }),
+        ("lohdcc4=0.5", |r| r.cc_ranges[0].lo == 63.5),
+        ("sustain_cc=80 sustain_lo=20", |r| {
+            (r.sustain_cc, r.sustain_lo) == (80, 20.0)
+        }),
+        ("sustain_sw=off", |r| !r.sustain_sw),
+        ("sostenuto_sw=off", |r| !r.sostenuto_sw),
+        ("note_selfmask=off", |r| !r.note_selfmask),
+        ("off_shape=-10.3616", |r| r.off_shape == Some(-10.3616)),
+        ("ampeg_dynamic=1", |r| r.ampeg_dynamic),
+        ("rt_decay=6", |r| r.rt_decay == 6.0),
+        ("amplfo_freq=5 amplfo_depth=2", |r| {
+            (r.lfos[0].freq, r.lfos[0].depth) == (5.0, 2.0)
+        }),
+        ("pitchlfo_delay=1 pitchlfo_fade=2", |r| {
+            (r.lfos[1].delay, r.lfos[1].fade) == (1.0, 2.0)
+        }),
+        ("fillfo_freq=3", |r| r.lfos[2].freq == 3.0),
+        ("pitch_oncc1=50 pitch_stepcc1=10 pitch_smoothcc1=4", |r| {
+            let m = r.mods[0];
+            (m.target, m.source) == (ModTarget::Tune, Source::Cc(1))
+                && (m.amount, m.step, m.smooth) == (Some(50.0), Some(10.0), Some(4.0))
+        }),
+        ("amp_veltrack_oncc7=30", |r| {
+            r.mods[0].target == ModTarget::Veltrack
+        }),
+        ("amplfo_depth_oncc1=3", |r| {
+            r.mods[0].target == ModTarget::LfoDepth(0)
+        }),
+        ("pitchlfo_depthcc1=30", |r| {
+            r.mods[0].target == ModTarget::LfoDepth(1)
+        }),
+        ("fillfo_freq_oncc2=1", |r| {
+            r.mods[0].target == ModTarget::LfoFreq(2)
+        }),
+        ("width=-50", |r| r.width == -50.0),
+    ];
+    for (text, holds) in rows {
+        let i = parsed(&format!("<region> sample=a.wav {text}"));
+        assert!(holds(&i.regions[0]), "{text}: {:?}", i.regions[0]);
+        assert!(i.unsupported.is_empty(), "{text}: {:?}", i.unsupported);
+    }
+}
+
+#[test]
+fn triggers_and_controller_numbers_above_127_are_kept_as_written() {
+    for (written, trigger) in [
+        ("attack", Trigger::Attack),
+        ("first", Trigger::First),
+        ("legato", Trigger::Legato),
+        ("release", Trigger::Release),
+        ("release_key", Trigger::ReleaseKey),
+    ] {
+        let r = regions(&format!("<region> sample=a.wav trigger={written}"));
+        assert_eq!(r[0].trigger, trigger, "{written}");
+    }
+    let i = parsed(
+        "<control> set_cc300=127 set_hdcc511=1 set_cc512=5
+         <region> sample=a.wav locc300=1 amplitude_oncc400=50 locc512=9",
+    );
+    assert_eq!(i.cc_defaults, [(300, 127.0), (511, 127.0)]);
+    assert_eq!(i.regions[0].cc_ranges.len(), 1);
+    assert_eq!(i.regions[0].cc_ranges[0].cc, 300);
+    assert_eq!(i.regions[0].mods[0].source, Source::Cc(400));
+}
+
+#[test]
+fn the_new_opcodes_inherit_down_the_headers() {
+    let i = parsed(
+        "<control> label_cc1=Mod wheel label_key24=Sustain
+         <global> loopmode=one_shot rt_decay=3 bend_up=100
+         <master> rt_decay=4 sw_default=24
+         <group> bend_up=700 on_locc4=5
+         <region> sample=a.wav
+         <region> sample=b.wav bend_up=900 loop_mode=no_loop",
+    );
+    let [a, b] = &i.regions[..] else { panic!() };
+    assert_eq!(
+        (a.loop_mode, a.rt_decay, a.bend_up, a.sw_default),
+        (Some(LoopMode::OneShot), 4.0, 700.0, Some(24))
+    );
+    assert_eq!((b.loop_mode, b.bend_up), (Some(LoopMode::NoLoop), 900.0));
+    assert_eq!(b.on_cc[0].cc, 4);
+    assert_eq!(i.cc_labels[&1], "Mod wheel");
+    assert_eq!(i.key_labels[&24], "Sustain");
+}
+
+#[test]
+fn a_range_reaches_to_just_under_the_next_step() {
+    let i = parsed(
+        "<region> sample=a.wav lovel=64 hivel=63 locc1=0 hicc1=63 lohdcc2=0.25 hihdcc2=0.3
+         <region> sample=a.wav lobend=-8192 hibend=0 lochanaft=10 hichanaft=127",
+    );
+    let set = crate::regions(&i);
+    let [a, b] = &set.regions[..] else { panic!() };
+    let below_64 = (64.0f32 / 127.0).next_down();
+    assert_eq!(a.velocity, 64.0 / 127.0..=below_64);
+    assert_eq!(a.conditions[0], (1, 0.0..=below_64));
+    // An `hd` value that is no whole step has no gap to fill.
+    assert_eq!(a.conditions[1], (2, 0.25..=0.3f32 * 127.0 / 127.0));
+    assert_eq!(
+        b.conditions[0],
+        (region_engine::BEND, -1.0..=(1.0f32 / 8191.0).next_down())
+    );
+    assert_eq!(
+        b.conditions[1],
+        (region_engine::PRESSURE, 10.0 / 127.0..=1.0)
+    );
+    assert_eq!(b.velocity, 0.0..=1.0);
+}
+
+#[test]
+fn an_instrument_becomes_the_engines_regions() {
+    let i = parsed(
+        "<control> set_cc7=127 set_hdcc20=0.5
+         <group> group=1 off_by=2 polyphony=3 off_time=0.2
+         <region> sample=a.wav lokey=40 sw_lolast=24 sw_hilast=25 sw_label=Soft sw_default=24
+         <region> sample=b.wav key=50 group=2 off_by=0 note_polyphony=1 note_selfmask=off
+           trigger=first off_mode=normal
+         <region> sample=a.wav end=-1 on_locc64=1
+         <region> key=60",
+    );
+    let set = crate::regions(&i);
+    let [a, b, disabled, unnamed] = &set.regions[..] else {
+        panic!()
+    };
+    assert_eq!(set.sounds, ["a.wav", "b.wav", ""]);
+    assert_eq!((a.sound.index, b.sound.index), (0, 1));
+    assert_eq!(a.keys, 40..=127);
+    assert_eq!(a.switches.last, Some(24..=25));
+    assert_eq!(a.switches.default, Some(24));
+    assert_eq!(set.switch_labels[&24], "Soft");
+    assert_eq!((a.group, a.off_by), (1, Some(2)));
+    assert_eq!((a.polyphony, a.group_polyphony), (3, 3));
+    assert_eq!(a.off_mode, region_engine::OffMode::Time(0.2));
+    assert_eq!((b.keys.clone(), b.off_by), (50..=50, None));
+    assert_eq!((b.note_polyphony, b.self_mask), (1, false));
+    assert_eq!(b.trigger, Trigger::First);
+    assert_eq!(b.off_mode, region_engine::OffMode::Normal);
+    for silent in [disabled, unnamed] {
+        assert!(silent.keys.is_empty() && silent.on_controllers.is_empty());
+    }
+    let mut controls = [0.0; 128];
+    for &(cc, value) in &set.controls {
+        controls[cc as usize] = value;
+    }
+    assert_eq!((controls[7], controls[10]), (1.0, 0.5));
+    assert_eq!(controls[20], 0.5);
+    assert!(region_engine::Bank::new(set.regions, &set.controls).is_ok());
+}
+
+#[test]
+fn an_unsupported_opcode_counts_the_regions_that_use_it() {
+    let i = parsed(
+        "<group> amp_random=1 gain_random=2
+         <region> sample=a.wav lfo1_freq=3 lfo2_freq=4
+         <region> sample=b.wav",
+    );
+    assert_eq!(i.unsupported["amp_random"], 2);
+    assert_eq!(i.unsupported["lfoN_freq"], 1);
 }

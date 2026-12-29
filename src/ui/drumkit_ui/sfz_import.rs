@@ -70,7 +70,7 @@ pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
                 import.layers_over_limit += 1;
                 continue;
             }
-            if region.cc_ranges.len() > CLAP_DRUMKIT_LAYER_CC_RANGES {
+            if cc_ranges(region).count() > CLAP_DRUMKIT_LAYER_CC_RANGES {
                 import.cc_ranges_over_limit += 1;
             }
             pad.label = pad.label.take().or_else(|| pad_label(region));
@@ -87,6 +87,23 @@ pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
     }
     import.pads = by_key.into_values().collect();
     import
+}
+
+/// `region`'s controller ranges a layer can name, in its whole steps.
+fn cc_ranges(region: &SfzRegion) -> impl Iterator<Item = ClapDrumkitCcRange> + '_ {
+    region.cc_ranges.iter().filter_map(|r| {
+        Some(ClapDrumkitCcRange {
+            cc: u8::try_from(r.cc).ok()?,
+            lo: r.lo.round() as u8,
+            hi: r.hi.round() as u8,
+            _reserved: 0,
+        })
+    })
+}
+
+/// Whether the layer plays at the note's release.
+fn on_release(trigger: Trigger) -> bool {
+    matches!(trigger, Trigger::Release | Trigger::ReleaseKey)
 }
 
 /// A region's name for its pad: the header's label, else its own when it
@@ -197,13 +214,8 @@ fn to_frames(v: f64) -> u32 {
 fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapDrumkitLayer {
     let mods = instrument.static_mods(region);
     let mut cc = [ClapDrumkitCcRange::default(); CLAP_DRUMKIT_LAYER_CC_RANGES];
-    for (slot, range) in cc.iter_mut().zip(&region.cc_ranges) {
-        *slot = ClapDrumkitCcRange {
-            cc: range.cc,
-            lo: range.lo,
-            hi: range.hi,
-            _reserved: 0,
-        };
+    for (slot, range) in cc.iter_mut().zip(cc_ranges(region)) {
+        *slot = range;
     }
     let ampeg = instrument.envelope(region);
     let shapes = ampeg.and_then(|e| e.shapes);
@@ -219,8 +231,8 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
     ClapDrumkitLayer {
         lovel: region.lovel,
         hivel: region.hivel,
-        trigger_release: (region.trigger == Trigger::Release) as u8,
-        cc_count: region.cc_ranges.len().min(CLAP_DRUMKIT_LAYER_CC_RANGES) as u8,
+        trigger_release: on_release(region.trigger) as u8,
+        cc_count: cc_ranges(region).count().min(CLAP_DRUMKIT_LAYER_CC_RANGES) as u8,
         cc,
         seq_length: region.seq_length,
         seq_position: region.seq_position,
@@ -355,9 +367,9 @@ fn layer_region(pad: &KitPad, path: &str, layer: &ClapDrumkitLayer) -> SfzRegion
         cc_ranges: layer.cc[..usize::from(layer.cc_count).min(layer.cc.len())]
             .iter()
             .map(|r| sfz::CcRange {
-                cc: r.cc,
-                lo: r.lo,
-                hi: r.hi,
+                cc: r.cc.into(),
+                lo: r.lo.into(),
+                hi: r.hi.into(),
             })
             .collect(),
         group: layer.group,

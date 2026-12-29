@@ -680,7 +680,7 @@ fn import_kit_from_dir_impl(
         set_pad_key(track, pad, key);
     }
     for cc in 0..128u8 {
-        set_cc_default(track, cc, instrument.cc_default(cc));
+        set_cc_default(track, cc, instrument.cc_default(cc.into()));
     }
     if samples_not_found {
         warnings.push("one or more sample files were not found or couldn't be loaded");
