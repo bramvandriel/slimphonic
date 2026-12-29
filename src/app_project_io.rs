@@ -2781,6 +2781,7 @@ impl SlimphonicApp {
         if self.save.home.saved().is_none() {
             return Ok(0);
         }
+        crate::soundfont_item::remove_stale_fillings(&project::samples_dir(&dir));
         let real =
             |p: &Path| crate::platform::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let takes = real(
@@ -3074,6 +3075,17 @@ impl SlimphonicApp {
                 return Err(format!("{name} is part of this song's folder: not deleted"));
             }
             if !self.sample_file_may_go(&dir, path) {
+                // A file in a SoundFont's folder never goes alone.
+                let samples = project::samples_dir(&dir);
+                let below = path.strip_prefix(&samples).ok();
+                let folder = below.filter(|p| p.components().count() > 1);
+                let folder = folder.and_then(|p| p.components().next());
+                if folder.is_some_and(|f| crate::soundfont_item::is_own_folder(&samples.join(f))) {
+                    return Err(format!(
+                        "{name} is part of a SoundFont: Clean Up removes it when the song no \
+                         longer uses it"
+                    ));
+                }
                 return Err(used);
             }
         } else if crate::platform::fs::canonicalize(path)

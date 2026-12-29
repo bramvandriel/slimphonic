@@ -164,13 +164,24 @@ impl SlimphonicApp {
         let staging = self.online().project_staging.clone();
         let now = SystemTime::now();
         // Nothing old, nothing to ask the plugins about.
-        let old: Vec<PathBuf> = old_staged_files(&staging, now)
+        let canonical = |f: PathBuf| crate::platform::fs::canonicalize(&f).ok();
+        let mut old: Vec<PathBuf> = old_staged_files(&staging, now)
             .into_iter()
-            .filter_map(|f| crate::platform::fs::canonicalize(&f).ok())
+            .filter_map(canonical)
             .collect();
         if old.is_empty() {
             return;
         }
+        // Every `.sfz` is asked about too, whatever its age (all are old seen from far enough
+        // ahead): one edited lately still needs its old sounds.
+        let ahead = now + std::time::Duration::from_secs(u32::MAX.into());
+        let instruments = old_staged_files(&staging, ahead)
+            .into_iter()
+            .filter(|f| crate::soundfont_item::is_sfz(f))
+            .filter_map(canonical);
+        old.extend(instruments);
+        old.sort();
+        old.dedup();
         let dir = self.save.home.dir();
         let open = self.files_in_use(dir, &old);
         let unused: Vec<PathBuf> = old.iter().filter(|f| !open.contains(*f)).cloned().collect();

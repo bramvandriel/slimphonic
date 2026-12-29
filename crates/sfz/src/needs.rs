@@ -3,6 +3,7 @@
 //! found on disk.
 
 use crate::{open, parse_expanded, parse_file, SfzInstrument, SfzRegion, Trigger};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -248,14 +249,52 @@ pub const SOURCE_FILE: &str = "source.json";
 /// The largest note read or carried; a real one is a few hundred bytes.
 const MAX_SOURCE_BYTES: u64 = 16 * 1024;
 
-/// The [`SOURCE_FILE`] of the instrument at `path`: its folder's, or that of
-/// a folder up to three above (an unpacked pack's).
-pub fn source_file(path: &Path) -> Option<PathBuf> {
-    let small = |note: &PathBuf| {
-        std::fs::symlink_metadata(note).is_ok_and(|m| m.is_file() && m.len() <= MAX_SOURCE_BYTES)
-    };
-    let folders = path.ancestors().skip(1).take(4);
-    folders.map(|dir| dir.join(SOURCE_FILE)).find(small)
+/// What a note may say; nothing else of a found one is carried.
+const SOURCE_FIELDS: [&str; 7] = [
+    "name",
+    "site",
+    "source",
+    "licence",
+    "archive_sha256",
+    "archive_bytes",
+    "downloaded",
+];
+
+/// `url` as it is kept: without its user part, query and fragment, which may
+/// hold a token. `None` unless it is a web address.
+pub fn clean_address(url: &str) -> Option<String> {
+    let (scheme, rest) = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| Some((*scheme, url.strip_prefix(scheme)?)))?;
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit('@').next()?;
+    (!host.is_empty()).then(|| format!("{scheme}{host}{path}"))
+}
+
+/// The JSON object in `file`, when that is a small regular file.
+pub fn read_note(file: &Path) -> Option<Map<String, Value>> {
+    let meta = std::fs::symlink_metadata(file).ok()?;
+    if !meta.is_file() || meta.len() > MAX_SOURCE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// The note of the instrument at `path` as it is carried: the first
+/// [`SOURCE_FILE`] with a web `source` in its folder or up to three above (an
+/// unpacked pack's), its own fields only and the address cleaned. A file of
+/// that name saying something else is left alone.
+pub fn source_note(path: &Path) -> Option<String> {
+    path.ancestors().skip(1).take(4).find_map(|dir| {
+        let mut note = read_note(&dir.join(SOURCE_FILE))?;
+        let address = clean_address(note.get("source")?.as_str()?)?;
+        note.retain(|key, value| {
+            SOURCE_FIELDS.contains(&key.as_str()) && (value.is_string() || value.is_u64())
+        });
+        note.insert("source".into(), address.into());
+        serde_json::to_string_pretty(&note).ok()
+    })
 }
 
 /// Whether the file has a region with a sample once its includes and macros

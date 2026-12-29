@@ -229,17 +229,14 @@ impl ProjectFiles {
                     return answer.clone();
                 }
                 // An earlier copy answers when the original is gone, or when it sits in this
-                // project and the original still has its length: copying again would take
-                // a new numbered name for a file that did not change. A SoundFont's equal
-                // `.sfz` says nothing of its sounds: it is compared file by file.
+                // project and the original looks unchanged: every tier then keeps naming it,
+                // and no new numbered name is taken.
                 let earlier = self.copies.borrow().get(path).cloned();
                 let source = match earlier {
                     Some(copy)
                         if copy.is_file()
                             && (!path.is_file()
-                                || (!soundfont_item::is_sfz(path)
-                                    && copy.starts_with(&self.dir)
-                                    && same_length(path, &copy))) =>
+                                || (copy.starts_with(&self.dir) && unchanged(path, &copy))) =>
                     {
                         copy
                     }
@@ -293,43 +290,58 @@ impl ProjectFiles {
         } else if soundfont_item::is_sfz(path) {
             self.copy_instrument(path)?
         } else {
-            match crate::project::copy_into_samples_counting(&self.dir, path, Durability::Synced) {
-                Ok(done) => {
-                    self.count(CopyCounts {
-                        files: u32::from(done.written > 0),
-                        bytes: done.written,
-                        checked: u32::from(done.checked),
-                        read: if done.checked { done.read } else { 0 },
-                    });
-                    done.path
-                }
-                Err(e) => return self.not_copied(path, e),
-            }
+            self.copy_file(path)?
         };
         let relative = crate::project::relative_to(&self.dir, &inside);
         self.named.borrow_mut().insert(inside);
         Some(relative)
     }
 
+    /// One file, copied into `samples/` under its content name; `None` when it could not be.
+    fn copy_file(&self, path: &Path) -> Option<PathBuf> {
+        match crate::project::copy_into_samples_counting(&self.dir, path, Durability::Synced) {
+            Ok(done) => {
+                self.count(CopyCounts {
+                    files: u32::from(done.written > 0),
+                    bytes: done.written,
+                    checked: u32::from(done.checked),
+                    read: if done.checked { done.read } else { 0 },
+                });
+                Some(done.path)
+            }
+            Err(e) => {
+                self.not_copied(path, e);
+                None
+            }
+        }
+    }
+
     /// The `.sfz` at `path` with every file it needs, copied into `samples/`. `None` to keep
     /// the path: an instrument over the limit that nobody asked to be copied anyway, or one
     /// that could not be copied.
     fn copy_instrument(&self, path: &Path) -> Option<PathBuf> {
-        let done = soundfont_item::needs(path).and_then(|needs| {
-            // A folder this save removes holds the only copy, whatever its size.
-            if !self.gather.owns(path)
-                && soundfont_item::size(&needs) > soundfont_item::COLLECT_LIMIT
-                && !self.gather.anyway.contains(&needs.fingerprint)
-            {
-                return Ok(None);
+        let needs = match soundfont_item::needs(path) {
+            Ok(needs) => needs,
+            // What it needs cannot be told: the file alone, as any other, and said.
+            Err(why) => {
+                self.warnings
+                    .borrow_mut()
+                    .push(format!("{}: {why}", path.display()));
+                return self.copy_file(path);
             }
-            let samples = crate::project::samples_dir(&self.dir);
-            let stored = soundfont_item::store(&samples, &needs).map_err(|e| e.to_string())?;
-            Ok(Some((stored, needs.missing.len())))
-        });
-        match done {
-            Ok(Some((stored, missing))) => {
-                let lost = missing + stored.gone;
+        };
+        // A folder this save removes holds the only copy, whatever its size.
+        if !self.gather.owns(path)
+            && soundfont_item::size(&needs) > soundfont_item::COLLECT_LIMIT
+            && !self.gather.anyway.contains(&needs.fingerprint)
+        {
+            self.named.borrow_mut().insert(path.to_path_buf());
+            return None;
+        }
+        let samples = crate::project::samples_dir(&self.dir);
+        match soundfont_item::store(&samples, &needs) {
+            Ok(stored) => {
+                let lost = needs.missing.len() + stored.gone;
                 if lost > 0 {
                     let noun = if lost == 1 { "sound" } else { "sounds" };
                     self.warnings
@@ -338,10 +350,6 @@ impl ProjectFiles {
                 }
                 self.count(stored.counts);
                 Some(stored.sfz)
-            }
-            Ok(None) => {
-                self.named.borrow_mut().insert(path.to_path_buf());
-                None
             }
             Err(e) => {
                 self.not_copied(path, e);
@@ -359,8 +367,8 @@ impl ProjectFiles {
         self.copied.set(counts);
     }
 
-    /// Says why `path` stays where it is; always `None`.
-    fn not_copied(&self, path: &Path, e: impl std::fmt::Display) -> Option<String> {
+    /// Says why `path` stays where it is.
+    fn not_copied(&self, path: &Path, e: impl std::fmt::Display) {
         let what = format!(
             "{}: could not be copied into the project ({e})",
             path.display()
@@ -371,7 +379,6 @@ impl ProjectFiles {
         } else {
             self.warnings.borrow_mut().push(what);
         }
-        None
     }
 
     fn absolute_path(&self, stored: &str) -> Option<String> {
@@ -384,8 +391,14 @@ impl ProjectFiles {
     }
 }
 
-fn same_length(a: &Path, b: &Path) -> bool {
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
+/// Whether `copy` still stands for `path`: the same length, or for a SoundFont, whose `.sfz`
+/// alone says nothing of its sounds, the same fingerprint.
+fn unchanged(path: &Path, copy: &Path) -> bool {
+    if soundfont_item::is_sfz(path) {
+        let fingerprint = |p| soundfont_item::needs(p).ok().map(|n| n.fingerprint);
+        return fingerprint(path).is_some_and(|own| fingerprint(copy) == Some(own));
+    }
+    match (std::fs::metadata(path), std::fs::metadata(copy)) {
         (Ok(a), Ok(b)) => a.len() == b.len(),
         _ => false,
     }

@@ -1905,8 +1905,13 @@ when every file holds the same bytes. Under Collect one up to 20 MB
 (`COLLECT_LIMIT`) is copied, a larger one stays a reference unless its
 fingerprint is in `song.json`'s `collect_anyway`; Keep references copies
 nothing; one in a folder the app removes (`Gather::owned`) is always copied.
-The player's own state keeps name, fingerprint, size and the text of
-`source.json` for an instrument that is gone. `pieces::sample_entries` is the
+While the original's fingerprint equals the copy's, every tier keeps naming the
+copy. One whose needs cannot be told is copied as the lone `.sfz`, with the
+reason said. The player's own state keeps name, fingerprint, size and
+`source.json` (our fields only, a web address without user part, query or
+fragment: `sfz::source_note`) for an instrument that is gone. Clean Up takes a
+folder only when it is provably ours and nothing was added to it
+(`is_own_folder`), and removes half-filled `.incoming-*` folders over a day old. `pieces::sample_entries` is the
 one walk of `samples/` (files, and the `<name>-<hash>` folders with everything
 in them, no links): Save As, packages and Clean Up use it, the last moving a
 folder as one item; a listing names every file an instrument needs.

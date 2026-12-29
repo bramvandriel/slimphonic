@@ -847,6 +847,32 @@ fn an_included_text_file_is_needed_and_is_known_as_a_fragment() {
 }
 
 #[test]
+fn a_note_carries_only_our_fields_and_a_web_address_without_secrets() {
+    for (note, carried) in [
+        (
+            r#"{"source": "https://me:pw@x/a.zip?token=1#f", "licence": "CC0", "path": "/home/me"}"#,
+            Some(("https://x/a.zip", "CC0")),
+        ),
+        // Somebody else's `source.json`.
+        (r#"{"source": "src/index.ts", "licence": "CC0"}"#, None),
+        (r#"{"source": ["https://x/a.zip"]}"#, None),
+        (r#"["https://x/a.zip"]"#, None),
+    ] {
+        let dir = temp_dir("note");
+        dir.file(SOURCE_FILE, note);
+        let found = source_note(&dir.join("a.sfz"));
+        let found = found.map(|text| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).unwrap()
+        });
+        let found = found.map(|map| {
+            assert_eq!(map.len(), 2, "{note}");
+            (map["source"].clone(), map["licence"].clone())
+        });
+        assert_eq!(found, carried.map(|(a, l)| (a.into(), l.into())), "{note}");
+    }
+}
+
+#[test]
 fn a_file_past_a_region_cap_is_refused_and_says_which() {
     let keys = |count: usize, spread: usize| -> String {
         (0..count)

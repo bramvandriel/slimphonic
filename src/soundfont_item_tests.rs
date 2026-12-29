@@ -117,7 +117,7 @@ fn a_collected_instrument_plays_after_the_song_moved_and_the_original_is_gone() 
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("sfz_moved");
         let sfz = instrument(&rig.join("original"), 0.5);
-        // Whatever is in the note is carried, not read.
+        // A `source.json` that is no note of ours stays behind.
         std::fs::write(rig.join("original/source.json"), b"\xff{ nonsense").unwrap();
         let mut app = SlimphonicApp::for_test();
         app.save.samples = SamplesChoice::Collect;
@@ -128,12 +128,7 @@ fn a_collected_instrument_plays_after_the_song_moved_and_the_original_is_gone() 
         let item = items(&project).remove(0);
         assert!(item.starts_with("tone-") && item.len() == 13, "{item}");
         let inside = |f: &str| format!("samples/{item}/{f}");
-        let expected = [
-            "Programs/more.sfzh",
-            "Programs/tone.sfz",
-            "Samples/a.wav",
-            "source.json",
-        ];
+        let expected = ["Programs/more.sfzh", "Programs/tone.sfz", "Samples/a.wav"];
         assert_eq!(samples(&project), expected.map(inside));
         // A second save finds the same folder.
         app.save_project(SaveTier::Manual).unwrap();
@@ -192,7 +187,8 @@ fn what_is_copied_follows_the_choice_the_size_and_where_the_instrument_lies() {
             assert_eq!(state.contains(original), !copied, "{case}: {state}");
             if !copied {
                 // What a missing instrument is known by stays with the song.
-                assert!(state.contains("tone") && state.contains(note), "{case}");
+                let address = "https://x/tone.zip";
+                assert!(state.contains("tone") && state.contains(address), "{case}");
             }
             app.remove_session_marker();
             let mut reopened = open(project);
@@ -200,6 +196,54 @@ fn what_is_copied_follows_the_choice_the_size_and_where_the_instrument_lies() {
             reopened.remove_session_marker();
         });
     }
+}
+
+#[test]
+fn an_autosave_keeps_naming_the_collected_copy() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("sfz_autosave");
+        let sfz = instrument(&rig.join("original"), 0.5);
+        let mut app = SlimphonicApp::for_test();
+        app.save.samples = SamplesChoice::Collect;
+        add_player(&mut app, &sfz);
+        let project = rig.join("project");
+        app.save_project_as(project.clone()).unwrap();
+        // The plugin still names the original.
+        app.save_project(SaveTier::Full).unwrap();
+        app.remove_session_marker();
+        drop(app);
+        std::fs::remove_dir_all(rig.join("original")).unwrap();
+
+        let mut reopened = open(project.clone());
+        assert!(energy(&reopened) > 1.0);
+        std::fs::remove_dir_all(project.join("versions")).unwrap();
+        assert_eq!(reopened.cleanup_unused_samples(), Ok(0));
+        reopened.remove_session_marker();
+    });
+}
+
+#[test]
+fn a_refused_instrument_among_the_downloads_is_copied_alone_and_the_save_goes_on() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("sfz_refused");
+        let sfz = instrument(&rig.join("original"), 0.5);
+        std::fs::write(&sfz, "<region> key=60 sample=a.wav\n".repeat(16_385)).unwrap();
+        let mut app = SlimphonicApp::for_test();
+        app.online().project_staging = rig.join("original");
+        add_player(&mut app, &sfz);
+        let project = rig.join("project");
+        let issues = app.save_project_as(project.clone()).unwrap().unwrap();
+        assert!(
+            issues.contains("tone.sfz: it has more than 16384"),
+            "{issues}"
+        );
+        let copies = samples(&project);
+        assert!(
+            copies.len() == 1 && copies[0].ends_with(".sfz"),
+            "{copies:?}"
+        );
+        app.remove_session_marker();
+    });
 }
 
 #[test]
@@ -240,8 +284,22 @@ fn clean_up_keeps_a_used_instrument_and_takes_an_unused_one_as_one_item() {
         let idx = add_player(&mut app, &sfz);
         let project = rig.join("project");
         app.save_project_as(project.clone()).unwrap();
+        // A folder of the user's own whose name ends in a date is nobody's to take, and a
+        // copy a crash left half made goes once it is old.
+        let own = project.join("samples/Session-20261229");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("mine.wav"), b"mine").unwrap();
+        let [stale, filling] = ["old", "new"].map(|n| {
+            let folder = project.join(format!("samples/.incoming-{n}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        });
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
+        let folder = std::fs::File::open(&stale).unwrap();
+        folder.set_modified(long_ago).unwrap();
         let all = samples(&project);
         assert_eq!(app.cleanup_unused_samples(), Ok(0));
+        assert!(!stale.exists() && filling.exists());
         // Its sounds are in use, not only the `.sfz`.
         let sound = all.iter().find(|f| f.ends_with("a.wav")).unwrap();
         let sound = crate::platform::fs::canonicalize(project.join(sound)).unwrap();
@@ -251,14 +309,22 @@ fn clean_up_keeps_a_used_instrument_and_takes_an_unused_one_as_one_item() {
             1
         );
 
+        let refused = app.refuse_sample_delete(&sound).unwrap_err();
+        assert!(refused.contains("is part of a SoundFont"), "{refused}");
+
         // With its editor open a removal waits for the next frame.
         app.tracks[idx].view.show_editor = false;
         app.remove_track(idx);
         app.save_project(SaveTier::Manual).unwrap();
         // A kept version names it too.
         std::fs::remove_dir_all(project.join("versions")).unwrap();
+        // A file added to the instrument's folder makes it the user's to keep.
+        let added = project.join("samples").join(&items(&project)[1]).join("x");
+        std::fs::write(&added, b"added").unwrap();
+        assert_eq!(app.cleanup_unused_samples(), Ok(0));
+        std::fs::remove_file(added).unwrap();
         assert_eq!(app.cleanup_unused_samples(), Ok(1));
-        assert_eq!(samples(&project), Vec::<String>::new());
+        assert_eq!(samples(&project), ["samples/Session-20261229/mine.wav"]);
         app.undo();
         assert_eq!(samples(&project), all);
         app.remove_session_marker();

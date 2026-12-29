@@ -1578,7 +1578,8 @@ pub fn cleaned_dir(project_dir: &Path) -> PathBuf {
 }
 
 /// The entries of `<project_dir>/samples/` (`pieces::sample_entries`) none of whose files is
-/// in `keep` (absolute, canonicalized paths), the table of note names apart.
+/// in `keep` (absolute, canonicalized paths), the table of note names apart; a folder only
+/// when it is a SoundFont's and nothing was added to it, any other is the user's.
 pub fn unused_samples(
     project_dir: &Path,
     keep: &std::collections::HashSet<PathBuf>,
@@ -1594,6 +1595,7 @@ pub fn unused_samples(
                 && !files.iter().any(kept)
         })
         .map(|(entry, _)| project_dir.join(entry))
+        .filter(|path| !path.is_dir() || crate::soundfont_item::is_own_folder(path))
         .collect()
 }
 

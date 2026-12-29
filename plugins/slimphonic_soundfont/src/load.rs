@@ -260,9 +260,7 @@ pub(crate) fn load(
             .chain(&needs.sounds)
             .map(|f| f.size)
             .sum(),
-        source: sfz::source_file(path)
-            .and_then(|note| std::fs::read_to_string(note).ok())
-            .unwrap_or_default(),
+        source: sfz::source_note(path).unwrap_or_default(),
         labels: needs
             .instrument
             .cc_labels

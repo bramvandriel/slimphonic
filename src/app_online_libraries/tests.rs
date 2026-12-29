@@ -441,10 +441,12 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
             ("Drums/sub/snare.wav", b"snare"),
             ("__MACOSX/Drums/._Kick [Dry].wav", b"junk"),
             ("Drums/.DS_Store", b"junk"),
+            ("source.json", br#"{"licence": "CC0-1.0", "source": 5}"#),
         ],
     );
     let (url, bytes) = ("https://x/drums.zip", std::fs::read(&zip).unwrap());
-    let target = super::unpack_pack(&zip, &folder, &incoming, url, "Splice").unwrap();
+    let signed = "https://me:key@x/drums.zip?token=1#part";
+    let target = super::unpack_pack(&zip, &folder, &incoming, signed, "Splice").unwrap();
     assert_eq!(target, folder.join("Drums [Vol 1]"));
     let note: serde_json::Value =
         serde_json::from_slice(&std::fs::read(target.join(sfz::SOURCE_FILE)).unwrap()).unwrap();
@@ -453,6 +455,7 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
         (&url.into(), &"Splice".into(), &bytes.len().into())
     );
     assert_eq!(note["archive_sha256"].as_str().map(str::len), Some(64));
+    assert_eq!(note["licence"], "CC0-1.0", "the pack's own is kept");
     assert_eq!(
         std::fs::read(target.join("Drums/Kick [Dry].wav")).unwrap(),
         b"kick"

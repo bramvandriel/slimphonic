@@ -208,6 +208,22 @@ fn closing_prunes_old_unused_staged_files_only() {
 }
 
 #[test]
+fn closing_keeps_the_old_sounds_of_a_staged_instrument_edited_lately() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("exit_instrument");
+        let sound = aged_file(rig.0.path(), "a.wav", 45 * DAY);
+        std::fs::write(rig.0.join("tone.sfz"), "<region> sample=a.wav").unwrap();
+        let root = crate::settings::unsaved_root().unwrap();
+        unsaved_folder(&root, "20261101-100000-1", r#"{"clips": ["x/tone.sfz"]}"#);
+
+        app_staging_in(rig.0.path()).prune_staged_downloads_on_exit();
+
+        assert!(sound.exists());
+        std::fs::remove_dir_all(&root).ok();
+    });
+}
+
+#[test]
 fn closing_prunes_nothing_when_an_unsaved_project_cannot_be_read() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("exit_unreadable");

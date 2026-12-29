@@ -3,13 +3,18 @@
 //! own folder, plus `source.json` when there is one. And `source.json` itself, which says
 //! where a downloaded pack came from.
 
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sfz::Needs;
 
-use crate::platform::fs::{copy_atomic, write_atomic, Durability};
+use crate::platform::fs::{copy_atomic, rename_when_free, sync_parent, write_atomic, Durability};
 use crate::plugin_files::CopyCounts;
+
+/// The start of the name of a folder being filled.
+const FILLING: &str = ".incoming-";
 
 /// The largest instrument "Collect into project" copies without being asked, on disk.
 pub(crate) const COLLECT_LIMIT: u64 = 20_000_000;
@@ -74,10 +79,11 @@ pub(crate) fn store(samples: &Path, needs: &Needs) -> io::Result<Stored> {
             })
         };
         let Ok(meta) = item.symlink_metadata() else {
-            let filling = samples.join(format!(".incoming-{name}"));
+            let filling = samples.join(format!("{FILLING}{name}"));
             let _ = std::fs::remove_dir_all(&filling);
             let filled = fill(&filling, needs).and_then(|filled| {
-                std::fs::rename(&filling, &item)?;
+                rename_when_free(&filling, &item)?;
+                sync_parent(&item);
                 Ok(filled)
             });
             if filled.is_err() {
@@ -129,10 +135,72 @@ fn fill(item: &Path, needs: &Needs) -> io::Result<(u64, usize)> {
             Err(e) => return Err(e),
         }
     }
-    if let Some(note) = sfz::source_file(&needs.texts[0].path) {
-        copy_atomic(&note, &item.join(sfz::SOURCE_FILE), Durability::Synced)?;
+    if let Some(note) = sfz::source_note(&needs.texts[0].path) {
+        let to = item.join(sfz::SOURCE_FILE);
+        write_atomic(&to, note.as_bytes(), Durability::Synced)?;
     }
     Ok((bytes, gone))
+}
+
+/// Whether `folder` of `samples/` is one `store` made and nothing was added to: an `.sfz` in
+/// it has the fingerprint its name starts with, and it holds no file that instrument does not
+/// need, `source.json` apart. In doubt, no.
+pub(crate) fn is_own_folder(folder: &Path) -> bool {
+    let name = folder.file_name().and_then(|n| n.to_str());
+    let Some((_, hash)) = name.and_then(sample_asset::split_trailing_hash) else {
+        return false;
+    };
+    let Some(files) = plain_files(folder) else {
+        return false;
+    };
+    let note = folder.join(sfz::SOURCE_FILE);
+    files.iter().filter(|f| is_sfz(f)).any(|sfz| {
+        needs(sfz).is_ok_and(|needs| {
+            let needed: HashSet<&Path> = (needs.texts.iter().chain(&needs.sounds))
+                .map(|f| f.path.as_path())
+                .collect();
+            needs.fingerprint.starts_with(hash)
+                && files
+                    .iter()
+                    .all(|f| *f == note || needed.contains(f.as_path()))
+        })
+    })
+}
+
+/// Every file below `folder`; `None` when something there is neither a file nor a folder (a
+/// link) or cannot be listed.
+fn plain_files(folder: &Path) -> Option<Vec<PathBuf>> {
+    let (mut folders, mut files) = (vec![folder.to_path_buf()], Vec::new());
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).ok()? {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry.path());
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(files)
+}
+
+/// Removes the folders of `samples` a crash left half filled, once over a day old: a younger
+/// one may be another window's, still filling.
+pub(crate) fn remove_stale_fillings(samples: &Path) {
+    let old = |meta: std::fs::Metadata| {
+        let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+        meta.is_dir() && age.is_some_and(|age| age > Duration::from_secs(86_400))
+    };
+    for entry in std::fs::read_dir(samples).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(FILLING)
+            && entry.metadata().is_ok_and(old)
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn same_bytes(a: &Path, b: &Path) -> bool {
@@ -157,7 +225,8 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
 }
 
 /// Writes `source.json` into the unpacked pack `folder`: where it came from (`url`, left out
-/// unless it is a web address), the site, the archive's hash and size, and the date.
+/// unless it is a web address), the site, the archive's hash and size, and the date. A note
+/// the pack ships keeps its licence, and its address when the download's is not known.
 pub(crate) fn write_source(
     folder: &Path,
     url: &str,
@@ -174,9 +243,16 @@ pub(crate) fn write_source(
         "archive_bytes": archive_bytes,
         "downloaded": date,
     });
-    if url.starts_with("https://") || url.starts_with("http://") {
-        note["source"] = url.into();
+    let file = folder.join(sfz::SOURCE_FILE);
+    let shipped = sfz::read_note(&file).unwrap_or_default();
+    let ships = |key: &str| shipped.get(key).and_then(|value| value.as_str());
+    let address = sfz::clean_address(url).or_else(|| sfz::clean_address(ships("source")?));
+    if let Some(address) = address {
+        note["source"] = address.into();
+    }
+    if let Some(licence) = ships("licence") {
+        note["licence"] = licence.into();
     }
     let text = serde_json::to_vec_pretty(&note).map_err(io::Error::other)?;
-    write_atomic(&folder.join(sfz::SOURCE_FILE), &text, Durability::Synced)
+    write_atomic(&file, &text, Durability::Synced)
 }
