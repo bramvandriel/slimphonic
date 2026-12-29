@@ -77,7 +77,7 @@ impl SlimphonicApp {
                 }
             }
             BusyJob::Run(work) => work(self, ctx),
-            BusyJob::Kit(job) => job.run(ctx),
+            BusyJob::Kit(job) => job.run(ctx, self.audio.as_ref().map(|a| a.heartbeat_counter())),
         }
     }
 

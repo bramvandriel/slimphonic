@@ -335,7 +335,14 @@ fn import_kit_outcome(
     let started = std::time::Instant::now();
     // A panic inside the import becomes one problem; the outcome itself rides in the `Ok`.
     let result = crate::load_safety::load_guarded(|| Ok(import_kit_from_dir_impl(track, picked)))
-        .unwrap_or_else(|panic| Err(KitOutcome::problem(panic)));
+        .unwrap_or_else(|panic| {
+            // Pads may be half written: an undo step all the same.
+            let imported = Some(picked.to_path_buf());
+            Err(KitOutcome {
+                imported,
+                ..KitOutcome::problem(panic)
+            })
+        });
     crate::app_state::log_slow_job("kit import", started.elapsed(), || {
         picked.display().to_string()
     });
@@ -391,12 +398,18 @@ pub(crate) struct KitJob {
 }
 
 impl KitJob {
-    pub(crate) fn run(self, ctx: &egui::Context) {
-        // For the undo step of a kit import.
-        let before = match self.work {
-            KitWork::Export { .. } => None,
-            _ => self.track.save_instrument_state(None),
+    /// `heartbeat`: the callback's, so saving the state takes no audio lock; `None` with no
+    /// stream.
+    pub(crate) fn run(self, ctx: &egui::Context, heartbeat: Option<&std::sync::atomic::AtomicU64>) {
+        // For the undo step of a kit import; sample loads are none.
+        let imports = match &self.work {
+            KitWork::Import { .. } => true,
+            KitWork::Drop { files, .. } => files.iter().any(|f| FileKind::Kit.is(f)),
+            KitWork::Export { .. } => false,
         };
+        let before = imports
+            .then(|| self.track.save_instrument_state(heartbeat))
+            .flatten();
         let (mut outcome, shows) = match self.work {
             KitWork::Export { dir, name, handle } => {
                 let pads = running_kit_pads(&self.track);
@@ -440,7 +453,7 @@ pub(crate) fn run_kit_work(
     };
     match crate::app_state::Busy::of(ctx) {
         Some(busy) => busy.run_when_shown(crate::app_state::BusyJob::Kit(job)),
-        None => job.run(ctx),
+        None => job.run(ctx, None),
     }
 }
 
@@ -690,7 +703,7 @@ fn import_kit_from_dir_impl(
             sfz_path.file_name().unwrap_or_default().to_string_lossy()
         )),
         problems: warnings.into_list(),
-        imported: Some(picked.to_path_buf()),
+        imported: Some(sfz_path),
     };
     if loaded == 0 {
         Err(outcome)
