@@ -113,7 +113,7 @@ const PITCHED_SHARE: f32 = 0.3;
 const APART: f32 = 4.0;
 
 /// A stretch of the sample and what sounds there.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Area {
     /// In seconds, so a saved area holds at whatever rate the sample is decoded next time.
     pub from: f64,
@@ -123,10 +123,11 @@ pub struct Area {
     /// threshold: a note's is YIN's confidence times the share of it that held the pitch (0.72
     /// to 1), a chord's is how far it beat the next reading (from `MARGIN`, rarely above 0.3), an
     /// unclear area's 0.
+    #[serde(skip)]
     pub certainty: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Reading {
     /// A MIDI note (60 is middle C).
     Note(u8),
@@ -142,7 +143,7 @@ pub enum Reading {
     Unclear,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Major,
     Minor,

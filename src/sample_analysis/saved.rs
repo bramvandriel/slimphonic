@@ -1,162 +1,65 @@
-//! The names kept with the song, `samples/notes.json`. A convenience and not a piece: no lock,
-//! no manifest, no changed mark, and nothing here fails a save or an open.
+//! The names of the samples in the song's own `samples/`, kept there as `notes.json`: a
+//! nice-to-have, not a piece. Such a file is written once under a name that holds its bytes'
+//! hash, so the name is all an entry needs.
 
-use super::{Analysed, Analysis, SampleAnalyses};
-use crate::load_safety::LoadWarnings;
+use super::{Analysis, SampleAnalyses};
 use crate::platform::fs::{write_atomic, Durability};
-use crate::plugin_files::FileCopies;
-use crate::project::{pieces, relative_to, samples_dir, Checked};
-use pitch_detect::{Area, Kind, Reading, DETECTOR_VERSION};
-use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+use crate::project::samples_dir;
+use pitch_detect::{Area, DETECTOR_VERSION};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 pub(crate) const FILE: &str = "notes.json";
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// Below the shortest cut the detector can still read (about 85 ms at 96 kHz).
-const SHORTEST_MS: u32 = 40;
-const DAMAGED: &str = "Some saved note names could not be read; they are worked out again.";
+const MAX_BYTES: u64 = 4 << 20;
 
-/// Times in whole milliseconds, so equal tables give equal bytes. The certainty is not kept.
-#[derive(Serialize, Deserialize)]
-struct SavedArea {
-    from: u32,
-    to: u32,
-    #[serde(with = "ReadingForm")]
-    is: Reading,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "Reading", rename_all = "snake_case")]
-enum ReadingForm {
-    Note(u8),
-    Chord {
-        root: u8,
-        #[serde(with = "KindForm")]
-        kind: Kind,
-        bass: Option<u8>,
-    },
-    Unclear,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "Kind", rename_all = "snake_case")]
-enum KindForm {
-    Major,
-    Minor,
-    Power,
-    Dominant7,
-}
-
-pub(super) fn serialize<S: Serializer>(areas: &Arc<[Area]>, to: S) -> Result<S::Ok, S::Error> {
-    let ms = |secs: f64| (secs * 1000.0).round() as u32;
-    to.collect_seq(areas.iter().map(|area| SavedArea {
-        from: ms(area.from),
-        to: ms(area.to),
-        is: area.reading.clone(),
-    }))
-}
-
-/// Refuses a note or pitch class out of range and areas out of order, overlapping or too short.
-pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<[Area]>, D::Error> {
-    let mut end = 0;
-    let areas = Vec::<SavedArea>::deserialize(from)?
-        .into_iter()
-        .map(|area| {
-            let in_range = match area.is {
-                Reading::Note(note) => note <= 127,
-                Reading::Chord { root, bass, .. } => root < 12 && bass.is_none_or(|bass| bass < 12),
-                Reading::Unclear => true,
-            };
-            let placed = area.from >= end && area.to >= area.from.saturating_add(SHORTEST_MS);
-            end = area.to;
-            (in_range && placed).then(|| Area {
-                from: f64::from(area.from) / 1000.0,
-                to: f64::from(area.to) / 1000.0,
-                reading: area.is,
-                certainty: 0.0,
-            })
-        });
-    let areas: Option<Vec<_>> = areas.collect();
-    areas
-        .map(Arc::from)
-        .ok_or_else(|| D::Error::custom("areas"))
+/// `path`'s key in the table of the samples folder `folder`, for a file inside it.
+fn name_in<'a>(folder: &Path, path: &'a Path) -> Option<&'a str> {
+    path.strip_prefix(folder).ok()?.to_str()
 }
 
 impl SampleAnalyses {
-    /// Takes the saved names of the files the song at `song` has `used` into the table. A file
-    /// of another size or detector is left out, so analysed again; a missing one keeps its names.
-    pub(crate) fn load(&mut self, song: &Path, used: &[PathBuf], warnings: &mut LoadWarnings) {
-        let file = samples_dir(song).join(FILE);
-        let bytes = (pieces::is_real(&file, false, warnings))
-            .then(|| pieces::read_limited(&file, MAX_BYTES, warnings));
-        let Some(bytes) = bytes.flatten() else { return };
-        type Table = BTreeMap<String, Checked<Analysed>>;
-        let Ok(mut table) = serde_json::from_slice::<Table>(&bytes) else {
-            return warnings.push(DAMAGED);
-        };
-        let mut damaged = false;
-        for path in used {
-            let Some(saved) = table.remove(&relative_to(song, path)) else {
-                continue;
-            };
-            let Some(read) = saved.valid() else {
-                damaged = true;
-                continue;
-            };
-            let current = std::fs::metadata(path)
-                .ok()
-                .is_none_or(|m| m.len() == read.size && read.detector == DETECTOR_VERSION);
-            if current {
-                self.files.insert(path.clone(), Analysis::Areas(read));
-            }
-        }
-        if damaged {
-            warnings.push(DAMAGED);
-        }
-    }
-
-    /// Writes the names of the files the song has `used`, each entry first following its file to
-    /// a save's copy (`copies`). A failure is only logged, with no new try until the next open.
-    pub(crate) fn save(&mut self, song: &Path, copies: &FileCopies, used: &[PathBuf]) {
-        if self.save_failed {
+    /// Takes the saved names of the files the song at `song` has `used` into the table. A
+    /// file of another detector, or one that cannot be read, is ignored as a whole.
+    pub(crate) fn load(&mut self, song: &Path, used: &[PathBuf]) {
+        let folder = samples_dir(song);
+        let file = folder.join(FILE);
+        // Never a pipe or a huge file: reading one could hang the open.
+        if !std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES) {
             return;
         }
-        for (old, new) in copies {
-            if matches!(self.files.get(new), Some(Analysis::Areas(_))) {
-                continue;
+        let table = std::fs::read(&file).ok().and_then(|bytes| {
+            serde_json::from_slice::<(u32, BTreeMap<String, Vec<Area>>)>(&bytes).ok()
+        });
+        let Some((DETECTOR_VERSION, mut samples)) = table else {
+            return;
+        };
+        for path in used {
+            let name = name_in(&folder, path);
+            if let Some(areas) = name.and_then(|name| samples.remove(name)) {
+                let found = Analysis::Areas(areas.into());
+                self.files.insert(path.clone(), found);
             }
-            if let Some(found @ Analysis::Areas(_)) = self.files.get(old) {
-                self.files.insert(new.clone(), found.clone());
-            }
-        }
-        if let Err(e) = self.write(song, used) {
-            eprintln!("note names: {e}");
-            self.save_failed = true;
         }
     }
 
-    fn write(&self, song: &Path, used: &[PathBuf]) -> std::io::Result<()> {
-        let table: BTreeMap<String, &Analysed> = (used.iter())
+    /// Writes the names of the files the song has `used`. A failure is only logged.
+    pub(crate) fn save(&self, song: &Path, used: &[PathBuf]) {
+        let folder = samples_dir(song);
+        let samples: BTreeMap<&str, &[Area]> = (used.iter())
             .filter_map(|path| match self.files.get(path) {
-                Some(Analysis::Areas(found)) => Some((relative_to(song, path), found)),
+                Some(Analysis::Areas(areas)) => Some((name_in(&folder, path)?, &areas[..])),
                 _ => None,
             })
             .collect();
-        let file = samples_dir(song).join(FILE);
-        // A link, or anything else that is no file, is replaced and never read.
-        let there = std::fs::symlink_metadata(&file);
-        // An existing table is emptied, never removed: a pack may have just listed it.
-        if table.is_empty() && there.is_err() {
-            return Ok(());
+        // A song without samples has no folder to write into.
+        if samples.is_empty() {
+            return;
         }
-        let bytes = serde_json::to_vec(&table)?;
-        let same = there.is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
-            && std::fs::read(&file).is_ok_and(|on_disk| on_disk == bytes);
-        if same || bytes.len() as u64 > MAX_BYTES {
-            return Ok(());
+        let written = serde_json::to_vec(&(DETECTOR_VERSION, samples))
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| write_atomic(&folder.join(FILE), &bytes, Durability::Unsynced));
+        if let Err(e) = written {
+            eprintln!("note names: {e}");
         }
-        write_atomic(&file, &bytes, Durability::Unsynced)
     }
 }

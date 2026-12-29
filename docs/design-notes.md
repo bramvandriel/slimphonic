@@ -4691,15 +4691,16 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 - **Left, unit 4c:** the clip's gain handle and its two stretch grips reach down through the strip, in
   paint and in grab (`ui/tracks/fade_handles.rs`: `handles_visible`, the gain grab), so they are easier to
   take; a press elsewhere in the strip already takes the clip above it.
-- **Saved with the song** (`plans/20261228.SavedNoteNames.md`, unit 2b): one file,
-  `samples/notes.json` (`sample_analysis/saved.rs`), keyed by the path as the pieces write it, so a
-  song opened on another computer shows its names at once. It is not a piece: a result would count
-  as an edit and a Sampler has no clip, so it has no lock and nothing marks the song changed. A
-  Manual or Full save writes it, unless somebody else is in the song; an entry follows its file to
-  the copy a save makes, and one nothing uses is dropped. A damaged table or entry costs one load
-  warning and a new analysis; another `DETECTOR_VERSION` or file size analyses again in silence; a
-  missing file keeps its names. Versions hold no table. A song closed without a save keeps nothing
-  new.
+- **Saved with the song** (`plans/20261228.SavedNoteNames.md`, unit 2b): first every sample a song
+  used was saved, with sizes, per-entry checks and warnings. Bram, 2026-12-29: "I regret one
+  decision [...] the detected chords+notes should have been saved only when a folder or .slimphonic
+  package holds the samples, not for all samples in the project. And it should have been a
+  nice-to-have on load: if it is there, let's use it. Otherwise, let's analyze and show the result
+  (and maybe save it with a later version)." So `samples/notes.json` (`sample_analysis/saved.rs`)
+  holds only the samples in the song's own `samples/`, by file name, under one detector number. A
+  Manual save writes it, unless somebody else is in the song. A table of another detector, or one
+  that cannot be read, is ignored in silence. A sample a save has just taken into the song is
+  analysed again under its new path, and a later save keeps its names.
 - **Left, one assembly:** `ui/tracks/note_strips.rs` and `ui/tracks/sample_editor_window.rs` each build a
   clip's names (tune, ratio, mirror); the next unit in either makes it one function.
 - **Open for Bram:** under By key the strip writes notes outside the scale in the key's flats (Db, Eb

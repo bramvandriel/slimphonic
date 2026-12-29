@@ -1200,7 +1200,7 @@ fn unique<T>(
 /// Whether `path` is a regular file (or, with `dir`, a real directory), judged without
 /// following a symlink. Missing is a quiet no; anything else that is not one (a symlink, a
 /// socket) is skipped with one warning, so a link cannot pull in a file from outside the song.
-pub(crate) fn is_real(path: &Path, dir: bool, warnings: &mut LoadWarnings) -> bool {
+fn is_real(path: &Path, dir: bool, warnings: &mut LoadWarnings) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -1244,11 +1244,7 @@ pub fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
 }
 
 /// `read_piece` with its own limit: a piece's companion may be a plugin state, far bigger.
-pub(crate) fn read_limited(
-    path: &Path,
-    limit: u64,
-    warnings: &mut LoadWarnings,
-) -> Option<Vec<u8>> {
+fn read_limited(path: &Path, limit: u64, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     let read = std::fs::File::open(path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes));

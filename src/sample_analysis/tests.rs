@@ -8,13 +8,8 @@ const RATE: u32 = 48_000;
 
 impl SampleAnalyses {
     pub(crate) fn set(&mut self, path: &Path, areas: &[Area]) {
-        let found = Analysed {
-            areas: areas.into(),
-            detector: pitch_detect::DETECTOR_VERSION,
-            size: std::fs::metadata(path).map_or(0, |m| m.len()),
-        };
-        self.files
-            .insert(path.to_path_buf(), Analysis::Areas(found));
+        let areas = Analysis::Areas(areas.into());
+        self.files.insert(path.to_path_buf(), areas);
     }
 }
 

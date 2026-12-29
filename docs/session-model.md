@@ -162,8 +162,8 @@ Paths are relative to `src/`.
 | `app_samples/sample_delete_tests.rs` | Test-only: a sample file's Delete refused while the song uses it, and a wastebasket that cannot be written leaving file and history alone, and "Delete for good?" for a file without one. |
 | `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
-| `sample_analysis/saved.rs` | The note names kept with the song, `samples/notes.json`: its form, the load and the save. |
-| `sample_analysis/saved_tests.rs` | Test-only: the saved note names: round trip, a damaged table, a changed or missing file, copies and Save As, a shared song, no changed mark, a failed write, package, version and Clean Up. |
+| `sample_analysis/saved.rs` | The note names of the song's own samples, `samples/notes.json`: its form, the load and the save. |
+| `sample_analysis/saved_tests.rs` | Test-only: the saved note names: used after a reopen, a table that is ignored, a shared song, a failed write, Clean Up. |
 | `sample_analysis/tests.rs` | Test-only: the note and chord table: one job per file, a dropped file's job stops, a failed file is not asked again, the first file first, what the app wants (an open Sampler's file too), the pause while a take records, the names (tuned, spelt). |
 | `app_samples/slicer_settings_tests.rs` | Test-only: Slicer settings that stick: a sample swap keeps them and clears the points in one undo step, a project load keeps every point, a new Sampler starts from the remembered method and knobs. |
 | `app_slice_kit.rs` | Send to Drum Kit from the Sampler's Slicer: `send_slices_to_drum_kit` writes the slice files on a `OneShot` (`slice_export::export_slices`, the job on the Sampler's `TrackView::kit_send`, a second send ignored meanwhile), `poll_kit_sends` lands it each frame, `make_slice_kit` makes in one undo step a Drum Kit track (`add_plugin_track`: no editor, the selection kept) right under the Sampler's, "<sample stem> kit", one pad per slice in order (`drumkit_ui::load_pad_layers`, the slice's gain and pitch in the layer, "Slice NN", the plugin's key) up to 128, and the slice clip on the pad keys (`place_new_midi_clip`); a failed render makes no track. |
@@ -2268,7 +2268,7 @@ packs, so the `*` stays until the next user Save. `AutosaveState::last_full` is 
 - **Model** (autosave, transport playing): the model and the `.mid` files only. No plugin is
   asked for its state (the last Full write's state files stay), no fsync.
 
-A Manual or Full save also writes the note names of the samples the song uses
+A Manual save also writes the note names of the samples in the song's `samples/` that it uses
 (`samples/notes.json`, unsynced, not through `write_recorded`), except while somebody else is in
 the song. A failure is only logged.
 

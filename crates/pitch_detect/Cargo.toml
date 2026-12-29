@@ -11,6 +11,7 @@ chords = { path = "../chords" }
 decibel = { path = "../decibel" }
 fft = { path = "../fft" }
 onsets = { path = "../onsets" }
+serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }

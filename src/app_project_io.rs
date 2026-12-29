@@ -1114,7 +1114,9 @@ impl SlimphonicApp {
         self.last_touched_parameter = None;
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();
-        self.sample_files.analyses.clear();
+        // A new table, so a late reply for the last song lands nowhere.
+        self.sample_files.analyses.stop_running();
+        self.sample_files.analyses = Default::default();
         self.clear_frozen_state();
         self.clip_audio.clear();
         self.routing
@@ -1702,7 +1704,7 @@ impl SlimphonicApp {
             &mut taken_ids,
         );
         let used: Vec<_> = self.own_sample_paths().collect();
-        self.sample_files.analyses.load(&dir, &used, &mut warnings);
+        self.sample_files.analyses.load(&dir, &used);
         self.load_tempo_row(tempo_row, &mut taken_ids, &mut warnings, &mut audit);
         self.drop_misplaced_automation(&mut warnings);
         self.unreverse_long_samples(&mut warnings);
@@ -2329,10 +2331,9 @@ impl SlimphonicApp {
             return Err(failure);
         }
         // Before the version and the pack. While somebody else is there nobody writes it.
-        if tier != SaveTier::Model && !self.save.others_here() {
+        if tier == SaveTier::Manual && !self.save.others_here() {
             let used: Vec<_> = self.own_sample_paths().collect();
-            let analyses = &mut self.sample_files.analyses;
-            analyses.save(&dir, &self.plugin_file_copies, &used);
+            self.sample_files.analyses.save(&dir, &used);
         }
         if whole && tier != SaveTier::Model && previous.is_none() {
             self.save.saved_at = self.ui_time;

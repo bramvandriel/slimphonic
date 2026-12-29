@@ -196,6 +196,7 @@ dependencies = [
  "decibel",
  "fft",
  "onsets",
+ "serde",
 ]
 
 [[package]]
