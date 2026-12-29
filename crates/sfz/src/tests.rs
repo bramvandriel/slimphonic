@@ -426,7 +426,8 @@ fn a_directive_works_anywhere_in_a_line_and_not_in_a_comment() {
         "a.sfz",
         "<region> #define $KEY 21 lokey=$KEY hikey=22 #include \"k.txt\"\n\
          <region>#include \"k.txt\" key=$KEY #define $KEY 30 lovel=2\n\
-         // <region> #include \"k.txt\"\n/*\n#define $KEY 40\n*/<region> sample=C#3 $KEY.wav\n",
+         #define $THE-FILE \"k.txt\"\n<region> #include $THE-FILE lovel=3\n\
+         //<region> #include \"k.txt\"\n/*\n#define $KEY 40\n*/<region> sample=C#3 $KEY.wav\n",
     );
     let r = parse_file(&dir.join("a.sfz")).unwrap().regions;
     let got: Vec<_> = r.iter().map(|r| (r.sample.as_str(), r.lokey)).collect();
@@ -435,10 +436,11 @@ fn a_directive_works_anywhere_in_a_line_and_not_in_a_comment() {
         [
             ("21.wav", Some(21)),
             ("21.wav", Some(21)),
+            ("30.wav", None),
             ("C#3 30.wav", None)
         ]
     );
-    assert_eq!((r[0].hikey, r[1].lovel), (Some(22), 2));
+    assert_eq!((r[0].hikey, r[1].lovel, r[2].lovel), (Some(22), 2, 3));
 }
 
 #[test]

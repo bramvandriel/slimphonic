@@ -836,14 +836,24 @@ impl Expansion {
             let (before, rest) = line.split_at(at);
             expand_into(&mut self.out, before, &self.macros, &mut self.budget)?;
             if include {
-                let Some((written, after)) = quoted(&rest["#include".len()..]) else {
+                // The name may come from a macro, its quotes with it.
+                let tail = rest["#include".len()..].trim_start();
+                let found = if tail.starts_with('$') {
+                    let (name, after) = word(tail);
+                    let mut named = String::new();
+                    expand_into(&mut named, name, &self.macros, &mut self.budget)?;
+                    quoted(&named).map(|(written, _)| (written.to_string(), after))
+                } else {
+                    quoted(tail).map(|(written, after)| (written.to_string(), after))
+                };
+                let Some((written, after)) = found else {
                     line = rest;
                     break;
                 };
                 line = after;
                 if let Some(from) = from {
                     self.out.push('\n');
-                    self.include(written, from, depth)?;
+                    self.include(&written, from, depth)?;
                 }
             } else {
                 let (name, rest) = word(&rest["#define".len()..]);
@@ -919,9 +929,17 @@ fn expand_into(
     };
     while let Some(at) = line.find('$') {
         let after = &line[at + 1..];
-        let len = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(after.len());
+        let run = |also: &str| {
+            let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || also.contains(c)));
+            end.unwrap_or(after.len())
+        };
+        // A defined name may hold a `-`.
+        let dashed = run("_-");
+        let len = if macros.contains_key(&line[at..at + 1 + dashed]) {
+            dashed
+        } else {
+            run("_")
+        };
         let name = &line[at..at + 1 + len];
         add(&line[..at])?;
         add(macros.get(name).map_or(name, String::as_str))?;
