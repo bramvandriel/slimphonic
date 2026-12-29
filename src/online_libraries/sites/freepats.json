@@ -3,6 +3,7 @@
   "name": "FreePats",
   "hosts": ["freepats.zenvoid.org"],
   "home": "https://freepats.zenvoid.org/",
+  "offers": "soundfonts",
   "ready": "div#header",
   "probe": {
     "url": "https://freepats.zenvoid.org/",

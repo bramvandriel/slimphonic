@@ -5,6 +5,7 @@
     "splice.com"
   ],
   "home": "https://splice.com/sounds/search/samples",
+  "offers": "samples",
   "login": "https://splice.com/accounts/sign-in",
   "ready": "[data-qa=\"asset-list\"]",
   "signed_out": "[data-qa=\"navbar-sign-in\"]",

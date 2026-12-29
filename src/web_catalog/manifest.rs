@@ -1335,7 +1335,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 71);
+        assert_eq!(catalog.plugins.len(), 70);
         assert_eq!(catalog.hidden.len(), 33);
         let picks = catalog
             .plugins
@@ -1347,11 +1347,11 @@ mod tests {
         // refresh.rs, and push linux.json and linux.json.minisig to main in one push; until then
         // the published catalogue still lists DPF-Plugins as a pick.
         assert_eq!(
-            picks, 28,
+            picks, 27,
             "the 12 of decision 1 less master_me, JC-303 and DPF-Plugins, plus Vital, Aeolus, \
              RipplerX, ChowKick, Terrain, BYOD, Chow Multi Tool, Chow Tape Model, Sunset \
-             Circuits, the four u-he freeware synths, sforzando, KR-106, Charlatan 3, TeAr, \
-             LibreArp and TAL-Vocoder"
+             Circuits, the four u-he freeware synths, KR-106, Charlatan 3, TeAr, LibreArp and \
+             TAL-Vocoder"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1411,7 +1411,6 @@ mod tests {
                 "zebralette3",
                 "podolski",
                 "graillon",
-                "sforzando",
                 "tyrelln6",
                 "charlatan3",
                 "moon-echo",
@@ -1423,13 +1422,11 @@ mod tests {
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
             assert!(e.source.is_none() && e.github.is_none(), "{}", e.catalog_id);
             let install = e.host_install().unwrap();
-            // Links: sforzando's installer needs root (Bram's pick for full SFZ), Audio Damage
-            // ships installer programs, Moon Echo's download needs an account, JellyComet publishes
-            // no source and ships from GitHub.
-            let sforzando = e.catalog_id == "sforzando";
+            // Links: Audio Damage ships installer programs, Moon Echo's download needs an
+            // account, JellyComet publishes no source and ships from GitHub.
             let linked = ["moon-echo", "roughrider3", "shin-ronin", "jellycomet"]
                 .contains(&e.catalog_id.as_str());
-            let kind = if sforzando || linked {
+            let kind = if linked {
                 InstallKind::ManualLink
             } else {
                 InstallKind::VendorDownload
@@ -1443,7 +1440,7 @@ mod tests {
             let tal_vocoder = e.catalog_id == "tal-vocoder";
             assert_eq!(
                 e.score.editors_pick,
-                uhe || sforzando || charlatan || tal_vocoder,
+                uhe || charlatan || tal_vocoder,
                 "{}",
                 e.catalog_id
             );

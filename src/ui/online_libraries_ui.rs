@@ -22,7 +22,7 @@ use crate::editor_window::EditorWindow;
 use crate::lock::LockIgnorePoison;
 use crate::online_libraries::child;
 use crate::online_libraries::protocol::Command;
-use crate::online_libraries::recipe::{self, OnlineLibrarySettings, Recipe, UserLibrary};
+use crate::online_libraries::recipe::{self, Offers, OnlineLibrarySettings, Recipe, UserLibrary};
 use crate::texts;
 
 /// The window's first size in points, page area only: about 4:3 (Bram, 2026-10-30, after
@@ -688,9 +688,10 @@ impl crate::SlimphonicApp {
             .open(searching.then_some(true))
             .show(ui, |ui| {
                 for i in 0..service_count {
-                    let (name, folder) = {
+                    let (name, offers, folder) = {
                         let online = self.online();
-                        (online.recipes[i].name.clone(), online.folder(i))
+                        let recipe = &online.recipes[i];
+                        (recipe.name.clone(), recipe.offers, online.folder(i))
                     };
                     let id = ui.make_persistent_id(("online_library", i));
                     let mut state =
@@ -717,7 +718,7 @@ impl crate::SlimphonicApp {
                             let mut parts = None;
                             selectable_row(ui, selected, active, |ui| {
                                 let (name_row, open) =
-                                    service_row_header(ui, &name, unavailable.is_none());
+                                    service_row_header(ui, &name, offers, unavailable.is_none());
                                 parts = Some((name_row.clone(), open));
                                 name_row
                             });
@@ -836,26 +837,26 @@ impl crate::SlimphonicApp {
     }
 }
 
-/// What follows a service's name on its Samples tab row: " (open)", "open" underlined.
-const SERVICE_OPEN_LINK: &str = "open";
-
 /// A service row's header beside its fold triangle: the name (truncated first, so the
-/// link always shows), then " (open)" with "open" underlined, a link, not a pill; inactive
-/// while the web view is unavailable. The name's response, then the link's.
+/// link always shows), then the link in brackets, saying what the site `offers`,
+/// underlined, a link, not a pill; inactive while the web view is unavailable. The name's
+/// response, then the link's.
 fn service_row_header(
     ui: &mut egui::Ui,
     name: &str,
+    offers: Option<Offers>,
     can_open: bool,
 ) -> (egui::Response, egui::Response) {
+    let words = texts::text(match offers {
+        Some(Offers::Samples) => "online.download_samples",
+        Some(Offers::Soundfonts) => "online.download_soundfonts",
+        None => "online.open_link",
+    });
     ui.spacing_mut().item_spacing.x = 0.0;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let suffix = ui
         .painter()
-        .layout_no_wrap(
-            format!(" ({SERVICE_OPEN_LINK})"),
-            font,
-            egui::Color32::WHITE,
-        )
+        .layout_no_wrap(format!(" ({words})"), font, egui::Color32::WHITE)
         .size()
         .x;
     let room = egui::vec2(
@@ -870,7 +871,7 @@ fn service_row_header(
         )
         .inner;
     ui.label(" (");
-    let link = egui::RichText::new(SERVICE_OPEN_LINK).underline();
+    let link = egui::RichText::new(words).underline();
     let link = if can_open { link } else { link.weak() };
     let open = ui.add(egui::Label::new(link).sense(egui::Sense::click()));
     let open = if can_open {

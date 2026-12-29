@@ -11,7 +11,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | File | Owns |
 |---|---|
 | `catalog/linux.json` | The vendored catalogue manifest, generated in the catalogue repo; never hand-edited. |
-| `catalog/windows.json` | The same for Windows: 38 installs (all ZIP), 29 links. |
+| `catalog/windows.json` | The same for Windows: 38 installs (all ZIP), 28 links. |
 | `src/app_web_catalog.rs` | The plugin catalogue's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
 | `src/app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`, a temporary settings folder and plugin folder. |
 | `src/ui/web_inspector.rs` | One entry's details in its own OS window, acting through `web_tab::apply`; also in `src/ui/CLAUDE.md`. |
@@ -191,8 +191,8 @@ equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as
 is the embedded fallback. A manifest using a kind or field an older app does not parse (`midi-effect` and
 `gitlab-asset` need 0.7.2) raises `min_app_version` (the generator's `MIN_APP_VERSION`) and the app's version with it.
 
-`catalog/linux.json` is the vendored manifest (71 entries, 28 editor's
-picks; 17 entries free closed source; two `midi-effect`s, TeAr (CLAP only) and LibreArp (VST3
+`catalog/linux.json` is the vendored manifest (70 entries, 27 editor's
+picks; 16 entries free closed source; two `midi-effect`s, TeAr (CLAP only) and LibreArp (VST3
 only, the one `gitlab-asset`)), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`

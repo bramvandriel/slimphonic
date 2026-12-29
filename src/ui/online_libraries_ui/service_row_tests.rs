@@ -1,5 +1,5 @@
-//! The Samples tab's Online libraries rows through real frames: the name folds, "open" opens
-//! the window, the downloads under a row are the Samples tab's own rows, listed once.
+//! The Samples tab's Online libraries rows through real frames: the name folds, the link
+//! opens the window, the downloads under a row are the Samples tab's own rows, listed once.
 
 use std::path::PathBuf;
 
@@ -117,13 +117,31 @@ fn service(app: &SlimphonicApp, index: usize) -> String {
     app.online().recipes[index].name.clone()
 }
 
-/// The "open" link on the row of `name`: the one on that row's line.
-fn open_link(drawn: &[(String, egui::Rect)], name: &str) -> egui::Rect {
+/// The link saying `words` on the row of `name`: the one on that row's line.
+fn open_link(drawn: &[(String, egui::Rect)], name: &str, words: &str) -> egui::Rect {
     let row = rect_of(drawn, name);
-    *rects_of(drawn, "open")
+    *rects_of(drawn, words)
         .iter()
         .find(|r| (r.center().y - row.center().y).abs() < 2.0)
-        .unwrap_or_else(|| panic!("an open link beside {name}: {drawn:?}"))
+        .unwrap_or_else(|| panic!("{words:?} beside {name}: {drawn:?}"))
+}
+
+#[test]
+fn a_rows_link_says_what_the_site_offers_and_open_when_it_does_not_say() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = samples_app();
+        let _rig = Rig::new(&app, "words");
+        app.online().recipes[1].offers = None;
+        let drawn = wide(&mut app, &ctx);
+        for (row, words) in [
+            (0, "download samples"),
+            (1, "open"),
+            (4, "download SoundFonts"),
+        ] {
+            open_link(&drawn, &service(&app, row), words);
+        }
+    });
 }
 
 #[test]
@@ -156,7 +174,7 @@ fn a_click_on_open_opens_the_window_on_that_service_and_leaves_the_row_folded() 
         let _rig = Rig::new(&app, "open");
         let name = service(&app, 0);
         let drawn = wide(&mut app, &ctx);
-        let open = open_link(&drawn, &name);
+        let open = open_link(&drawn, &name, "download samples");
         assert!(
             rect_of(&drawn, &name).right() < open.left(),
             "name, then (open)"
@@ -251,10 +269,7 @@ fn a_long_service_name_is_cut_short_and_open_stays_whole_at_the_browsers_minimum
             "cut short: {} of {full}",
             cut.1.width()
         );
-        let open = *rects_of(&drawn, "open")
-            .iter()
-            .find(|r| (r.center().y - cut.1.center().y).abs() < 2.0)
-            .expect("open on the name's line");
+        let open = open_link(&drawn, &long, "download samples");
         assert!(cut.1.right() <= open.left(), "{cut:?} before {open:?}");
         let close = rects_of(&drawn, ")")
             .into_iter()

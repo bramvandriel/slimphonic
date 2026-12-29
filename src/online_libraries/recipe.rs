@@ -48,6 +48,14 @@ const MAX_URL: usize = 512;
 #[cfg(test)]
 const MAX_SELECTOR: usize = 300;
 
+/// What a site's downloads are, for the words of its row's link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Offers {
+    Samples,
+    Soundfonts,
+}
+
 /// One website.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +68,9 @@ pub(crate) struct Recipe {
     pub hosts: Vec<String>,
     /// The search-and-download page shown when signed in.
     pub home: String,
+    /// None for a library the user added.
+    #[serde(default)]
+    pub offers: Option<Offers>,
     /// The site's own sign-in page, shown once when a page says "signed out". Without
     /// one the signed-out page stays, showing the site's own "Log in".
     #[serde(default)]
@@ -214,6 +225,7 @@ impl Recipe {
             name: lib.name.clone(),
             hosts: vec![host],
             home: lib.home.clone(),
+            offers: None,
             login: lib.login.clone(),
             ready: None,
             signed_out: None,

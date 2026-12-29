@@ -3,6 +3,7 @@
   "name": "BandLab",
   "hosts": ["bandlab.com"],
   "home": "https://www.bandlab.com/sounds/home",
+  "offers": "samples",
   "login": "https://www.bandlab.com/login",
   "ready": ".sounds-home-pack-div",
   "signed_out": "a.top-bar-link[href=\"/login\"]",

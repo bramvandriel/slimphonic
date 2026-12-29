@@ -17,6 +17,7 @@ fn every_shipped_recipe_is_valid() {
         ["splice", "bandlab", "freesound", "looperman", "freepats"]
     );
     validate(&recipes).unwrap();
+    assert!(recipes.iter().all(|r| r.offers.is_some()));
 }
 
 #[test]

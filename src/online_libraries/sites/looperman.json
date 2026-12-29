@@ -3,6 +3,7 @@
   "name": "Looperman",
   "hosts": ["looperman.com"],
   "home": "https://www.looperman.com/loops",
+  "offers": "samples",
   "login": "https://www.looperman.com/account/login",
   "ready": ".player-waveform-grid",
   "signed_out": "nav#nav-main a[href=\"https://www.looperman.com/account/login\"]",

@@ -1026,6 +1026,9 @@
     "download_to_project": "Downloads join this project's samples and are saved in its samples folder.",
     "needs": "Needs {library} ({package}): {why}",
     "open": "Open {name} in the Online libraries window",
+    "open_link": "open",
+    "download_samples": "download samples",
+    "download_soundfonts": "download SoundFonts",
     "service_row": "Click to show or hide downloads, right-click to open the folder. Downloads: {folder}"
   }
 }

@@ -3,6 +3,7 @@
   "name": "Freesound",
   "hosts": ["freesound.org"],
   "home": "https://freesound.org/search/",
+  "offers": "samples",
   "ready": ".bw-search__result",
   "signed_out": "[data-toggle=\"login-modal\"]",
   "check_on": ["https://freesound.org/search/", "https://freesound.org/browse/"],
