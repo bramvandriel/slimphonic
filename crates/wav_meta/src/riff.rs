@@ -66,9 +66,14 @@ pub fn chunks<R: Read + Seek>(r: &mut R) -> Result<Chunks, RiffError> {
     if r.read_exact(&mut head).is_err() || &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
         return Err(RiffError::NotWave);
     }
+    Ok(chunks_between(r, 12, len)?)
+}
+
+/// The same walk over the chunks in `at..end`, which must lie inside the file:
+/// those of a list, or of another RIFF form.
+pub fn chunks_between<R: Read + Seek>(r: &mut R, mut at: u64, end: u64) -> std::io::Result<Chunks> {
     let mut out = Chunks::default();
-    let mut at = 12u64;
-    while at + 8 <= len {
+    while at + 8 <= end {
         if out.list.len() >= MAX_CHUNKS {
             out.truncated = true;
             break;
@@ -79,7 +84,7 @@ pub fn chunks<R: Read + Seek>(r: &mut R) -> Result<Chunks, RiffError> {
         let id = [ch[0], ch[1], ch[2], ch[3]];
         let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]);
         let offset = at + 8;
-        let room = len - offset;
+        let room = end - offset;
         if u64::from(size) > room {
             out.list.push(Chunk {
                 id,
