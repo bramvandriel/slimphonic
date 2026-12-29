@@ -382,8 +382,10 @@ fn region_of(
         ..engine::Eg::default()
     });
 
-    // The engine bounds the sum with the modulators.
-    let (cutoff, q) = (v(gen::FILTER_CUTOFF), v(gen::FILTER_Q));
+    let (cutoff, q) = (
+        v(gen::FILTER_CUTOFF).clamp(1500.0, 13_500.0),
+        v(gen::FILTER_Q),
+    );
     let filtered = cutoff < 13_500.0
         || q > 0.0
         || (routes.iter()).any(|r| matches!(r.to, Target::Cutoff(_) | Target::Resonance(_)));
@@ -440,6 +442,8 @@ fn region_of(
             pan: (v(gen::PAN) / 500.0).clamp(-1.0, 1.0),
             // The velocity is a modulator's, a route.
             velocity_tracking: 0.0,
+            // FluidSynth floors the attenuation they all sum to at 0 dB.
+            max_gain: 1.0,
             ..engine::Amp::default()
         },
         pitch: engine::Pitch {

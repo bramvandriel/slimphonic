@@ -545,6 +545,7 @@ fn amp_of(r: &SfzRegion) -> engine::Amp {
         position: r.position / 100.0,
         velocity_tracking: (r.amp_veltrack / 100.0).clamp(-1.0, 1.0),
         velocity_curve,
+        ..engine::Amp::default()
     }
 }
 

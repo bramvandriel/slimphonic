@@ -33,8 +33,6 @@ const MAX_RATIO: f64 = 64.0;
 const FREE_SUSTAIN: f32 = 0.0032;
 /// sfizz's `off_mode=fast`, and the fade of a stolen voice.
 pub(crate) const OFF_SECS: f32 = 0.006;
-/// +48 dB, the most `volume` itself may say: routes that add up past it stop.
-const MAX_GAIN: f32 = 251.2;
 /// sfizz's ramp to a controller's new value.
 const STEP_SECS: f32 = 128.0 / 48_000.0;
 
@@ -207,13 +205,13 @@ fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
 /// +3 dB, so that a centred stereo sound is 3 dB down, as a mono one is.
 const MAKEUP: f32 = 1.412_537_5;
 
-/// The region's gain with what the routes add, at most [`MAX_GAIN`].
-fn summed_gain(gain_db: f32, loudness: f32, sums: &Sums) -> f32 {
+/// The region's gain with what the routes add, at most its `max_gain`.
+fn summed_gain(gain_db: f32, loudness: f32, sums: &Sums, max: f32) -> f32 {
     let gain = decibel::db_to_gain(gain_db + sums.get(Target::Gain));
     let gain = gain * loudness * sums.get(Target::Amplitude);
     // No number stays one: it must not reach the mix.
     if gain.is_finite() {
-        gain.min(MAX_GAIN)
+        gain.min(max)
     } else {
         gain
     }
@@ -383,7 +381,7 @@ impl Voice {
         if region.amp_random != 0.0 {
             gain_db += random.next_f32() * region.amp_random;
         }
-        let gain = summed_gain(gain_db, loudness, &sums);
+        let gain = summed_gain(gain_db, loudness, &sums, region.amp.max_gain);
         let mut head = birth.playback.playhead();
         if region.offset_random > 0 {
             let range = region.offset_random.saturating_add(1) as f64;
@@ -649,7 +647,8 @@ impl Voice {
         let placed = sums.place();
         if stepped || placed != self.placed {
             self.placed = placed;
-            let gain = summed_gain(self.gain_db, self.loudness_factor, &sums);
+            let max = region.amp.max_gain;
+            let gain = summed_gain(self.gain_db, self.loudness_factor, &sums, max);
             let to = matrix(region, self.stereo, gain, &sums);
             if to.iter().all(|m| m.is_finite()) {
                 self.matrix_to = to;

@@ -54,6 +54,8 @@ pub struct Amp {
     /// `amp_velcurve_N` filled in: the gain at velocity n / 127. None: the
     /// velocity squared.
     pub velocity_curve: Option<Arc<[f32; 128]>>,
+    /// The most the gain, velocity and routes come to, a factor.
+    pub max_gain: f32,
 }
 
 impl Amp {
@@ -90,6 +92,8 @@ impl Default for Amp {
             position: 0.0,
             velocity_tracking: 1.0,
             velocity_curve: None,
+            // +48 dB, the most `volume` itself may say.
+            max_gain: 251.2,
         }
     }
 }

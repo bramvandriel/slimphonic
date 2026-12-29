@@ -244,14 +244,15 @@ fn modulators_become_routes_and_what_cannot_be_played_is_named() {
 #[test]
 fn level_follows_attenuation_times_two_fifths_and_the_velocity_curve() {
     // RMS of the sine at half scale in the middle, volume 100, expression 127.
-    let full = -12.04 - 4.15;
-    for attenuation in [0, 200] {
+    // Attenuation, velocity and volume never add up to a boost.
+    for attenuation in [-1200, 0, 200] {
         for velocity in [32, 64, 127] {
             let mut e = engine(set(&[zone(&[(48, attenuation)])]), 48_000);
             on(&mut e, 64, velocity);
             let [left, right] = play(&mut e, 0.2);
             let by_velocity = 40.0 * (f32::from(velocity) / 127.0).log10();
-            let expected = full + by_velocity - 0.04 * attenuation as f32;
+            let gain = by_velocity - 4.15 - 0.04 * attenuation as f32;
+            let expected = -12.04 + gain.min(0.0);
             near(level(&left, 0.1), expected, 0.05, "level");
             near(level(&right, 0.1), expected, 0.05, "level");
         }

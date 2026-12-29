@@ -73,12 +73,7 @@ pub(crate) fn moved_band(band: &Filter, [gain, freq, bw]: [f32; 3]) -> Filter {
 /// In the order of the bounds, no number becomes the lower one.
 #[allow(clippy::manual_clamp)]
 fn coefficients(filter: &Filter, rate: f32) -> BiquadCoeffs {
-    // A SoundFont's sum of cutoff and modulators stays in 1500 to 13500 cents.
-    let (low, high) = match filter.sf2 {
-        true => (19.445, 19_912.0),
-        false => (1.0, f32::MAX),
-    };
-    let hz = filter.cutoff.max(low).min(high).min(0.39 * rate);
+    let hz = filter.cutoff.max(1.0).min(0.39 * rate);
     let resonance = filter.resonance.max(-60.0).min(60.0);
     let w0 = TAU * hz / rate;
     if filter.sf2 {
