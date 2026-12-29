@@ -144,7 +144,7 @@ fn a_file_the_instrument_accepts_loads_through_preset_load_as_one_undo_step() {
         let track = &mut app.tracks[0];
         assert_eq!(track.view.param_undo.pushed(), pushed + 1, "one undo step");
         let controls = track.slot.handle().unwrap().controls.clone();
-        let host = InstrumentPresetHost::new(&track.track, None, &ctx);
+        let host = InstrumentPresetHost::new(&track.track, None, None);
         assert!(track.view.param_undo.undo(&controls, Some(&host)));
         assert_eq!(state.preset.load(Ordering::Relaxed), 0, "the state before");
     });
@@ -547,7 +547,7 @@ fn a_file_chosen_in_load_preset_file_loads_through_the_drop_path_with_one_undo_s
         let track = &mut app.tracks[0];
         assert_eq!(track.view.param_undo.pushed(), pushed + 1, "one undo step");
         let controls = track.slot.handle().unwrap().controls.clone();
-        let host = InstrumentPresetHost::new(&track.track, None, &ctx);
+        let host = InstrumentPresetHost::new(&track.track, None, None);
         assert!(track.view.param_undo.undo(&controls, Some(&host)));
         assert_eq!(state.preset.load(Ordering::Relaxed), 0, "the state before");
 
@@ -647,9 +647,9 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
         app.tracks[idx].view.show_editor = true;
         app.tracks[idx].view.wrapper_tab = Some(crate::WrapperTab::Native);
         run_frames(&ctx, &mut app, &[vec![], vec![]], draw_instruments);
-        // A headless viewport draws in the root's pass, so the bar's state is the root's.
-        let name = |ctx: &egui::Context| crate::ui::preset_ui::bar_snapshot(ctx).name().to_string();
-        assert_eq!(name(&ctx), "");
+        let handle = app.tracks[idx].slot.handle().unwrap().clone();
+        let name = || handle.bar.lock_ignore_poison().name();
+        assert_eq!(name(), "");
 
         let dir = TestDir::new("our_preset");
         let dropped = crate::presets::triadic_test_preset(&dir, "Dropped Pad");
@@ -660,7 +660,7 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
         let before = values(&controls);
         let pushed = app.tracks[idx].view.param_undo.pushed();
         drop_on(&ctx, &mut app, &[&dropped], draw_instruments);
-        assert_eq!(name(&ctx), "Dropped Pad", "the bar shows it");
+        assert_eq!(name(), "Dropped Pad", "the bar shows it");
         assert_ne!(values(&controls), before, "the preset's values are in");
         assert_eq!(
             app.tracks[idx].view.param_undo.pushed(),
@@ -669,10 +669,10 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
         );
         assert!(app.tracks[idx].view.pending_preset_drops.is_empty());
         let track = &mut app.tracks[idx];
-        let host = InstrumentPresetHost::new(&track.track, None, &ctx);
+        let host = InstrumentPresetHost::new(&track.track, None, Some(&handle));
         assert!(track.view.param_undo.undo(&controls, Some(&host)));
         assert_eq!(values(&controls), before, "one undo restores the values");
-        assert_eq!(name(&ctx), "", "and the bar's name");
+        assert_eq!(name(), "", "and the bar's name");
 
         // Another plugin's preset is named, not tried.
         let drum = dir.file("Boom.drumkit", b"{}");

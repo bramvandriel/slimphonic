@@ -77,9 +77,9 @@ impl PickerSource for KitSource<'_> {
         }
     }
 
-    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id) {
+    fn load(&self, ui: &egui::Ui, path: &Path) {
         if !FileKind::Kit.is(path) {
-            self.target.load(ui, path, last_id);
+            self.target.load(ui, path);
             return;
         }
         let import = KitWork::Import {
@@ -90,14 +90,14 @@ impl PickerSource for KitSource<'_> {
     }
 
     /// A kit that was imported (picked or dropped): one undo step, and its name.
-    fn settle(&self, ui: &egui::Ui, last_id: egui::Id) {
+    fn settle(&self, ui: &egui::Ui) {
         let Some((path, before)) = self.window.take_imported(ui.ctx()) else {
             return;
         };
         if let Some(host) = self.target.host {
             host.state_replaced(before);
         }
-        show_loaded(ui, &self.target, last_id, &path);
+        show_loaded(&self.target, &path);
     }
 
     fn details(&self, path: &Path, library: &str) -> Details {

@@ -86,6 +86,7 @@ pub(super) mod wrapper_one_bar {
             display_name: "Fake".to_string(),
             controls,
             sample_path: std::sync::Mutex::new(None),
+            bar: Default::default(),
         }));
         track.view.show_editor = true;
         track.view.wrapper_tab = Some(tab);
@@ -962,6 +963,7 @@ mod wrapper_modal_hide {
             display_name: "Fake".to_string(),
             controls,
             sample_path: std::sync::Mutex::new(None),
+            bar: Default::default(),
         }));
         track.view.show_editor = true;
         app

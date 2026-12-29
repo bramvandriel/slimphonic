@@ -415,6 +415,8 @@ pub struct MidiClip {
     /// `loop_end` (the cycle) are then a cache `rerender_generator` rewrites, and
     /// nothing else may edit them.
     pub(crate) generator: Option<crate::midi_generator::Generator>,
+    /// The generator's loaded preset, as its preset bar shows it.
+    pub(crate) bar: crate::ui::preset_ui::BarSnapshot,
     /// The meter the generator was last rendered in, part of the same cache:
     /// its natural length counts in that meter's bars and beat units.
     pub(crate) generator_meter: TimeSignature,
@@ -607,6 +609,7 @@ impl MidiClip {
             automation_lanes: self.automation_lanes.clone(),
             lower_lane: self.lower_lane,
             generator: self.generator.clone(),
+            bar: self.bar.clone(),
             generator_meter: self.generator_meter,
             generator_history: crate::edit_history::EditHistory::new(),
             performance: self.performance.clone(),
@@ -650,6 +653,7 @@ impl MidiClip {
             automation_lanes: Vec::new(),
             lower_lane: LowerLane::Velocity,
             generator: None,
+            bar: Default::default(),
             generator_meter: TimeSignature::COMMON,
             generator_history: crate::edit_history::EditHistory::new(),
             performance: Performance::new(id),

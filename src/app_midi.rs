@@ -894,6 +894,7 @@ impl SlimphonicApp {
         *clip.notes_mut() = notes;
         clip.set_loop_markers(loop_start, loop_end);
         clip.generator = source.generator.clone();
+        clip.bar = source.bar.clone();
         // Its notes and loop are that meter's render; a stale meter gives the wrong length.
         clip.generator_meter = source.generator_meter;
         clip.automation_lanes = source.automation_lanes.clone();
@@ -1000,8 +1001,14 @@ impl SlimphonicApp {
                 continue;
             }
             let checkpoint = |app: &mut Self| {
+                // The window already shows a load's name: the checkpoint holds the one before.
+                let after = (edit.bar_before.as_ref())
+                    .map(|bar| std::mem::replace(&mut app.midi_library[index].bar, bar.clone()));
                 app.push_app_undo();
                 let clip = &mut app.midi_library[index];
+                if let Some(after) = after {
+                    clip.bar = after;
+                }
                 if let Some(before) = clip.generator.clone() {
                     clip.generator_history
                         .push(crate::midi_generator::GeneratorEntry {
@@ -1045,8 +1052,14 @@ impl SlimphonicApp {
         output: crate::ui::generator_ui::WindowOutput,
     ) {
         self.apply_generator_edits(output.edits);
-        if let Some(generator) = output.from_history {
+        if let Some((generator, bar)) = output.from_history {
             self.set_generator(clip_id, generator);
+            // After the checkpoint, which holds the name shown before the step.
+            if let Some(bar) = bar {
+                if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == clip_id) {
+                    clip.bar = bar;
+                }
+            }
         }
         if output.status.is_some() {
             self.status

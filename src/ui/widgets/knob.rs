@@ -2772,6 +2772,7 @@ mod width_ballooning_regression_probe {
             display_name: "probe".to_string(),
             controls,
             sample_path: Mutex::new(None),
+            bar: Default::default(),
         })
     }
 

@@ -126,8 +126,8 @@ pub(super) struct InstrumentPresetHost<'a> {
     pub(super) replaced: std::cell::RefCell<Option<Vec<u8>>>,
     /// The preset bar's state a load or Init replaced this frame.
     pub(super) bar_replaced: std::cell::RefCell<Option<super::preset_ui::BarSnapshot>>,
-    /// The editor window's context, where the preset bar keeps its state.
-    ctx: egui::Context,
+    /// Where the preset bar keeps its state; `None` with no running instrument.
+    instrument: Option<&'a crate::InstrumentHandle>,
     pub(super) status: std::cell::RefCell<Option<String>>,
 }
 
@@ -135,14 +135,14 @@ impl<'a> InstrumentPresetHost<'a> {
     pub(super) fn new(
         track: &'a crate::audio::TrackHandle,
         heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
-        ctx: &egui::Context,
+        instrument: Option<&'a crate::InstrumentHandle>,
     ) -> Self {
         Self {
             track,
             heartbeat,
             replaced: Default::default(),
             bar_replaced: Default::default(),
-            ctx: ctx.clone(),
+            instrument,
             status: Default::default(),
         }
     }
@@ -171,11 +171,15 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
     }
 
     fn bar_snapshot(&self) -> super::preset_ui::BarSnapshot {
-        super::preset_ui::bar_snapshot(&self.ctx)
+        self.instrument
+            .map(|handle| handle.bar.lock_ignore_poison().clone())
+            .unwrap_or_default()
     }
 
-    fn restore_bar(&self, snapshot: &super::preset_ui::BarSnapshot) {
-        super::preset_ui::restore_bar(&self.ctx, snapshot);
+    fn set_bar(&self, snapshot: &super::preset_ui::BarSnapshot) {
+        if let Some(handle) = self.instrument {
+            *handle.bar.lock_ignore_poison() = snapshot.clone();
+        }
     }
 }
 

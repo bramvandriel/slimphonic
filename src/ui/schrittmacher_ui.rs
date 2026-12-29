@@ -208,7 +208,8 @@ fn top_bars(
     out: &mut PanelOutput,
 ) -> Option<crate::edit_history::UndoStep> {
     let mut step = None;
-    let host = GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &ed.working);
+    let host =
+        GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &ed.working, clip.bar.clone());
     ui.horizontal(|ui| {
         // The clip's own name, the one the lane and the Clips tab show (`rename_midi_clip`).
         ui.label(super::automation_ui::CLIP_NAME_LABEL);
@@ -248,6 +249,7 @@ fn top_bars(
         ed.bar_before = bar_before;
     }
     out.status = host.take_report();
+    out.bar = Some(host.bar_snapshot()).filter(|bar| *bar != clip.bar);
 
     let bar = ui.horizontal(|ui| {
         ui.label("Mode");
@@ -696,16 +698,19 @@ pub(super) struct GeneratorPresetHost {
     kind: GeneratorKind,
     current: Generator,
     loaded: RefCell<Vec<Generator>>,
+    /// The clip's preset bar state, as this frame leaves it.
+    bar: RefCell<BarSnapshot>,
     bar_before: RefCell<Option<BarSnapshot>>,
     report: RefCell<Option<String>>,
 }
 
 impl GeneratorPresetHost {
-    pub(super) fn new(kind: GeneratorKind, current: &Schrittmacher) -> Self {
+    pub(super) fn new(kind: GeneratorKind, current: &Schrittmacher, bar: BarSnapshot) -> Self {
         Self {
             kind,
             current: Generator::Schrittmacher(current.clone()),
             loaded: RefCell::new(Vec::new()),
+            bar: RefCell::new(bar),
             bar_before: RefCell::new(None),
             report: RefCell::new(None),
         }
@@ -749,6 +754,14 @@ impl StateAccess for GeneratorPresetHost {
         }
         self.loaded.borrow_mut().push(generator);
         true
+    }
+
+    fn bar_snapshot(&self) -> BarSnapshot {
+        self.bar.borrow().clone()
+    }
+
+    fn set_bar(&self, snapshot: &BarSnapshot) {
+        *self.bar.borrow_mut() = snapshot.clone();
     }
 }
 

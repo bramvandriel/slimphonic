@@ -16,6 +16,7 @@ use crate::load_safety::LoadWarnings;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{Lane, Sound, TrackMachine, TrackPieces};
 use crate::time_signature::TimeSignature;
+use crate::ui::preset_ui::BarSnapshot;
 use crate::{
     automation, midi_clip, project, AutomationClipInstance, InputOrigin, MidiClipInstance,
     RouteEdge, RouteTarget, SampleClipInstance, SampleLibraryClip, TrackKind, DEFAULT_PAN,
@@ -164,7 +165,15 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
             instrument_state = read_state(cx, owner, &plugin, &source, &label);
             // Whatever becomes of the plugin, its pattern is the user's work.
             on_groovebox = source.plugin_id() == Some(crate::BUNDLED_GROOVEBOX_ID);
+            let bar = BarSnapshot::from_stored(
+                plugin.preset.as_deref(),
+                cx.dir,
+                source.plugin_id().unwrap_or_default(),
+                &format!("track {at}"),
+                cx.warnings,
+            );
             SlotSnap::Plugin {
+                bar,
                 source,
                 display_name: plugin.display_name,
                 params: plugin.params,
@@ -520,6 +529,7 @@ fn effect_snap(
             params: plugin.params.clone(),
             state,
             state_path: plugin.state_path.clone(),
+            bar: Default::default(),
         }),
     }
 }

@@ -869,6 +869,7 @@ impl SlimphonicApp {
             display_name: display_name.to_string(),
             controls: loaded.controls,
             sample_path: Mutex::new(sample_path),
+            bar: Default::default(),
         });
         let meter = self.time_sig();
         if let Some(track) = self.tracks.get_mut(idx) {
@@ -1660,6 +1661,7 @@ impl SlimphonicApp {
         let source = handle.source.clone();
         let display_name = handle.display_name.clone();
         let sample_path = handle.sample_path.lock_ignore_poison().clone();
+        let bar = handle.bar.lock_ignore_poison().clone();
         let (editor_was_open, tab) = (track.view.show_editor, track.view.wrapper_tab);
         // Its first load already reported the sample's warnings.
         let mut ignored = crate::load_safety::LoadWarnings::default();
@@ -1675,6 +1677,7 @@ impl SlimphonicApp {
             return;
         };
         let track = &mut self.tracks[idx];
+        track.slot.keep_bar(&bar);
         track.view.wrapper_tab = tab;
         track.view.show_editor = editor_was_open;
         if refused {
@@ -1819,6 +1822,7 @@ impl SlimphonicApp {
                         params: restored.params.clone(),
                         state: restored.state.clone(),
                         state_path: restored.state_path.clone(),
+                        bar: Default::default(),
                     },
                     e.clone(),
                 );

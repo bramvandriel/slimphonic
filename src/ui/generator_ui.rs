@@ -50,6 +50,8 @@ pub(crate) struct PanelOutput {
     pub status: Option<String>,
     /// The clip's name field let go of a new name: renamed as the Clips tab renames.
     pub renamed: Option<String>,
+    /// The preset bar's state, when a load, Init or Save changed it: the clip's from now on.
+    pub bar: Option<BarSnapshot>,
     /// What the panel drew, the union of its widgets: the window is sized from it.
     pub size: egui::Vec2,
 }
@@ -59,8 +61,9 @@ pub(crate) struct PanelOutput {
 pub(crate) struct WindowOutput {
     pub edits: Vec<GeneratorEdit>,
     /// The generator the editor's own undo or redo yielded, to set without a new history
-    /// entry (`SlimphonicApp::set_generator`).
-    pub from_history: Option<Generator>,
+    /// entry (`SlimphonicApp::set_generator`), and the preset bar's state if the step holds
+    /// one.
+    pub from_history: Option<(Generator, Option<BarSnapshot>)>,
     pub status: Option<String>,
     pub renamed: Option<String>,
 }
@@ -98,16 +101,13 @@ pub(crate) fn window_body(
         })
         .show(ui, |ui| draw_panel(ui, clip, ctx))
         .inner;
-    let current_bar = super::preset_ui::bar_snapshot(ui.ctx());
+    if let Some(bar) = panel.bar {
+        clip.bar = bar;
+    }
+    let current_bar = clip.bar.clone();
     let from_history = panel
         .history_step
-        .and_then(|step| step_history(clip, step, &current_bar))
-        .map(|(generator, bar)| {
-            if let Some(bar) = bar {
-                super::preset_ui::restore_bar(ui.ctx(), &bar);
-            }
-            generator
-        });
+        .and_then(|step| step_history(clip, step, &current_bar));
     WindowOutput {
         edits: panel.edits,
         from_history,

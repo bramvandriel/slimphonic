@@ -1419,7 +1419,15 @@ impl SlimphonicApp {
                     }
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
-                    clip.generator = Some(project::generator_from_data(data, &mut warnings));
+                    let generator = project::generator_from_data(data, &mut warnings);
+                    clip.bar = crate::ui::preset_ui::BarSnapshot::from_stored(
+                        mld.preset.as_deref(),
+                        &dir,
+                        generator.kind().preset_id(),
+                        &format!("MIDI clip {:?}", clip.name),
+                        &mut warnings,
+                    );
+                    clip.generator = Some(generator);
                     clip.rerender_generator(meter);
                     clip
                 }

@@ -7,7 +7,7 @@ use crate::settings::with_temp_config_home;
 use crate::ui::drumkit_ui::KitSource;
 use crate::ui::effects_ui::InstrumentPresetHost;
 use crate::ui::panel_probe::{button_event, find_text, key_press};
-use crate::ui::preset_ui::{bar_snapshot, preset_bar};
+use crate::ui::preset_ui::{load_dropped_preset, preset_bar, BarSnapshot};
 use test_tmp::TestDir;
 
 const SALT: usize = 7;
@@ -79,7 +79,7 @@ impl<'a> Window<'a> {
     }
 
     fn loaded(&self) -> String {
-        bar_snapshot(&self.ctx).name()
+        self.source.target().host.unwrap().bar_snapshot().name()
     }
 
     fn open(&self) -> bool {
@@ -87,12 +87,21 @@ impl<'a> Window<'a> {
     }
 }
 
-/// Presets need no plugin to be listed and loaded.
+/// Presets need no plugin to be listed and loaded: a host over an empty track keeps the
+/// bar's state. Leaked, so the target can be handed around.
 fn triadic() -> PresetTarget<'static> {
+    let track = Box::leak(Box::new(crate::audio::TrackHandle::new(1)));
+    let id = crate::BUNDLED_TRIADIC_SYNTH_ID;
+    let handle = crate::ui::panel_probe::probe_instrument_handle(id, "Synth", Vec::new());
+    let handle = Box::leak(Box::new(handle));
     PresetTarget {
-        plugin_id: crate::BUNDLED_TRIADIC_SYNTH_ID,
+        plugin_id: id,
         controls: &[],
-        host: None,
+        host: Some(Box::leak(Box::new(InstrumentPresetHost::new(
+            track,
+            None,
+            Some(handle),
+        )))),
     }
 }
 
@@ -247,7 +256,7 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
         );
         let handle = app.tracks[idx].slot.handle().unwrap().clone();
         let track = app.tracks[idx].track.clone();
-        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
+        let host = InstrumentPresetHost::new(&track, None, Some(&handle));
         let window = crate::ui::drumkit_ui::kit_window(&handle);
         let source = KitSource {
             target: PresetTarget {
@@ -305,6 +314,64 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
         // A picked `.idf` opens the `.sfz` of its own name.
         let said = crate::ui::drumkit_ui::import_kit(&track, &kits.join("two.idf")).unwrap();
         assert!(said.contains("two.sfz"), "{said}");
+    });
+}
+
+/// The loaded preset is part of the song: it goes with a moved folder and a deleted track's
+/// undo, the arrows go on from it, and Init stays Init.
+#[test]
+fn a_reopened_song_shows_the_loaded_preset_and_the_arrow_steps_on_from_it() {
+    with_temp_config_home(|| {
+        let root = TestDir::new("bar_reopen");
+        let (song, moved) = (root.join("song"), root.join("moved"));
+        let mut app = crate::SlimphonicApp::for_test();
+        app.add_track(crate::InstrumentKind::TriadicSynth);
+        let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
+        app.create_generator_clip_from(kind, kind.init());
+        // A kit, a preset or a file that is gone: the name is the file's.
+        let gone = song.join("Gone.schrittmacher");
+        app.midi_library[0].bar = BarSnapshot::of_file(&gone, kind.preset_id());
+        // Runs `f` on the first track's preset bar.
+        let bar = |app: &crate::SlimphonicApp, f: &dyn Fn(&PresetTarget<'_>)| {
+            let handle = app.tracks[0].slot.handle().unwrap();
+            let host = InstrumentPresetHost::new(&app.tracks[0].track, None, Some(handle));
+            f(&PresetTarget {
+                plugin_id: handle.plugin_id(),
+                controls: &handle.controls,
+                host: Some(&host),
+            });
+            host.bar_replaced.take().map(|bar| bar.name())
+        };
+        app.save_project_as(song.clone()).unwrap();
+        for name in ["Aa", "Bb"] {
+            preset(&song.join("presets"), name);
+        }
+        bar(&app, &|target| {
+            load_dropped_preset(&song.join("presets/Aa.triadic"), target)
+        });
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .unwrap();
+        std::fs::rename(&song, &moved).unwrap();
+        app.open_project(moved.clone()).unwrap();
+        assert_eq!(app.midi_library[0].bar.name(), "Gone");
+
+        app.remove_track(0);
+        app.undo();
+        let replaced = bar(&app, &|target| {
+            let w = Window::new(target);
+            assert_eq!(w.loaded(), "Aa");
+            w.click("\u{25B8}");
+            assert_eq!(w.loaded(), "Bb", "the next one in the moved folder");
+        });
+        assert_eq!(replaced.as_deref(), Some("Aa"), "what undo brings back");
+
+        bar(&app, &|target| Window::new(target).click("Init"));
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .unwrap();
+        app.open_project(moved.clone()).unwrap();
+        bar(&app, &|target| {
+            assert_eq!(Window::new(target).loaded(), "Init")
+        });
     });
 }
 

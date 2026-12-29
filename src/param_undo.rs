@@ -188,13 +188,12 @@ pub(crate) trait StateAccess {
     /// plugin's state (its dirty epoch, `PluginReadouts::
     /// mark_state_dirty`), which its params alone may not show.
     fn note_user_state_load(&self) {}
-    /// The preset bar's state in this editor window, for an undo entry
-    /// that holds one.
+    /// The preset bar's state, where it lives with what the window edits.
     fn bar_snapshot(&self) -> BarSnapshot {
         BarSnapshot::default()
     }
-    /// Puts the preset bar's state back.
-    fn restore_bar(&self, _snapshot: &BarSnapshot) {}
+    /// Sets the preset bar's state.
+    fn set_bar(&self, _snapshot: &BarSnapshot) {}
 }
 
 /// Loads `bytes` as a user edit: every control is latched first, so an
@@ -493,7 +492,7 @@ fn write(entry: &Entry, controls: &[EffectControl], state: Option<&dyn StateAcce
         load_state_as_user_edit(access, bytes, controls);
     }
     if let (Some(bar), Some(access)) = (&entry.bar, state) {
-        access.restore_bar(bar);
+        access.set_bar(bar);
     }
     for &(i, value) in &entry.values {
         if let Some(control) = controls.get(i) {

@@ -85,6 +85,7 @@ pub(crate) fn probe_instrument_handle(
         display_name: name.to_string(),
         controls,
         sample_path: std::sync::Mutex::new(None),
+        bar: Default::default(),
     })
 }
 

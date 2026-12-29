@@ -97,6 +97,7 @@ impl Held<'_> {
             params,
             // A missing plugin whose kept state could not be read still names its file.
             state_path: state_path(paths, self.owner(), source).or_else(|| self.saved_state_path()),
+            preset: None,
         }
     }
 }
@@ -219,7 +220,13 @@ impl SlimphonicApp {
 
     /// The `index`th library MIDI clip's piece. A look (`steady`) leaves out the piano roll's
     /// tab: view state, saved with the clip, that moves no undo step.
-    fn build_midi_clip(&self, index: usize, order: &HashMap<u64, String>, steady: bool) -> Clip {
+    fn build_midi_clip(
+        &self,
+        index: usize,
+        dir: &Path,
+        order: &HashMap<u64, String>,
+        steady: bool,
+    ) -> Clip {
         let clip = &self.midi_library[index];
         // The id each note has after a reload (see `NoteExpressionData`).
         let smf_notes: Vec<midi_file::SmfNote> =
@@ -257,6 +264,7 @@ impl SlimphonicApp {
                 midi_file: project::pieces::clip_notes_file(clip.id),
                 automation_lanes,
                 generator: clip.generator.as_ref().map(project::generator_to_data),
+                preset: clip.generator.as_ref().and(clip.bar.to_stored(dir)),
                 note_expressions: if clip.generator.is_some() {
                     Vec::new()
                 } else {
@@ -418,12 +426,18 @@ impl SlimphonicApp {
                 plugin,
                 sample_path,
             } => project::InstrumentData::Plugin {
-                plugin: Held::Missing(StateOwner::Instrument(track.id), plugin.clone())
-                    .data(paths, steady),
+                plugin: project::PluginData {
+                    preset: plugin.saved.bar.to_stored(dir),
+                    ..Held::Missing(StateOwner::Instrument(track.id), plugin.clone())
+                        .data(paths, steady)
+                },
                 sample_path: sample_path.as_ref().map(|p| project::relative_to(dir, p)),
             },
             InstrumentSlot::Plugin(handle) => project::InstrumentData::Plugin {
-                plugin: Held::Instrument(track, handle).data(paths, steady),
+                plugin: project::PluginData {
+                    preset: handle.bar.lock_ignore_poison().to_stored(dir),
+                    ..Held::Instrument(track, handle).data(paths, steady)
+                },
                 sample_path: handle
                     .sample_path
                     .lock_ignore_poison()
@@ -526,7 +540,7 @@ impl SlimphonicApp {
         let (mut files, mut lost) = (Vec::new(), Vec::new());
         let mut clips = Vec::new();
         for (index, clip) in self.midi_library.iter().enumerate() {
-            clips.push(self.build_midi_clip(index, &keys, look.is_some()));
+            clips.push(self.build_midi_clip(index, dir, &keys, look.is_some()));
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             clip.expansion_key(self.key, &mut hasher);
             let key = std::hash::Hasher::finish(&hasher);

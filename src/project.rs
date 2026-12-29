@@ -344,6 +344,9 @@ pub struct PluginData {
     /// declined to give it. When present and accepted it wins over `params`
     /// on load.
     pub state_path: Option<String>,
+    /// An instrument's loaded preset or kit: its file, relative inside the song; "" after Init.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 /// One effect in a chain.
@@ -641,6 +644,9 @@ pub struct MidiLibraryData {
     /// A generator clip's parameters; its `.mid` is then only an export of the
     /// rendered notes and the clip is rebuilt from these on load.
     pub generator: Option<GeneratorData>,
+    /// A generator clip's loaded preset, as `PluginData::preset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// The notes' expressions (the `.mid` has no place for them), only for
     /// notes that have any; matched to the notes by id on load. A file
     /// without the field reads as none.
@@ -2379,6 +2385,7 @@ mod tests {
                 display_name: "Surge XT Effects".to_string(),
                 params: vec![("Mix".to_string(), 0.75)],
                 state_path: Some("plugins/1_2.vst3state".to_string()),
+                preset: None,
             },
             bypassed: true,
             sidechain_source_track_id: Some(2),

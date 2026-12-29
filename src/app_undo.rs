@@ -17,6 +17,7 @@ mod effect_chain_undo_tests;
 mod slice_table_undo_tests;
 
 use crate::plugin_source::{PluginSource, SavedPluginState};
+use crate::ui::preset_ui::BarSnapshot;
 use crate::{
     audio, automation, midi_clip, parameters, AudioInputBinding, AutomationClipInstance, ClipRef,
     InstrumentSlot, MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip,
@@ -318,6 +319,8 @@ pub(crate) struct RemovedEffect {
     pub state: Option<SavedPluginState>,
     /// The state file a placeholder could not read, still named so the next save keeps it.
     pub state_path: Option<String>,
+    /// An instrument's loaded preset or kit.
+    pub bar: BarSnapshot,
 }
 
 /// What `install_snapshot` leaves for `finish_restore`.
@@ -432,6 +435,7 @@ pub(crate) enum SlotSnap {
         sample_path: Option<PathBuf>,
         /// The state file a placeholder keeps if the plugin does not load.
         state_path: Option<String>,
+        bar: BarSnapshot,
     },
     /// A placeholder comes back as it was: nothing to load, so nothing to fail.
     Missing {
@@ -552,6 +556,7 @@ impl SlimphonicApp {
                                 .collect(),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
                             state_path: None,
+                            bar: handle.bar.lock_ignore_poison().clone(),
                         },
                         InstrumentSlot::Missing {
                             plugin,
@@ -902,6 +907,7 @@ impl SlimphonicApp {
                 .collect(),
             state: slot.save_state(heartbeat),
             state_path: None,
+            bar: Default::default(),
         }
     }
 
@@ -1436,7 +1442,7 @@ impl SlimphonicApp {
         }
 
         for (idx, slot, state) in pending_loads {
-            let (source, display_name, params, sample_path, state_path) = match slot {
+            let (source, display_name, params, sample_path, state_path, bar) = match slot {
                 SlotSnap::Empty => continue,
                 SlotSnap::Missing {
                     plugin,
@@ -1454,7 +1460,8 @@ impl SlimphonicApp {
                     params,
                     sample_path,
                     state_path,
-                } => (source, display_name, params, sample_path, state_path),
+                    bar,
+                } => (source, display_name, params, sample_path, state_path, bar),
             };
             let track = self.tracks[idx].id;
             let source = self.installed_source(source);
@@ -1480,6 +1487,9 @@ impl SlimphonicApp {
             if !lines.is_empty() {
                 problems.push(InstallProblem::Said(lines));
             }
+            if loaded.is_ok() {
+                self.tracks[idx].slot.keep_bar(&bar);
+            }
             match loaded {
                 Ok(true) => problems.push(InstallProblem::StateRefused {
                     instrument: Some(track),
@@ -1491,6 +1501,7 @@ impl SlimphonicApp {
                         params,
                         state,
                         state_path,
+                        bar,
                     };
                     let plugin = crate::missing_plugin::MissingPlugin::failed(
                         &source,
@@ -2492,6 +2503,7 @@ mod plugin_hash_bench {
                 display_name: "Synth".to_string(),
                 controls: controls(300),
                 sample_path: Mutex::new(None),
+                bar: Default::default(),
             }));
             for e in 0..4 {
                 let slot = EffectSlot::new(

@@ -375,7 +375,8 @@ fn draw_instrument_window(
     let wrapper_keyboard_held_notes = &mut track.view.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
-    let preset_host = InstrumentPresetHost::new(track_handle, heartbeat, ctx);
+    let instrument = track.slot.handle().cloned();
+    let preset_host = InstrumentPresetHost::new(track_handle, heartbeat, instrument.as_deref());
     let preset_drops = std::mem::take(&mut track.view.pending_preset_drops);
     let native_offer = track.view.pending_native_offer.take();
     // How a hand-over to the plugin's own window ended: its file and whether it took it.
@@ -446,7 +447,7 @@ fn draw_instrument_window(
                 host: Some(&preset_host),
             };
             for path in &preset_drops {
-                super::super::preset_ui::load_dropped_preset(ui, path, &target);
+                super::super::preset_ui::load_dropped_preset(path, &target);
             }
         }
         // This viewport's own local view of the in-flight

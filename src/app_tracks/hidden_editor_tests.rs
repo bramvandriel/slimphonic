@@ -40,6 +40,7 @@ fn track_with_fake(app: &mut SlimphonicApp, state: &Arc<FakeState>) -> usize {
         display_name: "Fake".to_string(),
         controls,
         sample_path: Mutex::new(None),
+        bar: Default::default(),
     }));
     idx
 }

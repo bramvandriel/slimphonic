@@ -186,9 +186,7 @@ impl Window {
     }
 
     fn bar_name(&self) -> String {
-        crate::ui::preset_ui::bar_snapshot(&self.ctx)
-            .name()
-            .to_string()
+        self.clip().bar.name()
     }
 
     fn ctrl_y(&mut self) {
@@ -534,7 +532,11 @@ fn a_preset_load_is_one_edit_one_undo_step() {
     let mut w = Window::new();
     let (name, waterfall) = &factory_presets()[1];
     assert_eq!(*name, "Waterfall");
-    let host = GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &w.generator());
+    let host = GeneratorPresetHost::new(
+        GeneratorKind::Schrittmacher,
+        &w.generator(),
+        Default::default(),
+    );
     let bytes = generator_state_bytes(&Generator::Schrittmacher(waterfall.clone()));
     assert!(host.load_state(&bytes));
     let queued = host.take_loaded();
@@ -563,7 +565,11 @@ fn a_preset_load_is_one_edit_one_undo_step() {
 
 #[test]
 fn the_preset_host_rejects_garbage_and_knows_the_init() {
-    let host = GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &Schrittmacher::init());
+    let host = GeneratorPresetHost::new(
+        GeneratorKind::Schrittmacher,
+        &Schrittmacher::init(),
+        Default::default(),
+    );
     assert!(!host.load_state(b"not json"));
     assert!(!host.load_state(br#"{"kind":"Nope"}"#));
     assert!(host.take_loaded().is_empty());
@@ -1049,7 +1055,11 @@ fn the_factory_presets_are_the_built_ones_and_load_back_as_valid_generators() {
             .decoded_state()
             .unwrap()
             .unwrap_or_else(|| panic!("{path:?} has no state"));
-        let host = GeneratorPresetHost::new(GeneratorKind::Schrittmacher, &Schrittmacher::init());
+        let host = GeneratorPresetHost::new(
+            GeneratorKind::Schrittmacher,
+            &Schrittmacher::init(),
+            Default::default(),
+        );
         assert!(host.load_state(&bytes), "{path:?} is not a generator");
         assert!(
             host.take_report().is_none(),
@@ -1122,7 +1132,7 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
     );
     let name = w.bar_name();
     assert!(!name.is_empty(), "the bar shows the loaded preset");
-    let after_load = crate::ui::preset_ui::bar_snapshot(&w.ctx);
+    let after_load = w.clip().bar.clone();
 
     // An edit after the load: its undo leaves the name as loaded.
     let rect = w.rect("note0");
@@ -1139,7 +1149,7 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
     assert_eq!(w.generator(), initial);
     w.ctrl_z();
     assert_eq!(w.generator(), loaded);
-    assert_eq!(crate::ui::preset_ui::bar_snapshot(&w.ctx), after_load);
+    assert_eq!(w.clip().bar, after_load);
     w.ctrl_y();
     assert_eq!(w.bar_name(), "Init", "Init redone");
     w.ctrl_z();
@@ -1150,7 +1160,13 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
     assert_eq!(w.bar_name(), "", "load undone");
     w.ctrl_y();
     assert_eq!(w.generator(), loaded);
-    assert_eq!(crate::ui::preset_ui::bar_snapshot(&w.ctx), after_load);
+    assert_eq!(w.clip().bar, after_load);
+
+    // The main window's undo of a load takes the name back with the generator.
+    let mut w = Window::new();
+    w.click_label("\u{25B8}");
+    w.app.undo();
+    assert_eq!((w.generator(), w.bar_name()), (initial, String::new()));
 }
 
 #[test]

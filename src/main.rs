@@ -888,6 +888,8 @@ struct InstrumentHandle {
     display_name: String,
     controls: Vec<effects::EffectControl>,
     sample_path: Mutex<Option<PathBuf>>,
+    /// The loaded preset or kit, as the preset bar shows it.
+    bar: Mutex<ui::preset_ui::BarSnapshot>,
 }
 
 impl InstrumentHandle {
@@ -917,6 +919,14 @@ impl InstrumentSlot {
         match self {
             InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
             InstrumentSlot::Plugin(handle) => Some(handle),
+        }
+    }
+
+    /// Gives the running instrument, if any, the preset bar state it was saved with.
+    fn keep_bar(&self, bar: &ui::preset_ui::BarSnapshot) {
+        use lock::LockIgnorePoison;
+        if let Some(handle) = self.handle() {
+            *handle.bar.lock_ignore_poison() = bar.clone();
         }
     }
 
@@ -3266,6 +3276,7 @@ mod last_touched_parameter_tests {
             display_name: "Test Synth".to_string(),
             controls: vec![instrument_control.clone()],
             sample_path: Mutex::new(None),
+            bar: Default::default(),
         }));
         let effect_control = control("Threshold");
         let slot = effects::EffectSlot::new(

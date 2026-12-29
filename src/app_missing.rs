@@ -367,6 +367,7 @@ impl SlimphonicApp {
         match loaded {
             Ok(refused) => {
                 let track = &mut self.tracks[idx];
+                track.slot.keep_bar(&missing.saved.bar);
                 track.view.wrapper_tab = tab;
                 track.view.show_editor = editor_was_open;
                 if refused {

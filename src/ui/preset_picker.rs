@@ -70,10 +70,10 @@ pub(crate) trait PickerSource {
     fn file_test(&self) -> FileTest;
     /// The folder shown before anything is loaded or browsed.
     fn start_dir(&self) -> PathBuf;
-    /// Loads `path` for the bar keyed `last_id`.
-    fn load(&self, ui: &egui::Ui, path: &Path, last_id: egui::Id);
+    /// Loads `path`.
+    fn load(&self, ui: &egui::Ui, path: &Path);
     /// Takes in a load that finished since the last frame.
-    fn settle(&self, _ui: &egui::Ui, _last_id: egui::Id) {}
+    fn settle(&self, _ui: &egui::Ui) {}
     /// What the details column says of `path`, found in the place `library`.
     fn details(&self, path: &Path, library: &str) -> Details;
     fn icon(&self) -> &'static str;
@@ -115,7 +115,7 @@ fn state_of(
     let mut state: State = ui
         .memory(|m| m.data.get_temp(state_id(last_id)))
         .unwrap_or_default();
-    let loaded = loaded_path(ui, last_id);
+    let loaded = loaded_path(source.target());
     if loaded != state.loaded {
         state.loaded = loaded.clone();
         state.tried = loaded.clone();
@@ -132,10 +132,11 @@ fn keep(ui: &egui::Ui, last_id: egui::Id, state: State) {
     ui.memory_mut(|m| m.data.insert_temp(state_id(last_id), state));
 }
 
-/// The loaded preset's folder, else the source's first.
-fn home_dir(ui: &egui::Ui, source: &dyn PickerSource, last_id: egui::Id) -> PathBuf {
-    loaded_path(ui, last_id)
+/// The loaded preset's folder while it exists, else the source's first.
+fn home_dir(source: &dyn PickerSource) -> PathBuf {
+    loaded_path(source.target())
         .and_then(|path| path.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.is_dir())
         .unwrap_or_else(|| source.start_dir())
 }
 
@@ -151,9 +152,7 @@ pub(super) fn open(ui: &egui::Ui, source: &dyn PickerSource, last_id: egui::Id) 
     // Files may have come or gone since it was last open.
     search.lock_ignore_poison().mark_all_stale();
     state.details = None;
-    state
-        .dir
-        .get_or_insert_with(|| home_dir(ui, source, last_id));
+    state.dir.get_or_insert_with(|| home_dir(source));
     state.nav.selected = state.tried.clone();
     keep(ui, last_id, state);
     ui.memory_mut(|m| m.data.insert_temp(open_id(last_id), true));
@@ -232,10 +231,7 @@ pub(super) fn step(
     forward: bool,
 ) -> bool {
     let (mut state, search) = state_of(ui, source, last_id);
-    let dir = state
-        .dir
-        .clone()
-        .unwrap_or_else(|| home_dir(ui, source, last_id));
+    let dir = state.dir.clone().unwrap_or_else(|| home_dir(source));
     // A click is rare: list afresh, so a file added or removed meanwhile is stepped right.
     forget_dir_entries(ui, &dir);
     let list: Vec<PathBuf> = listing(
@@ -255,7 +251,7 @@ pub(super) fn step(
     state.tried = Some(path.clone());
     state.nav.selected = Some(path.clone());
     keep(ui, last_id, state);
-    source.load(ui, &path, last_id);
+    source.load(ui, &path);
     true
 }
 
@@ -318,10 +314,7 @@ pub(super) fn draw(
     for place in &places {
         search.index(&place.root);
     }
-    let mut dir = state
-        .dir
-        .clone()
-        .unwrap_or_else(|| home_dir(ui, source, last_id));
+    let mut dir = state.dir.clone().unwrap_or_else(|| home_dir(source));
     let mut picked = Picked::default();
     let mut manage = false;
     let mut open = true;
@@ -420,7 +413,7 @@ pub(super) fn draw(
         });
     }
     if let Some(path) = picked.load {
-        source.load(ui, &path, last_id);
+        source.load(ui, &path);
     }
     if picked.close || !open {
         close(ui, last_id);
