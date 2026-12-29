@@ -2,8 +2,10 @@
 //! its tables (never the sounds), [`Sf2::preset`] resolves one preset into
 //! zones, [`Sf2::read`] fetches one sound. The file is untrusted.
 
+mod regions;
 mod resolve;
 
+pub use regions::{regions, RegionSet};
 pub use resolve::{generator, Modulator, Preset, Zone, MAX_ZONES};
 
 use resolve::Level;
@@ -272,5 +274,7 @@ impl Sf2 {
     }
 }
 
+#[cfg(test)]
+mod regions_tests;
 #[cfg(test)]
 mod tests;

@@ -22,6 +22,8 @@ pub mod generator {
     pub const MOD_LFO_TO_CUTOFF: usize = 10;
     pub const MOD_ENV_TO_CUTOFF: usize = 11;
     pub const MOD_LFO_TO_VOLUME: usize = 13;
+    pub const CHORUS_SEND: usize = 15;
+    pub const REVERB_SEND: usize = 16;
     pub const PAN: usize = 17;
     pub const MOD_LFO_DELAY: usize = 21;
     pub const MOD_LFO_RATE: usize = 22;
@@ -88,12 +90,12 @@ impl Modulator {
 
 /// The default modulators (section 8.4) as FluidSynth plays them: none from
 /// velocity to the cutoff, pan's amount the whole pan range, the pitch wheel
-/// to fine tune.
+/// to fine tune. Volume is CC 7 (0x0587), whatever the document's 0x0582 says.
 const DEFAULTS: [Modulator; 9] = [
     Modulator::new([0x0502, 48, 960, 0, 0]),
     Modulator::new([0x000D, 6, 50, 0, 0]),
     Modulator::new([0x0081, 6, 50, 0, 0]),
-    Modulator::new([0x0582, 48, 960, 0, 0]),
+    Modulator::new([0x0587, 48, 960, 0, 0]),
     Modulator::new([0x028A, 17, 500, 0, 0]),
     Modulator::new([0x058B, 48, 960, 0, 0]),
     Modulator::new([0x00DB, 16, 200, 0, 0]),

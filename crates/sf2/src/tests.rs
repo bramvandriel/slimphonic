@@ -1,31 +1,31 @@
 use super::*;
 use test_tmp::TestDir;
 
-const KEYS: u16 = 43;
-const VELS: u16 = 44;
-const INSTRUMENT: u16 = 41;
-const SAMPLE: u16 = 53;
+pub(crate) const KEYS: u16 = 43;
+pub(crate) const VELS: u16 = 44;
+pub(crate) const INSTRUMENT: u16 = 41;
+pub(crate) const SAMPLE: u16 = 53;
 
 /// A zone's generators and modulators.
 #[derive(Clone, Default)]
-struct Bag(Vec<(u16, u16)>, Vec<[u16; 5]>);
+pub(crate) struct Bag(pub Vec<(u16, u16)>, pub Vec<[u16; 5]>);
 
-fn bag(gens: &[(u16, i32)]) -> Bag {
+pub(crate) fn bag(gens: &[(u16, i32)]) -> Bag {
     Bag(gens.iter().map(|&(g, v)| (g, v as u16)).collect(), vec![])
 }
 
-fn range(lo: u8, hi: u8) -> i32 {
-    i32::from(u16::from_le_bytes([lo, hi]))
+pub(crate) const fn range(lo: u8, hi: u8) -> i32 {
+    u16::from_le_bytes([lo, hi]) as i32
 }
 
 /// The file every test builds, from its parts.
-struct Font {
+pub(crate) struct Font {
     /// Name, bank, program, zones; in file order.
-    presets: Vec<(&'static str, u16, u16, Vec<Bag>)>,
-    instruments: Vec<Vec<Bag>>,
+    pub presets: Vec<(&'static str, u16, u16, Vec<Bag>)>,
+    pub instruments: Vec<Vec<Bag>>,
     /// Frames, type, link; each 100 frames of its own number, looped 10..90.
-    samples: Vec<(u32, u16, u16)>,
-    version: u16,
+    pub samples: Vec<(u32, u16, u16)>,
+    pub version: u16,
 }
 
 fn chunk(id: &[u8], data: &[u8]) -> Vec<u8> {
@@ -67,7 +67,7 @@ fn tables(owners: &[&Vec<Bag>]) -> (Vec<u16>, [Vec<u8>; 3]) {
 }
 
 impl Font {
-    fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         let owners: Vec<_> = self.presets.iter().map(|p| &p.3).collect();
         let (pfirst, [pbag, pmod, pgen]) = tables(&owners);
         let (ifirst, [ibag, imod, igen]) = tables(&self.instruments.iter().collect::<Vec<_>>());
@@ -162,7 +162,7 @@ fn font() -> Font {
     }
 }
 
-fn open(dir: &TestDir, bytes: &[u8]) -> Result<Sf2, String> {
+pub(crate) fn open(dir: &TestDir, bytes: &[u8]) -> Result<Sf2, String> {
     Sf2::open(&dir.file("f.sf2", bytes))
 }
 
@@ -248,7 +248,7 @@ fn instrument_modulators_replace_equal_defaults_and_preset_ones_add() {
             (0x0502, 48, 10, 0),
             (0x000D, 6, 50, 0),
             (0x0081, 6, 2, 0),
-            (0x0582, 48, 960, 0),
+            (0x0587, 48, 960, 0),
             (0x028A, 17, 500, 0),
             (0x058B, 48, 960, 0),
             (0x00DB, 16, 200, 0),

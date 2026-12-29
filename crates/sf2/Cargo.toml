@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+region_engine = { path = "../region_engine" }
 wav_meta = { path = "../wav_meta" }
 
 [dev-dependencies]
