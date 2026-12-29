@@ -2,7 +2,7 @@
 //! `crates/sfz` and `crates/region_engine`, in any host. `load.rs` turns the path into an engine,
 //! `process.rs` is the audio half, `state.rs` what a project keeps, `params.rs` the parameters:
 //! Attack, Release, Tone, Tune, Level and one per MIDI controller, hidden until the file names
-//! it. Attack, Release, Tone and Tune are stored but not heard: the engine has no setter yet.
+//! it.
 //!
 //! The sounds load in `activate`; a state with another path asks for a restart. A load that
 //! fails or leaves sounds out is said through `clap.log`.
@@ -269,7 +269,7 @@ unsafe extern "C" fn plugin_activate(
             main.active = true;
             main.defaults
         };
-        Plugin::audio_of(plugin).activate(shared, sample_rate as f32, initial);
+        Plugin::audio_of(plugin).activate(shared, initial);
         if came_in {
             rescan(Plugin::host_of(plugin));
         }

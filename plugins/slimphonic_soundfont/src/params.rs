@@ -12,7 +12,7 @@ pub(crate) const TONE: u32 = 2;
 pub(crate) const TUNE: u32 = 3;
 /// dB.
 pub(crate) const LEVEL: u32 = 4;
-const KNOBS: u32 = 5;
+pub(crate) const KNOBS: u32 = 5;
 /// Controller `n` is id `CC_BASE + n`.
 pub(crate) const CC_BASE: u32 = 100;
 pub(crate) const CONTROLLERS: u32 = 128;
@@ -64,10 +64,15 @@ pub(crate) fn spec(id: u32) -> Option<ParamSpec> {
 const TONE_LOW_HZ: f64 = 200.0;
 const TONE_SPAN: f64 = 100.0;
 
+/// Tone's cutoff at `value`, 0 to 1.
+pub(crate) fn tone_hz(value: f64) -> f64 {
+    TONE_LOW_HZ * TONE_SPAN.powf(value)
+}
+
 pub(crate) fn value_to_text(id: u32, value: f64) -> Option<String> {
     Some(match id {
         ATTACK | RELEASE => format!("x {:.2}", 10f64.powf(value)),
-        TONE => format!("{:.0} Hz", TONE_LOW_HZ * TONE_SPAN.powf(value)),
+        TONE => format!("{:.0} Hz", tone_hz(value)),
         TUNE => format!("{value:.0} ct"),
         LEVEL => format!("{value:.1} dB"),
         _ => spec(id)?.text(value),

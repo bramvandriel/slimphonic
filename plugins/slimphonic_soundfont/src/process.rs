@@ -14,8 +14,6 @@ use clap_plugin_support::{
 use decibel::db_to_gain_f64;
 use region_engine::{Engine, Event, BEND, PRESSURE};
 
-const LEVEL_GLIDE_SECS: f64 = 0.010;
-
 const CC_SOUND_OFF: u8 = 120;
 const CC_RESET: u8 = 121;
 const CC_NOTES_OFF: u8 = 123;
@@ -31,8 +29,8 @@ pub(crate) struct AudioState {
     /// Per key, the id of its latest note-on; -1 for none.
     ids: [i64; 128],
     playing: bool,
-    gain: f64,
-    gain_coeff: f64,
+    /// Attack, Release, Tone, Tune and Level as last given to the engine.
+    knobs: [f64; params::KNOBS as usize],
 }
 
 impl AudioState {
@@ -44,14 +42,14 @@ impl AudioState {
             midi_moved: 0,
             ids: [-1; 128],
             playing: false,
-            gain: 1.0,
-            gain_coeff: 1.0,
+            knobs: [f64::NAN; params::KNOBS as usize],
         }
     }
 
     /// Main thread, after `engine` is in (with `initial` its controllers) or has its new rate.
-    pub(crate) fn activate(&mut self, shared: &Shared, sample_rate: f32, initial: [f32; 128]) {
-        self.gain_coeff = smoothing::one_pole_gain_secs(LEVEL_GLIDE_SECS, f64::from(sample_rate));
+    pub(crate) fn activate(&mut self, shared: &Shared, initial: [f32; 128]) {
+        // A new engine has its knobs at rest.
+        self.knobs = [f64::NAN; params::KNOBS as usize];
         self.initial = initial;
         self.reset(shared);
     }
@@ -65,7 +63,23 @@ impl AudioState {
         self.sync(shared);
         // What a controller's change just started has not sounded: gone without a fade.
         self.send(Event::AllSoundOff);
-        self.gain = db_to_gain_f64(value(shared, params::LEVEL));
+    }
+
+    /// Gives the engine the knobs when one of them moved.
+    fn turn_knobs(&mut self, shared: &Shared) {
+        let knobs = std::array::from_fn(|id| value(shared, id as u32));
+        if knobs == self.knobs {
+            return;
+        }
+        self.knobs = knobs;
+        let at = |id: u32| knobs[id as usize];
+        if let Some(engine) = &mut self.engine {
+            engine.set_attack(10f64.powf(at(params::ATTACK)) as f32);
+            engine.set_release(10f64.powf(at(params::RELEASE)) as f32);
+            engine.set_tone(params::tone_hz(at(params::TONE)) as f32);
+            engine.set_tune(at(params::TUNE) as f32);
+            engine.set_level(db_to_gain_f64(at(params::LEVEL)) as f32);
+        }
     }
 
     fn send(&mut self, event: Event) {
@@ -80,6 +94,7 @@ impl AudioState {
 
     /// Gives the engine what moved in the parameters since it was last told.
     fn sync(&mut self, shared: &Shared) {
+        self.turn_knobs(shared);
         for cc in 0..128u16 {
             let value = value(shared, params::CC_BASE + u32::from(cc)) as f32;
             if value != self.seen[usize::from(cc)] {
@@ -99,24 +114,13 @@ impl AudioState {
         }
     }
 
-    fn render(&mut self, shared: &Shared, left: &mut [f32], right: &mut [f32]) {
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let Some(engine) = &mut self.engine else {
             left.fill(0.0);
             right.fill(0.0);
             return;
         };
         engine.render(left, right);
-        let target = db_to_gain_f64(value(shared, params::LEVEL));
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            let step = target - self.gain;
-            self.gain = if step.abs() < 1e-7 {
-                target
-            } else {
-                self.gain + step * self.gain_coeff
-            };
-            *l *= self.gain as f32;
-            *r *= self.gain as f32;
-        }
     }
 
     /// # Safety
@@ -136,7 +140,7 @@ impl AudioState {
                 Step::Render(range) => {
                     if let Some((left, right)) = output.as_mut() {
                         let (left, right) = (&mut left[range.clone()], &mut right[range]);
-                        self.render(shared, left, right);
+                        self.render(left, right);
                         quiet &= is_quiet(left) && is_quiet(right);
                     }
                 }
@@ -146,6 +150,8 @@ impl AudioState {
                         let v = value(shared, id) as f32;
                         self.seen[usize::from(cc)] = v;
                         self.controller(u16::from(cc), v);
+                    } else {
+                        self.turn_knobs(shared);
                     }
                 }
                 Step::Note(event) => self.note(shared, event),

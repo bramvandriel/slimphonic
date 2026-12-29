@@ -17,7 +17,6 @@ clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }
 region_engine = { path = "../../crates/region_engine" }
 sfz = { path = "../../crates/sfz" }
-smoothing = { path = "../../crates/smoothing" }
 wav_meta = { path = "../../crates/wav_meta" }
 xorshift = { path = "../../crates/xorshift" }
 

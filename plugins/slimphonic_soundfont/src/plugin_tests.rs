@@ -107,6 +107,29 @@ fn a_key_plays_its_pitch_from_a_file_and_from_a_generator() {
 }
 
 #[test]
+fn the_knobs_and_the_players_own_mix_are_heard() {
+    let (_dir, path) = instrument(A);
+    let plugin = playing(&path);
+    let note = TimedEvent::On(0, 69, 1.0);
+    let play = |id: u32, value: f64| {
+        plugin.reset();
+        let before = [(params::TUNE, 0.0), (params::LEVEL, 0.0), (id, value)];
+        plugin.flush_values(&before);
+        plugin.render(&[note], 4_800, 256).0.split_off(2_400)
+    };
+    let loudness = |left: &[f32]| left.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    let rest = play(params::TUNE, 0.0);
+    assert!((pitch(&play(params::TUNE, 100.0)) - 466.16).abs() < 5.0);
+    assert!(loudness(&play(params::LEVEL, -12.0)) < 0.3 * loudness(&rest));
+    assert!(loudness(&play(params::TONE, 0.0)) < 0.5 * loudness(&rest));
+    let quiet = play(params::CC_BASE + 7, 0.25);
+    assert!(
+        loudness(&quiet) < 0.5 * loudness(&rest),
+        "CC 7 is the player's volume"
+    );
+}
+
+#[test]
 fn a_note_starts_on_its_own_frame() {
     let (_dir, path) = instrument(A);
     let out = playing(&path).render(&[TimedEvent::On(100, 69, 1.0)], 256, 256);

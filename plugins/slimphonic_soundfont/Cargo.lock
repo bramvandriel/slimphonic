@@ -206,10 +206,12 @@ version = "0.1.0"
 name = "region_engine"
 version = "0.1.0"
 dependencies = [
+ "biquad",
  "decibel",
  "envelope",
  "note_expression",
  "resampling",
+ "smoothing",
  "xorshift",
 ]
 
@@ -273,7 +275,6 @@ dependencies = [
  "decibel",
  "region_engine",
  "sfz",
- "smoothing",
  "test_tmp",
  "wav_meta",
  "wav_writer",
