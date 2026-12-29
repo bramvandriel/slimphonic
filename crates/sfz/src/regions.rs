@@ -21,10 +21,6 @@ pub struct RegionSet<'a> {
     pub sounds: Vec<&'a str>,
     /// The controllers' values at load, 0 to 1, for `Bank::new`.
     pub controls: Vec<(u16, f32)>,
-    /// Whether the file owns volume (CC 7) and pan (CC 10): a player adds its
-    /// own only when not.
-    pub owns_cc7: bool,
-    pub owns_cc10: bool,
     /// The `sw_label` of a key switch.
     pub switch_labels: BTreeMap<u8, &'a str>,
     /// The instrument's `unsupported`, and what is read but does not play.
@@ -164,8 +160,6 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         regions: made,
         sounds,
         controls,
-        owns_cc7: instrument.owns_cc7,
-        owns_cc10: instrument.owns_cc10,
         switch_labels,
         unsupported,
     }

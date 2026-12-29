@@ -98,7 +98,7 @@ pub(crate) fn load(
 ) -> Result<(Engine, Description), String> {
     let needs = sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS)?;
     let mut set = sfz::regions(&needs.instrument);
-    set.add_player_mix(!set.owns_cc7, !set.owns_cc10);
+    set.add_player_mix(!needs.instrument.owns_cc7, !needs.instrument.owns_cc10);
     let going = || match cancel.load(Ordering::Relaxed) {
         true => Err(audio_decode::DECODE_CANCELLED.to_string()),
         false => Ok(()),

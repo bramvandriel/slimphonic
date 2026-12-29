@@ -12,7 +12,7 @@ use crate::routes::NOTE_SOURCES;
 use crate::voice::{Birth, Knobs, Origin, Voice, HALF_WIDTH};
 use crate::{
     Bank, Chooser, OffMode, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
-    MAX_REGIONS_PER_KEY, NO_LIMIT,
+    NO_LIMIT,
 };
 
 /// Voices that sound at once. As many again may be fading out.
@@ -126,7 +126,7 @@ impl Engine {
             tables: SincBank::new(HALF_WIDTH),
             voices: Vec::with_capacity(2 * MAX_VOICES),
             starts: Starts::with_capacity(MAX_OWED_RELEASES),
-            choked: Starts::with_capacity(MAX_REGIONS_PER_KEY),
+            choked: Starts::with_capacity(MAX_OWED_RELEASES),
             ids: [-1; 128],
             rate: sample_rate,
             frames: 0,

@@ -838,22 +838,22 @@ impl Expansion {
             if include {
                 // The name may come from a macro, its quotes with it.
                 let tail = rest["#include".len()..].trim_start();
-                let found = if tail.starts_with('$') {
-                    let (name, after) = word(tail);
-                    let mut named = String::new();
+                let mut named = String::new();
+                let (source, follows) = if tail.starts_with('$') {
+                    let (name, follows) = word(tail);
                     expand_into(&mut named, name, &self.macros, &mut self.budget)?;
-                    quoted(&named).map(|(written, _)| (written.to_string(), after))
+                    (named.as_str(), Some(follows.len()))
                 } else {
-                    quoted(tail).map(|(written, after)| (written.to_string(), after))
+                    (tail, None)
                 };
-                let Some((written, after)) = found else {
+                let Some((written, after)) = quoted(source) else {
                     line = rest;
                     break;
                 };
-                line = after;
+                line = &tail[tail.len() - follows.unwrap_or(after.len())..];
                 if let Some(from) = from {
                     self.out.push('\n');
-                    self.include(&written, from, depth)?;
+                    self.include(written, from, depth)?;
                 }
             } else {
                 let (name, rest) = word(&rest["#define".len()..]);
@@ -913,9 +913,13 @@ fn word(s: &str) -> (&str, &str) {
     s.split_at(s.find(char::is_whitespace).unwrap_or(s.len()))
 }
 
-/// Appends `line` to `out` with each `$name` replaced, only as a whole
-/// identifier, so `$v5` never eats the front of `$v51h`. Every piece is paid
-/// for before it is appended: macros can grow a line without bound.
+/// The most bytes of a name after its `$` that are looked for.
+const MAX_MACRO_NAME: usize = 64;
+
+/// Appends `line` to `out` with each `$name` replaced: the longest defined
+/// name that starts there, so `$v5` never eats the front of `$v51h`, and
+/// `$ART_` reads `$ART` when only that is defined. Every piece is paid for
+/// before it is appended: macros can grow a line without bound.
 fn expand_into(
     out: &mut String,
     mut line: &str,
@@ -929,17 +933,17 @@ fn expand_into(
     };
     while let Some(at) = line.find('$') {
         let after = &line[at + 1..];
-        let run = |also: &str| {
-            let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || also.contains(c)));
-            end.unwrap_or(after.len())
-        };
-        // A defined name may hold a `-`.
-        let dashed = run("_-");
-        let len = if macros.contains_key(&line[at..at + 1 + dashed]) {
-            dashed
-        } else {
-            run("_")
-        };
+        // A name is one word, so a space or the next `$` ends the search.
+        let reach = after
+            .bytes()
+            .take(MAX_MACRO_NAME)
+            .take_while(|b| !b.is_ascii_whitespace() && *b != b'$')
+            .count();
+        let len = (1..=reach)
+            .rev()
+            .filter(|&n| after.is_char_boundary(n))
+            .find(|&n| macros.contains_key(&line[at..at + 1 + n]))
+            .unwrap_or(0);
         let name = &line[at..at + 1 + len];
         add(&line[..at])?;
         add(macros.get(name).map_or(name, String::as_str))?;

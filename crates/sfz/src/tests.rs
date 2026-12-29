@@ -360,6 +360,16 @@ fn defines_are_substituted_as_whole_names() {
     assert_eq!((r[0].lokey, r[0].hikey), (Some(36), Some(36)));
     assert_eq!((r[0].lovel, r[0].hivel), (20, 90));
     assert_eq!(r[0].amp_velcurve, [(90, 1.0)]);
+    // The longest defined name that starts at the `$`.
+    let r = regions(
+        "#define $MIC top
+         #define $ART ord
+         #define $VEL1 soft
+         #define $THE-ONE 40
+         <region> sample=$MIC_$ART_$VEL1_eight$NONE.wav key=$THE-ONE",
+    );
+    assert_eq!(r[0].sample, "top_ord_soft_eight$NONE.wav");
+    assert_eq!(r[0].lokey, Some(40));
 }
 
 #[test]
@@ -1413,7 +1423,7 @@ fn a_file_that_names_volume_or_pan_owns_it() {
         };
         assert_eq!((Some(at(7)), Some(at(10))), (volume, pan), "{text}");
         assert_eq!(
-            (set.owns_cc7, set.owns_cc10),
+            (set.instrument.owns_cc7, set.instrument.owns_cc10),
             (volume == Some(0.0), pan != Some(0.5))
         );
     }

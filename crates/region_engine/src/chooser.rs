@@ -4,8 +4,10 @@ use crate::bank::Bank;
 use crate::region::{Region, Trigger, CONTROLLERS, PEDAL_DOWN, SOSTENUTO};
 use crate::routes::Live;
 
-/// The releases that can wait for a pedal at once; more are counted as dropped.
-pub const MAX_OWED_RELEASES: usize = 4_096;
+/// The releases that can wait for a pedal at once, and the starts the engine
+/// takes from one event; more are counted as dropped. It bounds what one event
+/// can cost: a file may hold thousands of regions on one key.
+pub const MAX_OWED_RELEASES: usize = 1_024;
 
 /// A region that starts. What it silences (`off_by` its group,
 /// `note_polyphony`, the polyphonies) is read from its region, and holds for
