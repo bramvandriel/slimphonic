@@ -3,8 +3,12 @@
 //! A controller has two writers. A parameter that moves sets the engine's controller; MIDI
 //! sets the engine's only, and the parameter's value counts again when it moves, on Stop and
 //! on CC 121.
+//!
+//! There is one engine. When the worker offers the next one, the old one is faded out and only
+//! then replaced, at a block's start.
 
 use crate::params;
+use crate::worker::Swap;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_SLEEP};
 use clap_plugin_support::{
@@ -13,6 +17,7 @@ use clap_plugin_support::{
 };
 use decibel::db_to_gain_f64;
 use region_engine::{Engine, Event, BEND, PRESSURE};
+use std::sync::atomic::Ordering;
 
 const CC_SOUND_OFF: u8 = 120;
 const CC_RESET: u8 = 121;
@@ -20,12 +25,18 @@ const CC_NOTES_OFF: u8 = 123;
 
 pub(crate) struct AudioState {
     pub(crate) engine: Option<Engine>,
+    rate: f32,
+    /// The engine is on its way out: it takes no new note and no controller.
+    fading: bool,
     /// Per controller, the parameter's value last given to the engine.
     seen: [f32; 128],
     /// The engine's controller values at load.
     initial: [f32; 128],
-    /// The controllers MIDI has moved, one bit each.
+    /// The controllers MIDI has moved, one bit each, and what it last said.
     midi_moved: u128,
+    midi_values: [f32; 128],
+    bend: f32,
+    pressure: f32,
     /// Per key, the id of its latest note-on; -1 for none.
     ids: [i64; 128],
     playing: bool,
@@ -37,31 +48,89 @@ impl AudioState {
     pub(crate) fn new() -> Self {
         Self {
             engine: None,
+            rate: 0.0,
+            fading: false,
             seen: [0.0; 128],
             initial: [0.0; 128],
             midi_moved: 0,
+            midi_values: [0.0; 128],
+            bend: 0.0,
+            pressure: 0.0,
             ids: [-1; 128],
             playing: false,
             knobs: [f64::NAN; params::KNOBS as usize],
         }
     }
 
-    /// Main thread, after `engine` is in (with `initial` its controllers) or has its new rate.
-    pub(crate) fn activate(&mut self, shared: &Shared, initial: [f32; 128]) {
-        // A new engine has its knobs at rest.
-        self.knobs = [f64::NAN; params::KNOBS as usize];
-        self.initial = initial;
+    /// Main thread, at every activation: the sounds stay, whatever the rate.
+    pub(crate) fn activate(&mut self, shared: &Shared, rate: f32) {
+        self.rate = rate;
+        if let Some(engine) = &mut self.engine {
+            engine.set_sample_rate(rate);
+        }
         self.reset(shared);
+        self.install(shared);
     }
 
     /// Every note gone, the controllers on their parameters.
     pub(crate) fn reset(&mut self, shared: &Shared) {
+        self.fading = false;
         self.send(Event::Reset);
         self.seen = self.initial;
         self.midi_moved = 0;
+        (self.bend, self.pressure) = (0.0, 0.0);
         self.ids = [-1; 128];
         self.sync(shared);
         // What a controller's change just started has not sounded: gone without a fade.
+        self.send(Event::AllSoundOff);
+    }
+
+    /// Takes the engine the worker offers. A sounding one is faded out first (6 ms); then it
+    /// goes back to be freed.
+    fn install(&mut self, shared: &Shared) {
+        let loader = &shared.loader;
+        if !loader.install.has_offer() {
+            return;
+        }
+        if self.engine.as_ref().is_some_and(|e| !e.silent()) {
+            if !self.fading {
+                self.send(Event::AllSoundOff);
+                self.fading = true;
+            }
+            return;
+        }
+        // Nothing while the engine replaced last has not been collected.
+        let Some(mut swap) = loader.install.take() else {
+            return;
+        };
+        self.fading = false;
+        if swap.seq == loader.seq.load(Ordering::SeqCst) {
+            std::mem::swap(&mut self.engine, &mut swap.engine);
+            self.adopt(shared, &swap);
+            loader.installed.store(swap.seq, Ordering::SeqCst);
+        }
+        loader.install.retire(swap);
+        loader.wake.store(true, Ordering::Release);
+    }
+
+    /// A new engine's first moment: the file's start values go into the parameters nobody
+    /// gave, and it hears the knobs, the parameters and what MIDI has moved (the pedal among
+    /// it). Held keys are not started again.
+    fn adopt(&mut self, shared: &Shared, swap: &Swap) {
+        if let Some(engine) = self.engine.as_mut().filter(|_| swap.rate != self.rate) {
+            engine.set_sample_rate(self.rate);
+        }
+        shared.start_values(&swap.controls);
+        self.initial = swap.controls;
+        self.seen = swap.controls;
+        self.knobs = [f64::NAN; params::KNOBS as usize];
+        self.sync(shared);
+        let moved = self.midi_moved;
+        for cc in (0..128u16).filter(|cc| moved & (1 << cc) != 0) {
+            self.controller(cc, self.midi_values[usize::from(cc)]);
+        }
+        self.controller(BEND, self.bend);
+        self.controller(PRESSURE, self.pressure);
         self.send(Event::AllSoundOff);
     }
 
@@ -83,7 +152,8 @@ impl AudioState {
     }
 
     fn send(&mut self, event: Event) {
-        if let Some(engine) = &mut self.engine {
+        let starts = matches!(event, Event::NoteOn { .. } | Event::Controller { .. });
+        if let Some(engine) = self.engine.as_mut().filter(|_| !(self.fading && starts)) {
             engine.event(event);
         }
     }
@@ -126,6 +196,7 @@ impl AudioState {
     /// # Safety
     /// `proc` is the host's `clap_process` for this call.
     pub(crate) unsafe fn process(&mut self, shared: &Shared, proc: &ClapProcess) -> i32 {
+        self.install(shared);
         let playing = host_transport(proc).playing;
         if std::mem::replace(&mut self.playing, playing) && !playing {
             self.forget_midi(shared);
@@ -157,7 +228,8 @@ impl AudioState {
                 Step::Note(event) => self.note(shared, event),
             }
         }
-        if quiet && self.engine.as_ref().is_none_or(Engine::silent) {
+        let waiting = shared.loader.install.has_offer();
+        if quiet && !waiting && self.engine.as_ref().is_none_or(Engine::silent) {
             CLAP_PROCESS_SLEEP
         } else {
             CLAP_PROCESS_CONTINUE
@@ -230,19 +302,26 @@ impl AudioState {
             // count as moves, and a move can start a sound.
             (0xB0, CC_RESET) => {
                 self.forget_midi(shared);
+                (self.bend, self.pressure) = (0.0, 0.0);
                 self.controller(BEND, 0.0);
                 self.controller(PRESSURE, 0.0);
             }
             (0xB0, CC_NOTES_OFF) => self.send(Event::AllNotesOff),
             (0xB0, cc) => {
+                let value = f32::from(b) / 127.0;
                 self.midi_moved |= 1 << cc;
-                self.controller(u16::from(cc), f32::from(b) / 127.0);
+                self.midi_values[usize::from(cc)] = value;
+                self.controller(u16::from(cc), value);
             }
             (0xC0, program) => self.send(Event::Program(program)),
-            (0xD0, pressure) => self.controller(PRESSURE, f32::from(pressure) / 127.0),
+            (0xD0, pressure) => {
+                self.pressure = f32::from(pressure) / 127.0;
+                self.controller(PRESSURE, self.pressure);
+            }
             (0xE0, _) => {
                 let bend = f32::from(u16::from(a) | u16::from(b) << 7) - 8192.0;
-                self.controller(BEND, (bend / 8191.0).max(-1.0));
+                self.bend = (bend / 8191.0).max(-1.0);
+                self.controller(BEND, self.bend);
             }
             _ => {}
         }

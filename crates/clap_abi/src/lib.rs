@@ -770,6 +770,36 @@ pub struct ClapPluginSweep {
     pub get: unsafe extern "C" fn(*const ClapPlugin) -> f32,
 }
 
+// com.slimphonic.soundfont: the SoundFont Player loads in the background; its host picks a
+// file, shows the progress and waits before it renders offline. All `[main-thread]`.
+
+pub const CLAP_EXT_SOUNDFONT: &[u8] = b"com.slimphonic.soundfont\0";
+
+#[repr(C)]
+pub struct ClapSoundfontStatus {
+    /// The latest pick is neither heard yet nor failed.
+    pub loading: bool,
+    /// Bytes of the sound files read, of `total`.
+    pub done: u64,
+    pub total: u64,
+    /// What the sounds take in memory while loading, the old instrument's counted in.
+    pub memory: u64,
+    /// The file asked for.
+    pub name: [c_char; CLAP_NAME_SIZE],
+    /// Why it did not load; empty otherwise.
+    pub error: [c_char; CLAP_NAME_SIZE],
+}
+
+#[repr(C)]
+pub struct ClapPluginSoundfont {
+    /// Loads the `.sfz` at this UTF-8 path, the empty path unloading; the old sound plays on
+    /// until the new one is complete.
+    pub load: unsafe extern "C" fn(*const ClapPlugin, *const c_char) -> bool,
+    pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapSoundfontStatus) -> bool,
+    /// Returns once no load runs; `process` then takes the new sounds.
+    pub wait: unsafe extern "C" fn(*const ClapPlugin),
+}
+
 // com.slimphonic.key-range: the keys an instrument sounds, so a keyboard can grey the rest. A
 // plugin without it plays every key.
 

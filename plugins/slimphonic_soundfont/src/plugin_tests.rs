@@ -2,7 +2,8 @@
 
 use super::*;
 use clap_test_host::{whole_and_split, StereoBlock, TestPlugin, TimedEvent};
-use std::path::PathBuf;
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
 
 clap_test_host::standard_plugin_tests! {
@@ -49,10 +50,35 @@ fn state_of(path: &Path) -> Vec<u8> {
     bytes
 }
 
-/// A plugin that has loaded `state` and restarted, as a host does when asked.
+fn soundfont(plugin: &TestPlugin) -> &ClapPluginSoundfont {
+    unsafe { plugin.extension(CLAP_EXT_SOUNDFONT) }.expect("the player's own extension")
+}
+
+fn pick(plugin: &TestPlugin, path: &Path) {
+    let path = CString::new(path.to_str().expect("a UTF-8 test path")).expect("no NUL");
+    assert!(unsafe { (soundfont(plugin).load)(plugin.ptr(), path.as_ptr()) });
+}
+
+fn wait(plugin: &TestPlugin) {
+    unsafe { (soundfont(plugin).wait)(plugin.ptr()) }
+}
+
+fn status(plugin: &TestPlugin) -> ClapSoundfontStatus {
+    let mut status: ClapSoundfontStatus = unsafe { std::mem::zeroed() };
+    assert!(unsafe { (soundfont(plugin).status)(plugin.ptr(), &mut status) });
+    status
+}
+
+fn text(chars: &[c_char]) -> String {
+    let chars = unsafe { CStr::from_ptr(chars.as_ptr()) };
+    chars.to_string_lossy().into_owned()
+}
+
+/// A plugin that has loaded `state` and whose sounds are in.
 fn with_state(state: &[u8]) -> TestPlugin {
     let plugin = new();
     assert!(plugin.load(state), "the state loads");
+    wait(&plugin);
     plugin.restart();
     plugin
 }
@@ -172,9 +198,9 @@ fn a_file_with_a_knob_called_release_reopens_with_both_values_and_names() {
     let saved = first.save().expect("save");
     let again = new();
     assert!(again.load(&saved));
-    assert_eq!(again.restart_requests(), 1);
     // Before the sounds are in.
     assert_eq!(again.param_name(knob).as_deref(), Some("Release (CC 72)"));
+    wait(&again);
     again.restart();
     assert_eq!(
         again.param_name(params::RELEASE).as_deref(),
@@ -328,6 +354,116 @@ fn a_loaded_instrument_plays_without_allocating() {
         alloc_counter::thread_free_count(),
     );
     assert_eq!(after, before);
+}
+
+/// The largest step from one sample to the next.
+fn step(left: &[f32]) -> f32 {
+    let steps = left.windows(2).map(|w| (w[1] - w[0]).abs());
+    steps.fold(0.0, f32::max)
+}
+
+/// [`instrument`] with a second one beside it, playing 880 Hz where the first plays 440.
+fn two_instruments(first: &str, second: &str) -> (TestDir, PathBuf, PathBuf) {
+    let (dir, path) = instrument(&format!("{first} {A}"));
+    let text = format!("{second} <region> sample=b.wav pitch_keycenter=69");
+    let other = dir.file("other.sfz", text);
+    (dir, path, other)
+}
+
+#[test]
+fn a_swap_under_a_held_note_fades_without_a_click_and_the_next_note_plays_the_new_instrument() {
+    let (_dir, path, other) = two_instruments("", "");
+    let plugin = playing(&path);
+    let note = TimedEvent::On(0, 69, 1.0);
+    let before = plugin.render(&[note], 4_800, 256).0;
+    pick(&plugin, &other);
+    wait(&plugin);
+
+    // The audio thread: fade, swap and hand back without the allocator.
+    let list = clap_test_host::EventList::new(&[]);
+    let mut after = vec![0.0; 1_024];
+    let mut right = vec![0.0; 256];
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let count = counts();
+    for left in after.chunks_mut(256) {
+        plugin.process_events(None, left, &mut right, &list);
+    }
+    assert_eq!(counts(), count);
+
+    let joined = [&before[4_799..], &after[..]].concat();
+    assert!(step(&joined) <= 1.2 * step(&before), "no click");
+    assert!(joined[..200].iter().any(|&s| s != 0.0), "a fade, not a cut");
+    assert!(after[512..].iter().all(|&s| s == 0.0), "not started again");
+    let next = plugin.render(&[note], 4_800, 256);
+    assert!((pitch(&next.0[1_000..]) - 880.0).abs() < 10.0);
+}
+
+#[test]
+fn the_last_pick_wins_with_what_was_moved_while_it_loaded() {
+    let (_dir, path, other) = two_instruments(RELEASE_AT_32, "<control> set_cc72=100 set_cc1=64");
+    let release = params::CC_BASE + 72;
+    let wheel = params::CC_BASE + 1;
+    let plugin = playing(&path);
+    plugin.flush_values(&[(release, 1.0)]);
+    for next in [&other, &path, &other] {
+        pick(&plugin, next);
+    }
+    plugin.flush_values(&[(wheel, 0.25)]);
+    let saved = plugin.save().expect("save");
+    let named = other.to_str().expect("UTF-8").as_bytes();
+    assert!(saved.windows(named.len()).any(|w| w == named));
+    assert!(status(&plugin).loading);
+    wait(&plugin);
+
+    let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 4_800, 256);
+    assert!((pitch(&out.0[1_000..]) - 880.0).abs() < 10.0);
+    plugin.on_main_thread();
+    let done = status(&plugin);
+    assert!(!done.loading && done.done == done.total && done.total > 0);
+    assert!(done.memory > 0 && text(&done.name) == "other" && text(&done.error).is_empty());
+    assert_eq!(plugin.get_value(release), Some(info(&plugin, release).1));
+    assert!(info(&plugin, release).1 > 0.7, "the new file's start value");
+    assert_eq!(plugin.get_value(wheel), Some(0.25), "the knob's");
+
+    // Destroyed with a load running.
+    pick(&plugin, &path);
+}
+
+#[test]
+fn a_load_that_fails_keeps_the_old_sound_and_says_what_was_asked_for() {
+    let (dir, path) = instrument(A);
+    let plugin = playing(&path);
+    pick(&plugin, &dir.join("gone.sfz"));
+    wait(&plugin);
+    plugin.on_main_thread();
+    let failed = status(&plugin);
+    assert!(!failed.loading && !text(&failed.error).is_empty());
+    assert_eq!(text(&failed.name), "gone");
+    let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 4_800, 256);
+    assert!((pitch(&out.0[1_000..]) - 440.0).abs() < 5.0);
+}
+
+#[test]
+fn an_instrument_built_for_another_rate_keeps_its_pitch() {
+    let (_dir, path) = instrument(A);
+    let plugin = new();
+    pick(&plugin, &path);
+    wait(&plugin);
+    let ptr = plugin.ptr();
+    unsafe {
+        ((*ptr).stop_processing)(ptr);
+        ((*ptr).deactivate)(ptr);
+        assert!(((*ptr).activate)(ptr, 96_000.0, 1, 4_096));
+        assert!(((*ptr).start_processing)(ptr));
+    }
+    // Counted at 48 kHz, so half the number.
+    let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 9_600, 256);
+    assert!((pitch(&out.0[2_000..]) - 220.0).abs() < 3.0);
 }
 
 #[test]

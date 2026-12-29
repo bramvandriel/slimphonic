@@ -6,13 +6,16 @@ use region_engine::{Bank, Engine, Frames, SoundData};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use xorshift::XorShift64Star;
 
 const SEED: u64 = 0x5F2A_11C0;
+/// Sound files decoded at once.
+const DECODERS: usize = 4;
 
 /// What a loaded instrument is, for the host side. The fields allowed to go unread wait for
-/// the extension that hands them to the app.
+/// the extension to hand them to the app.
 #[derive(Debug, Clone)]
 pub(crate) struct Description {
     #[allow(dead_code)]
@@ -36,6 +39,23 @@ pub(crate) struct Description {
     /// What the sounds take in memory.
     #[allow(dead_code)]
     pub bytes: u64,
+}
+
+/// No instrument: what the empty path loads.
+impl Default for Description {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            fingerprint: String::new(),
+            labels: BTreeMap::new(),
+            controls: [0.0; 128],
+            switches: Vec::new(),
+            keys: 0,
+            missing: Vec::new(),
+            unsupported: BTreeMap::new(),
+            bytes: 0,
+        }
+    }
 }
 
 /// How far a load is, for a worker to show while it runs.
@@ -94,6 +114,32 @@ pub(crate) fn load(
     let memory = known.values().map(|(_, (bytes, _))| bytes).sum();
     progress.memory.store(memory, Ordering::Relaxed);
 
+    // Files decode independently: a few at once, each taken by one thread.
+    let named = set.sounds.iter().filter_map(|&name| needs.files.get(name));
+    let mut unique: Vec<&PathBuf> = named.collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let next = AtomicUsize::new(0);
+    let decoded = Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..unique.len().min(DECODERS) {
+            scope.spawn(|| {
+                while going().is_ok() {
+                    let Some(&file) = unique.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        break;
+                    };
+                    let data = decode(file).ok();
+                    let size = known.get(file).map_or(0, |(size, _)| *size);
+                    progress.done.fetch_add(size, Ordering::Relaxed);
+                    let mut decoded = decoded.lock().unwrap_or_else(|e| e.into_inner());
+                    decoded.insert(file, data);
+                }
+            });
+        }
+    });
+    going()?;
+    let mut decoded = decoded.into_inner().unwrap_or_else(|e| e.into_inner());
+
     let mut sounds = Vec::new();
     let mut missing = needs.missing.clone();
     let mut files: HashMap<&PathBuf, Held> = HashMap::new();
@@ -112,13 +158,8 @@ pub(crate) fn load(
             held
         } else if let Some(file) = needs.files.get(name) {
             let held = files.entry(file).or_insert_with(|| {
-                let data = decode(file).ok();
-                let (size, own) = match known.get(file) {
-                    Some((size, (_, own))) => (*size, own.clone()),
-                    None => (0, None),
-                };
-                progress.done.fetch_add(size, Ordering::Relaxed);
-                sounds.push(data?);
+                sounds.push(decoded.remove(file).flatten()?);
+                let own = known.get(file).and_then(|(_, (_, own))| own.clone());
                 Some((sounds.len() as u32 - 1, own))
             });
             if held.is_none() {

@@ -16,6 +16,7 @@ clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }
 region_engine = { path = "../../crates/region_engine" }
+rt_handoff = { path = "../../crates/rt_handoff" }
 sfz = { path = "../../crates/sfz" }
 wav_meta = { path = "../../crates/wav_meta" }
 xorshift = { path = "../../crates/xorshift" }

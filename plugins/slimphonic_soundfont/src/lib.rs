@@ -4,8 +4,9 @@
 //! Attack, Release, Tone, Tune, Level and one per MIDI controller, hidden until the file names
 //! it.
 //!
-//! The sounds load in `activate`; a state with another path asks for a restart. A load that
-//! fails or leaves sounds out is said through `clap.log`.
+//! The sounds load in the background (`worker.rs`), started by a state or by the host's pick
+//! (`com.slimphonic.soundfont`); the old sound plays on until the new one is complete, and a
+//! load that fails keeps it. A failure and sounds left out are said through `clap.log`.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_soundfont
@@ -14,11 +15,13 @@ mod load;
 mod params;
 mod process;
 mod state;
+mod worker;
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_extension, returns_true, AudioPort, Instance, NotePort,
-    ParamInfo, ParamSpec, PluginAudioPorts, PluginInfo, PluginNotePorts, PluginParams,
+    does_nothing, ext, ext_lookup, host_extension, returns_true, write_c_string, AudioPort,
+    Instance, NotePort, ParamInfo, ParamSpec, PluginAudioPorts, PluginInfo, PluginNotePorts,
+    PluginParams,
 };
 use process::AudioState;
 use std::borrow::Cow;
@@ -26,7 +29,8 @@ use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use worker::Loader;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -43,10 +47,9 @@ pub(crate) struct Main {
     pub names: BTreeMap<u8, String>,
     /// Their values at load.
     pub defaults: [f32; 128],
-    /// The path the engine was built from.
-    pub loaded: String,
-    pub active: bool,
-    /// The last load.
+    /// What the last instrument that came in takes in memory.
+    pub bytes: u64,
+    /// The latest load; `None` while it runs.
     pub report: Option<Result<load::Description, String>>,
 }
 
@@ -55,6 +58,7 @@ pub(crate) struct Shared {
     /// The parameters a state or the host gave: a load leaves them.
     given: [AtomicBool; params::COUNT],
     main: Mutex<Main>,
+    pub loader: Arc<Loader>,
 }
 
 impl Shared {
@@ -75,18 +79,23 @@ impl Shared {
         self.given[index].store(given, Ordering::Relaxed);
     }
 
-    /// What the file in memory says: the values of the controllers nobody gave, the names,
-    /// the defaults and the fingerprint.
-    pub(crate) fn apply(&self, main: &mut Main) {
-        let Some(Ok(found)) = &main.report else {
-            return;
-        };
-        for (cc, &start) in (0..).zip(&found.controls) {
+    /// The file's start values, for the controllers nobody gave.
+    pub(crate) fn start_values(&self, controls: &[f32; 128]) {
+        for (cc, &start) in (0..).zip(controls) {
             let id = params::CC_BASE + cc;
             if let Some(index) = params::index_of(id).filter(|_| !self.given(id)) {
                 self.put(index, f64::from(start));
             }
         }
+    }
+
+    /// What the file in memory says: the start values, the names, the defaults and the
+    /// fingerprint.
+    pub(crate) fn apply(&self, main: &mut Main) {
+        let Some(Ok(found)) = &main.report else {
+            return;
+        };
+        self.start_values(&found.controls);
         main.fingerprint = found.fingerprint.clone();
         main.names = found.labels.clone();
         main.defaults = found.controls;
@@ -173,67 +182,131 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             fingerprint: String::new(),
             names: BTreeMap::new(),
             defaults: [0.0; 128],
-            loaded: String::new(),
-            active: false,
+            bytes: 0,
             report: None,
         }),
+        loader: Arc::default(),
     };
     ClapPlugin {
         desc,
         plugin_data: Instance::new(host, shared, AudioState::new()).into_plugin_data(),
         init: returns_true,
-        destroy: Plugin::destroy,
+        destroy: plugin_destroy,
         activate: plugin_activate,
-        deactivate: plugin_deactivate,
+        deactivate: does_nothing,
         start_processing: returns_true,
         stop_processing: does_nothing,
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: does_nothing,
+        on_main_thread: plugin_on_main_thread,
     }
 }
 
-/// Loads the state's `.sfz` unless the engine already holds it; its values and names go into
-/// the parameters. A file that does not load leaves the player silent and says why.
-/// `true` when a file came in.
-unsafe fn load_asked_for(plugin: *const ClapPlugin, sample_rate: f32) -> bool {
+/// Takes in what the worker found, once its sounds are in (a failed load at once): names,
+/// defaults, the log.
+unsafe fn settle(plugin: *const ClapPlugin) {
     let shared = Plugin::shared_of(plugin);
-    let audio = Plugin::audio_of(plugin);
-    let (path, loaded) = {
-        let main = shared.main();
-        (main.path.clone(), main.loaded.clone())
+    let Some(report) = shared.loader.take_found() else {
+        return;
     };
-    if path == loaded && audio.engine.is_some() {
-        if let Some(engine) = &mut audio.engine {
-            engine.set_sample_rate(sample_rate);
+    let host = Plugin::host_of(plugin);
+    say(host, &report);
+    {
+        let mut main = shared.main();
+        if let Ok(found) = &report {
+            main.bytes = found.bytes;
         }
-        return false;
+        main.report = Some(report);
+        shared.apply(&mut main);
     }
-    audio.engine = None;
-    let result = (!path.is_empty()).then(|| {
-        let (cancel, progress) = (AtomicBool::new(false), load::Progress::default());
-        load::load(Path::new(&path), sample_rate, &cancel, &progress)
-    });
-    let report = result.map(|loaded| {
-        loaded.map(|(engine, found)| {
-            audio.engine = Some(engine);
-            found
-        })
-    });
-    if let Some(report) = &report {
-        say(Plugin::host_of(plugin), report);
-    }
-    let mut main = shared.main();
-    main.loaded = if audio.engine.is_some() {
-        path
-    } else {
-        String::new()
-    };
-    main.report = report;
-    shared.apply(&mut main);
-    audio.engine.is_some()
+    rescan(host);
 }
+
+/// Cancels the load and waits for its thread, so none outlives the plugin.
+unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {
+        let loader = &Plugin::shared_of(plugin).loader;
+        loader.cancel();
+        loader.join();
+    });
+    Plugin::destroy(plugin);
+}
+
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {
+        settle(plugin);
+        let loader = &Plugin::shared_of(plugin).loader;
+        if loader.wake.swap(false, Ordering::AcqRel) {
+            loader.free();
+        }
+    })
+}
+
+unsafe extern "C" fn soundfont_load(plugin: *const ClapPlugin, path: *const c_char) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let Some(path) = (!path.is_null())
+            .then(|| CStr::from_ptr(path).to_str().ok())
+            .flatten()
+        else {
+            return false;
+        };
+        let shared = Plugin::shared_of(plugin);
+        // The new file's values count again.
+        for cc in 0..params::CONTROLLERS {
+            if let Some(index) = params::index_of(params::CC_BASE + cc) {
+                shared.set_given(index, false);
+            }
+        }
+        {
+            let mut main = shared.main();
+            main.path = path.to_string();
+            main.fingerprint.clear();
+            main.report = None;
+        }
+        shared
+            .loader
+            .start(path.to_string(), Plugin::host_of(plugin));
+        true
+    })
+}
+
+unsafe extern "C" fn soundfont_status(
+    plugin: *const ClapPlugin,
+    out: *mut ClapSoundfontStatus,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let Some(out) = out.as_mut() else {
+            return false;
+        };
+        let shared = Plugin::shared_of(plugin);
+        let main = shared.main();
+        let job = shared.loader.job();
+        out.loading = shared.loader.seq.load(Ordering::SeqCst) != 0 && main.report.is_none();
+        out.done = job.progress.done.load(Ordering::Relaxed);
+        out.total = job.progress.total.load(Ordering::Relaxed);
+        let old = if out.loading { main.bytes } else { 0 };
+        out.memory = job.progress.memory.load(Ordering::Relaxed) + old;
+        let name = Path::new(&main.path).file_stem().unwrap_or_default();
+        write_c_string(&mut out.name, &name.to_string_lossy());
+        let why = match &main.report {
+            Some(Err(why)) => why,
+            _ => "",
+        };
+        write_c_string(&mut out.error, why);
+        true
+    })
+}
+
+unsafe extern "C" fn soundfont_wait(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).loader.join())
+}
+
+static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
+    load: soundfont_load,
+    status: soundfont_status,
+    wait: soundfont_wait,
+};
 
 /// A load that failed or left sounds out, to the host's log and stderr.
 unsafe fn say(host: *const ClapHost, report: &Result<load::Description, String>) {
@@ -263,22 +336,12 @@ unsafe extern "C" fn plugin_activate(
 ) -> bool {
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
-        let came_in = load_asked_for(plugin, sample_rate as f32);
-        let initial = {
-            let mut main = shared.main();
-            main.active = true;
-            main.defaults
-        };
-        Plugin::audio_of(plugin).activate(shared, initial);
-        if came_in {
-            rescan(Plugin::host_of(plugin));
-        }
+        // Returns at once: a load goes on, `process` takes its sounds when they are there.
+        shared.loader.set_rate(sample_rate as f32);
+        Plugin::audio_of(plugin).activate(shared, sample_rate as f32);
+        settle(plugin);
         true
     })
-}
-
-unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).main().active = false)
 }
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
@@ -289,7 +352,12 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
-        Plugin::audio_of(plugin).process(Plugin::shared_of(plugin), &*process)
+        let shared = Plugin::shared_of(plugin);
+        let status = Plugin::audio_of(plugin).process(shared, &*process);
+        if shared.loader.wake.load(Ordering::Acquire) {
+            Plugin::request_callback(plugin);
+        }
+        status
     })
 }
 
@@ -304,6 +372,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&state::STATE_EXT)),
+            (CLAP_EXT_SOUNDFONT, ext(&SOUNDFONT_EXT)),
         ],
     )
 }

@@ -13,6 +13,7 @@ use clap_plugin_support::{
     stream_write_all, write_str, write_u32, PluginParams,
 };
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
 pub(crate) const VERSION: u32 = 1;
@@ -26,9 +27,11 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         } else {
             abstract_state_path(Plugin::host_of(plugin), &main.path)
         };
+        let loader = &shared.loader;
+        let inside = loader.installed.load(Ordering::SeqCst) == loader.seq.load(Ordering::SeqCst);
         let ids: Vec<u32> = (0..params::COUNT as u32)
             .filter_map(params::id_at)
-            .filter(|&id| main.loaded == main.path || shared.given(id))
+            .filter(|&id| inside || shared.given(id))
             .collect();
         if !(write_u32(stream, MAGIC)
             && write_u32(stream, VERSION)
@@ -123,35 +126,37 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
                 given[index] = true;
             }
         }
-        let restart = {
+        let load = {
             let mut main = shared.main();
-            let held = path == main.loaded;
-            // Each written once, so `process` never sees a value in between: what the file
-            // in memory has for a controller is left to `apply`.
+            // Asked for already, and not failed: no second load.
+            let held = path == main.path && !matches!(main.report, Some(Err(_)));
+            // Each written once, so `process` never sees a value in between. A controller
+            // nobody gave keeps its value: the sound playing now goes on until the file's
+            // start values are in.
             for (index, value) in values.into_iter().enumerate() {
                 let Some(id) = params::id_at(index as u32) else {
                     continue;
                 };
                 shared.set_given(index, given[index]);
-                if !held || given[index] || params::cc_of(id).is_none() {
+                if given[index] || params::cc_of(id).is_none() {
                     shared.put(index, value);
                 }
             }
-            main.path = path;
+            main.path = path.clone();
             main.fingerprint = saved.fingerprint;
             main.names = saved.names;
             if held {
                 shared.apply(&mut main);
             } else {
                 main.defaults = [0.0; 128];
+                main.report = None;
             }
-            main.active && !held
+            !held
         };
-        crate::rescan(host);
-        // The sounds load in `activate`.
-        if restart && !host.is_null() {
-            ((*host).request_restart)(host);
+        if load {
+            shared.loader.start(path, host);
         }
+        crate::rescan(host);
         Plugin::request_process(plugin);
         true
     })
