@@ -1,7 +1,8 @@
 use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
-use crate::LoopMode;
+use crate::routes::lookup;
+use crate::{LoopMode, Route};
 
 /// Controllers 0 to 511: MIDI's 128, then sfizz's extended numbers. The
 /// per-note ones (131 to 141: velocity, key, random ...) are the voice's to
@@ -59,11 +60,8 @@ impl Amp {
     /// The gain a velocity of 0 to 1 plays at.
     pub fn velocity_gain(&self, velocity: f32) -> f32 {
         let squared = velocity * velocity;
-        let curve = self.velocity_curve.as_ref().map_or(squared, |t| {
-            let at = velocity.clamp(0.0, 1.0) * 127.0;
-            let i = (at as usize).min(126);
-            t[i] + (t[i + 1] - t[i]) * (at - i as f32)
-        });
+        let curve = self.velocity_curve.as_ref();
+        let curve = curve.map_or(squared, |t| lookup(t, velocity));
         let gain = self.velocity_tracking.abs() * (1.0 - curve);
         if self.velocity_tracking < 0.0 {
             gain
@@ -94,6 +92,13 @@ pub struct Pitch {
     pub key_track: f32,
     /// `tune` and `transpose`, cents.
     pub tune: f32,
+    /// `bend_up`, `bend_down`: cents at the two ends of the wheel.
+    /// [`Bank::new`](crate::Bank::new) makes a route of them.
+    pub bend_up: f32,
+    pub bend_down: f32,
+    /// `bend_step`, cents, and `bend_smooth`, seconds, as a route has them.
+    pub bend_step: f32,
+    pub bend_smooth: f32,
 }
 
 impl Default for Pitch {
@@ -102,6 +107,10 @@ impl Default for Pitch {
             key_center: 60,
             key_track: 100.0,
             tune: 0.0,
+            bend_up: 200.0,
+            bend_down: -200.0,
+            bend_step: 0.0,
+            bend_smooth: 0.0,
         }
     }
 }
@@ -125,6 +134,8 @@ pub struct Eg {
     pub velocity: Stages,
     /// How far decay and release fall, as `exp(-depth)`.
     pub depth: f32,
+    /// `ampeg_dynamic`: its routes move a sounding voice's envelope.
+    pub dynamic: bool,
 }
 
 /// sfizz's fall: -90 dB.
@@ -140,6 +151,7 @@ impl Default for Eg {
             },
             velocity: Stages::default(),
             depth: SFZ_EG_DEPTH,
+            dynamic: false,
         }
     }
 }
@@ -240,6 +252,8 @@ pub struct Region {
     pub amp: Amp,
     pub pitch: Pitch,
     pub eg: Eg,
+    /// What controllers and the note's values move.
+    pub routes: Vec<Route>,
     /// `delay`, seconds before the voice starts.
     pub delay: f32,
     /// `delay_random`, the most added to it.
@@ -279,6 +293,7 @@ impl Default for Region {
             amp: Amp::default(),
             pitch: Pitch::default(),
             eg: Eg::default(),
+            routes: Vec::new(),
             delay: 0.0,
             delay_random: 0.0,
             offset_random: 0,

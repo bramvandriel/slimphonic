@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use crate::{Bank, Engine, Event, Frames, LoopMode, Region, Sound, SoundData};
+use crate::{Bank, Engine, Event, Frames, LoopMode, Region, Route, Sound, SoundData, Target};
 
 const BLOCK: usize = 256;
 const BLOCKS: usize = 2_000;
@@ -36,6 +36,28 @@ fn engine(layers: usize, fade: bool) -> Engine {
         ..Region::default()
     };
     let bank = Bank::new(vec![region; layers], &[]).unwrap();
+    Engine::new(bank, vec![sound()], 48_000.0, 1)
+}
+
+/// One looped region with a gain, pan, pitch and amplitude route.
+fn routed() -> Engine {
+    let mut region = Region {
+        sound: Sound {
+            frames: 0..FRAMES,
+            loop_mode: LoopMode::Continuous,
+            loop_frames: 0..FRAMES,
+            ..Sound::default()
+        },
+        routes: vec![
+            Route::new(1, Target::Gain, -12.0),
+            Route::new(1, Target::Pan, 0.5),
+            Route::new(11, Target::Pitch, 100.0),
+            Route::new(11, Target::Amplitude, 1.0),
+        ],
+        ..Region::default()
+    };
+    (region.pitch.bend_up, region.pitch.bend_down) = (0.0, 0.0);
+    let bank = Bank::new(vec![region], &[]).unwrap();
     Engine::new(bank, vec![sound()], 48_000.0, 1)
 }
 
@@ -79,6 +101,15 @@ fn bench_region_engine() {
         );
         time(&name, &mut e, |_, _| {});
     }
+    // Four routes a voice, two controllers moving in every block.
+    let mut e = routed();
+    notes(&mut e, 256);
+    time("256 voices, 4 routes moving", &mut e, |e, block| {
+        let value = (block % 100) as f32 / 100.0;
+        for number in [1, 11] {
+            e.event(Event::Controller { number, value });
+        }
+    });
     // All stolen every block: 256 sounding, the last 256 fading, and 256
     // starts to make.
     let mut e = engine(1, false);

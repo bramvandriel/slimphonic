@@ -17,4 +17,5 @@ resampling = { path = "../resampling" }
 xorshift = { path = "../xorshift" }
 
 [dev-dependencies]
+decibel = { path = "../decibel" }
 alloc_counter = { path = "../alloc_counter" }

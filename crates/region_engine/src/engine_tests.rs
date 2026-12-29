@@ -1,11 +1,13 @@
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use note_expression::Kind;
 use xorshift::XorShift64Star;
 
 use crate::voice::Voice;
 use crate::{
-    Bank, Engine, Event, Frames, LoopMode, OffMode, Region, Sound, SoundData, Trigger, MAX_VOICES,
+    builtin_curve, Bank, Curve, Engine, Event, Frames, LoopMode, OffMode, Region, Route, Sound,
+    SoundData, Target, Trigger, MAX_VOICES,
 };
 
 const RATE: f32 = 48_000.0;
@@ -509,6 +511,19 @@ fn wild(rng: &mut XorShift64Star) -> Vec<Region> {
                 if rng.next_below(10) == 0 {
                     r.on_controllers = vec![(1, 0.5..=1.0)];
                 }
+                let to = [
+                    Target::Gain,
+                    Target::Pitch,
+                    Target::EgSustain,
+                    Target::Offset,
+                ];
+                r.eg.dynamic = rng.next_below(2) == 0;
+                r.routes = (0..rng.next_below(12))
+                    .map(|_| Route {
+                        smooth: rng.next_below(2) as f32 * 0.02,
+                        ..Route::new(1, to[rng.next_below(4) as usize], 3.0)
+                    })
+                    .collect();
             })
         })
         .collect()
@@ -612,6 +627,284 @@ fn resetting_the_controllers_lifts_the_pedal() {
     e.event(0, Event::ResetControllers);
     render(&mut e, 4_800);
     assert!(e.silent());
+}
+
+/// The level of a held note of `region` over a sound of ones, at controller 1
+/// standing at `cc`: left and right of a centred mono note are 1.
+fn level(region: Region, data: SoundData, cc: f32) -> (f32, f32) {
+    let mut e = engine(vec![region], data);
+    let centre = std::f32::consts::FRAC_PI_4.cos();
+    e.event(
+        0,
+        Event::Controller {
+            number: 1,
+            value: cc,
+        },
+    );
+    on(&mut e, 0, 60, 1);
+    let (left, right) = render(&mut e, 600);
+    (left[500] / centre, right[500] / centre)
+}
+
+#[test]
+fn a_route_is_heard_at_the_controller_through_its_curve() {
+    let half = 64.0 / 127.0;
+    let db = |x: f32| decibel::db_to_gain(x);
+    let builtin = |i| Some(Arc::new(builtin_curve(i)));
+    let own: Arc<Curve> = Arc::new(std::array::from_fn(|i| if i < 64 { 0.25 } else { 0.75 }));
+    let pan = |p: f32| {
+        let at = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+        (at.cos() * 2f32.sqrt(), at.sin() * 2f32.sqrt())
+    };
+    // (to, amount, curve, left and right at controller 0, half and full)
+    type Row = (Target, f32, Option<Arc<Curve>>, [(f32, f32); 3]);
+    let same = |x: f32| (x, x);
+    let gains = |g: [f32; 3]| g.map(same);
+    let table: [Row; 9] = [
+        (
+            Target::Gain,
+            -12.0,
+            None,
+            gains([1.0, db(-12.0 * half), db(-12.0)]),
+        ),
+        (
+            Target::Gain,
+            -12.0,
+            builtin(2),
+            gains([db(-12.0), db(-12.0 * (1.0 - half)), 1.0]),
+        ),
+        (
+            Target::Gain,
+            -12.0,
+            builtin(4),
+            gains([1.0, db(-12.0 * half * half), db(-12.0)]),
+        ),
+        (
+            Target::Gain,
+            6.0,
+            builtin(1),
+            gains([db(-6.0), db(6.0 * (2.0 * half - 1.0)), db(6.0)]),
+        ),
+        (
+            Target::Gain,
+            -12.0,
+            builtin(5),
+            gains([1.0, db(-12.0 * half.sqrt()), db(-12.0)]),
+        ),
+        (
+            Target::Gain,
+            -12.0,
+            Some(own),
+            gains([db(-3.0), db(-9.0), db(-9.0)]),
+        ),
+        (Target::Amplitude, 1.0, None, gains([0.0, half, 1.0])),
+        (Target::Pan, 1.0, None, [same(1.0), pan(half), pan(1.0)]),
+        (
+            Target::Pan,
+            -1.0,
+            builtin(3),
+            [pan(-1.0), pan(2.0 * half - 1.0), pan(1.0)],
+        ),
+    ];
+    for (row, (to, amount, curve, expected)) in table.into_iter().enumerate() {
+        for (cc, (l, r)) in [0.0, half, 1.0].into_iter().zip(expected) {
+            let route = Route {
+                curve: curve.clone(),
+                ..Route::new(1, to, amount)
+            };
+            let got = level(looped(1000, |x| x.routes = vec![route]), flat(1.0), cc);
+            assert!(
+                (got.0 - l).abs() < 2e-3 && (got.1 - r).abs() < 2e-3,
+                "row {row} at {cc}: {got:?}, not {l} {r}"
+            );
+        }
+    }
+}
+
+#[test]
+fn width_and_position_routes_move_a_stereo_sound() {
+    // Left only: full width at rest, then to mono, and turned to the right.
+    let sound = || {
+        let samples: Vec<f32> = [1.0, 0.0].repeat(1000);
+        SoundData::new(Frames::Float(samples.into()), 2, RATE as u32).unwrap()
+    };
+    let at = |to, amount, cc| {
+        level(
+            looped(1000, |r| r.routes = vec![Route::new(1, to, amount)]),
+            sound(),
+            cc,
+        )
+    };
+    let (l, r) = at(Target::Width, -1.0, 0.0);
+    assert!(l > 0.5 && r.abs() < 1e-6, "{l} {r}");
+    let (l, r) = at(Target::Width, -1.0, 1.0);
+    assert!((l - r).abs() < 1e-3 && l > 0.3, "{l} {r}");
+    let (l, r) = at(Target::Position, 1.0, 1.0);
+    assert!(l.abs() < 1e-3 && r.abs() < 1e-3, "{l} {r}");
+}
+
+/// The frames of the sound read per output frame by a note of `region` after
+/// `before`, over a ramp.
+fn speed(set: impl FnOnce(&mut Region), before: Event) -> f32 {
+    let step = 1e-5;
+    let data = mono((0..100_000).map(|i| 0.1 + i as f32 * step).collect());
+    let mut e = engine(vec![looped(100_000, set)], data);
+    e.event(0, before);
+    on(&mut e, 0, 60, 1);
+    let (left, _) = render(&mut e, 4_000);
+    (left[3_000] - left[1_000]) / (2_000.0 * step * std::f32::consts::FRAC_PI_4.cos())
+}
+
+#[test]
+fn the_wheel_and_a_pitch_route_change_the_speed() {
+    let half = 64.0 / 127.0;
+    let bend = |value| Event::Controller {
+        number: crate::BEND,
+        value,
+    };
+    let asymmetric = |r: &mut Region| (r.pitch.bend_up, r.pitch.bend_down) = (700.0, -1200.0);
+    let stepped = |r: &mut Region| r.pitch.bend_step = 150.0;
+    type Set = fn(&mut Region);
+    let rows: [(Set, f32, f32); 7] = [
+        (|_| {}, 1.0, 200.0),
+        (|_| {}, -1.0, -200.0),
+        (asymmetric, 1.0, 700.0),
+        (asymmetric, -0.5, -600.0),
+        (stepped, 1.0, 150.0),
+        (stepped, -0.5, 0.0),
+        (
+            |r| (r.pitch.bend_up, r.pitch.bend_down) = (0.0, 0.0),
+            1.0,
+            0.0,
+        ),
+    ];
+    for (row, (set, value, cents)) in rows.into_iter().enumerate() {
+        let got = speed(set, bend(value));
+        let want = (cents / 1200.0).exp2();
+        assert!((got - want).abs() < 2e-3, "row {row}: {got}, not {want}");
+    }
+    let route = |r: &mut Region| r.routes = vec![Route::new(1, Target::Pitch, 1200.0)];
+    for value in [0.0, half, 1.0] {
+        let got = speed(route, Event::Controller { number: 1, value });
+        assert!((got - value.exp2()).abs() < 2e-3, "{value}: {got}");
+    }
+}
+
+/// A held note with `routes` on a sound of ones, `events` by frame, rendered
+/// in blocks of `block`.
+fn moved(region: Region, events: &[(usize, u16, f32)], block: usize, seed: u64) -> Vec<f32> {
+    let bank = Bank::new(vec![region], &[]).unwrap();
+    let mut e = Rig {
+        engine: Engine::new(bank, vec![flat(1.0)], RATE, seed),
+        queue: Vec::with_capacity(16),
+    };
+    on(&mut e, 0, 60, 1);
+    for &(at, number, value) in events {
+        e.event(at, Event::Controller { number, value });
+    }
+    let (mut left, mut right) = (vec![0.0; 6_000], vec![0.0; 6_000]);
+    for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
+        e.render(l, r);
+    }
+    left
+}
+
+#[test]
+fn a_controller_moved_is_heard_from_the_next_cell_as_a_ramp() {
+    let region = |smooth, dynamic| {
+        looped(1000, |r| {
+            r.eg.dynamic = dynamic;
+            r.routes = vec![Route {
+                smooth,
+                ..Route::new(1, Target::Gain, -96.0)
+            }];
+        })
+    };
+    let out = moved(region(0.0, false), &[(1005, 1, 1.0)], 6_000, 7);
+    let rest = out[1000];
+    assert_eq!(out[1007], rest);
+    assert!(out[1008] < rest);
+    assert!((out[1024] - rest * decibel::db_to_gain(-96.0)).abs() < 1e-6);
+    assert!(largest_step(&out[900..]) <= rest / 16.0 + 1e-6);
+
+    // Smoothed, a time constant in it has gone 63 % of the way in dB.
+    let out = moved(region(0.02, false), &[(960, 1, 1.0)], 6_000, 7);
+    let gone = decibel::gain_to_db(out[1920] / rest) / -96.0;
+    assert!((gone - 0.63).abs() < 0.02, "{gone}");
+
+    // The sustain follows only with `ampeg_dynamic`.
+    for (dynamic, follows) in [(false, false), (true, true)] {
+        let region = looped(1000, |r| {
+            r.eg.dynamic = dynamic;
+            r.routes = vec![Route::new(1, Target::EgSustain, -0.5)];
+        });
+        let out = moved(region, &[(960, 1, 1.0)], 6_000, 7);
+        assert_eq!(out[5_000] < rest * 0.6, follows, "{dynamic}");
+    }
+
+    // However the blocks are cut.
+    let events = [
+        (5, 1, 0.3),
+        (1005, 1, 1.0),
+        (1009, crate::BEND, 0.7),
+        (2000, 1, 0.1),
+    ];
+    let whole = moved(region(0.01, false), &events, 6_000, 7);
+    for block in [1, 7, 64, 509] {
+        assert_eq!(
+            moved(region(0.01, false), &events, block, 7),
+            whole,
+            "{block}"
+        );
+    }
+}
+
+#[test]
+fn what_is_said_at_a_notes_start_is_read_at_its_birth() {
+    let first = |routes: Vec<Route>, events: &[(usize, u16, f32)]| {
+        let data = mono((0..10_000).map(|i| i as f32 * 1e-4).collect());
+        let mut e = engine(vec![looped(10_000, |r| r.routes = routes)], data);
+        for &(at, number, value) in events {
+            e.event(at, Event::Controller { number, value });
+        }
+        on(&mut e, 0, 60, 1);
+        render(&mut e, 2_000).0
+    };
+    let full = [(0, 1, 1.0)];
+    let plain = first(vec![], &[]);
+    let offset = first(vec![Route::new(1, Target::Offset, 1000.0)], &full);
+    assert!((offset[100] - plain[1100]).abs() < 1e-5);
+    let delayed = first(vec![Route::new(1, Target::Delay, 0.01)], &full);
+    assert!(delayed[..480].iter().all(|x| *x == 0.0));
+    assert!((delayed[580] - plain[100]).abs() < 1e-5);
+    let attack = first(vec![Route::new(1, Target::EgAttack, 0.1)], &full);
+    assert!(attack[500] < plain[500] * 0.2);
+    // A velocity of 1 through the note's own controller.
+    let velocity = first(vec![Route::new(131, Target::Gain, -6.0)], &[]);
+    assert!((velocity[500] - plain[500] * decibel::db_to_gain(-6.0)).abs() < 1e-5);
+}
+
+#[test]
+fn a_random_value_is_the_notes_own_and_repeats_with_the_seed() {
+    let notes = |seed| {
+        let region = looped(1000, |r| {
+            r.routes = vec![Route::new(135, Target::Gain, -24.0)]
+        });
+        let bank = Bank::new(vec![region], &[]).unwrap();
+        let mut e = Engine::new(bank, vec![flat(1.0)], RATE, seed);
+        let velocity = 1.0;
+        [(60, 1), (61, 2)].map(|(key, id)| {
+            e.event(Event::Reset);
+            e.event(Event::NoteOn { key, velocity, id });
+            let (mut left, mut right) = ([0.0; 64], [0.0; 64]);
+            e.render(&mut left, &mut right);
+            left[32]
+        })
+    };
+    let [a, b] = notes(7);
+    assert!(a != b, "{a} {b}");
+    assert_eq!(notes(7), [a, b]);
+    assert!(notes(8) != [a, b]);
 }
 
 #[test]

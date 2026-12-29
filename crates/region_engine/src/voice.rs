@@ -10,6 +10,7 @@ use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
 
+use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
 use crate::{LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start};
 
 /// Frames per envelope step.
@@ -58,6 +59,8 @@ pub(crate) struct Birth<'a> {
     pub age: u64,
     pub rate: f32,
     pub expressions: (NoteExpressions, Tilt),
+    pub live: Live<'a>,
+    pub note: [f32; NOTE_SOURCES],
 }
 
 pub(crate) struct Voice {
@@ -77,6 +80,20 @@ pub(crate) struct Voice {
     head: Playhead,
     /// Frames of the sound per output frame.
     ratio: f64,
+    /// `ratio` without the routes.
+    base_ratio: f64,
+    /// The gain without the routes: dB, and the velocity's factor.
+    gain_db: f32,
+    loudness_factor: f32,
+    stereo: bool,
+    sources: Sources,
+    /// Where `matrix` and `ratio` are going, by how much per frame, and the
+    /// frames left (0: they are there).
+    matrix_to: [f32; 4],
+    matrix_step: [f32; 4],
+    ratio_to: f64,
+    ratio_step: f64,
+    ramp: u32,
     rate: f32,
     /// Output frames of `delay` left: the sound stands still.
     wait: u32,
@@ -119,20 +136,20 @@ fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
 /// +3 dB, so that a centred stereo sound is 3 dB down, as a mono one is.
 const MAKEUP: f32 = 1.412_537_5;
 
-/// sfizz's pan, width and position as one matrix.
-fn matrix(region: &Region, stereo: bool, gain: f32) -> [f32; 4] {
+/// sfizz's pan, width and position as one matrix, `sums` on the region's.
+fn matrix(region: &Region, stereo: bool, gain: f32, sums: &Sums) -> [f32; 4] {
     let law = |x: f32| {
         let p = ((x + 1.0) * 0.5).clamp(0.0, 1.0);
         ((p * FRAC_PI_2).cos(), ((1.0 - p) * FRAC_PI_2).cos())
     };
     let amp = &region.amp;
-    let (l, r) = law(amp.pan);
+    let (l, r) = law(amp.pan + sums.pan);
     if !stereo {
         return [l * gain, 0.0, 0.0, r * gain];
     }
     // Not clamped: a width past 1 widens.
-    let w = (amp.width + 1.0) * 0.5;
-    let (pl, pr) = law(amp.position);
+    let w = (amp.width + sums.width + 1.0) * 0.5;
+    let (pl, pr) = law(amp.position + sums.position);
     let g = gain * MAKEUP;
     [
         pl * g * w * l,
@@ -142,29 +159,42 @@ fn matrix(region: &Region, stereo: bool, gain: f32) -> [f32; 4] {
     ]
 }
 
-fn envelope_params(region: &Region, velocity: f32) -> (AdsrParams, f32) {
+fn envelope_params(region: &Region, velocity: f32, routed: &[f32; 6]) -> (AdsrParams, f32) {
     let (s, v, depth) = (region.eg.stages, region.eg.velocity, region.eg.depth);
-    let at = |base: f32, more: f32| (base + velocity * more).max(0.0);
-    let sustain = at(s.sustain, v.sustain).min(1.0);
+    let [delay, attack, hold, decay_by, sustain_by, release] = *routed;
+    let at = |base: f32, more: f32, by: f32| (base + velocity * more + by).max(0.0);
+    let sustain = at(s.sustain, v.sustain, sustain_by).min(1.0);
     // `ampeg_decay` is the time to the bottom of the fall; the envelope takes
     // the time to the sustain.
-    let mut decay = at(s.decay, v.decay);
+    let mut decay = at(s.decay, v.decay, decay_by);
     if sustain > 0.0 {
         decay *= (-sustain.ln() / depth).min(1.0);
     }
     let params = AdsrParams {
-        attack_secs: at(s.attack, v.attack),
-        hold_secs: at(s.hold, v.hold),
+        attack_secs: at(s.attack, v.attack, attack),
+        hold_secs: at(s.hold, v.hold, hold),
         decay_secs: decay,
         sustain_level: sustain,
-        release_secs: at(s.release, v.release),
+        release_secs: at(s.release, v.release, release),
         fall: Fall::Exponential,
         exp_depth: depth,
         release_follows_held: false,
         end_at_zero_sustain: true,
         ..AdsrParams::DEFAULT
     };
-    (params, at(s.delay, v.delay))
+    (params, at(s.delay, v.delay, delay))
+}
+
+/// The sound's frames per output frame, `cents` away from `base`.
+fn pitched(base: f64, cents: f32) -> f64 {
+    base * (f64::from(cents) / 1200.0).exp2()
+}
+
+/// In this order: no number and 0 become the slowest, so a voice always
+/// moves on.
+#[allow(clippy::manual_clamp)]
+fn bounded(ratio: f64) -> f64 {
+    ratio.max(MIN_RATIO).min(MAX_RATIO)
 }
 
 impl Voice {
@@ -179,24 +209,32 @@ impl Voice {
         let cents = f64::from(region.pitch.key_track)
             * (f64::from(key) - f64::from(region.pitch.key_center))
             + f64::from(region.pitch.tune);
-        let ratio = (cents / 1200.0).exp2() * f64::from(birth.data.sample_rate()) / f64::from(rate);
+        let base_ratio =
+            (cents / 1200.0).exp2() * f64::from(birth.data.sample_rate()) / f64::from(rate);
+        let mut note = birth.note;
+        (note[0], note[2]) = (start.velocity, f32::from(key) / 127.0);
+        let mut sources = Sources::new(note);
+        let sums = sources.read(&region.routes, birth.live, None);
+        let ratio = pitched(base_ratio, sums.cents);
         // A controller's value is no velocity, unless it asks for the note's.
         let loudness = match origin {
             Origin::Controller if !region.previous_velocity => 1.0,
             _ => region.amp.velocity_gain(start.velocity),
         };
         let held_db = region.rt_decay * start.held as f32;
-        let gain = decibel::db_to_gain(region.amp.gain_db - held_db) * loudness;
+        let gain_db = region.amp.gain_db - held_db;
+        let gain = decibel::db_to_gain(gain_db + sums.gain_db) * loudness * sums.amplitude;
         let mut head = birth.playback.playhead();
         if region.offset_random > 0 {
             let range = region.offset_random.saturating_add(1) as f64;
             head.position += (f64::from(random.next_f32()) * range).floor();
         }
-        let mut delay = region.delay;
+        head.position = (head.position + f64::from(sums.offset).floor()).max(0.0);
+        let mut delay = region.delay + sums.delay;
         if region.delay_random > 0.0 {
             delay += random.next_f32() * region.delay_random;
         }
-        let (params, eg_delay) = envelope_params(region, start.velocity);
+        let (params, eg_delay) = envelope_params(region, start.velocity, &sums.eg);
         let mut env = Envelope::triggered();
         // No attack is full level on the first frame, not a short ramp.
         let level = if params.attack_secs <= 0.0 {
@@ -204,7 +242,8 @@ impl Voice {
         } else {
             0.0
         };
-        let matrix = matrix(region, birth.data.channels() == 2, gain);
+        let stereo = birth.data.channels() == 2;
+        let matrix = matrix(region, stereo, gain, &sums);
         Voice {
             region: start.region,
             key,
@@ -219,6 +258,16 @@ impl Voice {
             playback: birth.playback,
             head,
             ratio,
+            base_ratio,
+            gain_db,
+            loudness_factor: loudness,
+            stereo,
+            sources,
+            matrix_to: matrix,
+            matrix_step: [0.0; 4],
+            ratio_to: ratio,
+            ratio_step: 0.0,
+            ramp: 0,
             rate,
             wait: (delay.max(0.0) * rate) as u32,
             silent: (eg_delay * rate) as u32,
@@ -317,9 +366,41 @@ impl Voice {
         self.expressions.set(kind, value);
     }
 
+    /// At a cell's start: if a source of a route has moved, ramps to what the
+    /// routes say now, over a cell.
+    fn follow(&mut self, region: &Region, live: Live) {
+        let seen = self.sources.seen;
+        if self.sources.settled
+            && (live.stamp == seen || !region.routes.iter().any(|r| live.moved_since(r, seen)))
+        {
+            self.sources.seen = live.stamp;
+            return;
+        }
+        let cell = CELL as f32 / self.rate;
+        let sums = self.sources.read(&region.routes, live, Some(cell));
+        let gain = decibel::db_to_gain(self.gain_db + sums.gain_db)
+            * self.loudness_factor
+            * sums.amplitude;
+        let to = matrix(region, self.stereo, gain, &sums);
+        if to.iter().all(|m| m.is_finite()) {
+            self.matrix_to = to;
+        }
+        self.ratio_to = pitched(self.base_ratio, sums.cents);
+        for i in 0..4 {
+            self.matrix_step[i] = (self.matrix_to[i] - self.matrix[i]) / CELL as f32;
+        }
+        self.ratio_step = (self.ratio_to - self.ratio) / CELL as f64;
+        self.ramp = CELL as u32;
+        if region.eg.dynamic {
+            self.params = envelope_params(region, self.velocity, &sums.eg).0;
+        }
+    }
+
     /// Adds the voice into `left` and `right`, as long as they or it lasts.
     pub fn render(
         &mut self,
+        region: &Region,
+        live: Live,
         data: &SoundData,
         tables: &SincBank,
         left: &mut [f32],
@@ -340,13 +421,9 @@ impl Voice {
                 continue;
             }
             self.expressions.begin_playing();
-            // In this order: no number and 0 become the slowest, so the voice
-            // always moves on.
-            #[allow(clippy::manual_clamp)]
-            let ratio = (self.ratio * f64::from(self.expressions.tune_ratio()))
-                .max(MIN_RATIO)
-                .min(MAX_RATIO);
+            let tune = f64::from(self.expressions.tune_ratio());
             if self.silent > 0 {
+                let ratio = bounded(self.ratio * tune);
                 let n = (frames - at).min(self.silent as usize);
                 // Frame by frame, so the position does not depend on the cut.
                 (0..n).for_each(|_| self.head.position += ratio);
@@ -357,6 +434,7 @@ impl Voice {
             if self.phase == 0 {
                 let released = self.released();
                 self.playback.wrap(&mut self.head, released);
+                self.follow(region, live);
                 self.env_before = self.env;
                 let target = self.env.advance(CELL as f32 / self.rate, &self.params);
                 self.step = (target - self.level) / CELL as f32;
@@ -364,9 +442,16 @@ impl Voice {
                     self.env.release();
                 }
             }
-            let fits = ((BUFFER - TAPS - 2) as f64 / ratio) as usize + 1;
+            let mut ratio = bounded(self.ratio * tune);
+            // The fastest the playhead gets in these frames.
+            let fastest = if self.ramp > 0 {
+                ratio.max(bounded(self.ratio_to * tune))
+            } else {
+                ratio
+            };
+            let fits = ((BUFFER - TAPS - 2) as f64 / fastest) as usize + 1;
             let n = (frames - at).min(CELL - self.phase).min(fits);
-            let span = ((n - 1) as f64 * ratio) as usize + TAPS + 2;
+            let span = ((n - 1) as f64 * fastest) as usize + TAPS + 2;
             let span_r = if stereo { span } else { 0 };
             self.playback.fill(
                 data,
@@ -375,7 +460,7 @@ impl Voice {
                 &mut source_l[..span],
                 &mut source_r[..span_r],
             );
-            let table = tables.pick((1.0 / ratio) as f32);
+            let table = tables.pick((1.0 / fastest) as f32);
             let base = self.head.position.floor();
             let mut played = 0;
             while played < n && !self.done {
@@ -399,6 +484,18 @@ impl Voice {
                     } else {
                         (l, r) = self.tilt.process(l, r, self.expressions.tilt_gain());
                     }
+                }
+                if self.ramp > 0 {
+                    self.ramp -= 1;
+                    if self.ramp == 0 {
+                        (self.matrix, self.ratio) = (self.matrix_to, self.ratio_to);
+                    } else {
+                        for (m, step) in self.matrix.iter_mut().zip(self.matrix_step) {
+                            *m += step;
+                        }
+                        self.ratio += self.ratio_step;
+                    }
+                    ratio = bounded(self.ratio * tune);
                 }
                 self.level += self.step;
                 let mut gain = self.level * self.fade;

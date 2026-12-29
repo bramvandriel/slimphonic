@@ -7,6 +7,7 @@ use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
 
+use crate::routes::NOTE_SOURCES;
 use crate::voice::{Birth, Origin, Voice, HALF_WIDTH};
 use crate::{
     Bank, Chooser, OffMode, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
@@ -74,6 +75,11 @@ pub struct Engine {
     steals: u64,
     random: XorShift64Star,
     neutral: (NoteExpressions, Tilt),
+    /// Controllers 131 to 141 as the last note-on left them.
+    note: [f32; NOTE_SOURCES],
+    note_random: XorShift64Star,
+    last_key: Option<u8>,
+    alternate: bool,
 }
 
 /// Sounding and not on its way out.
@@ -115,6 +121,10 @@ impl Engine {
             steals: 0,
             random: XorShift64Star::new(seed ^ xorshift::GOLDEN_GAMMA),
             neutral: neutral(sample_rate),
+            note: [0.0; NOTE_SOURCES],
+            note_random: XorShift64Star::new(seed.rotate_left(32) ^ xorshift::GOLDEN_GAMMA),
+            last_key: None,
+            alternate: false,
         }
     }
 
@@ -135,6 +145,7 @@ impl Engine {
                 if let Some(last) = self.ids.get_mut(key as usize) {
                     *last = id;
                 }
+                self.note_values(key, velocity);
                 self.chooser.note_on(key, velocity, now, &mut self.starts);
                 self.play_starts();
             }
@@ -184,14 +195,40 @@ impl Engine {
         }
     }
 
+    /// What a note's own controllers say, as sfizz draws them: once per note,
+    /// for all its regions.
+    fn note_values(&mut self, key: u8, velocity: f32) {
+        let from = self.last_key.replace(key);
+        let delta = from.map_or(0.0, |k| f32::from(key) - f32::from(k));
+        let random = self.note_random.next_f32();
+        let bipolar = 2.0 * self.note_random.next_f32() - 1.0;
+        self.note = [
+            velocity,
+            0.0, // The release velocity is not given.
+            f32::from(key) / 127.0,
+            f32::from(u8::from(self.chooser.any_held())),
+            random,
+            bipolar,
+            f32::from(u8::from(self.alternate)),
+            0.0,
+            0.0,
+            delta,
+            delta.abs(),
+        ];
+        self.alternate = !self.alternate;
+    }
+
     /// Fills `left` and `right` with the next frames.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         left.fill(0.0);
         right.fill(0.0);
+        let (live, regions) = (self.chooser.live(), self.chooser.bank().regions());
         for voice in &mut self.voices {
             let data = &self.sounds[voice.sound()];
             voice.render(
+                &regions[voice.region as usize],
+                live,
                 data,
                 &self.tables,
                 &mut left[..frames],
@@ -329,6 +366,8 @@ impl Engine {
             age: self.age,
             rate: self.rate,
             expressions: self.neutral,
+            live: self.chooser.live(),
+            note: self.note,
         };
         self.age += 1;
         self.voices.push(Voice::new(birth, &mut self.random));

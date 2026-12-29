@@ -1,6 +1,7 @@
 use std::fmt;
 
-use crate::region::{Region, Trigger, CONTROLLERS};
+use crate::region::{Region, Trigger, BEND, CONTROLLERS};
+use crate::{Route, Target};
 
 pub const MAX_REGIONS: usize = 64_000;
 /// Also the most one controller may start.
@@ -73,6 +74,14 @@ impl Bank {
                 .ok_or(BankError::NoSuchController(controller))? = value;
         }
         for (i, region) in regions.iter_mut().enumerate() {
+            let p = &region.pitch;
+            if p.bend_up != 0.0 || p.bend_down != 0.0 {
+                region.routes.push(Route {
+                    step: p.bend_step,
+                    smooth: p.bend_smooth,
+                    ..Route::new(BEND, Target::Bend(p.bend_down), p.bend_up)
+                });
+            }
             bank.index(i as u32, region)?;
         }
         for key in 0..128 {
@@ -101,6 +110,13 @@ impl Bank {
         if let Some(n) = used
             .map(|(n, _)| *n)
             .chain([region.sustain_controller])
+            .chain(region.routes.iter().map(|r| r.source))
+            .chain(
+                region
+                    .routes
+                    .iter()
+                    .filter_map(|r| Some(r.also.as_ref()?.0)),
+            )
             .find(|&n| n as usize >= CONTROLLERS)
         {
             return Err(BankError::NoSuchController(n));

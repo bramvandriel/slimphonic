@@ -2,6 +2,7 @@ use xorshift::XorShift64Star;
 
 use crate::bank::Bank;
 use crate::region::{Region, Trigger, CONTROLLERS, PEDAL_DOWN, SOSTENUTO};
+use crate::routes::Live;
 
 /// The releases that can wait for a pedal at once; more are counted as dropped.
 pub const MAX_OWED_RELEASES: usize = 4_096;
@@ -80,6 +81,9 @@ struct Owed {
 pub struct Chooser {
     bank: Bank,
     controllers: [f32; CONTROLLERS],
+    /// When each last changed, for the voices' routes.
+    moved: [u64; CONTROLLERS],
+    stamp: u64,
     /// Note-ons not yet released, per key, key switches included.
     held: [u32; 128],
     /// The keys that were down when the sostenuto pedal went down.
@@ -104,6 +108,8 @@ impl Chooser {
             counters: vec![0; bank.regions.len()],
             owed: Vec::with_capacity(MAX_OWED_RELEASES),
             controllers: bank.initial,
+            moved: [0; CONTROLLERS],
+            stamp: 0,
             switch: bank.default_switch,
             bank,
             held: [0; 128],
@@ -121,6 +127,28 @@ impl Chooser {
 
     pub fn bank(&self) -> &Bank {
         &self.bank
+    }
+
+    pub(crate) fn live(&self) -> Live<'_> {
+        Live {
+            values: &self.controllers,
+            moved: &self.moved,
+            stamp: self.stamp,
+        }
+    }
+
+    /// Whether any key is down.
+    pub(crate) fn any_held(&self) -> bool {
+        self.held.iter().any(|&n| n > 0)
+    }
+
+    fn set(&mut self, n: usize, value: f32) -> f32 {
+        let old = std::mem::replace(&mut self.controllers[n], value);
+        if old != value {
+            self.stamp += 1;
+            self.moved[n] = self.stamp;
+        }
+        old
     }
 
     /// The `sw_last` key in force.
@@ -243,7 +271,9 @@ impl Chooser {
     /// As CC 121 asks. A release a pedal held waits for that pedal's next
     /// message, as in sfizz.
     pub fn reset_controllers(&mut self) {
-        self.controllers = self.bank.initial;
+        for n in 0..CONTROLLERS {
+            self.set(n, self.bank.initial[n]);
+        }
     }
 
     pub fn program(&mut self, program: u8) {
@@ -258,7 +288,7 @@ impl Chooser {
         if n >= CONTROLLERS {
             return;
         }
-        let old = std::mem::replace(&mut self.controllers[n], value);
+        let old = self.set(n, value);
         self.event += 1;
         if number == SOSTENUTO && old < PEDAL_DOWN && value >= PEDAL_DOWN {
             self.caught = self.held.map(|n| n > 0);

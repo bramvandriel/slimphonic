@@ -16,6 +16,7 @@ mod bank;
 mod chooser;
 mod engine;
 mod region;
+mod routes;
 mod sound;
 mod voice;
 
@@ -26,6 +27,7 @@ pub use region::{
     Amp, ControllerRange, Eg, OffMode, Pitch, Region, Sound, Stages, Switches, Trigger, BEND,
     CONTROLLERS, NO_LIMIT, PEDAL_DOWN, PRESSURE, SFZ_EG_DEPTH, SOSTENUTO,
 };
+pub use routes::{builtin_curve, Curve, Route, Target};
 pub use sound::{Frames, LoopMode, Playback, Playhead, SoundData};
 
 #[cfg(test)]
