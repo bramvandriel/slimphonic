@@ -89,13 +89,11 @@ impl Shared {
         }
     }
 
-    /// What the file in memory says: the start values, the names, the defaults and the
-    /// fingerprint.
+    /// What the file in memory says: the names, the defaults and the fingerprint.
     pub(crate) fn apply(&self, main: &mut Main) {
         let Some(Ok(found)) = &main.report else {
             return;
         };
-        self.start_values(&found.controls);
         main.fingerprint = found.fingerprint.clone();
         main.names = found.labels.clone();
         main.defaults = found.controls;
@@ -243,9 +241,14 @@ unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     })
 }
 
-unsafe extern "C" fn soundfont_load(plugin: *const ClapPlugin, path: *const c_char) -> bool {
+unsafe extern "C" fn soundfont_load(
+    plugin: *const ClapPlugin,
+    path: *const c_char,
+    preset: u32,
+) -> bool {
     clap_abi::ffi_guard(false, || {
-        let Some(path) = (!path.is_null())
+        // An `.sfz` holds one instrument.
+        let Some(path) = (!path.is_null() && preset == 0)
             .then(|| CStr::from_ptr(path).to_str().ok())
             .flatten()
         else {
@@ -279,10 +282,14 @@ unsafe extern "C" fn soundfont_status(
         let Some(out) = out.as_mut() else {
             return false;
         };
+        // A failure the worker has just found shows at once.
+        settle(plugin);
         let shared = Plugin::shared_of(plugin);
+        let loader = &shared.loader;
+        let loading = loader.finished.load(Ordering::SeqCst) != loader.seq.load(Ordering::SeqCst);
         let main = shared.main();
-        let job = shared.loader.job();
-        out.loading = shared.loader.seq.load(Ordering::SeqCst) != 0 && main.report.is_none();
+        let job = loader.job();
+        out.loading = loading;
         out.done = job.progress.done.load(Ordering::Relaxed);
         out.total = job.progress.total.load(Ordering::Relaxed);
         let old = if out.loading { main.bytes } else { 0 };
@@ -298,14 +305,9 @@ unsafe extern "C" fn soundfont_status(
     })
 }
 
-unsafe extern "C" fn soundfont_wait(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).loader.join())
-}
-
 static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
     load: soundfont_load,
     status: soundfont_status,
-    wait: soundfont_wait,
 };
 
 /// A load that failed or left sounds out, to the host's log and stderr.
@@ -315,8 +317,12 @@ unsafe fn say(host: *const ClapHost, report: &Result<load::Description, String>)
         Ok(found) if !found.missing.is_empty() => {
             let count = found.missing.len();
             let noun = if count == 1 { "sound" } else { "sounds" };
-            let names = found.missing.join(", ");
-            (CLAP_LOG_WARNING, format!("{count} {noun} missing: {names}"))
+            let names = found.missing[..count.min(3)].join(", ");
+            let more = if count > 3 { ", ..." } else { "" };
+            (
+                CLAP_LOG_WARNING,
+                format!("{count} {noun} missing: {names}{more}"),
+            )
         }
         Ok(_) => return,
     };
@@ -337,7 +343,6 @@ unsafe extern "C" fn plugin_activate(
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
         // Returns at once: a load goes on, `process` takes its sounds when they are there.
-        shared.loader.set_rate(sample_rate as f32);
         Plugin::audio_of(plugin).activate(shared, sample_rate as f32);
         settle(plugin);
         true

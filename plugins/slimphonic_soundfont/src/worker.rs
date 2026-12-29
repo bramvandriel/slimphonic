@@ -7,7 +7,7 @@ use clap_abi::ClapHost;
 use region_engine::Engine;
 use rt_handoff::Mailbox;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -16,7 +16,6 @@ use std::thread::JoinHandle;
 pub(crate) struct Swap {
     pub engine: Option<Engine>,
     pub seq: u64,
-    pub rate: f32,
     /// The file's controller values.
     pub controls: [f32; 128],
 }
@@ -33,12 +32,12 @@ pub(crate) struct Loader {
     pub install: Mailbox<Swap>,
     /// The latest pick's number, 0 before the first.
     pub seq: AtomicU64,
+    /// The last pick the worker is done with.
+    pub finished: AtomicU64,
     /// The pick whose engine the audio thread has taken.
     pub installed: AtomicU64,
     /// Audio to main: `on_main_thread` has something to do.
     pub wake: AtomicBool,
-    /// The host's sample rate, as `f32` bits.
-    rate: AtomicU32,
     job: Mutex<Job>,
     /// What the worker found, until the main thread takes it.
     found: Mutex<Option<(u64, Result<Description, String>)>>,
@@ -54,18 +53,6 @@ impl Loader {
         lock(&self.job)
     }
 
-    pub(crate) fn set_rate(&self, rate: f32) {
-        self.rate.store(rate.to_bits(), Ordering::Relaxed);
-    }
-
-    /// Before the first activation a guess: the audio thread gives the engine the real one.
-    fn rate(&self) -> f32 {
-        match self.rate.load(Ordering::Relaxed) {
-            0 => 48_000.0,
-            bits => f32::from_bits(bits),
-        }
-    }
-
     /// Main thread: loads `path`, cancelling the load before it.
     pub(crate) fn start(self: &Arc<Self>, path: String, host: *const ClapHost) {
         let job = Job::default();
@@ -76,11 +63,15 @@ impl Loader {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let (loader, host) = (self.clone(), host as usize);
         let spawned = self.spawn(move || {
-            let rate = loader.rate();
+            // What the audio thread handed back goes before the next one is built.
+            loader.install.collect_retired();
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let result = if path.is_empty() {
                 Ok((None, Description::default()))
             } else {
-                std::panic::catch_unwind(|| load::load(Path::new(&path), rate, &cancel, &progress))
+                std::panic::catch_unwind(|| load::load(Path::new(&path), &cancel, &progress))
                     .unwrap_or_else(|_| Err("the loader failed".into()))
                     .map(|(engine, found)| (Some(engine), found))
             };
@@ -98,10 +89,10 @@ impl Loader {
                 loader.install.offer(Box::new(Swap {
                     engine,
                     seq,
-                    rate,
                     controls,
                 }));
             }
+            loader.finished.store(seq, Ordering::SeqCst);
             let host = host as *const ClapHost;
             // SAFETY: `destroy` joins this thread, so the host still has the plugin.
             unsafe {
@@ -113,6 +104,7 @@ impl Loader {
         });
         if let Err(e) = spawned {
             *lock(&self.found) = Some((seq, Err(format!("no loading thread: {e}"))));
+            self.finished.store(seq, Ordering::SeqCst);
         }
     }
 

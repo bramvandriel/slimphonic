@@ -56,11 +56,16 @@ fn soundfont(plugin: &TestPlugin) -> &ClapPluginSoundfont {
 
 fn pick(plugin: &TestPlugin, path: &Path) {
     let path = CString::new(path.to_str().expect("a UTF-8 test path")).expect("no NUL");
-    assert!(unsafe { (soundfont(plugin).load)(plugin.ptr(), path.as_ptr()) });
+    assert!(unsafe { (soundfont(plugin).load)(plugin.ptr(), path.as_ptr(), 0) });
 }
 
+/// Polls until the latest pick is read, without a block processed.
 fn wait(plugin: &TestPlugin) {
-    unsafe { (soundfont(plugin).wait)(plugin.ptr()) }
+    let started = std::time::Instant::now();
+    while status(plugin).loading {
+        assert!(started.elapsed().as_secs() < 20, "still loading");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 fn status(plugin: &TestPlugin) -> ClapSoundfontStatus {
@@ -417,7 +422,6 @@ fn the_last_pick_wins_with_what_was_moved_while_it_loaded() {
     let saved = plugin.save().expect("save");
     let named = other.to_str().expect("UTF-8").as_bytes();
     assert!(saved.windows(named.len()).any(|w| w == named));
-    assert!(status(&plugin).loading);
     wait(&plugin);
 
     let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 4_800, 256);
@@ -440,12 +444,29 @@ fn a_load_that_fails_keeps_the_old_sound_and_says_what_was_asked_for() {
     let plugin = playing(&path);
     pick(&plugin, &dir.join("gone.sfz"));
     wait(&plugin);
-    plugin.on_main_thread();
+    // Said without a block processed.
     let failed = status(&plugin);
-    assert!(!failed.loading && !text(&failed.error).is_empty());
+    assert!(!text(&failed.error).is_empty());
     assert_eq!(text(&failed.name), "gone");
     let out = plugin.render(&[TimedEvent::On(0, 69, 1.0)], 4_800, 256);
     assert!((pitch(&out.0[1_000..]) - 440.0).abs() < 5.0);
+}
+
+#[test]
+fn a_new_instrument_starts_where_level_and_tone_are() {
+    let (_dir, path, other) = two_instruments("", "");
+    let plugin = playing(&path);
+    plugin.flush_values(&[(params::LEVEL, -24.0), (params::TONE, 0.2)]);
+    let note = TimedEvent::On(0, 69, 1.0);
+    plugin.reset();
+    let settled = plugin.render(&[note], 4_800, 256).0.split_off(2_400);
+    let loudest = |left: &[f32]| left.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    plugin.reset();
+    pick(&plugin, &other);
+    wait(&plugin);
+    let first = plugin.render(&[note], 4_800, 256);
+    // 880 Hz through the closed filter is quieter still: no start at 0 dB or open.
+    assert!(loudest(&first.0) <= loudest(&settled));
 }
 
 #[test]

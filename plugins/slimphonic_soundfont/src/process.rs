@@ -37,6 +37,7 @@ pub(crate) struct AudioState {
     midi_values: [f32; 128],
     bend: f32,
     pressure: f32,
+    program: Option<u8>,
     /// Per key, the id of its latest note-on; -1 for none.
     ids: [i64; 128],
     playing: bool,
@@ -56,6 +57,7 @@ impl AudioState {
             midi_values: [0.0; 128],
             bend: 0.0,
             pressure: 0.0,
+            program: None,
             ids: [-1; 128],
             playing: false,
             knobs: [f64::NAN; params::KNOBS as usize],
@@ -79,6 +81,7 @@ impl AudioState {
         self.seen = self.initial;
         self.midi_moved = 0;
         (self.bend, self.pressure) = (0.0, 0.0);
+        self.program = None;
         self.ids = [-1; 128];
         self.sync(shared);
         // What a controller's change just started has not sounded: gone without a fade.
@@ -117,9 +120,6 @@ impl AudioState {
     /// gave, and it hears the knobs, the parameters and what MIDI has moved (the pedal among
     /// it). Held keys are not started again.
     fn adopt(&mut self, shared: &Shared, swap: &Swap) {
-        if let Some(engine) = self.engine.as_mut().filter(|_| swap.rate != self.rate) {
-            engine.set_sample_rate(self.rate);
-        }
         shared.start_values(&swap.controls);
         self.initial = swap.controls;
         self.seen = swap.controls;
@@ -131,7 +131,14 @@ impl AudioState {
         }
         self.controller(BEND, self.bend);
         self.controller(PRESSURE, self.pressure);
-        self.send(Event::AllSoundOff);
+        if let Some(program) = self.program {
+            self.send(Event::Program(program));
+        }
+        // Last: the host's rate, the knobs where they are rather than gliding there, and
+        // nothing a controller has just started.
+        if let Some(engine) = &mut self.engine {
+            engine.set_sample_rate(self.rate);
+        }
     }
 
     /// Gives the engine the knobs when one of them moved.
@@ -313,7 +320,10 @@ impl AudioState {
                 self.midi_values[usize::from(cc)] = value;
                 self.controller(u16::from(cc), value);
             }
-            (0xC0, program) => self.send(Event::Program(program)),
+            (0xC0, program) => {
+                self.program = Some(program);
+                self.send(Event::Program(program));
+            }
             (0xD0, pressure) => {
                 self.pressure = f32::from(pressure) / 127.0;
                 self.controller(PRESSURE, self.pressure);

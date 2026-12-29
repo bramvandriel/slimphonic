@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
+use std::time::Duration;
 use xorshift::XorShift64Star;
 
 const SEED: u64 = 0x5F2A_11C0;
@@ -92,7 +93,6 @@ fn headers(path: &Path, size: u64) -> (u64, Option<Range<u64>>) {
 /// Loads the `.sfz` at `path`; `cancel` is looked at between two sound files.
 pub(crate) fn load(
     path: &Path,
-    sample_rate: f32,
     cancel: &AtomicBool,
     progress: &Progress,
 ) -> Result<(Engine, Description), String> {
@@ -104,39 +104,47 @@ pub(crate) fn load(
         false => Ok(()),
     };
 
-    // By file, as two spellings may name one: its size and what its headers say.
-    let mut known = HashMap::new();
+    // What each file's headers say, beside `needs.sounds`.
+    let mut known = Vec::with_capacity(needs.sounds.len());
     for file in &needs.sounds {
         going()?;
-        known.insert(&file.path, (file.size, headers(&file.path, file.size)));
+        known.push(headers(&file.path, file.size));
         progress.total.fetch_add(file.size, Ordering::Relaxed);
     }
-    let memory = known.values().map(|(_, (bytes, _))| bytes).sum();
+    let memory = known.iter().map(|(bytes, _)| bytes).sum();
     progress.memory.store(memory, Ordering::Relaxed);
 
+    // One player decodes at a time: a song's players would share the disk and the cores.
+    static DECODING: Mutex<()> = Mutex::new(());
+    let turn = loop {
+        going()?;
+        match DECODING.try_lock() {
+            Ok(turn) => break turn,
+            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+
     // Files decode independently: a few at once, each taken by one thread.
-    let named = set.sounds.iter().filter_map(|&name| needs.files.get(name));
-    let mut unique: Vec<&PathBuf> = named.collect();
-    unique.sort_unstable();
-    unique.dedup();
     let next = AtomicUsize::new(0);
     let decoded = Mutex::new(HashMap::new());
     std::thread::scope(|scope| {
-        for _ in 0..unique.len().min(DECODERS) {
+        for _ in 0..needs.sounds.len().min(DECODERS) {
             scope.spawn(|| {
                 while going().is_ok() {
-                    let Some(&file) = unique.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((file, (_, own))) = needs.sounds.get(i).zip(known.get(i)) else {
                         break;
                     };
-                    let data = decode(file).ok();
-                    let size = known.get(file).map_or(0, |(size, _)| *size);
-                    progress.done.fetch_add(size, Ordering::Relaxed);
+                    let data = decode(&file.path).ok();
+                    progress.done.fetch_add(file.size, Ordering::Relaxed);
                     let mut decoded = decoded.lock().unwrap_or_else(|e| e.into_inner());
-                    decoded.insert(file, data);
+                    decoded.insert(&file.path, (data, own.clone()));
                 }
             });
         }
     });
+    drop(turn);
     going()?;
     let mut decoded = decoded.into_inner().unwrap_or_else(|e| e.into_inner());
 
@@ -158,8 +166,8 @@ pub(crate) fn load(
             held
         } else if let Some(file) = needs.files.get(name) {
             let held = files.entry(file).or_insert_with(|| {
-                sounds.push(decoded.remove(file).flatten()?);
-                let own = known.get(file).and_then(|(_, (_, own))| own.clone());
+                let (data, own) = decoded.remove(file)?;
+                sounds.push(data?);
                 Some((sounds.len() as u32 - 1, own))
             });
             if held.is_none() {
@@ -223,7 +231,8 @@ pub(crate) fn load(
         bytes: sounds.iter().map(|s| s.bytes() as u64).sum(),
     };
     let bank = Bank::new(regions, &set.controls).map_err(|e| e.to_string())?;
-    Ok((Engine::new(bank, sounds, sample_rate, SEED), description))
+    // The audio thread gives it the host's rate when it takes it.
+    Ok((Engine::new(bank, sounds, 48_000.0, SEED), description))
 }
 
 /// A host cuts a long name at its end: the label gives way, never the " (CC n)" after it.

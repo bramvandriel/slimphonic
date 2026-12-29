@@ -146,6 +146,9 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             main.fingerprint = saved.fingerprint;
             main.names = saved.names;
             if held {
+                if let Some(Ok(found)) = &main.report {
+                    shared.start_values(&found.controls);
+                }
                 shared.apply(&mut main);
             } else {
                 main.defaults = [0.0; 128];
