@@ -45,10 +45,12 @@ name = "region_engine"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "biquad",
  "decibel",
  "envelope",
  "note_expression",
  "resampling",
+ "smoothing",
  "xorshift",
 ]
 

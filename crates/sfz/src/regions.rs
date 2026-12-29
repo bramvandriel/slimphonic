@@ -1,7 +1,7 @@
 //! The engine's regions of a parsed instrument, every condition filled in.
 
 use crate::{curve_at, normalized, CcRange, LoopMode, ModTarget, OffMode, SfzInstrument};
-use crate::{SfzRegion, Source, Trigger, CC_TARGETS};
+use crate::{FilterType, SfzFilter, SfzRegion, Source, Trigger, CC_TARGETS};
 use region_engine::{self as engine, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// What [`regions`] made of an instrument.
 pub struct RegionSet<'a> {
     /// The source: region `i` below is made from `instrument.regions[i]`,
-    /// which holds what the engine does not take (filter, EQ, LFOs). Its
+    /// which holds what the engine does not take (EQ, envelope shapes). Its
     /// `cc_labels` and `key_labels` name controllers and keys.
     pub instrument: &'a SfzInstrument,
     /// A region without a sample or with `end=-1` has no key and no
@@ -23,12 +23,31 @@ pub struct RegionSet<'a> {
     pub controls: Vec<(u16, f32)>,
     /// The `sw_label` of a key switch.
     pub switch_labels: BTreeMap<u8, &'a str>,
-    /// The instrument's `unsupported`, and the modulations the engine has no
-    /// destination for.
+    /// The instrument's `unsupported`, and what is read but does not play.
     pub unsupported: BTreeMap<String, usize>,
 }
 
 impl RegionSet<'_> {
+    /// The player's own volume (CC 7, on sfizz's squared curve) and pan
+    /// (CC 10) on every region, each where the file does not claim the
+    /// controller; before `Bank::new`, whose controls give their start.
+    pub fn add_player_mix(&mut self, volume: bool, pan: bool) {
+        let route = |wanted: bool, cc, curve, to| {
+            wanted.then(|| engine::Route {
+                curve: Some(Arc::new(engine::builtin_curve(curve))),
+                smooth: 0.03,
+                ..engine::Route::new(cc, to, 1.0)
+            })
+        };
+        let routes = [
+            route(volume, 7, 4, Target::Amplitude),
+            route(pan, 10, 1, Target::Pan),
+        ];
+        for region in &mut self.regions {
+            region.routes.extend(routes.iter().flatten().cloned());
+        }
+    }
+
     /// Region `i`'s sound file has been read and has `file_loop` (end
     /// outside): the loader calls it for each region with loop points in its
     /// file, before `Bank::new`. What the SFZ says wins; loop points without
@@ -71,13 +90,34 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
         });
         let mut region = region_of(r);
         region.sound.index = sound;
-        let mut unrouted = BTreeSet::new();
+        let mut unplayed = unplayed(r);
+        let lfos = add_lfos(r, &mut region);
         for m in &r.mods {
             let Some(amount) = m.amount else { continue };
             let Source::Cc(cc) = m.source;
-            let Some((to, unit)) = destination(m.target) else {
+            let found = match m.target {
+                // A depth by controller is the LFO times the controller.
+                ModTarget::LfoDepth(i) => {
+                    if let Some(k) = lfos[i] {
+                        let curve = curve_of(instrument, m.curve, &mut curves);
+                        region.routes.push(engine::Route {
+                            source: engine::Source::Lfo(k),
+                            also: Some((cc.into(), curve)),
+                            ..engine::Route::new(cc, LFO_TARGETS[i], amount)
+                        });
+                    }
+                    continue;
+                }
+                // The rate of an LFO with no depth is nothing's.
+                ModTarget::LfoFreq(i) => match lfos[i] {
+                    Some(k) => Some((Target::LfoRate(k), 1.0)),
+                    None => continue,
+                },
+                target => destination(target),
+            };
+            let Some((to, unit)) = found else {
                 let named = CC_TARGETS.iter().find(|(_, t)| *t == m.target);
-                unrouted.extend(named.map(|(name, _)| normalized(&format!("{name}_oncc{cc}"))));
+                unplayed.extend(named.map(|(name, _)| normalized(&format!("{name}_oncc{cc}"))));
                 continue;
             };
             // As sfizz, a start's offset and delay follow the controller
@@ -92,7 +132,7 @@ pub fn regions(instrument: &SfzInstrument) -> RegionSet<'_> {
                 ..engine::Route::new(cc, to, amount * unit)
             });
         }
-        for name in unrouted {
+        for name in unplayed {
             *unsupported.entry(name).or_insert(0) += 1;
         }
         region.group_polyphony = *group_polyphony.get(&r.group).unwrap_or(&engine::NO_LIMIT);
@@ -138,14 +178,99 @@ fn destination(target: ModTarget) -> Option<(Target, f32)> {
         ModTarget::Ampeg(3) => (Target::EgDecay, 1.0),
         ModTarget::Ampeg(4) => (Target::EgSustain, PERCENT),
         ModTarget::Ampeg(_) => (Target::EgRelease, 1.0),
+        ModTarget::Cutoff(i) => (Target::Cutoff(i as u8), 1.0),
+        ModTarget::Resonance(i) => (Target::Resonance(i as u8), 1.0),
+        // The LFOs' two are made where the region's LFOs are known.
         ModTarget::Veltrack
         | ModTarget::LfoDepth(_)
         | ModTarget::LfoFreq(_)
-        | ModTarget::Cutoff(_)
-        | ModTarget::Resonance(_)
         | ModTarget::EqGain(_)
         | ModTarget::EqFreq(_)
         | ModTarget::EqBw(_) => return None,
+    })
+}
+
+/// What `amplfo`, `pitchlfo` and `fillfo` move.
+const LFO_TARGETS: [Target; 3] = [Target::Gain, Target::Pitch, Target::Cutoff(0)];
+
+/// Gives `region` the LFOs of `r` that move something, and their depths;
+/// returns the place each got.
+fn add_lfos(r: &SfzRegion, region: &mut engine::Region) -> [Option<u8>; 3] {
+    std::array::from_fn(|i| {
+        let lfo = r.lfos[i];
+        let by_controller = r.mods.iter().any(|m| {
+            m.target == ModTarget::LfoDepth(i) && m.amount.is_some_and(|amount| amount != 0.0)
+        });
+        if lfo.depth == 0.0 && !by_controller {
+            return None;
+        }
+        let k = region.lfos.len() as u8;
+        // sfizz's wave for these is the sine.
+        region.lfos.push(engine::Lfo {
+            wave: engine::Wave::Sine,
+            delay: lfo.delay,
+            fade: lfo.fade,
+            freq: lfo.freq,
+        });
+        if lfo.depth != 0.0 {
+            region.routes.push(engine::Route {
+                source: engine::Source::Lfo(k),
+                ..engine::Route::new(0, LFO_TARGETS[i], lfo.depth)
+            });
+        }
+        Some(k)
+    })
+}
+
+/// The names of what `r` asks for that is read and not played.
+fn unplayed(r: &SfzRegion) -> BTreeSet<String> {
+    let mut names = Vec::new();
+    let unbuilt = |f: &SfzFilter| f.cutoff.is_some() && f.kind == FilterType::Unsupported;
+    if r.filters.iter().any(unbuilt) {
+        names.push("fil_type");
+    }
+    for eq in &r.eq {
+        names.extend((eq.gain != 0.0).then_some("eqN_gain"));
+        names.extend((eq.vel2gain != 0.0).then_some("eqN_vel2gain"));
+    }
+    let shapes = [
+        "ampeg_attack_shape",
+        "ampeg_decay_shape",
+        "ampeg_release_shape",
+    ];
+    let set = shapes.iter().zip(r.ampeg_shape);
+    names.extend(set.filter_map(|(name, shape)| shape.map(|_| *name)));
+    names.extend(r.off_shape.map(|_| "off_shape"));
+    names.into_iter().map(String::from).collect()
+}
+
+fn filter_of(f: &SfzFilter) -> Option<engine::Filter> {
+    use engine::FilterKind as Kind;
+    let (kind, poles) = match f.kind {
+        FilterType::LowPass1 => (Kind::LowPass, 1),
+        FilterType::LowPass2 => (Kind::LowPass, 2),
+        FilterType::LowPass4 => (Kind::LowPass, 4),
+        FilterType::LowPass6 => (Kind::LowPass, 6),
+        FilterType::HighPass1 => (Kind::HighPass, 1),
+        FilterType::HighPass2 => (Kind::HighPass, 2),
+        FilterType::HighPass4 => (Kind::HighPass, 4),
+        FilterType::HighPass6 => (Kind::HighPass, 6),
+        FilterType::BandPass2 => (Kind::BandPass, 2),
+        FilterType::BandReject2 => (Kind::Notch, 2),
+        FilterType::Peaking => (Kind::Peaking, 2),
+        FilterType::LowShelf => (Kind::LowShelf, 2),
+        FilterType::HighShelf => (Kind::HighShelf, 2),
+        FilterType::Unsupported => return None,
+    };
+    Some(engine::Filter {
+        kind,
+        poles,
+        cutoff: f.cutoff?,
+        resonance: f.resonance,
+        gain: f.gain,
+        key_track: f.keytrack,
+        key_center: f.keycenter.clamp(0, 127) as u8,
+        vel_track: f.veltrack,
     })
 }
 
@@ -254,6 +379,7 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         amp: amp_of(r),
         pitch: pitch_of(r),
         eg: eg_of(r),
+        filters: r.filters.each_ref().map(filter_of),
         delay: r.delay,
         delay_random: r.delay_random,
         offset_random: r.offset_random,

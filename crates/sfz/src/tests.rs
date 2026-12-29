@@ -1240,6 +1240,7 @@ fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
     let cc = region_engine::Source::Cc;
     let want = [
         (1, Target::Gain, -6.0),
+        (1, Target::Cutoff(0), 100.0),
         (2, Target::Amplitude, 0.5),
         (3, Target::Pan, 0.4),
         (4, Target::Width, -1.0),
@@ -1273,8 +1274,75 @@ fn a_modulation_is_a_route_in_the_engines_units_or_is_named() {
     assert!(region.eg.dynamic);
     assert_eq!(region.pitch.bend_up, 700.0);
     assert!(near(region.pitch.bend_smooth, 0.015));
-    assert_eq!(set.unsupported["cutoff_onccN"], 1);
     assert_eq!(set.unsupported["eqN_gain_onccN"], 1);
+}
+
+#[test]
+fn filters_and_lfos_become_the_engines_and_what_does_not_play_is_named() {
+    use region_engine::{FilterKind, Source, Target, Wave};
+    let i = parsed(
+        "<region> sample=a.wav cutoff=1000 resonance=3 fil_keytrack=100 fil_keycenter=48
+           fil_veltrack=1200 cutoff2=200 fil2_type=hpf_6p
+           amplfo_freq=4 amplfo_delay=0.5 amplfo_fade=1 amplfo_depth=-3
+           pitchlfo_depthcc1=50 pitchlfo_freqcc2=5 fillfo_freq=2 resonance_oncc3=6
+         <region> sample=a.wav cutoff=500 fil_type=comb eq1_gain=3 ampeg_release_shape=0
+         <region> sample=a.wav fil_type=lpf_1p",
+    );
+    let set = crate::regions(&i);
+    let a = &set.regions[0];
+    let filters = a.filters.map(|f| f.map(|f| (f.kind, f.poles, f.cutoff)));
+    assert_eq!(
+        filters,
+        [
+            Some((FilterKind::LowPass, 2, 1000.0)),
+            Some((FilterKind::HighPass, 6, 200.0))
+        ]
+    );
+    let f = a.filters[0].unwrap();
+    assert_eq!(
+        (f.resonance, f.key_track, f.key_center, f.vel_track),
+        (3.0, 100.0, 48, 1200.0)
+    );
+    // The filter LFO has no depth, so there is none.
+    let lfos: Vec<_> = a
+        .lfos
+        .iter()
+        .map(|l| (l.wave, l.freq, l.delay, l.fade))
+        .collect();
+    assert_eq!(
+        lfos,
+        [(Wave::Sine, 4.0, 0.5, 1.0), (Wave::Sine, 0.0, 0.0, 0.0)]
+    );
+    let routes: Vec<_> = a
+        .routes
+        .iter()
+        .map(|r| (r.source, r.also.as_ref().map(|a| a.0), r.to, r.amount))
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            (Source::Lfo(0), None, Target::Gain, -3.0),
+            (Source::Lfo(1), Some(Source::Cc(1)), Target::Pitch, 50.0),
+            (Source::Cc(2), None, Target::LfoRate(1), 5.0),
+            (Source::Cc(3), None, Target::Resonance(0), 6.0),
+        ]
+    );
+    assert_eq!(set.regions[1].filters.map(|f| f.is_some()), [false; 2]);
+    assert_eq!(set.regions[2].filters.map(|f| f.is_some()), [false; 2]);
+    let named: Vec<&str> = set.unsupported.keys().map(String::as_str).collect();
+    assert_eq!(named, ["ampeg_release_shape", "eqN_gain", "fil_type"]);
+}
+
+#[test]
+fn the_players_own_volume_and_pan_are_added_where_asked() {
+    let i = parsed("<region> sample=a.wav");
+    for (volume, pan) in [(true, true), (true, false), (false, false)] {
+        let mut set = crate::regions(&i);
+        set.add_player_mix(volume, pan);
+        let added = |n| set.regions[0].routes.iter().any(|r| r.source == n);
+        let cc = region_engine::Source::Cc;
+        assert_eq!((added(cc(7)), added(cc(10))), (volume, pan));
+    }
 }
 
 #[test]

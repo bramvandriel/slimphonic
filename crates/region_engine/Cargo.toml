@@ -10,10 +10,12 @@ publish = false
 [workspace]
 
 [dependencies]
+biquad = { path = "../biquad" }
 decibel = { path = "../decibel" }
 envelope = { path = "../envelope" }
 note_expression = { path = "../note_expression" }
 resampling = { path = "../resampling" }
+smoothing = { path = "../smoothing" }
 xorshift = { path = "../xorshift" }
 
 [dev-dependencies]

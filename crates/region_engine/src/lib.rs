@@ -10,15 +10,23 @@
 //! Known differences: an attack above 0 lasts 1 ms at least, a decay or release
 //! 10 ms. Two notes on one key with ids of their own are one key: the first
 //! note-off releases it (release samples, `first` and `legato`), though the
-//! other note's voices sound on.
+//! other note's voices sound on. A resonance a file leaves unsaid is 0 dB (at
+//! least sfizz's 0.5), where sfizz takes 1.
 
 mod bank;
 mod chooser;
 mod engine;
+mod filter;
+mod lfo;
+mod output;
 mod region;
 mod routes;
 mod sound;
 mod voice;
+
+pub use biquad::FilterKind;
+pub use filter::Filter;
+pub use lfo::{Lfo, Wave, MAX_LFOS};
 
 pub use bank::{Bank, BankError, MAX_REGIONS, MAX_REGIONS_PER_KEY};
 pub use chooser::{Chooser, Start, Starts, MAX_OWED_RELEASES};

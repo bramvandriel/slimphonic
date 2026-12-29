@@ -4,13 +4,22 @@ use std::sync::Arc;
 use note_expression::Kind;
 use xorshift::XorShift64Star;
 
+use crate::lfo::LfoState;
 use crate::voice::Voice;
 use crate::{
-    builtin_curve, Bank, Curve, Engine, Event, Frames, LoopMode, OffMode, Region, Route, Sound,
-    SoundData, Source, Target, Trigger, MAX_VOICES,
+    builtin_curve, Bank, Curve, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode, OffMode,
+    Region, Route, Sound, SoundData, Source, Target, Trigger, Wave, MAX_VOICES,
 };
 
 const RATE: f32 = 48_000.0;
+
+/// A route from the region's first LFO.
+fn lfo_route(to: Target, amount: f32) -> Route {
+    Route {
+        source: Source::Lfo(0),
+        ..Route::new(0, to, amount)
+    }
+}
 
 /// A region over the whole of a sound of `len` frames, looped over all of it.
 fn looped(len: u64, set: impl FnOnce(&mut Region)) -> Region {
@@ -536,6 +545,23 @@ fn wild(rng: &mut XorShift64Star) -> Vec<Region> {
                         ..Route::new(1, to[rng.next_below(4) as usize], 3.0)
                     })
                     .collect();
+                if rng.next_below(2) == 0 {
+                    r.filters[0] = Some(Filter {
+                        kind: [FilterKind::LowPass, FilterKind::HighPass]
+                            [rng.next_below(2) as usize],
+                        poles: [1, 2, 4, 6][rng.next_below(4) as usize],
+                        cutoff: 20.0 + 8_000.0 * rng.next_f32(),
+                        resonance: 40.0 * rng.next_f32(),
+                        ..Filter::default()
+                    });
+                    r.lfos = vec![Lfo {
+                        wave: Wave::SampleHold,
+                        freq: 30.0,
+                        delay: 0.01,
+                        fade: 0.02,
+                    }];
+                    r.routes.push(lfo_route(Target::Cutoff(0), 2_400.0));
+                }
             })
         })
         .collect()
@@ -584,6 +610,13 @@ fn a_long_storm_of_events_neither_allocates_nor_panics_and_ends_in_silence() {
             };
             e.event(at, event);
         }
+        if rng.next_below(20) == 0 {
+            e.set_attack(2.0 * rng.next_f32());
+            e.set_release(2.0 * rng.next_f32());
+            e.set_tune(200.0 * rng.next_f32() - 100.0);
+            e.set_tone(40_000.0 * rng.next_f32());
+            e.set_level(2.0 * rng.next_f32());
+        }
         let n = 1 + rng.next_below(512) as usize;
         e.render(&mut left[..n], &mut right[..n]);
         most = most.max(e.voices.len());
@@ -606,11 +639,38 @@ fn a_long_storm_of_events_neither_allocates_nor_panics_and_ends_in_silence() {
     assert!(most > 50, "{most}");
 }
 
+fn set_filter(r: &mut Region, cutoff: f32, resonance: f32) {
+    r.filters[0] = Some(Filter {
+        cutoff,
+        resonance,
+        key_track: f32::INFINITY,
+        ..Filter::default()
+    });
+}
+
+/// An LFO at `freq` Hz on pitch, gain and, over a filter, cutoff.
+fn set_lfo(r: &mut Region, freq: f32) {
+    set_filter(r, 1_000.0, 0.0);
+    r.filters[0].iter_mut().for_each(|f| f.key_track = 0.0);
+    r.lfos = vec![Lfo {
+        freq,
+        ..Lfo::default()
+    }];
+    for to in [Target::Pitch, Target::Gain, Target::Cutoff(0)] {
+        r.routes.push(lfo_route(to, 1e9));
+    }
+}
+
 #[test]
 fn nonsense_values_are_harmless_and_no_number_reaches_the_mix() {
     // (set, silent)
     type Set = fn(&mut Region);
-    let table: [(Set, bool); 5] = [
+    let table: [(Set, bool); 10] = [
+        (|r| set_filter(r, 0.0, 0.0), false),
+        (|r| set_filter(r, f32::NAN, f32::NAN), false),
+        (|r| set_filter(r, 1e9, 1_000.0), false),
+        (|r| set_lfo(r, 1e9), false),
+        (|r| set_lfo(r, f32::NAN), false),
         // A key above the centre then reads the sound at a ratio of 0.
         (|r| r.pitch.key_track = -1e6, false),
         (|r| r.amp.pan = f32::NAN, true),
@@ -999,6 +1059,312 @@ fn a_random_value_is_the_notes_own_and_repeats_with_the_seed() {
     assert!(a != b, "{a} {b}");
     assert_eq!(notes(7), [a, b]);
     assert!(notes(8) != [a, b]);
+}
+
+/// The level in dB of a sine of `hz` through a note of `set`, against the same
+/// note of `plain`.
+fn response(set: impl Fn(&mut Rig), filter: Option<Filter>, hz: f32) -> f32 {
+    let rms = |filter: Option<Filter>, set: &dyn Fn(&mut Rig)| {
+        let wave = (0..4_800).map(|i| (std::f32::consts::TAU * hz * i as f32 / RATE).sin());
+        let region = looped(4_800, |r| r.filters[0] = filter);
+        let mut e = engine(vec![region], mono(wave.collect()));
+        set(&mut e);
+        on(&mut e, 0, 60, 1);
+        let left = render(&mut e, 14_400).0;
+        left[9_600..].iter().map(|x| x * x).sum::<f32>().sqrt()
+    };
+    20.0 * (rms(filter, &set) / rms(None, &|_| {})).log10()
+}
+
+#[test]
+fn each_filter_type_answers_as_sfizz_at_three_frequencies() {
+    use FilterKind::{BandPass, HighPass, HighShelf, LowPass, LowShelf, Notch, Peaking};
+    // (type, poles, resonance, gain, dB at 100, 1000 and 8000 Hz of a 1 kHz filter)
+    let table = [
+        (LowPass, 1, 0.0, 0.0, [-0.1, -5.3, -21.4]),
+        (LowPass, 2, 0.0, 0.0, [0.0, 0.4, -37.7]),
+        (LowPass, 2, 6.0, 0.0, [0.1, 6.1, -37.7]),
+        (LowPass, 2, 20.0, 0.0, [0.1, 20.2, -37.7]),
+        (LowPass, 4, 0.0, 0.0, [0.0, 0.7, -75.4]),
+        // The sine's own noise floor.
+        (LowPass, 6, 0.0, 0.0, [0.1, 1.0, -88.0]),
+        (HighPass, 1, 0.0, 0.0, [-16.7, -1.9, -0.4]),
+        (HighPass, 2, 0.0, 0.0, [-40.0, 0.4, 0.0]),
+        (BandPass, 2, 0.0, 0.0, [-20.3, 0.0, -19.2]),
+        (Notch, 2, 0.0, 0.0, [-0.1, -60.0, -0.2]),
+        (Peaking, 2, 1.0, 12.0, [0.2, 12.0, 0.3]),
+        (LowShelf, 2, 1.0, 12.0, [12.0, 6.0, 0.0]),
+        (HighShelf, 2, 1.0, 12.0, [0.0, 6.0, 12.0]),
+    ];
+    for (kind, poles, resonance, gain, expected) in table {
+        let filter = Filter {
+            kind,
+            poles,
+            cutoff: 1_000.0,
+            resonance,
+            gain,
+            ..Filter::default()
+        };
+        for (hz, want) in [100.0, 1_000.0, 8_000.0].into_iter().zip(expected) {
+            let got = response(|_| {}, Some(filter), hz);
+            // Deep in a stop band only the depth counts.
+            let near = (got - want).abs() < 0.6 || (want <= -60.0 && got < want + 3.0);
+            assert!(
+                near,
+                "{kind:?} {poles} {resonance} at {hz}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+#[test]
+fn key_and_velocity_tracking_and_routes_move_the_cutoff_by_their_cents() {
+    let heard = |key, velocity, set: fn(&mut Filter), route: Option<Route>| {
+        let region = looped(3_000, |r| {
+            let mut filter = Filter {
+                cutoff: 500.0,
+                ..Filter::default()
+            };
+            set(&mut filter);
+            r.filters[0] = Some(filter);
+            r.routes.extend(route);
+        });
+        let mut e = engine(vec![region], noise(3_000));
+        let value = 1.0;
+        e.event(0, Event::Controller { number: 1, value });
+        e.event(
+            0,
+            Event::NoteOn {
+                key,
+                velocity,
+                id: 1,
+            },
+        );
+        render(&mut e, 2_000).0
+    };
+    let octave_up = |f: &mut Filter| f.cutoff = 1_000.0;
+    let want = heard(72, 0.5, octave_up, None);
+    assert!(heard(72, 0.5, |f| f.key_track = 100.0, None) == want);
+    assert!(heard(72, 0.5, |f| f.vel_track = 2_400.0, None) == want);
+    let cutoff = Route::new(1, Target::Cutoff(0), 1_200.0);
+    assert!(heard(72, 0.5, |_| {}, Some(cutoff)) == want);
+    let resonance = Route::new(1, Target::Resonance(0), 6.0);
+    let want = heard(72, 0.5, |f| f.resonance = 6.0, None);
+    assert!(heard(72, 0.5, |_| {}, Some(resonance)) == want);
+}
+
+#[test]
+fn a_fast_sweep_of_the_cutoff_makes_no_step() {
+    // A resonant low pass swept four octaves 40 times a second over a sine.
+    let wave = (0..4_800).map(|i| 0.1 * (std::f32::consts::TAU * i as f32 / 480.0).sin());
+    let region = looped(4_800, |r| {
+        r.filters[0] = Some(Filter {
+            cutoff: 1_600.0,
+            resonance: 18.0,
+            ..Filter::default()
+        });
+        r.lfos = vec![Lfo {
+            freq: 20.0,
+            ..Lfo::default()
+        }];
+        r.routes = vec![lfo_route(Target::Cutoff(0), 2_400.0)];
+    });
+    let mut e = engine(vec![region], mono(wave.collect()));
+    on(&mut e, 0, 60, 1);
+    let out = render(&mut e, 9_600).0;
+    // A coefficient jump once a cell makes steps of 1.2 times the sine's.
+    let peak = out.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    let slope = peak * std::f32::consts::TAU / 480.0;
+    assert!(largest_step(&out[4_000..]) <= slope * 1.05, "{peak}");
+}
+
+#[test]
+fn an_lfos_waves_are_sfizzs() {
+    let table = [
+        (Wave::Sine, [0.75, 0.75, -0.75, -0.75]),
+        (Wave::Triangle, [0.5, 0.5, -0.5, -0.5]),
+        (Wave::Square, [1.0, 1.0, 0.0, 0.0]),
+        (Wave::Saw, [0.75, 0.25, -0.25, -0.75]),
+        (Wave::Ramp, [-0.75, -0.25, 0.25, 0.75]),
+    ];
+    for (wave, want) in table {
+        let lfo = Lfo {
+            wave,
+            freq: 1.0,
+            ..Lfo::default()
+        };
+        let mut state = LfoState::default();
+        state.advance(&lfo, 0.0, 6_000, RATE);
+        for want in want {
+            assert_eq!(state.value(&lfo, RATE, 1), want, "{wave:?}");
+            state.advance(&lfo, 0.0, 12_000, RATE);
+        }
+    }
+    let held = Lfo {
+        wave: Wave::SampleHold,
+        freq: 1.0,
+        ..Lfo::default()
+    };
+    let mut state = LfoState::default();
+    let mut values = Vec::new();
+    for _ in 0..8 {
+        state.advance(&held, 0.0, 6_000, RATE);
+        values.push(state.value(&held, RATE, 1));
+    }
+    // 0 until half a period, then a new value every half.
+    assert_eq!(&values[..3], [0.0; 3]);
+    assert!(values[3] != 0.0 && values[3] == values[6] && values[7] != values[6]);
+}
+
+#[test]
+fn an_lfo_is_heard_after_its_delay_faded_in_at_its_rate_and_depth() {
+    let heard = |delay, fade, routes: Vec<Route>| {
+        let region = looped(1000, |r| {
+            r.lfos = vec![Lfo {
+                delay,
+                fade,
+                freq: 2.0,
+                ..Lfo::default()
+            }];
+            r.routes = routes;
+        });
+        let mut e = engine(vec![region], flat(1.0));
+        let value = 0.5;
+        e.event(0, Event::Controller { number: 1, value });
+        on(&mut e, 0, 60, 1);
+        let out = render(&mut e, 48_000).0;
+        let rest = std::f32::consts::FRAC_PI_4.cos();
+        move |at: usize| decibel::gain_to_db(out[at] / rest)
+    };
+    let gain = lfo_route(Target::Gain, -6.0);
+    let db = heard(0.0, 0.0, vec![gain.clone()]);
+    for (at, want) in [(6_000, -6.0), (12_000, 0.0), (18_000, 6.0), (30_000, -6.0)] {
+        assert!((db(at) - want).abs() < 0.1, "{at}: {}", db(at));
+    }
+    // A quarter period on: half the fade is over.
+    let db = heard(0.25, 0.25, vec![gain.clone()]);
+    assert!(
+        db(11_999) == 0.0 && (db(18_000) + 3.0).abs() < 0.1,
+        "{}",
+        db(18_000)
+    );
+    // The controller at half: 2 Hz more is twice the rate, and a depth by
+    // controller adds to the one without.
+    let rate = Route::new(1, Target::LfoRate(0), 4.0);
+    let db = heard(0.0, 0.0, vec![gain.clone(), rate]);
+    assert!((db(3_000) + 6.0).abs() < 0.1, "{}", db(3_000));
+    let depth = Route {
+        also: Some((Source::Cc(1), None)),
+        ..lfo_route(Target::Gain, -12.0)
+    };
+    let db = heard(0.0, 0.0, vec![gain, depth]);
+    assert!((db(6_000) + 12.0).abs() < 0.1, "{}", db(6_000));
+}
+
+#[test]
+fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
+    let region = || {
+        looped(4_800, |r| {
+            r.eg.stages.attack = 0.1;
+            r.eg.stages.release = 0.2;
+            r.filters[0] = Some(Filter::default());
+        })
+    };
+    let run = |set: fn(&mut Rig)| {
+        let mut e = engine(vec![region()], noise(4_800));
+        set(&mut e);
+        on(&mut e, 0, 60, 1);
+        off(&mut e, 9_600, 60, 1);
+        render(&mut e, 24_000)
+    };
+    let plain = run(|_| {});
+    let neutral = run(|e| {
+        e.set_attack(1.0);
+        e.set_release(1.0);
+        e.set_tune(0.0);
+        e.set_tone(20_000.0);
+        e.set_level(1.0);
+    });
+    assert!(neutral == plain);
+
+    // The level over a sound of ones: the attack is linear, the release falls
+    // 90 dB over its time.
+    for factor in [0.5, 2.0] {
+        let mut e = engine(vec![region()], flat(1.0));
+        e.set_attack(factor);
+        on(&mut e, 0, 60, 1);
+        let out = render(&mut e, 12_000).0;
+        let full = std::f32::consts::FRAC_PI_4.cos();
+        let part = (0.05 / (0.1 * factor)).min(1.0);
+        assert!(
+            (out[2_399] / full - part * 0.5 / 0.5).abs() < 0.02,
+            "{factor}"
+        );
+        // Release is read at the note-off too.
+        e.set_release(factor);
+        off(&mut e, 0, 60, 1);
+        let out = render(&mut e, 2_400).0;
+        let fallen = decibel::gain_to_db(out[2_399] / full);
+        assert!(
+            (fallen + 90.0 * 0.05 / (0.2 * factor)).abs() < 0.5,
+            "{factor}: {fallen}"
+        );
+    }
+
+    // Tone is a Butterworth low pass.
+    let tone = |hz| response(|e| e.set_tone(1_000.0), None, hz);
+    assert!((tone(1_000.0) + 3.0).abs() < 0.2, "{}", tone(1_000.0));
+    assert!((tone(8_000.0) + 37.6).abs() < 0.6, "{}", tone(8_000.0));
+    assert!((response(|e| e.set_level(0.5), None, 1_000.0) + 6.02).abs() < 0.05);
+
+    // Tune, turned under a sounding note, ramps there.
+    let step = 1e-5;
+    let data = mono((0..100_000).map(|i| 0.1 + i as f32 * step).collect());
+    let mut e = engine(vec![looped(100_000, |_| {})], data);
+    on(&mut e, 0, 60, 1);
+    render(&mut e, 1_000);
+    e.set_tune(1_200.0);
+    let out = render(&mut e, 2_000).0;
+    let per_frame =
+        |at: usize| (out[at + 1] - out[at]) / (step * std::f32::consts::FRAC_PI_4.cos());
+    assert!((per_frame(64) - 1.5).abs() < 0.2, "{}", per_frame(64));
+    assert!((per_frame(1_000) - 2.0).abs() < 0.05);
+}
+
+#[test]
+fn filters_lfos_and_knobs_render_the_same_however_the_blocks_are_cut() {
+    let make = || {
+        let regions = vec![looped(997, |r| {
+            set_lfo(r, 30.0);
+            r.lfos[0].wave = Wave::SampleHold;
+            r.lfos[0].delay = 0.003;
+            r.lfos[0].fade = 0.01;
+            r.routes.iter_mut().for_each(|r| r.amount = 6.0);
+            r.routes.push(Route::new(1, Target::Cutoff(0), 2_400.0));
+        })];
+        let mut e = engine(regions, noise(997));
+        e.set_tone(3_000.0);
+        e.set_level(0.5);
+        on(&mut e, 101, 60, 1);
+        for (at, value) in [(1_005, 1.0), (1_100, 0.2)] {
+            e.event(at, Event::Controller { number: 1, value });
+        }
+        off(&mut e, 2_003, 60, 1);
+        e
+    };
+    let whole = render(&mut make(), 4_000);
+    let mut rng = XorShift64Star::new(5);
+    for _ in 0..20 {
+        let mut split = make();
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        while l.len() < 4_000 {
+            let n = (1 + rng.next_below(90) as usize).min(4_000 - l.len());
+            let (a, b) = render(&mut split, n);
+            l.extend(a);
+            r.extend(b);
+        }
+        assert!((l, r) == whole);
+    }
 }
 
 #[test]

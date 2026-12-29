@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::lfo::MAX_LFOS;
 use crate::region::{Region, Trigger, BEND, CONTROLLERS};
 use crate::routes::{NOTE_FIRST, NOTE_SOURCES};
 use crate::{Route, Source, Target};
@@ -114,7 +115,15 @@ impl Bank {
         {
             return Err(BankError::NoSuchController(n));
         }
-        // A voice indexes its values by these on the audio thread.
+        // A voice indexes its values, LFOs and filters by these on the audio
+        // thread.
+        region.lfos.truncate(MAX_LFOS);
+        let lfos = region.lfos.len();
+        region.routes.retain(|r| match r.to {
+            Target::Cutoff(i) | Target::Resonance(i) => i < 2,
+            Target::LfoRate(i) => usize::from(i) < lfos,
+            _ => true,
+        });
         let sources = region.routes.iter().flat_map(|r| {
             let also = r.also.as_ref().map(|a| a.0);
             [Some(r.source), also].into_iter().flatten()
@@ -126,6 +135,9 @@ impl Bank {
                 }
                 Source::Note(i) if usize::from(i) >= NOTE_SOURCES => {
                     return Err(BankError::NoSuchController(NOTE_FIRST + u16::from(i)));
+                }
+                Source::Lfo(i) if usize::from(i) >= lfos => {
+                    return Err(BankError::NoSuchController(u16::from(i)));
                 }
                 _ => {}
             }

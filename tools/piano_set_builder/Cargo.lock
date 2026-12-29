@@ -337,6 +337,12 @@ dependencies = [
 name = "region_engine"
 version = "0.1.0"
 dependencies = [
+ "biquad",
+ "decibel",
+ "envelope",
+ "note_expression",
+ "resampling",
+ "smoothing",
  "xorshift",
 ]
 

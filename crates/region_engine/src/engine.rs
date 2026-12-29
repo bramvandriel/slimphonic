@@ -7,8 +7,9 @@ use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
 
+use crate::output::Output;
 use crate::routes::NOTE_SOURCES;
-use crate::voice::{Birth, Origin, Voice, HALF_WIDTH};
+use crate::voice::{Birth, Knobs, Origin, Voice, HALF_WIDTH};
 use crate::{
     Bank, Chooser, OffMode, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
     MAX_REGIONS_PER_KEY, NO_LIMIT,
@@ -81,6 +82,17 @@ pub struct Engine {
     note_random: XorShift64Star,
     last_key: Option<u8>,
     alternate: bool,
+    knobs: Knobs,
+    output: Output,
+}
+
+/// `factor` on a time; no number leaves it.
+fn factor_of(factor: f32) -> f32 {
+    if factor.is_finite() {
+        factor.clamp(0.0, 100.0)
+    } else {
+        1.0
+    }
 }
 
 /// Sounding and not on its way out.
@@ -127,12 +139,53 @@ impl Engine {
             last_key: None,
             // sfizz's first note hears 1.
             alternate: true,
+            knobs: Knobs::default(),
+            output: Output::new(sample_rate),
         }
     }
 
-    /// For `activate`: every voice and held key is dropped, the sounds stay.
+    /// The player's Attack: a factor on the file's attack times, for the notes
+    /// from here on.
+    pub fn set_attack(&mut self, factor: f32) {
+        self.knobs.attack = factor_of(factor);
+    }
+
+    /// Release, a factor too: for the notes from here on, and for those that
+    /// are released from here on.
+    pub fn set_release(&mut self, factor: f32) {
+        self.knobs.release = factor_of(factor);
+        for voice in &mut self.voices {
+            voice.knobs.release = self.knobs.release;
+        }
+    }
+
+    /// Tune in cents, over a few milliseconds.
+    pub fn set_tune(&mut self, cents: f32) {
+        self.knobs.tune = if cents.is_finite() {
+            cents.clamp(-12_000.0, 12_000.0)
+        } else {
+            0.0
+        };
+        for voice in &mut self.voices {
+            voice.knobs.tune = self.knobs.tune;
+        }
+    }
+
+    /// Tone: a low pass at `cutoff` Hz over all voices; 20 kHz and up is open.
+    pub fn set_tone(&mut self, cutoff: f32) {
+        self.output.set_tone(cutoff);
+    }
+
+    /// Level, a gain on everything.
+    pub fn set_level(&mut self, gain: f32) {
+        self.output.set_level(gain);
+    }
+
+    /// For `activate`: every voice and held key is dropped, the sounds and the
+    /// knobs stay.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.rate = sample_rate;
+        self.output.set_sample_rate(sample_rate);
         self.neutral = neutral(sample_rate);
         self.voices.clear();
         self.chooser.all_notes_off();
@@ -188,12 +241,16 @@ impl Engine {
             Event::AllNotesOff => self.release_notes(false),
             Event::AllSoundOff => {
                 self.chooser.all_notes_off();
-                self.voices.iter_mut().for_each(Voice::cut);
+                let regions = self.chooser.bank().regions();
+                for voice in &mut self.voices {
+                    voice.cut(&regions[voice.region as usize]);
+                }
             }
             Event::Reset => {
                 self.chooser.reset();
                 self.voices.clear();
                 (self.last_key, self.alternate) = (None, true);
+                self.output.rest();
             }
         }
     }
@@ -239,12 +296,14 @@ impl Engine {
             );
         }
         self.voices.retain(|v| !v.done);
+        self.output
+            .process(&mut left[..frames], &mut right[..frames]);
         self.frames += frames as u64;
     }
 
     /// Nothing sounds: the plugin may sleep.
     pub fn silent(&self) -> bool {
-        self.voices.is_empty()
+        self.voices.is_empty() && !self.output.ringing
     }
 
     /// Voices taken because [`MAX_VOICES`] were sounding.
@@ -260,16 +319,18 @@ impl Engine {
 
     fn release_notes(&mut self, one_shots: bool) {
         self.chooser.all_notes_off();
+        let regions = self.chooser.bank().regions();
         for voice in &mut self.voices {
             voice.key_down = false;
             if one_shots || !voice.one_shot {
-                voice.release();
+                voice.release(&regions[voice.region as usize]);
             }
         }
     }
 
     /// Releases the voices whose key is up and that no pedal holds.
     fn release_let_go(&mut self) {
+        let regions = self.chooser.bank().regions();
         for voice in &mut self.voices {
             let waits = voice.origin == Origin::Note && !voice.key_down && !voice.one_shot;
             if waits
@@ -278,7 +339,7 @@ impl Engine {
                     .chooser
                     .pedal_holds(voice.region, usize::from(voice.key))
             {
-                voice.release();
+                voice.release(&regions[voice.region as usize]);
             }
         }
     }
@@ -332,7 +393,7 @@ impl Engine {
                         *note = Some((voice.age, voice.velocity));
                     }
                 }
-                voice.end(other.off_mode);
+                voice.end(other, other.off_mode);
             }
         }
         for (k, note) in silenced.into_iter().enumerate() {
@@ -371,6 +432,7 @@ impl Engine {
             expressions: self.neutral,
             live: self.chooser.live(),
             note: self.note,
+            knobs: self.knobs,
         };
         self.age += 1;
         self.voices.push(Voice::new(birth, &mut self.random));
@@ -403,7 +465,8 @@ impl Engine {
             };
             for voice in &mut self.voices {
                 if live(voice) && voice.event == event {
-                    voice.end(regions[voice.region as usize].off_mode);
+                    let region = &regions[voice.region as usize];
+                    voice.end(region, region.off_mode);
                 }
             }
         }
@@ -411,6 +474,7 @@ impl Engine {
 
     /// A place among the sounding voices and among the fading ones.
     fn make_room(&mut self) {
+        let regions = self.chooser.bank().regions();
         if self.voices.iter().filter(|v| live(v)).count() >= MAX_VOICES {
             // The quietest in release, else the oldest.
             let victim = self.voices.iter_mut().filter(|v| live(v)).min_by(|a, b| {
@@ -420,7 +484,7 @@ impl Engine {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
             if let Some(victim) = victim {
-                victim.end(OffMode::Fast);
+                victim.end(&regions[victim.region as usize], OffMode::Fast);
                 self.steals += 1;
             }
         }

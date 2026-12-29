@@ -1,9 +1,11 @@
-//! Routes: what a controller or a value of the note moves in a voice, as
-//! sfizz's modulation matrix adds it up. A voice reads its routes at its birth
-//! and then at the start of a cell, when a source of one has moved.
+//! Routes: what a controller, a value of the note or an LFO moves in a voice,
+//! as sfizz's modulation matrix adds it up. A voice reads its routes at its
+//! birth and then at the start of a cell: the LFOs' in every cell, the others
+//! when a source of one has moved.
 
 use std::sync::Arc;
 
+use crate::lfo::MAX_LFOS;
 use crate::region::{BEND, PRESSURE};
 
 /// 128 values over a source's 0 to 1, linear between them.
@@ -24,6 +26,9 @@ pub enum Source {
     Cc(u16),
     /// One of the note's own values, counted from controller 131.
     Note(u8),
+    /// The LFO of this place in `Region::lfos`; the route's amount is its
+    /// depth.
+    Lfo(u8),
 }
 
 /// A controller's number, as SFZ writes a source.
@@ -64,9 +69,19 @@ pub enum Target {
     EgDecay,
     EgSustain,
     EgRelease,
+    /// Cents and dB, added to the filter of this place in `Region::filters`.
+    Cutoff(u8),
+    Resonance(u8),
+    /// Hz, added to the rate of the LFO of this place.
+    LfoRate(u8),
 }
 
-const DESTINATIONS: usize = 14;
+/// The places of the destinations there are one of, and of the two filters'.
+const SINGLE: usize = 14;
+const CUTOFF: usize = SINGLE;
+const RESONANCE: usize = CUTOFF + 2;
+const LFO_RATE: usize = RESONANCE + 2;
+const DESTINATIONS: usize = LFO_RATE + MAX_LFOS;
 
 impl Target {
     /// Its place in [`Sums`].
@@ -86,6 +101,10 @@ impl Target {
             Target::EgDecay => 11,
             Target::EgSustain => 12,
             Target::EgRelease => 13,
+            // `Bank::new` has checked the places.
+            Target::Cutoff(i) => CUTOFF + usize::from(i),
+            Target::Resonance(i) => RESONANCE + usize::from(i),
+            Target::LfoRate(i) => LFO_RATE + usize::from(i),
         }
     }
 }
@@ -119,6 +138,10 @@ impl Route {
             step: 0.0,
             smooth: 0.0,
         }
+    }
+
+    fn of_lfo(&self) -> bool {
+        matches!(self.source, Source::Lfo(_))
     }
 }
 
@@ -157,11 +180,11 @@ pub(crate) struct Live<'a> {
 }
 
 impl Live<'_> {
-    /// Whether a source of `route` changed after `seen`.
+    /// Whether a controller of `route` changed after `seen`.
     pub fn moved_since(&self, route: &Route, seen: u64) -> bool {
         let moved = |source| match source {
             Source::Cc(n) => self.moved[usize::from(n)] > seen,
-            Source::Note(_) => false,
+            Source::Note(_) | Source::Lfo(_) => false,
         };
         moved(route.source) || route.also.as_ref().is_some_and(|a| moved(a.0))
     }
@@ -201,6 +224,10 @@ impl Sums {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sources {
     pub note: [f32; NOTE_SOURCES],
+    /// Where the voice's LFOs stand, as the voice sets them.
+    pub lfo: [f32; MAX_LFOS],
+    /// The sum of all routes but the LFOs', as last read.
+    steady: Sums,
     /// Where each gliding route stands, and how far a cell takes it.
     glide: [f32; SMOOTHED],
     factor: [f32; SMOOTHED],
@@ -214,6 +241,8 @@ impl Sources {
     pub fn new(note: [f32; NOTE_SOURCES]) -> Self {
         Sources {
             note,
+            lfo: [0.0; MAX_LFOS],
+            steady: Sums::new(),
             glide: [0.0; SMOOTHED],
             factor: [0.0; SMOOTHED],
             seen: 0,
@@ -226,6 +255,7 @@ impl Sources {
             Source::Cc(n) => (live.values[usize::from(n)], matches!(n, BEND | PRESSURE)),
             // Bipolar random and the keys from the note before.
             Source::Note(i) => (self.note[usize::from(i)], matches!(i, 5 | 9 | 10)),
+            Source::Lfo(i) => (self.lfo[usize::from(i)], true),
         };
         match curve {
             Some(table) if !as_it_is => lookup(table, x),
@@ -233,15 +263,15 @@ impl Sources {
         }
     }
 
-    /// Reads every route. At a voice's birth `cell` is the seconds between the
-    /// reads to come and each route stands at its value; after it `None`, and
-    /// a glide goes one cell on.
-    pub fn read(&mut self, routes: &[Route], live: Live, cell: Option<f32>) -> Sums {
+    /// Reads every route but the LFOs'. At a voice's birth `cell` is the
+    /// seconds between the reads to come and each route stands at its value;
+    /// after it `None`, and a glide goes one cell on.
+    pub fn read(&mut self, routes: &[Route], live: Live, cell: Option<f32>) {
         let mut sums = Sums::new();
         self.seen = live.stamp;
         self.settled = true;
         let mut smoothed = 0;
-        for route in routes {
+        for route in routes.iter().filter(|r| !r.of_lfo()) {
             let x = self.value(live, route.source, &route.curve);
             let (mut v, size) = match route.to {
                 Target::Bend(down) => (
@@ -269,6 +299,19 @@ impl Sources {
                 }
                 *at = v;
             }
+            if let Some((source, curve)) = &route.also {
+                v *= self.value(live, *source, curve);
+            }
+            sums.add(route.to, v);
+        }
+        self.steady = sums;
+    }
+
+    /// The last read's sum with the LFOs' routes, at their values now.
+    pub fn with_lfos(&self, routes: &[Route], live: Live) -> Sums {
+        let mut sums = self.steady;
+        for route in routes.iter().filter(|r| r.of_lfo()) {
+            let mut v = self.value(live, route.source, &None) * route.amount;
             if let Some((source, curve)) = &route.also {
                 v *= self.value(live, *source, curve);
             }

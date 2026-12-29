@@ -3,7 +3,10 @@
 
 use std::time::Instant;
 
-use crate::{Bank, Engine, Event, Frames, LoopMode, Region, Route, Sound, SoundData, Target};
+use crate::{
+    Bank, Engine, Event, Filter, Frames, Lfo, LoopMode, Region, Route, Sound, SoundData, Source,
+    Target,
+};
 
 const BLOCK: usize = 256;
 const BLOCKS: usize = 2_000;
@@ -36,6 +39,41 @@ fn engine(layers: usize, fade: bool) -> Engine {
         ..Region::default()
     };
     let bank = Bank::new(vec![region; layers], &[]).unwrap();
+    Engine::new(bank, vec![sound()], 48_000.0, 1)
+}
+
+/// One looped region with a low pass; `moving` puts controller 1 on its cutoff,
+/// `lfo` a filter LFO.
+fn filtered(moving: bool, lfo: bool) -> Engine {
+    let mut region = Region {
+        sound: Sound {
+            frames: 0..FRAMES,
+            loop_mode: LoopMode::Continuous,
+            loop_frames: 0..FRAMES,
+            ..Sound::default()
+        },
+        ..Region::default()
+    };
+    region.filters[0] = Some(Filter {
+        cutoff: 2_000.0,
+        resonance: 6.0,
+        ..Filter::default()
+    });
+    if moving {
+        let route = Route::new(1, Target::Cutoff(0), 2_400.0);
+        region.routes.push(route);
+    }
+    if lfo {
+        region.lfos.push(Lfo {
+            freq: 5.0,
+            ..Lfo::default()
+        });
+        region.routes.push(Route {
+            source: Source::Lfo(0),
+            ..Route::new(0, Target::Cutoff(0), 600.0)
+        });
+    }
+    let bank = Bank::new(vec![region], &[]).unwrap();
     Engine::new(bank, vec![sound()], 48_000.0, 1)
 }
 
@@ -110,6 +148,18 @@ fn bench_region_engine() {
             e.event(Event::Controller { number, value });
         }
     });
+    for (name, moving, lfo) in [
+        ("still filter", false, false),
+        ("moving filter", true, false),
+        ("filter and LFO", false, true),
+    ] {
+        let mut e = filtered(moving, lfo);
+        notes(&mut e, 256);
+        time(&format!("256 voices, {name}"), &mut e, |e, block| {
+            let value = (block % 100) as f32 / 100.0;
+            e.event(Event::Controller { number: 1, value });
+        });
+    }
     // All stolen every block: 256 sounding, the last 256 fading, and 256
     // starts to make.
     let mut e = engine(1, false);

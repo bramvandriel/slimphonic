@@ -2,7 +2,7 @@ use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use crate::routes::lookup;
-use crate::{LoopMode, Route};
+use crate::{Filter, Lfo, LoopMode, Route};
 
 /// Controllers 0 to 511: MIDI's 128, then sfizz's extended numbers. The
 /// per-note ones (131 to 141: velocity, key, random ...) are the voice's to
@@ -255,6 +255,10 @@ pub struct Region {
     pub amp: Amp,
     pub pitch: Pitch,
     pub eg: Eg,
+    /// The first and the second filter, in series.
+    pub filters: [Option<Filter>; 2],
+    /// What a route moves by is the voice's `LFO` source of its place here.
+    pub lfos: Vec<Lfo>,
     /// What controllers and the note's values move.
     pub routes: Vec<Route>,
     /// `delay`, seconds before the voice starts.
@@ -296,6 +300,8 @@ impl Default for Region {
             amp: Amp::default(),
             pitch: Pitch::default(),
             eg: Eg::default(),
+            filters: [None; 2],
+            lfos: Vec::new(),
             routes: Vec::new(),
             delay: 0.0,
             delay_random: 0.0,
