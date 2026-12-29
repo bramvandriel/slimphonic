@@ -105,6 +105,7 @@ fn region_opcodes(r: &SfzRegion) -> Opcodes {
         amplitude,
         pan,
         width,
+        position,
         amp_veltrack
     );
     diff!(delay, delay_random, offset, offset_random);
@@ -184,6 +185,9 @@ fn region_opcodes(r: &SfzRegion) -> Opcodes {
     }
     for (stage, value) in AMPEG_STAGES.iter().zip(r.ampeg) {
         o.put_some(format_args!("ampeg_{stage}"), value);
+    }
+    for (stage, value) in AMPEG_STAGES.iter().zip(r.ampeg_vel2) {
+        o.put_if(format_args!("ampeg_vel2{stage}"), value, 0.0);
     }
     for (stage, value) in ["attack", "decay", "release"].iter().zip(r.ampeg_shape) {
         o.put_some(format_args!("ampeg_{stage}_shape"), value);

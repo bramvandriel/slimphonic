@@ -116,24 +116,6 @@ fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
     (sum[0] + sum[2]) + (sum[1] + sum[3])
 }
 
-fn velocity_gain(region: &Region, velocity: f32) -> f32 {
-    let amp = &region.amp;
-    let curve = amp
-        .velocity_curve
-        .as_ref()
-        .map_or(velocity * velocity, |t| {
-            let at = velocity.clamp(0.0, 1.0) * 127.0;
-            let i = (at as usize).min(126);
-            t[i] + (t[i + 1] - t[i]) * (at - i as f32)
-        });
-    let gain = amp.velocity_tracking.abs() * (1.0 - curve);
-    if amp.velocity_tracking < 0.0 {
-        gain
-    } else {
-        1.0 - gain
-    }
-}
-
 /// +3 dB, so that a centred stereo sound is 3 dB down, as a mono one is.
 const MAKEUP: f32 = 1.412_537_5;
 
@@ -201,7 +183,7 @@ impl Voice {
         // A controller's value is no velocity, unless it asks for the note's.
         let loudness = match origin {
             Origin::Controller if !region.previous_velocity => 1.0,
-            _ => velocity_gain(region, start.velocity),
+            _ => region.amp.velocity_gain(start.velocity),
         };
         let held_db = region.rt_decay * start.held as f32;
         let gain = decibel::db_to_gain(region.amp.gain_db - held_db) * loudness;

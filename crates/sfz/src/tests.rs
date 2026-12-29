@@ -858,7 +858,7 @@ fn every_field_group_survives_a_round_trip_with_non_default_values() {
          <region> sample=a.wav key=36 amplitude_oncc4=50 amplitude_curvecc4=8 cutoff2_oncc9=100
            eq2_gain_curvecc4=3 ampeg_release_oncc9=0.5 width_oncc4=20 tune_curvecc9=0",
         "<region> sample=a.wav lokey=36 hikey=40 pitch_keycenter=38 tune=-20 transpose=1 pan=-30
-           width=50 volume=-6 amplitude=50 pitch_keytrack=0 delay=0.01 delay_random=0.02
+           width=50 position=-40 ampeg_vel2decay=2 volume=-6 amplitude=50 pitch_keytrack=0 delay=0.01 delay_random=0.02
            offset=100 offset_random=20 end=999 region_label=Left tom
          <region> sample=b.wav key=40 end=-1 end=5
          <global> global_volume=-3 global_amplitude=90 <group> group_volume=2 group_label=Toms
@@ -1131,6 +1131,90 @@ fn an_instrument_becomes_the_engines_regions() {
     assert_eq!((controls[7], controls[10]), (1.0, 0.5));
     assert_eq!(controls[20], 0.5);
     assert!(region_engine::Bank::new(set.regions, &set.controls).is_ok());
+}
+
+#[test]
+fn the_engines_region_plays_the_level_pitch_and_velocity_the_opcodes_say() {
+    for text in [
+        "",
+        "volume=-6 amplitude=50 group_volume=2 global_amplitude=80 pan=-30 width=50 position=20",
+        "pitch_keycenter=38 tune=-20 transpose=1 pitch_keytrack=50",
+        // Not a negative `amp_veltrack`: the engine has it as sfizz does.
+        "pitch_keycenter=140 tune=5 amp_veltrack=0",
+        "amp_veltrack=40 amp_velcurve_64=0.9 amp_velcurve_10=0.1",
+    ] {
+        let i = parsed(&format!("<region> sample=a.wav {text}"));
+        let r = &i.regions[0];
+        let made = &crate::regions(&i).regions[0];
+        assert_eq!(made.amp.gain_db, r.gain_db(), "{text}");
+        assert_eq!(
+            (made.amp.pan, made.amp.width, made.amp.position),
+            (r.pan / 100.0, r.width / 100.0, r.position / 100.0),
+            "{text}"
+        );
+        let p = &made.pitch;
+        for key in [0, 38, 127] {
+            let cents = (key - i32::from(p.key_center)) as f32 * p.key_track + p.tune;
+            assert_eq!(cents, r.cents_for_key(key), "{text}, key {key}");
+        }
+        for v in [0, 1, 40, 64, 127] {
+            let gain = made.amp.velocity_gain(f32::from(v) / 127.0);
+            assert!(
+                (gain - r.velocity_gain(v)).abs() < 1e-6,
+                "{text}, velocity {v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_envelope_delay_and_offset_reach_the_engines_region() {
+    let i = parsed(
+        "<region> sample=a.wav ampeg_delay=0.1 ampeg_attack=0.2 ampeg_hold=0.3 ampeg_decay=0.4
+           ampeg_sustain=50 ampeg_release=0.6 ampeg_vel2delay=1 ampeg_vel2attack=2
+           ampeg_vel2hold=3 ampeg_vel2decay=4 ampeg_vel2sustain=-20 ampeg_vel2release=6
+           delay=0.01 delay_random=0.02 offset=100 offset_random=20
+         <region> sample=a.wav",
+    );
+    let set = crate::regions(&i);
+    let [a, b] = &set.regions[..] else { panic!() };
+    let list =
+        |s: &region_engine::Stages| [s.delay, s.attack, s.hold, s.decay, s.sustain, s.release];
+    assert_eq!(list(&a.eg.stages), [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    assert_eq!(list(&a.eg.velocity), [1.0, 2.0, 3.0, 4.0, -0.2, 6.0]);
+    assert_eq!((a.delay, a.delay_random, a.offset_random), (0.01, 0.02, 20));
+    assert_eq!(a.sound.frames, 100..u64::MAX);
+    let default = region_engine::Eg::default();
+    assert_eq!(list(&b.eg.stages), list(&default.stages));
+}
+
+#[test]
+fn a_loop_the_file_of_the_instrument_does_not_give_is_the_sound_files() {
+    use region_engine::LoopMode as Mode;
+    let i = parsed(
+        "<region> sample=a.wav
+         <region> sample=a.wav loop_start=10 loop_end=19 end=29 loop_crossfade=0.1
+         <region> sample=a.wav loop_mode=no_loop
+         <region> sample=a.wav trigger=release
+         <region> sample=a.wav loop_mode=loop_sustain loop_end=400",
+    );
+    let mut set = crate::regions(&i);
+    let made = |set: &crate::RegionSet, i: usize| {
+        let s = &set.regions[i].sound;
+        (s.loop_mode, s.loop_frames.clone())
+    };
+    let max = u64::MAX;
+    assert_eq!(made(&set, 0), (Mode::NoLoop, 0..max));
+    assert_eq!(made(&set, 1), (Mode::NoLoop, 10..20));
+    assert_eq!(set.regions[1].sound.frames, 0..30);
+    assert_eq!(set.regions[1].sound.loop_crossfade, 0.1);
+    assert_eq!(made(&set, 3), (Mode::OneShot, 0..max));
+    (0..5).for_each(|i| set.sound_read(i, 100..200));
+    assert_eq!(made(&set, 0), (Mode::Continuous, 100..200));
+    assert_eq!(made(&set, 1), (Mode::Continuous, 10..20));
+    assert_eq!(made(&set, 2), (Mode::NoLoop, 100..200));
+    assert_eq!(made(&set, 3), (Mode::Continuous, 100..200));
+    assert_eq!(made(&set, 4), (Mode::Sustain, 100..401));
 }
 
 #[test]

@@ -1,20 +1,21 @@
 //! The engine's regions of a parsed instrument, every condition filled in.
 
-use crate::{CcRange, OffMode, SfzInstrument, SfzRegion};
+use crate::{curve_at, CcRange, LoopMode, OffMode, SfzInstrument, SfzRegion, Trigger};
 use region_engine as engine;
 use std::collections::{BTreeMap, HashMap};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
+use std::sync::Arc;
 
 /// What [`regions`] made of an instrument.
 pub struct RegionSet<'a> {
     /// The source: region `i` below is made from `instrument.regions[i]`,
-    /// which holds what the engine does not take (gain, pitch, envelope,
-    /// filter, loop). Its `cc_labels` and `key_labels` name controllers and
-    /// keys, its `unsupported` what is not played.
+    /// which holds what the engine does not take (filter, EQ, LFOs). Its
+    /// `cc_labels` and `key_labels` name controllers and keys, its
+    /// `unsupported` what is not played.
     pub instrument: &'a SfzInstrument,
     /// A region without a sample or with `end=-1` has no key and no
-    /// controller, so nothing starts it. `Sound::frames` is left empty: it
-    /// takes the sound's length.
+    /// controller, so nothing starts it. A `Sound`'s end of `u64::MAX` is
+    /// the sound's own; [`RegionSet::sound_read`] fills in its loop.
     pub regions: Vec<engine::Region>,
     /// The sample names `Sound::index` counts, each once.
     pub sounds: Vec<&'a str>,
@@ -22,6 +23,26 @@ pub struct RegionSet<'a> {
     pub controls: Vec<(u16, f32)>,
     /// The `sw_label` of a key switch.
     pub switch_labels: BTreeMap<u8, &'a str>,
+}
+
+impl RegionSet<'_> {
+    /// Region `i`'s sound file has been read and has `file_loop` (end
+    /// outside): the loader calls it for each region with loop points in its
+    /// file, before `Bank::new`. What the SFZ says wins; loop points without
+    /// a `loop_mode` mean a continuous loop.
+    pub fn sound_read(&mut self, i: usize, file_loop: Range<u64>) {
+        let said = &self.instrument.regions[i];
+        let sound = &mut self.regions[i].sound;
+        if said.loop_start.is_none() {
+            sound.loop_frames.start = file_loop.start;
+        }
+        if said.loop_end.is_none() {
+            sound.loop_frames.end = file_loop.end;
+        }
+        if said.loop_mode.is_none() {
+            sound.loop_mode = engine::LoopMode::Continuous;
+        }
+    }
 }
 
 /// `instrument`'s regions for the engine.
@@ -146,6 +167,89 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         sustain_lo: r.sustain_lo / 127.0,
         sostenuto: r.sostenuto_sw,
         rt_decay: r.rt_decay,
+        sound: sound_of(r),
+        amp: amp_of(r),
+        pitch: pitch_of(r),
+        eg: eg_of(r),
+        delay: r.delay,
+        delay_random: r.delay_random,
+        offset_random: r.offset_random,
         ..engine::Region::default()
+    }
+}
+
+fn sound_of(r: &SfzRegion) -> engine::Sound {
+    let release = matches!(r.trigger, Trigger::Release | Trigger::ReleaseKey);
+    let unsaid = if release {
+        engine::LoopMode::OneShot
+    } else {
+        engine::LoopMode::NoLoop
+    };
+    // The file names the last frame, the engine the one after it.
+    let after = |frame: Option<u64>| frame.map_or(u64::MAX, |f| f.saturating_add(1));
+    engine::Sound {
+        index: 0,
+        frames: r.offset..after(r.end),
+        loop_mode: match r.loop_mode {
+            None => unsaid,
+            Some(LoopMode::NoLoop) => engine::LoopMode::NoLoop,
+            Some(LoopMode::OneShot) => engine::LoopMode::OneShot,
+            Some(LoopMode::Continuous) => engine::LoopMode::Continuous,
+            Some(LoopMode::Sustain) => engine::LoopMode::Sustain,
+        },
+        loop_frames: r.loop_start.unwrap_or(0)..after(r.loop_end),
+        loop_crossfade: r.loop_crossfade,
+    }
+}
+
+fn amp_of(r: &SfzRegion) -> engine::Amp {
+    let velocity_curve = (!r.amp_velcurve.is_empty())
+        .then(|| std::array::from_fn(|v| curve_at(&r.amp_velcurve, v as u8)))
+        .map(Arc::new);
+    engine::Amp {
+        gain_db: r.gain_db(),
+        pan: r.pan / 100.0,
+        width: r.width / 100.0,
+        position: r.position / 100.0,
+        velocity_tracking: (r.amp_veltrack / 100.0).clamp(-1.0, 1.0),
+        velocity_curve,
+    }
+}
+
+fn pitch_of(r: &SfzRegion) -> engine::Pitch {
+    // SFZ's default centre is 60 whatever the key range.
+    let said = r.pitch_keycenter.unwrap_or(60);
+    let key_center = said.clamp(0, 127) as u8;
+    // A centre the engine has no key for moves into the tune.
+    let beyond = f64::from(key_center) - f64::from(said);
+    engine::Pitch {
+        key_center,
+        key_track: r.pitch_keytrack,
+        tune: r.tune + r.transpose * 100.0 + beyond as f32 * r.pitch_keytrack,
+    }
+}
+
+fn eg_of(r: &SfzRegion) -> engine::Eg {
+    let d = engine::Eg::default();
+    let [delay, attack, hold, decay, sustain, release] = r.ampeg;
+    let [vdelay, vattack, vhold, vdecay, vsustain, vrelease] = r.ampeg_vel2;
+    engine::Eg {
+        stages: engine::Stages {
+            delay: delay.unwrap_or(d.stages.delay),
+            attack: attack.unwrap_or(d.stages.attack),
+            hold: hold.unwrap_or(d.stages.hold),
+            decay: decay.unwrap_or(d.stages.decay),
+            sustain: sustain.map_or(d.stages.sustain, |s| s / 100.0),
+            release: release.unwrap_or(d.stages.release),
+        },
+        velocity: engine::Stages {
+            delay: vdelay,
+            attack: vattack,
+            hold: vhold,
+            decay: vdecay,
+            sustain: vsustain / 100.0,
+            release: vrelease,
+        },
+        depth: d.depth,
     }
 }

@@ -55,6 +55,24 @@ pub struct Amp {
     pub velocity_curve: Option<Arc<[f32; 128]>>,
 }
 
+impl Amp {
+    /// The gain a velocity of 0 to 1 plays at.
+    pub fn velocity_gain(&self, velocity: f32) -> f32 {
+        let squared = velocity * velocity;
+        let curve = self.velocity_curve.as_ref().map_or(squared, |t| {
+            let at = velocity.clamp(0.0, 1.0) * 127.0;
+            let i = (at as usize).min(126);
+            t[i] + (t[i + 1] - t[i]) * (at - i as f32)
+        });
+        let gain = self.velocity_tracking.abs() * (1.0 - curve);
+        if self.velocity_tracking < 0.0 {
+            gain
+        } else {
+            1.0 - gain
+        }
+    }
+}
+
 impl Default for Amp {
     fn default() -> Self {
         Amp {

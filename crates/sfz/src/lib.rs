@@ -121,6 +121,8 @@ pub struct SfzRegion {
     pub pan: f32,
     /// Stereo width in percent: 100 as recorded, 0 mono, -100 swapped.
     pub width: f32,
+    /// Where a stereo sound stands, `-100..=100`.
+    pub position: f32,
     /// Percent, `-100..=100`.
     pub amp_veltrack: f32,
     /// `amp_velcurve_N` points, `(velocity, gain 0..1)`, sorted.
@@ -146,6 +148,8 @@ pub struct SfzRegion {
     /// The amplitude envelope's `ampeg_*` opcodes in SFZ units (seconds;
     /// sustain in percent), `None` where the file gives none.
     pub ampeg: [Option<f32>; 6],
+    /// `ampeg_vel2*`: what velocity 127 adds to each stage, in the same units.
+    pub ampeg_vel2: [f32; 6],
     /// The two filters (`fil_*`, `cutoff`, `resonance`; `fil2_*`,
     /// `cutoff2`, `resonance2`) and the three EQ bands (`eq1_*`..`eq3_*`).
     pub filters: [SfzFilter; 2],
@@ -336,6 +340,7 @@ impl Default for SfzRegion {
             amplitude: 100.0,
             pan: 0.0,
             width: 100.0,
+            position: 0.0,
             amp_veltrack: 100.0,
             amp_velcurve: Vec::new(),
             delay: 0.0,
@@ -349,6 +354,7 @@ impl Default for SfzRegion {
             header_volume_db: [0.0; 3],
             header_amplitude: [100.0; 3],
             ampeg: [None; 6],
+            ampeg_vel2: [0.0; 6],
             ampeg_shape: [None; 3],
             filters: [SfzFilter::default(); 2],
             eq: [SfzEq::new(50.0), SfzEq::new(500.0), SfzEq::new(5_000.0)],
@@ -1151,6 +1157,7 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "amplitude" => r.amplitude = f().unwrap_or(100.0),
         "pan" => r.pan = f().unwrap_or(0.0).clamp(-100.0, 100.0),
         "width" => r.width = f().unwrap_or(100.0).clamp(-100.0, 100.0),
+        "position" => r.position = f().unwrap_or(0.0).clamp(-100.0, 100.0),
         "amp_veltrack" => r.amp_veltrack = f().unwrap_or(100.0),
         "offset" => r.offset = v.parse().unwrap_or(0),
         "delay" => r.delay = f().unwrap_or(0.0).max(0.0),
@@ -1169,6 +1176,13 @@ fn apply_opcode(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         _ if k.starts_with("ampeg_") && AMPEG_STAGES.contains(&&k[6..]) => {
             let stage = AMPEG_STAGES.iter().position(|s| *s == &k[6..]).unwrap();
             r.ampeg[stage] = f();
+        }
+        _ if k
+            .strip_prefix("ampeg_vel2")
+            .is_some_and(|stage| AMPEG_STAGES.contains(&stage)) =>
+        {
+            let stage = AMPEG_STAGES.iter().position(|s| *s == &k[10..]).unwrap();
+            r.ampeg_vel2[stage] = f().unwrap_or(0.0);
         }
         // Applied global first, so the nearest header's label stays.
         "group_label" | "master_label" | "global_label" => r.group_label = Some(v.to_string()),
