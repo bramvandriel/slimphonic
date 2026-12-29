@@ -1420,6 +1420,15 @@ fn tone_starts_moves_and_opens_without_a_step() {
         let step = largest_step(&out[4_000..]);
         assert!(step < 0.012, "{from} to {to}: {step}");
     }
+    // From silence the first frame of a note is filtered too.
+    let first = |tone| {
+        let mut e = engine(vec![looped(1_000, |_| {})], flat(0.5));
+        e.set_tone(tone);
+        on(&mut e, 0, 60, 1);
+        render(&mut e, 1).0[0]
+    };
+    let (open, closed) = (first(20_000.0), first(1_000.0));
+    assert!(closed < 0.9 * open, "{closed} of {open}");
 }
 
 #[test]

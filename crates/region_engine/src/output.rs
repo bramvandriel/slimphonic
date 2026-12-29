@@ -19,6 +19,9 @@ pub(crate) struct Output {
     tone: LinearRamp,
     /// Tone's low pass, none while it is open.
     filter: Option<VoiceFilter>,
+    /// The input frame before, kept while Tone is open: what a filter that
+    /// closes under a sound starts from, silence after a rest.
+    last: (f32, f32),
     /// The frame in the cell.
     phase: usize,
 }
@@ -31,6 +34,7 @@ impl Output {
             level: LinearRamp::at_rest(1.0, frames),
             tone: LinearRamp::at_rest(OPEN_HZ.log2(), frames),
             filter: None,
+            last: (0.0, 0.0),
             phase: 0,
         }
     }
@@ -59,9 +63,9 @@ impl Output {
         self.tone.retarget(cutoff.log2());
     }
 
-    /// Drops the filter's ring.
+    /// Drops the filter's ring and what it would start from.
     pub fn rest(&mut self) {
-        (self.filter, self.phase) = (None, 0);
+        (self.filter, self.last, self.phase) = (None, (0.0, 0.0), 0);
     }
 
     pub fn ringing(&self) -> bool {
@@ -78,6 +82,7 @@ impl Output {
                 self.tone_frame(l, r);
             } else {
                 self.rest();
+                self.last = (*l, *r);
             }
             if !self.level.settled() || self.level.target() != 1.0 {
                 let gain = self.level.tick();
@@ -100,7 +105,7 @@ impl Output {
                 filter.head_for(to, CELL);
             } else {
                 let mut filter = VoiceFilter::at(to, 1);
-                filter.prime(*l, *r);
+                filter.prime(self.last.0, self.last.1);
                 self.filter = Some(filter);
             }
         }
