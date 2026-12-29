@@ -121,7 +121,6 @@ fn mid_block_events_match_a_block_split_at_their_frames() {
         TimedEvent::On(10, 69, 0.8),
         TimedEvent::Param(40, params::LEVEL, -6.0),
         TimedEvent::Midi(70, 0xB0, 11, 100),
-        TimedEvent::Param(90, params::TONE, 0.3),
         TimedEvent::Off(130, 69),
         TimedEvent::On(200, 81, 0.5),
     ];
@@ -221,7 +220,6 @@ fn a_loaded_instrument_plays_without_allocating() {
         TimedEvent::On(0, 69, 0.9),
         TimedEvent::Midi(20, 0xB0, 11, 90),
         TimedEvent::Param(40, params::CC_BASE + 7, 0.5),
-        TimedEvent::Param(60, params::TONE, 0.5),
         TimedEvent::Off(100, 69),
     ];
     let list = clap_test_host::EventList::new(&events);

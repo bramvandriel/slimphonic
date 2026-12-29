@@ -6,9 +6,7 @@ use clap_plugin_support::{parse_leading_number, ParamSpec};
 /// Times the file's envelope times, stored as the power of ten: -1..1 is x 0.1 to x 10.
 pub(crate) const ATTACK: u32 = 0;
 pub(crate) const RELEASE: u32 = 1;
-/// The low pass after the voices; 1 is open.
-pub(crate) const TONE: u32 = 2;
-// 3 is Tune, in cents.
+// 2 is Tone, a low pass after the voices (1 is open); 3 is Tune, in cents.
 /// dB.
 pub(crate) const LEVEL: u32 = 4;
 const KNOBS: u32 = 5;

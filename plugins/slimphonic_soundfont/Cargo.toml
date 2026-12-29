@@ -12,7 +12,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 audio_decode = { path = "../../crates/audio_decode" }
-biquad = { path = "../../crates/biquad" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }

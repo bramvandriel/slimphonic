@@ -141,7 +141,7 @@ pub(crate) fn load(
         switches: switches.into_iter().collect(),
         keys,
         missing,
-        unsupported: needs.instrument.unsupported.clone(),
+        unsupported: set.unsupported,
         bytes: sounds.iter().map(|s| s.bytes() as u64).sum(),
         release_secs,
     };

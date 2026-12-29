@@ -6,7 +6,6 @@
 
 use crate::params;
 use crate::Shared;
-use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_SLEEP};
 use clap_plugin_support::{
     event_walk, host_transport, is_quiet, port_channels, stereo_slices_mut, NoteEvent, NoteMatch,
@@ -21,14 +20,8 @@ const CC_SOUND_OFF: u8 = 120;
 const CC_RESET: u8 = 121;
 const CC_NOTES_OFF: u8 = 123;
 
-/// Tone's cutoff: 200 Hz at 0, 20 kHz just short of open.
-fn tone_hz(tone: f64) -> f32 {
-    (200.0 * 100f64.powf(tone)) as f32
-}
-
 pub(crate) struct AudioState {
     pub(crate) engine: Option<Engine>,
-    sample_rate: f32,
     /// Per controller, the parameter's value last given to the engine.
     seen: [f32; 128],
     /// The engine's controller values at load.
@@ -40,15 +33,12 @@ pub(crate) struct AudioState {
     playing: bool,
     gain: f64,
     gain_coeff: f64,
-    tone: f64,
-    filter: [Biquad; 2],
 }
 
 impl AudioState {
     pub(crate) fn new() -> Self {
         Self {
             engine: None,
-            sample_rate: 48_000.0,
             seen: [0.0; 128],
             initial: [0.0; 128],
             midi_moved: 0,
@@ -56,17 +46,13 @@ impl AudioState {
             playing: false,
             gain: 1.0,
             gain_coeff: 1.0,
-            tone: 1.0,
-            filter: std::array::from_fn(|_| Biquad::new(BiquadCoeffs::default())),
         }
     }
 
     /// Main thread, after `engine` is in (with `initial` its controllers) or has its new rate.
     pub(crate) fn activate(&mut self, shared: &Shared, sample_rate: f32, initial: [f32; 128]) {
-        self.sample_rate = sample_rate;
         self.gain_coeff = smoothing::one_pole_gain_secs(LEVEL_GLIDE_SECS, f64::from(sample_rate));
         self.initial = initial;
-        self.tone = 1.0;
         self.reset(shared);
     }
 
@@ -80,7 +66,6 @@ impl AudioState {
         // What a controller's change just started has not sounded: gone without a fade.
         self.send(Event::AllSoundOff);
         self.gain = db_to_gain_f64(value(shared, params::LEVEL));
-        self.filter.iter_mut().for_each(Biquad::reset);
     }
 
     fn send(&mut self, event: Event) {
@@ -102,7 +87,6 @@ impl AudioState {
                 self.controller(cc, value);
             }
         }
-        self.set_tone(value(shared, params::TONE));
     }
 
     /// The controllers MIDI moved go back to their parameters.
@@ -115,27 +99,6 @@ impl AudioState {
         }
     }
 
-    fn set_tone(&mut self, tone: f64) {
-        if tone == self.tone {
-            return;
-        }
-        self.tone = tone;
-        if tone >= 1.0 {
-            self.filter.iter_mut().for_each(Biquad::reset);
-            return;
-        }
-        let coeffs = BiquadCoeffs::from_params(
-            &FilterParams {
-                kind: FilterKind::LowPass,
-                freq_hz: tone_hz(tone).min(0.45 * self.sample_rate),
-                gain_db: 0.0,
-                q: BUTTERWORTH_Q,
-            },
-            self.sample_rate,
-        );
-        self.filter.iter_mut().for_each(|f| f.set_coeffs(coeffs));
-    }
-
     fn render(&mut self, shared: &Shared, left: &mut [f32], right: &mut [f32]) {
         let Some(engine) = &mut self.engine else {
             left.fill(0.0);
@@ -143,11 +106,6 @@ impl AudioState {
             return;
         };
         engine.render(left, right);
-        if self.tone < 1.0 {
-            for (filter, side) in self.filter.iter_mut().zip([&mut *left, &mut *right]) {
-                side.iter_mut().for_each(|s| *s = filter.process(*s));
-            }
-        }
         let target = db_to_gain_f64(value(shared, params::LEVEL));
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let step = target - self.gain;
@@ -190,8 +148,6 @@ impl AudioState {
                             if let Some(cc) = params::cc_of(id) {
                                 self.seen[usize::from(cc)] = v as f32;
                                 self.controller(u16::from(cc), v as f32);
-                            } else if id == params::TONE {
-                                self.set_tone(v);
                             }
                         }
                     }

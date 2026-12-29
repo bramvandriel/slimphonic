@@ -2,7 +2,7 @@
 //! `crates/sfz` and `crates/region_engine`, in any host. `load.rs` turns the path into an engine,
 //! `process.rs` is the audio half, `state.rs` what a project keeps, `params.rs` the parameters:
 //! Attack, Release, Tone, Tune, Level and one per MIDI controller, hidden until the file names
-//! it. Attack, Release and Tune are stored but not heard: the engine has no such factor yet.
+//! it. Attack, Release, Tone and Tune are stored but not heard: the engine has no setter yet.
 //!
 //! The sounds load in `activate`; a state with another path asks for a restart.
 //!
