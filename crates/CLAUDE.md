@@ -65,7 +65,7 @@ look, not one large file.
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
 | `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched by a follower whose make-up is computed every 32 frames and ramped between (a block split anywhere gives the same bits). The Drum Kit's and the Transient Shaper's user; the Slim Piano's Drive is not this. |
-| `crates/wav_meta/` | A WAV's own metadata: a RIFF chunk walker (`riff::chunks`), the `smpl` root note, fine tune and loop, the `acid` tempo and beats, read defensively (`read`). |
+| `crates/wav_meta/` | A WAV's own metadata: a RIFF chunk walker (`riff::chunks`), the `smpl` root note, fine tune and loop, the `acid` tempo and beats, read defensively (`read`); of a FLAC, the `smpl` chunk kept in its `riff` application blocks. |
 | `crates/wav_writer/` | WAV writing: 32-bit float (header, one-shot `write_wav_f32`, the crash-safe streaming `WavFile`) and 16/24-bit PCM with `LIST/INFO` tags (`write_wav_pcm`, `PcmWavFile`). |
 | `crates/waveform_scale/` | The vertical display law of every waveform the app draws (`Scale`: square root by default, linear, dB; `height`, `signed`); `DEFAULT` is the one line that reverts them all. |
 | `crates/waveshaping/` | The Saturation plugin's waveshapers with first-order ADAA antialiasing (`Waveshaper`, `Adaa`); the Slim Piano's Drive is `SoftClipCubic` through `Adaa` too. |
@@ -585,7 +585,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `physmod_core` and `dither` still carry private ones.
 - `wav_meta` — `riff::chunks` is the one top-level chunk walker (`wav_writer`
   and the freeze header read use it); `read` returns `WavMeta` with the
-  `smpl`/`acid` data and warning lines, never panics on crafted bytes.
+  `smpl`/`acid` data and warning lines (for a FLAC its `STREAMINFO` and the
+  `smpl` chunk `flac --keep-foreign-metadata` kept), never panics on crafted bytes.
 - `wav_writer` — float WAV output: `write_wav_f32` (one shot),
   `copy_float_wav_with_tags` and `PcmWavFile::create_float` (tags go
   before `data`: symphonia ignores a `LIST` after it), and

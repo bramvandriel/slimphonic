@@ -1,7 +1,9 @@
 //! A WAV file's own metadata: the `smpl` chunk (root note, fine tune, loop)
-//! and the `acid` chunk (tempo, beats, one-shot flag), read defensively.
+//! and the `acid` chunk (tempo, beats, one-shot flag), read defensively. A
+//! FLAC file answers with the `smpl` chunk it kept from its WAV.
 //! Nothing here decodes audio and nothing panics on crafted bytes.
 
+mod flac;
 pub mod riff;
 
 use std::io::{Read, Seek, SeekFrom};
@@ -52,6 +54,7 @@ const SMPL_LOOP: usize = 24;
 const ACID_LEN: usize = 24;
 /// Chunks of metadata are tiny; a bigger one is not read.
 const MAX_META_CHUNK: u32 = 1 << 20;
+const CUT_SHORT: &str = "the file's chunk list is cut short";
 
 fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
@@ -61,13 +64,18 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
 }
 
 /// Reads `path`'s format, length and sampler metadata. An error means not a
-/// readable WAV; odd metadata is a warning, never an error.
+/// readable WAV or FLAC; odd metadata is a warning, never an error.
 pub fn read(path: &Path) -> Result<WavMeta, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("cannot be opened: {e}"))?;
     read_from(&mut file).map_err(|e| e.to_string())
 }
 
 pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> {
+    let mut magic = [0u8; 4];
+    r.seek(SeekFrom::Start(0))?;
+    if r.read_exact(&mut magic).is_ok() && &magic == b"fLaC" {
+        return flac::read(r);
+    }
     let found = riff::chunks(r)?;
     let mut meta = WavMeta::default();
     if let Some(fmt) = found.find(b"fmt ").filter(|c| c.size >= 16) {
@@ -85,24 +93,27 @@ pub fn read_from<R: Read + Seek>(r: &mut R) -> Result<WavMeta, riff::RiffError> 
         }
     }
     if found.truncated {
-        meta.warnings
-            .push("the file's chunk list is cut short".to_string());
+        meta.warnings.push(CUT_SHORT.to_string());
     }
     if let Some(c) = found.find(b"smpl") {
-        let Some(b) = payload(r, c)? else {
-            meta.warnings.push(too_large("sampler"));
-            return acid_then(r, &found, meta);
-        };
-        meta.smpl = parse_smpl(&b);
-        if meta.smpl.is_none() {
-            meta.warnings
-                .push("its sampler chunk is too short to read".to_string());
-        }
-        if let Some(loop_issue) = loop_issue(&b, &mut meta) {
-            meta.warnings.push(loop_issue);
+        match payload(r, c)? {
+            Some(b) => add_smpl(&mut meta, &b),
+            None => meta.warnings.push(too_large("sampler")),
         }
     }
     acid_then(r, &found, meta)
+}
+
+/// Takes the root, fine tune and loop from the bytes of a `smpl` chunk.
+fn add_smpl(meta: &mut WavMeta, b: &[u8]) {
+    meta.smpl = parse_smpl(b);
+    if meta.smpl.is_none() {
+        meta.warnings
+            .push("its sampler chunk is too short to read".to_string());
+    }
+    if let Some(issue) = loop_issue(b, meta) {
+        meta.warnings.push(issue);
+    }
 }
 
 /// Reads the `acid` chunk into `meta`, the last step of `read_from`.
@@ -402,6 +413,65 @@ mod tests {
                 }
                 let _ = parse(bytes);
             }
+        }
+    }
+
+    /// A FLAC file of mono 16-bit `frames` whose `APPLICATION` blocks hold
+    /// `chunks`, metadata only.
+    fn flac(frames: u64, chunks: &[Vec<u8>]) -> Vec<u8> {
+        let block = |kind: u8, body: &[u8]| {
+            let mut v = (body.len() as u32).to_be_bytes().to_vec();
+            v[0] = kind;
+            v.extend_from_slice(body);
+            v
+        };
+        let mut info = [0u8; 34];
+        let packed = (48_000u64 << 44) | (15 << 36) | frames;
+        info[10..18].copy_from_slice(&packed.to_be_bytes());
+        let mut v = b"fLaC".to_vec();
+        v.extend(block(0, &info));
+        for c in chunks {
+            v.extend(block(2, &[b"riff".as_slice(), c].concat()));
+        }
+        v.extend(block(0x80 | 1, &[0; 8]));
+        v
+    }
+
+    #[test]
+    fn a_flac_answers_with_the_loop_of_the_chunk_it_kept() {
+        let kept = [fmt_chunk(), smpl(65, 0, Some((100, 900)))];
+        let m = parse(flac(1000, &kept)).unwrap();
+        assert_eq!((m.frames, m.sample_rate, m.block_align), (1000, 48_000, 2));
+        let s = m.smpl.unwrap();
+        assert_eq!((s.unity_note, s.loop_frames), (65, Some((100, 900))));
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+
+        let m = parse(flac(1000, &[fmt_chunk()])).unwrap();
+        assert_eq!((m.frames, m.smpl, m.warnings.len()), (1000, None, 0));
+    }
+
+    #[test]
+    fn a_flac_that_lies_about_a_length_is_a_warning_not_a_panic() {
+        // The chunk claims far more than its block holds.
+        let mut long = smpl(60, 0, Some((100, 900)));
+        long[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let m = parse(flac(1000, &[long])).unwrap();
+        assert_eq!(m.smpl.unwrap().loop_frames, Some((100, 900)));
+        assert_eq!(m.warnings, [CUT_SHORT]);
+
+        let good = flac(1000, &[smpl(60, 0, Some((100, 900)))]);
+        for cut in 4..good.len() {
+            let m = parse(good[..cut].to_vec()).unwrap();
+            assert_eq!(m.warnings, [CUT_SHORT], "cut at {cut}");
+        }
+        let mut rng = xorshift::XorShift64Star::new(13);
+        for _ in 0..2000 {
+            let mut bytes = good.clone();
+            for _ in 0..1 + rng.next_below(8) {
+                let i = rng.next_below(bytes.len() as u32) as usize;
+                bytes[i] = rng.next_below(256) as u8;
+            }
+            let _ = parse(bytes);
         }
     }
 
