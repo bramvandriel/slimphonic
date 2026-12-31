@@ -143,6 +143,11 @@
     "strength_inactive": "Strength works with Grid assist on",
     "latch": "Notes stay held after you let go, until you play the next ones"
   },
+  "tutorial": {
+    "has_voice_over": "This song has a voice-over track",
+    "record_hint": "Record the whole screen with your own recorder. Do not add this webcam there as well.",
+    "muted_hint": "The voice-over track is muted, so viewers do not hear you twice. It still records."
+  },
   "loudness": {
     "lufs": "Short-term loudness over 3 s. Click for peak dB, then dB(A).",
     "peak": "Peak level, right now. Click for dB(A), then LUFS.",

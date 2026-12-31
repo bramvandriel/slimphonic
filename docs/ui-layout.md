@@ -97,6 +97,15 @@ conversation, not ad hoc descriptions like "the left panel":
   Grid assist pill with the Top menu's grid beside it, read-only ("Grid 1/4"); Strength, a knob
   0..100 % with its value, inactive while Grid assist is off; a Latch pill. Grid assist and
   Strength are saved per machine, Latch starts off.
+  **Tutorial mode** sits in Settings > "Tutorial mode…" (`ui/tutorial_ui.rs`), a modal: Webcam (a
+  dropdown, asked for at each opening: "Looking for webcams…", "No webcam found", "The system does
+  not allow access to the webcam", a kept one that is gone "{name} (not connected)"); Microphone
+  (the interfaces' picks as the Recording dialog names them) with the voice-over track's level
+  beside it; "Add voice-over track" (a muted Recording track "Voice-over" at the end, one undo
+  step; greyed while the song has one on that input); the "Tutorial mode" pill, lit while on,
+  greyed without a webcam; two weak lines about the screen recorder and the muted track; Close (or
+  Escape), which leaves the mode as it is. The webcam and microphone are kept in `settings.json`;
+  the mode is off at every start.
 - **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full
   width, 22px, directly below the Top menu. Transient feedback only: one
   notice (`SlimphonicApp::status`, `app_state::StatusLine`) with a severity.

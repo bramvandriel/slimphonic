@@ -71,6 +71,8 @@ Paths are relative to `src/`.
 | `ui/welcome_dialog.rs` | The welcome screen (at start, and Settings > Welcome screen…): Get ready, Start, the window map with six steps, the keyboard line, Try it here; view in, `WelcomeAction` out. |
 | `ui/welcome_dialog/tests.rs` | Test-only: it fits, what each button gives, what is left out, what closes it. |
 | `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
+| `ui/tutorial_ui.rs` | The Tutorial mode dialog (Settings > Tutorial mode…): Webcam (listed off the GUI thread at each opening) and Microphone (`input_source_ui::interface_picks`) dropdowns, the voice-over track's level, "Add voice-over track" (a muted Recording track, one undo step) and the mode's pill; `TutorialView` in, one `TutorialAction` out; the choices are kept in settings.json. |
+| `ui/tutorial_ui/tests.rs` | Test-only: the dialog on a fake microphone and camera listing: the voice-over track records muted and shares the mic, the choices survive and the mode does not, the webcam box's texts, the pills. |
 | `ui/mixer/reference_strip.rs` | The Mixer's rows of one `track_layout::Segment` (`draw_mixer_segment`, the song's and the pinned Reference strip above Master). |
 | `ui/mixer/reference_strip_tests.rs` | Test-only: the strip's Gain and Pan knobs, no connector and no cable, its place on Master. |
 | `ui/mixer/endpoint_click_tests.rs` | Test-only: the Mixer's connector clicks, the Master connector's menu, the eraser on ropes, the rope plugs and the MIDI track's empty row. |

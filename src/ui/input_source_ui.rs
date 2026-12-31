@@ -531,6 +531,34 @@ struct DevicePick<'a> {
     channels: InputChannels,
 }
 
+/// One input of an audio interface, as a flat list names it.
+pub(crate) struct MicPick {
+    /// "Device, pick", from the tree's own names.
+    pub label: String,
+    pub source: InputSource,
+    pub channel_label: String,
+    pub channels: InputChannels,
+}
+
+/// The picks under the tree's "Audio interfaces", in its order.
+pub(crate) fn interface_picks(sources: &[InputSource]) -> Vec<MicPick> {
+    let interfaces = sources
+        .iter()
+        .filter(|s| s.kind == InputSourceKind::Interface)
+        .collect();
+    let groups = device_groups(interfaces);
+    let mut picks = Vec::new();
+    for (group, device) in groups.iter().zip(unique_labels(&groups)) {
+        picks.extend(device_picks(group, None).into_iter().map(|pick| MicPick {
+            label: format!("{device}, {}", pick.label),
+            source: pick.source.clone(),
+            channel_label: pick.channel_label,
+            channels: pick.channels,
+        }));
+    }
+    picks
+}
+
 /// A device's picks. A lone source offers `channel_picks`. A card with several sources offers
 /// one row per source named by its port ("Mic In 1L"): the one-channel sources first, then
 /// the wider ones, each in id order (the system numbers the inputs in its ids). A wider source

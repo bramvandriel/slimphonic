@@ -78,6 +78,6 @@ pub(crate) use track_view::TrackView;
 pub(crate) use tracks_view::{ClipsInFlight, TracksView};
 #[cfg(test)]
 pub(crate) use tutorial::Fade;
-pub(crate) use tutorial::Tutorial;
+pub(crate) use tutorial::{CameraListing, MicChoice, Tutorial};
 pub(crate) use undo_state::{UndoMark, UndoState};
 pub(crate) use written_files::WrittenFiles;

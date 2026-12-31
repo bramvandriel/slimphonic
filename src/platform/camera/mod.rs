@@ -29,8 +29,7 @@ const RATE: u32 = 30;
 /// The longest one read waits, so a dropped camera is closed soon.
 const READ_WAIT: Duration = Duration::from_millis(200);
 
-#[allow(dead_code)] // until the Tutorial mode dialog lists them
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CameraInfo {
     /// Stays the same after a restart as far as the system allows.
     pub(crate) id: String,
@@ -109,7 +108,6 @@ pub(crate) struct Camera {
 }
 
 /// The cameras there are, listed on a thread of their own and received when done.
-#[allow(dead_code)] // until the Tutorial mode dialog lists them
 pub(crate) fn cameras(
     wake: impl Fn() + Send + 'static,
 ) -> mpsc::Receiver<Result<Vec<CameraInfo>, Failure>> {

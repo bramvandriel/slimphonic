@@ -85,6 +85,8 @@ pub(crate) struct Dialogs {
     pub(crate) save_version: Option<String>,
     /// The Collaboration dialog's name while it is open (`draw_collaboration_dialog`).
     pub(crate) person_name: Option<String>,
+    /// The Tutorial mode dialog while it is open (`ui/tutorial_ui.rs`).
+    pub(crate) tutorial: Option<ui::tutorial_ui::TutorialDialog>,
     /// Slow GUI-thread work waiting for its busy cursor to show first (`app_busy.rs`).
     pub(crate) busy: super::Busy,
 }
@@ -106,6 +108,7 @@ impl Dialogs {
             missing_plugins: None,
             gone: Default::default(),
             welcome: None,
+            tutorial: None,
             about: None,
             last_crash: None,
             versions: None,

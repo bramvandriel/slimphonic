@@ -749,6 +749,11 @@ impl SlimphonicApp {
                 self.dialogs.person_name = Some(crate::settings::person_name());
                 ui.close();
             }
+            // not a pill: menu entry
+            if ui.button("Tutorial mode…").clicked() {
+                self.open_tutorial_dialog();
+                ui.close();
+            }
             if let Some(step) = crate::ui::ui_scale::menu(ui) {
                 if let Err(e) = crate::settings::save_ui_scale(step) {
                     self.status

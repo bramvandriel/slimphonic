@@ -104,7 +104,7 @@ pub fn feedback_risk_message(source: &InputSource) -> Option<String> {
 
 /// Which raw channel(s) of a source a binding actually uses, as 0-based
 /// indices into its interleaved stream.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum InputChannels {
     Mono(u8),
     Stereo(u8, u8),

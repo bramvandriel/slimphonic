@@ -4833,3 +4833,16 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   is not lost. No wastebasket: a folder is beyond what the Windows Recycle Bin code can guard.
 - **Not handled:** the official Windows installer's `%ProgramData%\Surge XT` is read before ours;
   our copy is then unused, not harmful.
+
+## Tutorial mode (`plans/20261231.TutorialMode.md`, 2026-12-31)
+
+- **The ask** (Bram): the teacher visible inside Slimphonic's own window, so any screen recorder
+  films picture and program in one go. Slimphonic records no video and no screen.
+- **Decided:** the picture is not mirrored; no screen recording, key display, click effects or
+  ducking (the recorder does these, or nobody asked); no new audio code: the voice-over is an
+  ordinary Recording track, muted so viewers do not hear the voice twice; the mode is off at
+  every start, the choices are kept.
+- **Shipped:** `platform/camera` (one wrapper, a backend per system, its own thread nothing waits
+  for), the wider Mixer with the picture over Master that fades from the pointer, and the Settings
+  dialog with the voice-over track.
+- **Not proven:** the Mac, which also has no microphone input yet.

@@ -1,8 +1,56 @@
 //! Tutorial mode: the webcam whose picture lies over the Mixer's Master part, the texture it is
-//! drawn from and its fade. Never saved, and no song touches it: every start has it off.
+//! drawn from and its fade. Never saved, and no song touches it: every start has it off. The
+//! dialog's choices (`CameraInfo`, `MicChoice`) are kept in settings.json.
 
-use crate::platform::camera::{Camera, Failure, State};
+use crate::audio_input::InputChannels;
+use crate::platform::camera::{Camera, CameraInfo, Failure, State};
 use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::sync::mpsc::Receiver;
+
+/// The webcams there are, received once the listing has answered.
+pub(crate) type CameraListing = Receiver<Result<Vec<CameraInfo>, Failure>>;
+
+/// The microphone picked for the voice-over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct MicChoice {
+    pub(crate) source: String,
+    /// As the dialog listed it, to name it while it is not there.
+    pub(crate) name: String,
+    pub(crate) channels: InputChannels,
+}
+
+/// How cameras are listed and opened: the system's, and in tests none at all but the moving
+/// bars, so no test lists or opens a real one.
+pub(crate) struct CameraSystem {
+    pub(crate) list: Box<dyn Fn() -> CameraListing>,
+    pub(crate) open: Box<dyn Fn(&str) -> Camera>,
+}
+
+impl Default for CameraSystem {
+    fn default() -> Self {
+        let system = Self {
+            list: Box::new(|| crate::platform::camera::cameras(crate::gui_wake::wake)),
+            open: Box::new(|id| Camera::open(id, crate::gui_wake::wake)),
+        };
+        #[cfg(test)]
+        let system = system.faked();
+        system
+    }
+}
+
+#[cfg(test)]
+impl CameraSystem {
+    fn faked(mut self) -> Self {
+        self.list = Box::new(|| {
+            let (answer, listing) = std::sync::mpsc::channel();
+            let _ = answer.send(Ok(Vec::new()));
+            listing
+        });
+        self.open = Box::new(|_| crate::platform::camera::test_source::bars(|| {}));
+        self
+    }
+}
 
 const MIXER_WIDTH: f32 = 140.0;
 /// The wider Mixer column while the mode is on.
@@ -13,8 +61,11 @@ const UPLOAD_GAP: f64 = 0.045;
 
 #[derive(Default)]
 pub(crate) struct Tutorial {
+    pub(crate) system: CameraSystem,
     /// The mode is on while there is one, also when it failed.
     camera: Option<Camera>,
+    /// The webcam `camera` was opened as.
+    camera_id: String,
     failure_said: bool,
     texture: Option<egui::TextureHandle>,
     /// The number of the picture in `texture`, and the time it went there.
@@ -23,22 +74,34 @@ pub(crate) struct Tutorial {
 }
 
 impl Tutorial {
-    #[allow(dead_code)] // until the Tutorial mode dialog switches it
     pub(crate) fn switch_on(&mut self, camera_id: &str) {
-        self.show(Camera::open(camera_id, crate::gui_wake::wake));
+        let camera = (self.system.open)(camera_id);
+        self.show(camera);
+        self.camera_id = camera_id.to_string();
     }
 
     /// Switches the mode on with a camera already open.
     pub(crate) fn show(&mut self, camera: Camera) {
         *self = Self {
+            system: std::mem::take(&mut self.system),
             camera: Some(camera),
             ..Default::default()
         };
     }
 
-    #[allow(dead_code)] // until the Tutorial mode dialog switches it
     pub(crate) fn switch_off(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            system: std::mem::take(&mut self.system),
+            ..Default::default()
+        };
+    }
+
+    pub(crate) fn is_on(&self) -> bool {
+        self.camera.is_some()
+    }
+
+    pub(crate) fn camera_id(&self) -> &str {
+        &self.camera_id
     }
 
     pub(crate) fn mixer_width(&self) -> f32 {

@@ -191,6 +191,11 @@ struct SettingsFile {
     /// The welcome screen at start; missing means on.
     #[serde(default)]
     show_welcome: Option<bool>,
+    /// The webcam and microphone picked in the Tutorial mode dialog; the mode is never saved.
+    #[serde(default)]
+    tutorial_camera: Option<crate::platform::camera::CameraInfo>,
+    #[serde(default)]
+    tutorial_mic: Option<crate::app_state::MicChoice>,
 }
 
 /// Whether the mixer may render independent tracks on several cores.
@@ -395,6 +400,28 @@ pub(crate) fn load_show_welcome() -> bool {
 /// Saves the welcome screen's checkbox, leaving other settings untouched.
 pub(crate) fn save_show_welcome(on: bool) -> Result<(), String> {
     save(WriteKind::User, |file| file.show_welcome = Some(on))
+}
+
+pub(crate) fn load_tutorial_camera() -> Option<crate::platform::camera::CameraInfo> {
+    read_settings_or_default().tutorial_camera
+}
+
+pub(crate) fn save_tutorial_camera(
+    camera: &crate::platform::camera::CameraInfo,
+) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        file.tutorial_camera = Some(camera.clone())
+    })
+}
+
+pub(crate) fn load_tutorial_mic() -> Option<crate::app_state::MicChoice> {
+    read_settings_or_default().tutorial_mic
+}
+
+pub(crate) fn save_tutorial_mic(mic: &crate::app_state::MicChoice) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        file.tutorial_mic = Some(mic.clone())
+    })
 }
 
 /// What the Export dialog remembers between sessions (`plans/20261017.Export.md`
