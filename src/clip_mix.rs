@@ -483,12 +483,23 @@ pub(crate) const ROW_EPS: f64 = 1e-4;
 /// Two clips sharing this much of the longer one are takes of one spot.
 const STACKED_SHARE: f64 = 0.9;
 
-/// Whether a track with placement boxes `(start, end, ..)`, in stacking order, needs the layer
-/// view, which is only where something would otherwise be out of sight: a clip is `silent`, one
-/// lies wholly under later ones (one, or several end to end), three are at one point (touching
-/// does not count), two start together, or two share `STACKED_SHARE` of the longer one (the
-/// longer, so that a short clip on a long one stays an ordinary crossfade).
-pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)], silent: bool) -> bool {
+/// What a track shows of its layers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Layers {
+    /// No two clips overlap: nothing to show.
+    None,
+    /// Clips overlap in an ordinary way: the rows can be unfolded, folded there is nothing.
+    Offered,
+    /// Something would be out of sight: folded, a thin line per layer row.
+    Shown,
+}
+
+/// The layer view of a track with placement boxes `(start, end, ..)`, in stacking order. Shown
+/// only where something would otherwise be out of sight: a clip is `silent`, one lies wholly
+/// under later ones (one, or several end to end), three are at one point (touching does not
+/// count), two start together, or two share `STACKED_SHARE` of the longer one (the longer, so
+/// that a short clip on a long one stays an ordinary crossfade). Offered for any other overlap.
+pub(crate) fn layers(clips: &[(f64, f64, u64, usize)], silent: bool) -> Layers {
     let stacked = |at: f64| {
         let here = |c: &&(f64, f64, u64, usize)| c.0 - ROW_EPS < at && at < c.1 - ROW_EPS;
         clips.iter().filter(here).count()
@@ -513,7 +524,20 @@ pub(crate) fn needs_layers(clips: &[(f64, f64, u64, usize)], silent: bool) -> bo
             (o.0 - start).abs() <= ROW_EPS || shared >= STACKED_SHARE * longer - ROW_EPS
         })
     };
-    silent || (0..clips.len()).any(|i| stacked(clips[i].0) >= 3 || hidden(i) || alike(i))
+    let overlaps = |i: usize| {
+        let (start, end, ..) = clips[i];
+        clips[i + 1..]
+            .iter()
+            .any(|o| end.min(o.1) - start.max(o.0) > ROW_EPS)
+    };
+    let out_of_sight = |i: usize| stacked(clips[i].0) >= 3 || hidden(i) || alike(i);
+    if silent || (0..clips.len()).any(out_of_sight) {
+        Layers::Shown
+    } else if (0..clips.len()).any(overlaps) {
+        Layers::Offered
+    } else {
+        Layers::None
+    }
 }
 
 /// The layer row of each placement box `(start, end, id, sample)` as `(id, row)`, in the order
@@ -1313,34 +1337,36 @@ mod tests {
     }
 
     #[test]
-    fn layers_are_needed_only_where_something_would_be_out_of_sight() {
-        // The boxes in stacking order, whether a clip is silent, and whether there are layers.
-        let cases: [(&[_], bool, bool); 15] = [
+    fn layers_show_where_something_is_out_of_sight_and_any_other_overlap_offers_them() {
+        use Layers::{None, Offered, Shown};
+        // The boxes in stacking order, whether a clip is silent, and what the track shows.
+        let cases: [(&[_], bool, Layers); 16] = [
             // A second take stopped early on the first.
-            (&[(0.0, 10.0), (5e-5, 4.0)], false, true),
+            (&[(0.0, 10.0), (5e-5, 4.0)], false, Shown),
             // 90 % of the longer one shared, and just under.
-            (&[(0.0, 10.0), (1.0, 11.0)], false, true),
-            (&[(0.0, 10.0), (1.01, 11.0)], false, false),
-            (&[(0.0, 10.0), (4.0, 14.0)], false, false),
-            (&[(0.0, 10.0), (8.5, 10.5)], false, false),
-            (&[(0.0, 10.0), (2.0, 4.0)], false, false),
-            (&[(2.0, 4.0), (0.0, 10.0)], false, true),
+            (&[(0.0, 10.0), (1.0, 11.0)], false, Shown),
+            (&[(0.0, 10.0), (1.01, 11.0)], false, Offered),
+            (&[(0.0, 10.0), (4.0, 14.0)], false, Offered),
+            (&[(0.0, 10.0), (8.5, 10.5)], false, Offered),
+            (&[(0.0, 10.0), (9.9, 19.9)], false, Offered),
+            (&[(0.0, 10.0), (2.0, 4.0)], false, Offered),
+            (&[(2.0, 4.0), (0.0, 10.0)], false, Shown),
             // Two passes of one loop recording.
-            (&[(0.0, 8.0), (5e-5, 8.0 - 5e-5)], false, true),
+            (&[(0.0, 8.0), (5e-5, 8.0 - 5e-5)], false, Shown),
             // Covered by two that touch, in either order: a pass under a cut one.
-            (&[(1.0, 10.0), (0.0, 5.0), (5.0, 10.0)], false, true),
-            (&[(1.0, 10.0), (5.0, 10.0), (0.0, 5.0)], false, true),
-            (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false, false),
-            (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], false, true),
-            (&[(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], false, false),
-            (&[(0.0, 10.0)], false, false),
-            (&[(0.0, 10.0)], true, true),
+            (&[(1.0, 10.0), (0.0, 5.0), (5.0, 10.0)], false, Shown),
+            (&[(1.0, 10.0), (5.0, 10.0), (0.0, 5.0)], false, Shown),
+            (&[(0.0, 10.0), (6.0, 16.0), (12.0, 22.0)], false, Offered),
+            (&[(0.0, 10.0), (6.0, 16.0), (8.0, 22.0)], false, Shown),
+            (&[(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], false, None),
+            (&[(0.0, 10.0)], false, None),
+            (&[(0.0, 10.0)], true, Shown),
         ];
         for (spans, silent, want) in cases {
             let clips: Vec<_> = (spans.iter().zip(1..))
                 .map(|(s, id)| (s.0, s.1, id, 0))
                 .collect();
-            assert_eq!(needs_layers(&clips, silent), want, "{spans:?} {silent}");
+            assert_eq!(layers(&clips, silent), want, "{spans:?} {silent}");
         }
     }
 

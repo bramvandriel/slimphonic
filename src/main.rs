@@ -2197,10 +2197,12 @@ impl SlimphonicApp {
                     .collect();
                 let mut rows = clip_mix::layer_rows(&clips);
                 let silent = track.sample_instances.iter().any(|c| !c.plays);
-                if !clip_mix::needs_layers(&clips, silent) {
+                let layers = clip_mix::layers(&clips, silent);
+                if layers == clip_mix::Layers::None {
                     rows.clear();
                 }
                 track.view.layer_rows = rows;
+                track.view.layer_lines = layers == clip_mix::Layers::Shown;
             }
         }
         // Rule 15: a layers' height that changed eases from where it was; the layout is

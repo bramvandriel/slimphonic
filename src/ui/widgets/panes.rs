@@ -424,6 +424,15 @@ pub(crate) const FOLD_TRIANGLE_HALF: f32 = 4.0;
 const FOLD_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
 const FOLD_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
 
+/// The colour of a disclosure control's glyph (the fold triangle, the Tracks layers icon).
+pub(crate) fn fold_glyph_colour(hovered: bool) -> egui::Color32 {
+    if hovered {
+        FOLD_GLYPH_HOVER
+    } else {
+        FOLD_GLYPH
+    }
+}
+
 /// Paints a disclosure triangle around `centre` (a Tracks header's, a foldable pane's).
 pub(crate) fn paint_fold_triangle(ui: &egui::Ui, centre: egui::Pos2, folded: bool, hovered: bool) {
     let h = FOLD_TRIANGLE_HALF;
@@ -440,14 +449,9 @@ pub(crate) fn paint_fold_triangle(ui: &egui::Ui, centre: egui::Pos2, folded: boo
             centre + egui::vec2(0.0, h * 0.9),
         ]
     };
-    let colour = if hovered {
-        FOLD_GLYPH_HOVER
-    } else {
-        FOLD_GLYPH
-    };
     ui.painter().add(egui::Shape::convex_polygon(
         points,
-        colour,
+        fold_glyph_colour(hovered),
         egui::Stroke::NONE,
     ));
 }

@@ -92,7 +92,9 @@ impl LayoutNode for crate::Track {
     }
     fn layers(&self) -> (usize, bool) {
         let rows = self.view.layer_rows.iter().map(|&(_, row)| row + 1).max();
-        (rows.unwrap_or(0), self.view.layers_open)
+        // Folded, only a track that shows its thin lines has anything under the lane.
+        let shown = self.view.layers_open || self.view.layer_lines;
+        (rows.filter(|_| shown).unwrap_or(0), self.view.layers_open)
     }
     fn height(&self) -> TrackHeight {
         self.height

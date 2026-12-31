@@ -448,6 +448,9 @@ pub(super) fn draw_layer_rows(
         (row.lane_clips, row.row_height) = (mode, height);
         return;
     }
+    if !track.view.layer_lines {
+        return;
+    }
     let resolved = crate::clip_mix::resolve_track(
         &track.sample_instances,
         row.libs.sample,

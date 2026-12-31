@@ -49,6 +49,8 @@ pub(super) fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'s
 /// of its input knobs): its centre's offset from the row's left edge
 /// (painted by `widgets::paint_fold_triangle`).
 pub(super) const FOLD_TRIANGLE_X: f32 = 10.0;
+/// The layers icon beside or below it, about the triangle's size.
+pub(super) const LAYERS_ICON_SIDE: f32 = 10.0;
 
 /// What `instrument_picker_ui` handed back.
 pub(super) enum PickedInstrument {
@@ -466,9 +468,9 @@ pub(super) fn draw_row_header(
         // strip left of its name is free.
         draw_fold_control(ui, track, gutter.left(), gutter.union(column), row);
     } else if track.kind.links_children() || !track.view.layer_rows.is_empty() {
-        // Its Linked Automation Tracks fold the same way. The triangle sits
-        // at the Group's x, right of the one indentation bar such a track
-        // has inside a Group.
+        // Its Linked Automation Tracks fold the same way, and its layers. The controls
+        // sit at the Group's x, right of the one indentation bar such a track has inside
+        // a Group.
         let left = gutter.left() + FOLD_TRIANGLE_X - crate::ui::widgets::FOLD_TRIANGLE_HALF - 1.0;
         let strip = egui::Rect::from_x_y_ranges(left..=gutter.right(), gutter.y_range());
         draw_fold_control(ui, track, gutter.left(), strip, row);
@@ -478,13 +480,13 @@ pub(super) fn draw_row_header(
     draw_mute_solo(ui, i, track, row);
 }
 
-/// A header's disclosure triangle in `area`, the strip left of its name
-/// (plan 2.1, default 7): a Group's, folding its members, or a track's
-/// with Linked Automation Tracks, folding those. Pointing down while open,
-/// right while folded. A click folds or
-/// unfolds (`SlimphonicApp::toggle_fold`); a drag from it is still the
-/// row's. A track holding nothing shows nothing (the strip stays, so the
-/// name doesn't move) and takes no click.
+/// A header's disclosure controls in `area`, the strip left of its name
+/// (plan 2.1, default 7). The triangle folds a Group's members or a track's
+/// Linked Automation Tracks (pointing down while open, right while folded;
+/// `SlimphonicApp::toggle_fold`); the layers icon unfolds its layer rows
+/// (`toggle_layers`, no undo step). A drag from either is still the row's. A
+/// track holding nothing shows nothing (the strip stays, so the name doesn't
+/// move) and takes no click.
 fn draw_fold_control(
     ui: &mut egui::Ui,
     track: &Track,
@@ -501,49 +503,61 @@ fn draw_fold_control(
         )
     });
     let layers = !track.view.layer_rows.is_empty();
-    if !fold_control_shown(members) && !layers {
-        return;
-    }
-    // One triangle for both folds: open while either is, a click closes both or opens both.
-    let open_members = members > 0 && !track.folded;
-    let open = open_members || (layers && track.view.layers_open);
+    // A track with both stacks them: the triangle above, the layers below.
+    let (upper, lower) = if members > 0 && layers {
+        area.split_top_bottom_at_fraction(0.5)
+    } else {
+        (area, area)
+    };
     // The Group's x for every kind: `area` may start right of the header's edge.
-    let centre = egui::pos2(header_left + FOLD_TRIANGLE_X, area.center().y);
-    let response = ui
-        .interact(
-            area,
-            egui::Id::new(("fold_control", track.id)),
-            egui::Sense::click(),
-        )
-        .on_hover_text(texts::text(
-            match (
-                track.kind == crate::TrackKind::Group,
-                members > 0,
-                layers,
-                open,
-            ) {
-                (true, _, _, false) => "tracks.group_unfold",
-                (true, _, _, true) => "tracks.group_fold",
-                (_, true, true, false) => "tracks.layers_automation_unfold",
-                (_, true, true, true) => "tracks.layers_automation_fold",
-                (_, false, true, false) => "tracks.layers_unfold",
-                (_, false, true, true) => "tracks.layers_fold",
-                (_, _, _, false) => "tracks.automation_unfold",
-                (_, _, _, true) => "tracks.automation_fold",
-            },
-        ));
-    if response.clicked() {
-        if members > 0 && open_members == open {
+    let x = header_left + FOLD_TRIANGLE_X;
+    let control = |ui: &mut egui::Ui, name: &str, rect: egui::Rect, hover: &str| {
+        let response = ui
+            .interact(rect, egui::Id::new((name, track.id)), egui::Sense::click())
+            .on_hover_text(texts::text(hover));
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        response
+    };
+    if fold_control_shown(members) {
+        let open = !track.folded;
+        let hover = match (track.kind == crate::TrackKind::Group, open) {
+            (true, false) => "tracks.group_unfold",
+            (true, true) => "tracks.group_fold",
+            (false, false) => "tracks.automation_unfold",
+            (false, true) => "tracks.automation_fold",
+        };
+        let response = control(ui, "fold_control", upper, hover);
+        if response.clicked() {
             row.actions.toggle_fold = Some(track.id);
         }
-        if layers && track.view.layers_open == open {
+        let centre = egui::pos2(x, upper.center().y);
+        crate::ui::widgets::paint_fold_triangle(ui, centre, !open, response.hovered());
+    }
+    if layers {
+        let open = track.view.layers_open;
+        let hover = if open {
+            "tracks.layers_fold"
+        } else {
+            "tracks.layers_unfold"
+        };
+        let response = control(ui, "layers_control", lower, hover);
+        if response.clicked() {
             row.actions.toggle_layers = Some(track.id);
         }
+        let icon = egui::Rect::from_center_size(
+            egui::pos2(x, lower.center().y),
+            egui::Vec2::splat(LAYERS_ICON_SIDE),
+        );
+        let colour = crate::ui::widgets::fold_glyph_colour(response.hovered());
+        icons::paint_icon(
+            ui.painter(),
+            icon,
+            icons::PaintedIcon::Layers { open },
+            colour,
+        );
     }
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    crate::ui::widgets::paint_fold_triangle(ui, centre, !open, response.hovered());
 }
 
 /// Only a track whose fold hides tracks has a disclosure triangle.

@@ -266,38 +266,87 @@ fn rows_hold_still_during_a_crop_and_follow_at_the_release() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Where track `idx`'s layers icon was drawn.
+fn layers_control(app: &mut SlimphonicApp, ctx: &egui::Context, idx: usize) -> egui::Rect {
+    layout_at(app, ctx, 1200.0);
+    let id = egui::Id::new(("layers_control", app.tracks[idx].id));
+    ctx.read_response(id).expect("a layers icon").rect
+}
+
 #[test]
-fn the_triangle_folds_layers_without_an_undo_step() {
+fn the_layers_icon_and_the_fold_triangle_each_fold_their_own() {
     let (mut app, ctx, path) = layered();
     let depth = |app: &SlimphonicApp| app.undo.undo_stack.len();
-    let press = |app: &mut SlimphonicApp, idx: usize| {
-        layout_at(app, &ctx, 1200.0);
-        let (area, ..) = fold_control(&ctx, app.tracks[idx].id).expect("a triangle");
-        click(app, &ctx, area.center());
-    };
-    // A Recording track with layers has the triangle, and a click is no undo step.
+    // A Recording track with layers has the icon, and a click is no undo step.
     let before = depth(&app);
-    press(&mut app, 3);
+    let icon = layers_control(&mut app, &ctx, 3);
+    click(&mut app, &ctx, icon.center());
     assert!(app.tracks[3].view.layers_open && depth(&app) == before);
 
-    // A track with member tracks and layers: one triangle, open while either is open; a click
-    // closes both or opens both, and only the members' fold is an undo step.
+    // A track with member tracks and layers has both, the triangle above.
     let id = app.tracks[2].id;
     app.add_automation_for(id, false).expect("a linked track");
-    for (folded, layers_open) in [(false, false), (true, false), (false, true), (true, true)] {
-        app.tracks[2].folded = folded;
-        app.tracks[2].view.layers_open = layers_open;
-        settle(&mut app);
-        let before = depth(&app);
-        press(&mut app, 2);
-        let open = !folded || layers_open;
-        let (t, steps) = (&app.tracks[2], depth(&app) - before);
-        assert_eq!(
-            (t.folded, t.view.layers_open, steps),
-            (open, !open, usize::from(open == !folded)),
-            "{folded} {layers_open}"
-        );
-    }
+    settle(&mut app);
+    let icon = layers_control(&mut app, &ctx, 2);
+    let (area, ..) = fold_control(&ctx, id).expect("a triangle");
+    assert!(icon.top() >= area.center().y - 0.1, "{icon:?} {area:?}");
+    let before = depth(&app);
+    click(&mut app, &ctx, icon.center());
+    let t = &app.tracks[2];
+    assert_eq!(
+        (t.folded, t.view.layers_open, depth(&app) - before),
+        (false, true, 0)
+    );
+    settle(&mut app);
+    layout_at(&mut app, &ctx, 1200.0);
+    let (area, ..) = fold_control(&ctx, id).expect("a triangle");
+    click(&mut app, &ctx, area.center_top() + egui::vec2(0.0, 3.0));
+    let t = &app.tracks[2];
+    assert_eq!(
+        (t.folded, t.view.layers_open, depth(&app) - before),
+        (true, true, 1)
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+/// The layers icon of track `idx` as one frame paints it: (filled sheets, lone edges).
+fn layers_icon(app: &mut SlimphonicApp, ctx: &egui::Context, idx: usize) -> (usize, usize) {
+    let area = layers_control(app, ctx, idx).expand(1.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_central_panel(ui));
+    let paths: Vec<_> = (flat_shapes(&out.shapes).into_iter())
+        .filter_map(|s| match s {
+            egui::Shape::Path(p) if p.points.iter().all(|at| area.contains(*at)) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let sheets = paths.iter().filter(|p| p.closed).count();
+    (sheets, paths.len() - sheets)
+}
+
+#[test]
+fn two_clips_overlapping_a_little_offer_layers_with_nothing_under_the_folded_lane() {
+    let (mut app, path) = populated_app();
+    // Half a beat of the two beats each lasts.
+    app.create_sample_instance(2, &path, 2.5);
+    app.refresh_track_layout();
+    let ctx = crate::fonts::context();
+    let c = &app.tracks_view.track_layout_config;
+    let (std, gap) = (c.standard_height, c.track_spacing);
+    let height = |app: &mut SlimphonicApp| layout_at(app, &ctx, 1200.0).rows[2].0.height();
+    let view = &app.tracks[2].view;
+    assert_eq!((view.layer_rows.len(), view.layer_lines), (2, false));
+    assert!((height(&mut app) - std).abs() < 0.01, "no thin lines");
+    assert_eq!(layers_icon(&mut app, &ctx, 2), (1, 2), "folded: a pile");
+    let icon = layers_control(&mut app, &ctx, 2);
+    click(&mut app, &ctx, icon.center());
+    settle(&mut app);
+    assert!((height(&mut app) - std - 2.0 * (std + gap)).abs() < 0.01);
+    assert_eq!(layers_icon(&mut app, &ctx, 2), (3, 0), "open: apart");
     let _ = std::fs::remove_file(path);
 }
 

@@ -129,6 +129,10 @@ pub(crate) enum PaintedIcon {
     Speaker,
     /// A circle with a lower-case "i": the callout's information mark.
     Info,
+    /// Skewed sheets, a Tracks row's layers: a pile while folded, spread apart while `open`.
+    Layers {
+        open: bool,
+    },
 }
 
 /// What leads a row of text: a font glyph, or a drawn icon laid out by `widgets::icon_label`.
@@ -199,6 +203,7 @@ fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec
                 Shape::line_segment([c - vec2(0.0, r * 0.1), c + vec2(0.0, r * 0.5)], stroke),
             ]
         }
+        PaintedIcon::Layers { open } => layers_shapes(rect, open, color),
         PaintedIcon::Plug
         | PaintedIcon::Folder
         | PaintedIcon::Pen
@@ -206,6 +211,44 @@ fn icon_shapes(rect: egui::Rect, icon: PaintedIcon, color: egui::Color32) -> Vec
         | PaintedIcon::Knife
         | PaintedIcon::Speaker => drawing_shapes(rect, icon, color),
     }
+}
+
+/// Three skewed sheets in `rect`: open, all three whole and apart; folded, the top one whole
+/// and only the near edges of the two under it.
+fn layers_shapes(rect: egui::Rect, open: bool, color: egui::Color32) -> Vec<egui::Shape> {
+    use egui::{pos2, Shape};
+    let (w, h) = (rect.width(), rect.height());
+    let (left, right, skew) = (rect.left(), rect.right(), 0.3 * w);
+    let sheet = |top: f32, height: f32| {
+        let (top, bottom) = (rect.top() + top * h, rect.top() + (top + height) * h);
+        Shape::convex_polygon(
+            vec![
+                pos2(left + skew, top),
+                pos2(right, top),
+                pos2(right - skew, bottom),
+                pos2(left, bottom),
+            ],
+            color,
+            egui::Stroke::NONE,
+        )
+    };
+    if open {
+        return [0.0, 0.39, 0.78].map(|top| sheet(top, 0.22)).to_vec();
+    }
+    // line, not a border: the near edges of the sheets under the top one
+    let stroke = egui::Stroke::new(1.0_f32, color);
+    let edge = |y: f32| {
+        let y = rect.top() + y * h;
+        Shape::line(
+            vec![
+                pos2(left, y),
+                pos2(right - skew, y),
+                pos2(right, y - 0.3 * h),
+            ],
+            stroke,
+        )
+    };
+    vec![sheet(0.0, 0.42), edge(0.7), edge(0.95)]
 }
 
 /// One piece of a drawing, in the drawing's own units.

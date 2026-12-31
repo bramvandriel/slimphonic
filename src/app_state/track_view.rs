@@ -63,10 +63,13 @@ pub(crate) struct TrackView {
     /// (`FileLoad::Unsupported`), for the window's next frame to hand to its docked GUI as
     /// an OS file drop (`EmbeddedPluginGui::offer_path`).
     pub(crate) pending_native_offer: Option<std::path::PathBuf>,
-    /// The layer row of each clip (id, row): empty unless `clip_mix::needs_layers`.
-    /// Written only by `SlimphonicApp::refresh_track_layout`.
+    /// The layer row of each clip (id, row): empty while no two clips have anything to unfold
+    /// (`clip_mix::Layers::None`). This and `layer_lines` are written only by
+    /// `SlimphonicApp::refresh_track_layout`.
     pub(crate) layer_rows: Vec<(u64, usize)>,
-    /// Whether the layer rows under the lane are unfolded (the triangle, no undo step).
+    /// Whether the folded rows show as thin lines (`clip_mix::Layers::Shown`).
+    pub(crate) layer_lines: bool,
+    /// Whether the layer rows under the lane are unfolded (the layers icon, no undo step).
     pub(crate) layers_open: bool,
     /// The layers' height ease (rule 15), written only by `refresh_track_layout`: the height
     /// shown when the target last changed, when, that target (`None`: new to the layout, which
@@ -116,6 +119,7 @@ impl TrackView {
             pending_preset_drops: Vec::new(),
             pending_native_offer: None,
             layer_rows: Vec::new(),
+            layer_lines: false,
             layers_open: false,
             layers_from: 0.0,
             layers_changed_at: f64::NEG_INFINITY,
