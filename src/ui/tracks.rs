@@ -715,8 +715,6 @@ impl SlimphonicApp {
                         meter,
                         total_bars: total_bars.ceil() as u32,
                         view,
-                        playhead_beats: self.playhead_beats,
-                        playing: self.playing,
                         visuals: &visuals,
                         loop_range: self.song_loop.active(),
                         grid: snap_grid,
@@ -847,8 +845,6 @@ impl SlimphonicApp {
                                 grid: snap_grid,
                                 snap: effective_snap,
                                 overlays: row.overlays,
-                                playhead_beats: row.playhead_beats,
-                                playing: row.playing,
                                 pointer_pos,
                                 pointer_released,
                                 dragging: row.dragging.as_ref(),
@@ -1091,6 +1087,23 @@ impl SlimphonicApp {
                     egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
                 );
             }
+            // The one playhead, over every row of the timeline: ruler to the list's floor and
+            // the pinned strip under it, short of the list's scrollbar.
+            let bottom = if strip_rect.is_positive() {
+                strip_rect.bottom()
+            } else {
+                list_floor
+            };
+            let timeline = egui::Rect::from_x_y_ranges(split_x..=ruler.right(), ruler.top()..=bottom);
+            let right = scroll_output.inner_rect.right();
+            draw_playhead(
+                &ui.painter()
+                    .with_clip_rect(timeline.with_max_x(timeline.right().min(right))),
+                timeline,
+                self.playhead_beats,
+                view,
+                self.playing,
+            );
             #[cfg(test)]
             {
                 layout_probe.split_x = split_x;

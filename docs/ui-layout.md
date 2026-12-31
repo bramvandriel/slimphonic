@@ -291,7 +291,7 @@ conversation, not ad hoc descriptions like "the left panel":
   is the Main stack's. They are drawn by the same row functions (`segment_rows::draw_segment_rows`)
   in a `Panel::bottom("tracks_reference_strip")` pinned at the pane's floor, above the scrollbar
   footer (`TRACKS_FOOTER_HEIGHT`, the lower of the two bottom panels) and the effects pane,
-  sharing the timeline's horizontal scroll and zoom, the lanes' left edge of last frame (`lanes_left`) and every overlay a row paints (playhead, loop range,
+  sharing the timeline's horizontal scroll and zoom, the lanes' left edge of last frame (`lanes_left`) and every overlay a row paints (loop range,
   grid). The Mixer's strip stands on Master's pane instead, so it carries an empty floor
   (`mixer::strip_floor`: the footer's height plus the pane's own bottom margin less
   `MASTER_PANE_LINE_OFFSET`, 13 px) that makes both strips level row for row. The list's floor
@@ -408,7 +408,9 @@ conversation, not ad hoc descriptions like "the left panel":
   (`tempo_row::DISABLED_HOVER`). The map is already flat at the clock's tempo then (`played_map`).
   Above the list, pinned there (the ruler and the sections row are outside the scroll area; the wheel
   over them does not scroll the list, accepted 2026-12-14; the Mixer's stand-in for both is one band of
-  `timeline_header_height` above its own scroll area), the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
+  `timeline_header_height` above its own scroll area), one playhead (`draw_playhead`, painted once by
+  `draw_central_panel` after the rows, from the ruler to the floor of the list and the pinned strip, over
+  clips and note names and under popups; no lane or ruler draws its own), the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
   start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);
   a drag on an empty spot creates the song's loop range (`RangeCreate`,
@@ -592,7 +594,7 @@ conversation, not ad hoc descriptions like "the left panel":
   no strip, no connectors, no rope into its Bus. An Expanded Samples, Recording or Reference
   row is taller by `RowLayout::strip_height`, the room under its clips for the names of their
   notes and chords (none above unfolded layers); a press there is the lane's
-  (`RowCtx::press_area`), and the lane's background, grid and playhead run through it. The names,
+  (`RowCtx::press_area`), and the lane's background and grid run through it. The names,
   near-white as in every note strip, stand in a frame that shows from behind the clip, filled so that nothing of
   the lane shows through it (`ui/tracks/note_strips.rs`), once the file is
   analysed and only for a clip with something named; where two clips overlap the strip is empty,

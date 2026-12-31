@@ -3419,8 +3419,6 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> (egui::Rect,
             meter,
             total_bars: total_bars.ceil() as u32,
             view,
-            playhead_beats: playhead_beat.unwrap_or(*editor_playhead),
-            playing: playhead_beat.is_some(),
             visuals: &visuals,
             loop_range: (*play_range)
                 .and_then(|(start, end)| crate::loop_range::LoopRange::new(start, end)),
@@ -3432,6 +3430,14 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> (egui::Rect,
             secondary_band: None,
             sections: &[],
         },
+    );
+    // The ruler's piece of the editor's playhead; the grid draws its own.
+    draw_playhead(
+        &ui.painter().with_clip_rect(rect),
+        rect,
+        playhead_beat.unwrap_or(*editor_playhead),
+        view,
+        playhead_beat.is_some(),
     );
     // The range as it was before a gesture, for a create drag that falls
     // back under the minimum.

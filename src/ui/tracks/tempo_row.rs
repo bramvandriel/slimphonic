@@ -37,8 +37,6 @@ pub(crate) struct TempoRowView<'a> {
     pub grid: crate::span_edit::SnapGrid,
     pub snap: bool,
     pub overlays: Overlays<'a>,
-    pub playhead_beats: f32,
-    pub playing: bool,
     pub pointer_pos: Option<egui::Pos2>,
     pub pointer_released: bool,
     /// What is being dragged out of the Browser, if anything.
@@ -177,7 +175,6 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
         lane_painter.rect_filled(lane, 2.0, pane.gamma_multiply(0.6));
     }
     draw_section_lines(&lane_painter, lane, v.view, v.overlays.sections);
-    draw_playhead(&lane_painter, lane, v.playhead_beats, v.view, v.playing);
     if collapsed {
         let band = lane_band(v);
         match row::collapsed_row_clicks(ui, header::RowId::TempoRow, "Tempo", band, v.row_selected)

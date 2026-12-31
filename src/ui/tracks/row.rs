@@ -885,8 +885,6 @@ fn draw_lane_contents(
         row.grid_division,
         row.view,
         row.overlays,
-        row.playhead_beats,
-        row.playing,
         &lane_instances,
         row.libs.midi,
         &sample_clips,

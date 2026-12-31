@@ -47,18 +47,7 @@ fn song(starts: &[f32], areas: &[(f64, f64, Reading)]) -> (SlimphonicApp, TestDi
 fn drawn(app: &mut SlimphonicApp) -> (Vec<egui::Shape>, egui::Rect, Vec<(String, f32)>) {
     let ctx = crate::fonts::context();
     let (row, lane) = layout_at(app, &ctx, 1200.0).rows[0];
-    let out = crate::headless_frame::run_frame(
-        &ctx,
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 700.0),
-            )),
-            ..Default::default()
-        },
-        |ui| app.draw_central_panel(ui),
-    );
-    let shapes = flat_shapes(&out.shapes);
+    let shapes = painted(app, &ctx);
     let band = lane.bottom()..=lane.bottom() + crate::ui::widgets::NOTE_STRIP_HEIGHT;
     let mut names: Vec<_> = (shapes.iter())
         .filter_map(|shape| match shape {
@@ -71,6 +60,32 @@ fn drawn(app: &mut SlimphonicApp) -> (Vec<egui::Shape>, egui::Rect, Vec<(String,
         .collect();
     names.sort_by(|a, b| a.1.total_cmp(&b.1));
     (shapes, row, names)
+}
+
+/// The shapes of one frame of the pane, in paint order.
+fn painted(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_central_panel(ui));
+    flat_shapes(&out.shapes)
+}
+
+/// Each playhead line painted: its place in paint order and its two ends' heights.
+fn playheads(shapes: &[egui::Shape]) -> Vec<(usize, [f32; 2])> {
+    let colour = theme::palette().playhead;
+    (shapes.iter().enumerate())
+        .filter_map(|(i, shape)| match shape {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == colour && stroke.width == 2.0 =>
+            {
+                Some((i, [points[0].y, points[1].y]))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The names' frames, by their fill.
@@ -100,10 +115,33 @@ fn a_lanes_names_stand_on_an_opaque_frame_and_the_sample_editors_do_not() {
     let near_white = theme::palette().clip_text;
     let is_name = |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == "A3" && t.galley.job.sections[0].format.color == near_white);
     assert!(shapes.iter().any(is_name), "in near-white");
-    // What crosses the band is under the frame: the playhead too.
-    let playhead = theme::palette().playhead;
-    let is_playhead = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { points, stroke } if stroke.color == playhead && points[1].y == row.bottom());
-    assert!(shapes[..frame].iter().any(is_playhead));
+    // The one playhead is over the frame and its name, ruler to list floor.
+    let last_name = shapes.iter().rposition(is_name).unwrap();
+    let playheads = playheads(&shapes);
+    let [(at, [top, bottom])] = playheads[..] else {
+        panic!("one playhead: {playheads:?}");
+    };
+    assert!(at > frame && at > last_name, "over the names");
+    assert!(top < row.top() && bottom > row.bottom(), "{top}..{bottom}");
+
+    // A menu is above it.
+    let menu = crate::ui::tracks::ClipMenu {
+        owner: crate::lane_owner::LaneOwner::Track(0),
+        instance_id: app.tracks[0].sample_instances[0].id,
+        kind: crate::ClipKind::Sample,
+        clip: crate::ClipRef::Sample(app.sample_library[0].id),
+        pos: egui::pos2(600.0, 100.0),
+        rect: egui::Rect::NOTHING,
+    };
+    app.dialogs.clip_menu = Some(menu);
+    // A new menu's first frame only sizes it.
+    let ctx = crate::fonts::context();
+    painted(&mut app, &ctx);
+    let shapes = painted(&mut app, &ctx);
+    let entry = |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Open");
+    let entry = shapes.iter().position(entry).expect("the menu's Open");
+    assert!(entry > self::playheads(&shapes)[0].0, "the menu is above");
+    app.dialogs.clip_menu = None;
 
     let id = app.tracks[0].sample_instances[0].id;
     let editor = app.sample_editor_for(id).unwrap();

@@ -288,8 +288,8 @@ pub(super) fn draw_timeline_overlays(
     }
 }
 
-/// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
-/// automation instances, and the playhead.
+/// A track row's timeline lane: beat/bar grid and placed MIDI, sample and
+/// automation instances. The playhead is the pane's, painted over all lanes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_lane(
     painter: &egui::Painter,
@@ -303,8 +303,6 @@ pub(super) fn draw_lane(
     view: TimelineView,
     // The loop area and the sections in view.
     overlays: Overlays,
-    playhead_beats: f32,
-    playing: bool,
     midi_instances: &[MidiClipInstance],
     midi_library: &[crate::midi_clip::MidiClip],
     clips: &SampleClips,
@@ -337,7 +335,6 @@ pub(super) fn draw_lane(
     draw_timeline_overlays(&lane_painter, lane, view, overlays);
     let draw_lines = |painter: &egui::Painter| {
         draw_section_lines(painter, lane, view, overlays.sections);
-        draw_playhead(painter, lane, playhead_beats, view, playing);
     };
     if lane.bottom() > rect.bottom() {
         // The band has its lines now: the names' frames cover them.

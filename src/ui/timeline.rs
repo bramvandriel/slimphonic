@@ -481,8 +481,6 @@ pub(crate) struct RulerCtx<'a> {
     /// The caller's current span, not a constant.
     pub total_bars: u32,
     pub view: TimelineView,
-    pub playhead_beats: f32,
-    pub playing: bool,
     pub visuals: &'a egui::Visuals,
     /// The song's loop range, drawn as a band and edited here.
     pub loop_range: Option<LoopRange>,
@@ -508,7 +506,7 @@ pub(crate) struct RulerCtx<'a> {
 /// so the bar numbers above stay readable.
 const RANGE_HANDLE_RADIUS: f32 = 4.0;
 
-/// The ruler: bar numbers, the song's loop range and the playhead. A
+/// The ruler: bar numbers and the song's loop range. A
 /// click sets the start position (and moves the playhead there); a drag
 /// on an empty spot creates a range, on the range's edge resizes it and
 /// on its body moves it, through the lanes' own clip code
@@ -519,8 +517,6 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         meter,
         total_bars,
         view,
-        playhead_beats,
-        playing,
         visuals,
         loop_range,
         grid,
@@ -701,7 +697,6 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
     if max_beat.is_none() && new_section_button(ui, rect, view, loop_range) {
         out.name_range = band;
     }
-    draw_playhead(&painter, rect, playhead_beats, view, playing);
     out
 }
 
@@ -1114,8 +1109,6 @@ mod ruler_band_tests {
                         meter,
                         total_bars: 8,
                         view: TimelineView::new(8.0, 0.0, meter.bar_beats()),
-                        playhead_beats: 0.0,
-                        playing: false,
                         visuals: &visuals,
                         loop_range: None,
                         grid: SnapGrid {
@@ -1223,8 +1216,6 @@ mod visible_bars_tests {
                     meter: METER,
                     total_bars: 2000,
                     view: TimelineView::new(8.0, 0.0, METER.bar_beats()),
-                    playhead_beats: 0.0,
-                    playing: false,
                     visuals: &visuals,
                     loop_range: None,
                     grid: SnapGrid {
