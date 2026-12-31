@@ -594,11 +594,7 @@ impl SlimphonicApp {
                 return;
             }
 
-            let name = wav
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
+            let name = sound_font_name(wav);
             let sound_font = is_sound_font(wav);
             let facts = sound_font
                 .then(|| self.sample_dir_cache.search.sound_font(wav))

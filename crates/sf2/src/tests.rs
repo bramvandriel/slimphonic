@@ -157,11 +157,22 @@ fn a_preset_is_found_by_bank_and_program_previews_middle_c_and_the_tables_name_t
     let mut sf2 = open(&dir, &font().bytes()).unwrap();
     let numbers: Vec<u32> = sf2.presets().iter().map(PresetHeader::number).collect();
     assert_eq!(numbers, [5, 128 << 16]);
-    // Number 0 is in no file's presets here: the first answers.
     assert_eq!(
-        [sf2.find(128 << 16), sf2.find(0), sf2.find(6)],
+        [sf2.find(128 << 16), sf2.find(FIRST), sf2.find(0)],
         [Some(1), Some(0), None]
     );
+    // Of two presets of one number the file's first is kept.
+    let mut twice = font();
+    twice
+        .presets
+        .push(("Again", 0, 5, vec![bag(&[(INSTRUMENT, 1)])]));
+    let names: Vec<String> = open(&dir, &twice.bytes())
+        .unwrap()
+        .presets()
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    assert_eq!(names, ["Keys", "Drums"]);
     // "Keys" holds sample 1 at middle C for every velocity, sample 2 from 64 up.
     assert_eq!(sf2.preview(0).unwrap(), (sf2.read(1).unwrap(), 22_050));
 

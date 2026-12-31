@@ -1,7 +1,7 @@
 //! The Samples tab body: `draw_samples_tab`, the Project section and the sample clip rows.
 
 use super::*;
-use crate::file_kind::is_sound_font;
+use crate::file_kind::{is_sound_font, sf2_preset};
 use crate::ui::widgets::{paint_fold_triangle, MenuUntilClosedExt};
 
 /// Tallest the Samples tab's Project list grows before it scrolls.
@@ -244,10 +244,13 @@ impl SlimphonicApp {
                     // An instrument's row stands for the one sound its click plays.
                     let search = &self.sample_dir_cache.search;
                     let window = window.map(|path| {
-                        path.and_then(|path| match is_sound_font(&path) {
-                            true => search.sound_font(&path)?.sound().ok(),
-                            false => Some(path),
-                        })
+                        // A preset of an `.sf2` stands for itself.
+                        path.and_then(
+                            |path| match is_sound_font(&path) && sf2_preset(&path).is_none() {
+                                true => search.sound_font(&path)?.sound().ok(),
+                                false => Some(path),
+                            },
+                        )
                     });
                     self.preview_decoder.set_window(window, sample_rate);
                 }

@@ -457,6 +457,14 @@ pub(crate) fn run_kit_work(
     }
 }
 
+/// What a drop says of the files a kit among them left out.
+pub(crate) fn kit_won<'a>(ignored: impl Iterator<Item = &'a PathBuf>) -> String {
+    let names: Vec<String> = ignored
+        .map(|p| crate::plugin_file_drop::file_name(p))
+        .collect();
+    format!("The kit won; ignored: {}.", names.join(", "))
+}
+
 /// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
 /// rule for both, and returns what was done and what went wrong. Nothing is opened before its extension
 /// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit`)
@@ -474,15 +482,9 @@ pub(crate) fn drop_files_on_pads(
     let of_kind = |kind: FileKind| files.iter().filter(move |p| kind.is(p));
     if let Some(kit) = of_kind(FileKind::Kit).next() {
         let mut outcome = import_kit_outcome(track, kit).unwrap_or_else(|e| e);
-        let ignored: Vec<String> = files
-            .iter()
-            .filter(|p| !std::ptr::eq(*p, kit))
-            .map(|p| name(p))
-            .collect();
-        if !ignored.is_empty() {
-            outcome
-                .problems
-                .push(format!("The kit won; ignored: {}.", join(ignored)));
+        let mut ignored = files.iter().filter(|p| !std::ptr::eq(*p, kit)).peekable();
+        if ignored.peek().is_some() {
+            outcome.problems.push(kit_won(ignored));
         }
         return outcome;
     }

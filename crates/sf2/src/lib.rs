@@ -20,6 +20,8 @@ use wav_meta::riff::{chunks_between, Chunk};
 /// Bags, generators and instruments are reached by 16-bit indices: a longer
 /// table is nonsense, and not worth the memory.
 const MAX_RECORDS: usize = 65_537;
+/// The preset number that asks for a file's first preset; no bank and program make it.
+pub const FIRST: u32 = u32::MAX;
 /// The most of the tables a fingerprint reads; real ones are under a megabyte.
 const MAX_TABLES: u64 = 64 << 20;
 
@@ -237,6 +239,7 @@ impl Sf2 {
         // Stable after the reverse: of two with one number, the file's first leads.
         presets.reverse();
         presets.sort_by_key(|p| (p.bank, p.program));
+        presets.dedup_by_key(|p| (p.bank, p.program));
 
         // Bit 4 of the type marks a compressed sound.
         let mut samples = table(f, &pdta, b"shdr", 46, |b| {
@@ -273,11 +276,12 @@ impl Sf2 {
         &self.presets
     }
 
-    /// The preset of [`PresetHeader::number`]; 0, which says none in particular, finds the
-    /// first when the file has no preset of that number.
+    /// The preset of [`PresetHeader::number`], or the first for [`FIRST`].
     pub fn find(&self, number: u32) -> Option<usize> {
-        let found = self.presets.iter().position(|p| p.number() == number);
-        found.or((number == 0 && !self.presets.is_empty()).then_some(0))
+        if number == FIRST {
+            return (!self.presets.is_empty()).then_some(0);
+        }
+        self.presets.iter().position(|p| p.number() == number)
     }
 
     /// SHA-256, in hex, of the file's length and its tables: the presets, instruments and

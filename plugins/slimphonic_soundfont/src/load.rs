@@ -274,6 +274,11 @@ fn load_sf2(
     let bytes: u64 = (set.sounds.iter())
         .map(|&i| u64::from(file.samples()[i].frames) * 2)
         .sum();
+    // Headers may each claim the whole pool: thousands of them would exhaust the memory.
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if bytes > size.saturating_mul(4) {
+        return Err("is damaged: its sounds overlap".into());
+    }
     progress.total.store(bytes, Ordering::Relaxed);
     progress.memory.store(bytes, Ordering::Relaxed);
 
@@ -310,10 +315,13 @@ fn load_sf2(
     if zones.skipped > 0 {
         unsupported.insert("sounds not in the file".into(), zones.skipped);
     }
+    if file.info().ignored_24bit {
+        unsupported.insert("sm24 (24-bit sound data)".into(), 1);
+    }
     let description = Description {
         name: stem(path),
         fingerprint: file.fingerprint()?,
-        size: std::fs::metadata(path).map_err(|e| e.to_string())?.len(),
+        size,
         source: sfz::source_note(path).unwrap_or_default(),
         missing,
         unsupported,

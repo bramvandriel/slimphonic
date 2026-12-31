@@ -239,6 +239,11 @@ fn listing(
             continue;
         };
         for hit in hits.iter().filter(|hit| seen.insert(hit.path.clone())) {
+            // A folder here too: it stands for its first preset, which has its own row.
+            if is_sf2(&hit.path) {
+                folders.push(hit.path.clone());
+                continue;
+            }
             let under = Path::new(&hit.display).parent().unwrap_or(Path::new(""));
             let folder = if under.as_os_str().is_empty() {
                 place.name.clone()
@@ -432,7 +437,11 @@ pub(super) fn draw(
     if manage {
         ui.memory_mut(|m| {
             m.data
-                .insert_temp(manage_id, LibraryDialog::new_adding(dir))
+                // Shown an `.sf2` as a folder, a library is added from the folder it is in.
+                .insert_temp(manage_id, {
+                    let real = dir.ancestors().find(|d| d.is_dir()).unwrap_or(&dir);
+                    LibraryDialog::new_adding(real.to_path_buf())
+                })
         });
     }
     if let Some(path) = picked.load {

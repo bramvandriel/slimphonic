@@ -177,7 +177,7 @@ pub(crate) fn read_sound_font(path: &Path) -> Result<Arc<SoundFont>, String> {
     kept(&FACTS, path, || {
         let file = sound_font_file(path);
         if has_extension(file, &["sf2"]) {
-            let preset = sf2_preset(path).map_or(0, |(_, number)| number);
+            let preset = sf2_preset(path).map_or(sf2::FIRST, |(_, number)| number);
             let facts = load_guarded(|| read_sf2(file, preset)).map(Arc::new);
             let complete = facts.is_ok();
             return (facts, complete);

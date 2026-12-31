@@ -71,8 +71,9 @@ enum InstrumentWindowAction {
     SamplerBrowse(PathBuf),
     /// A Drum Kit drag ended over this window: the Browser's own clear never saw it.
     DragResolved,
-    /// A SoundFont let go on a Drum Kit's window: a drop on its track.
-    SoundFontOnKit(PathBuf),
+    /// Files with a SoundFont among them let go on a Drum Kit's window: one SoundFont is a drop
+    /// on its track, several make a track each.
+    SoundFontOnKit(Vec<PathBuf>),
 }
 
 /// What one instrument editor window decided this frame.
@@ -514,9 +515,11 @@ fn draw_instrument_window(
         // obstacle at all.
         let arrived = this_local_pos.is_some_and(|p| ctx.input(|i| i.content_rect()).contains(p));
         if drum_kit_window {
-            on_drum_kit_drops = super::super::widgets::OsFileDrop::take(ctx, |path| {
-                crate::file_kind::is_sound_font(path)
-            });
+            // A SoundFont among the files takes them all: the others would overwrite its pads.
+            let dropped = super::super::widgets::OsFileDrop::capture(ctx).dropped;
+            if dropped.iter().any(|p| crate::file_kind::is_sound_font(p)) {
+                on_drum_kit_drops = super::super::widgets::OsFileDrop::take(ctx, |_| true);
+            }
             if let Some(path) = dragged_on_drum_kit.filter(|_| arrived) {
                 let text = crate::sample_drag_text(path);
                 super::super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
@@ -885,11 +888,8 @@ fn draw_instrument_window(
     );
     let resolved = drumkit_drag_resolved || !on_drum_kit_drops.is_empty();
     actions.extend(resolved.then_some(InstrumentWindowAction::DragResolved));
-    actions.extend(
-        on_drum_kit_drops
-            .into_iter()
-            .map(InstrumentWindowAction::SoundFontOnKit),
-    );
+    let dropped = (!on_drum_kit_drops.is_empty()).then_some(on_drum_kit_drops);
+    actions.extend(dropped.map(InstrumentWindowAction::SoundFontOnKit));
     outcome
 }
 
@@ -1006,8 +1006,21 @@ impl SlimphonicApp {
                 // pane's own release-driven clear (`SlimphonicApp::update`) never saw it,
                 // since it happened in a different OS window.
                 InstrumentWindowAction::DragResolved => self.dragging = None,
-                InstrumentWindowAction::SoundFontOnKit(path) => {
-                    self.run_busy(move |app, _| app.drop_sound_font(&path, Some(id)));
+                InstrumentWindowAction::SoundFontOnKit(files) => {
+                    let (fonts, rest): (Vec<PathBuf>, Vec<PathBuf>) = files
+                        .into_iter()
+                        .partition(|p| crate::file_kind::is_sound_font(p));
+                    self.run_busy(move |app, _| {
+                        let onto = (fonts.len() == 1).then_some(id);
+                        for font in &fonts {
+                            app.drop_sound_font(font, onto);
+                        }
+                        // After the imports, so their lines do not hide it.
+                        if !rest.is_empty() {
+                            let said = super::super::drumkit_ui::kit_won(rest.iter());
+                            app.status.warn(said);
+                        }
+                    });
                 }
             }
         }

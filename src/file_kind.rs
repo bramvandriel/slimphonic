@@ -98,7 +98,7 @@ pub(crate) fn is_sound_font(path: &Path) -> bool {
 /// its arrows, a drag, the preset bar, undo and a song carry it as they carry a file, and its
 /// name is the file stem as everywhere.
 pub(crate) fn preset_path(file: &Path, name: &str, number: u32) -> std::path::PathBuf {
-    let name = name.replace(['/', '\\', '\0'], " ");
+    let name = name.replace(['/', '\\', ':', '\0'], " ");
     let name = if name.is_empty() { "Preset" } else { &name };
     file.join(format!("{name}.{}-{}", number >> 16, number & 0xffff))
 }

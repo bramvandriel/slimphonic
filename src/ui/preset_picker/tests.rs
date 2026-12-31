@@ -428,6 +428,38 @@ fn the_players_picker_lists_the_folders_that_hold_a_soundfont() {
     });
 }
 
+/// An `.sf2` hit is a folder, as unfiltered: as a file it stood for a preset the list did not
+/// hold, and the arrows stuck there.
+#[test]
+fn a_filtered_list_shows_an_sf2_as_a_folder() {
+    let dir = TestDir::new("picker-sf2");
+    let sf2 = dir.file("Twin.sf2", sf2::fixture::font().bytes());
+    let sfz = dir.file("Twist.sfz", "<region> sample=a.wav key=60");
+    let places = [Place {
+        name: "L".into(),
+        root: dir.to_path_buf(),
+        only_with_files: false,
+    }];
+    let mut search = SampleSearch::new(Arc::new(crate::file_kind::is_sound_font));
+    let ctx = crate::fonts::context();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let mut shown = None;
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            let list = listing(ui, &mut search, &places, &dir, "tw");
+            shown = Some((list.folders, list.files));
+        });
+        let (folders, files) = shown.expect("a frame");
+        if !search.is_indexing() {
+            let files: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
+            assert_eq!((folders, files), (vec![sf2], vec![sfz]));
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "never indexed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn the_picker_fits_the_synth_panel() {
     with_temp_config_home(|| {

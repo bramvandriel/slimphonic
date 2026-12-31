@@ -487,8 +487,11 @@ impl SlimphonicApp {
                 let Some(path) = self.browser_selection.sample.clone() else {
                     return false;
                 };
-                // A search lists files only; a folder's field wouldn't show.
-                if path.is_dir() && search_active(self.browser_filters.applied(self.left_tab)) {
+                // A search lists files only; a folder's field wouldn't show. A preset is no
+                // file of its own to rename.
+                if crate::file_kind::sf2_preset(&path).is_some()
+                    || path.is_dir() && search_active(self.browser_filters.applied(self.left_tab))
+                {
                     return false;
                 }
                 let name = path

@@ -90,13 +90,13 @@ impl SoundfontInfo {
     }
 }
 
-/// The path of the preset of `number` in the `.sf2` at `file` (0 also its first), `file`
-/// itself when its presets cannot be read.
+/// The path of the preset of `number` (or `sf2::FIRST`) in the `.sf2` at `file`, `file`
+/// itself when its presets cannot be read or have no such number.
 fn preset_in(file: &Path, number: u32) -> PathBuf {
     let presets = crate::ui::sf2_presets(file);
     let of = |path: &&PathBuf| sf2_preset(path).is_some_and(|(_, n)| n == number);
     let found = presets.iter().find(of);
-    let found = found.or_else(|| presets.first().filter(|_| number == 0));
+    let found = found.or_else(|| presets.first().filter(|_| number == sf2::FIRST));
     found.map_or_else(|| file.to_path_buf(), Clone::clone)
 }
 

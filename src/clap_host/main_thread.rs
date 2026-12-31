@@ -829,7 +829,12 @@ impl ClapMainThread {
             return Err("the plugin is no SoundFont Player".to_string());
         };
         // A preset of an `.sf2` goes as its file and number; an `.sfz` holds one instrument.
-        let (path, preset) = crate::file_kind::sf2_preset(path).unwrap_or((path, 0));
+        let whole = if crate::file_kind::has_extension(path, &["sf2"]) {
+            sf2::FIRST
+        } else {
+            0
+        };
+        let (path, preset) = crate::file_kind::sf2_preset(path).unwrap_or((path, whole));
         let path = path.to_str().and_then(|p| std::ffi::CString::new(p).ok());
         let path = path.ok_or("the path is not valid UTF-8")?;
         if !unsafe { ((*ext).load)(self.core.plugin_ptr, path.as_ptr(), preset) } {

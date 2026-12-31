@@ -538,8 +538,8 @@ fn an_sf2_loads_the_preset_asked_for_and_its_state_keeps_the_number() {
     let dir = TestDir::new("soundfont-sf2");
     let path = dir.file("two.sf2", sf2::fixture::font().bytes());
     let name = CString::new(path.to_str().expect("a UTF-8 test path")).expect("no NUL");
-    // "Keys" is bank 0 program 5 and reads four sounds, "Drums" bank 128 one; 0 is the first.
-    for (preset, sounds) in [(128 << 16, 1), (5, 4), (0, 4)] {
+    // "Keys" is bank 0 program 5 and reads four sounds, "Drums" bank 128 one.
+    for (preset, sounds) in [(128 << 16, 1), (5, 4), (sf2::FIRST, 4)] {
         let plugin = new();
         assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), preset) });
         wait(&plugin);
@@ -554,6 +554,28 @@ fn an_sf2_loads_the_preset_asked_for_and_its_state_keeps_the_number() {
     assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), 6) });
     wait(&plugin);
     assert!(text(&status(&plugin).error).contains("no such preset"));
+
+    // Eight headers that each claim the whole pool ask for eight times the file.
+    use sf2::fixture::{bag, font, INSTRUMENT, SAMPLE};
+    let mut greedy = font();
+    greedy.presets = vec![("All", 0, 0, vec![bag(&[(INSTRUMENT, 0)])])];
+    greedy.instruments = vec![(0..8).map(|i| bag(&[(SAMPLE, i)])).collect()];
+    greedy.samples = vec![(10_000, 1, 0); 8];
+    let mut bytes = greedy.bytes();
+    let first = bytes
+        .windows(4)
+        .position(|w| w == b"shdr")
+        .expect("headers")
+        + 8;
+    for record in 0..8 {
+        let at = first + record * 46 + 20;
+        bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[at + 4..at + 8].copy_from_slice(&80_000u32.to_le_bytes());
+    }
+    let path = dir.file("greedy.sf2", bytes);
+    pick(&plugin, &path);
+    wait(&plugin);
+    assert!(text(&status(&plugin).error).contains("overlap"));
 }
 
 #[test]

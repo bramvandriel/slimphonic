@@ -741,15 +741,23 @@ fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {
         );
         app.tracks[idx].view.show_editor = true;
         run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
-        drop_on(&ctx, &mut app, &[&dir.join("Kit.sfz")], draw_instruments);
-        app.run_busy_jobs(&ctx);
-        let names = app.tracks[idx].track.note_names_cached();
-        assert_eq!(
-            names
-                .iter()
-                .map(|e| (e.key, e.name.as_str()))
-                .collect::<Vec<_>>(),
-            [(40, "Thud")]
-        );
+        // Alone, then with a sample, which must not overwrite a pad of the kit.
+        for files in [vec!["Kit.sfz"], vec!["k.wav", "Kit.sfz"]] {
+            let paths: Vec<_> = files.iter().map(|f| dir.join(f)).collect();
+            let paths: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+            drop_on(&ctx, &mut app, &paths, draw_instruments);
+            app.run_busy_jobs(&ctx);
+            let names = app.tracks[idx].track.note_names_cached();
+            assert_eq!(
+                names
+                    .iter()
+                    .map(|e| (e.key, e.name.as_str()))
+                    .collect::<Vec<_>>(),
+                [(40, "Thud")],
+                "{files:?}"
+            );
+        }
+        let said = app.status.text().unwrap_or_default();
+        assert!(said.contains("ignored: k.wav"), "{said}");
     });
 }
