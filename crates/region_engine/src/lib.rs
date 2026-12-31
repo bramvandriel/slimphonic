@@ -35,8 +35,8 @@ pub use envelope::{AdsrParams, Fall};
 pub use part::Part;
 pub use region::{
     upper_edge, velocity_law, Amp, ControllerRange, Eg, OffMode, Pitch, Region, Sound, Stages,
-    Switches, Trigger, BEND, CONTROLLERS, KEY_CC, NO_LIMIT, PEDAL_DOWN, PRESSURE, SFZ_EG_DEPTH,
-    SFZ_OFF_SHAPE, SOSTENUTO, VELOCITY_CC,
+    Switches, Trigger, BEND, CONTROLLERS, KEY_CC, NO_LIMIT, PEDAL_DOWN, POLY_PRESSURE, PRESSURE,
+    SFZ_EG_DEPTH, SFZ_OFF_SHAPE, SOSTENUTO, VELOCITY_CC,
 };
 pub use routes::{builtin_curve, Curve, Route, Source, Target};
 pub use sound::{Frames, LoopMode, Playback, Playhead, SoundData};

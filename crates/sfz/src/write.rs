@@ -151,6 +151,8 @@ fn region_opcodes(r: &SfzRegion) -> Opcodes {
     o.put_some("hibend", r.hibend);
     o.put_some("lochanaft", r.lochanaft);
     o.put_some("hichanaft", r.hichanaft);
+    o.put_some("lopolyaft", r.lopolyaft);
+    o.put_some("hipolyaft", r.hipolyaft);
     diff!(loprog, hiprog, sustain_cc, sustain_lo, rt_decay);
     diff!(loop_crossfade, bend_up, bend_down, bend_smooth);
     for (name, on, default) in [

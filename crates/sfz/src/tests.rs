@@ -1028,7 +1028,7 @@ fn an_alias_is_read_as_the_name_sfizz_gives_it() {
 #[test]
 fn each_playing_opcode_has_its_field() {
     type Check = fn(&SfzRegion) -> bool;
-    let rows: [(&str, Check); 31] = [
+    let rows: [(&str, Check); 32] = [
         ("loop_mode=loop_sustain", |r| {
             r.loop_mode == Some(LoopMode::Sustain)
         }),
@@ -1045,6 +1045,9 @@ fn each_playing_opcode_has_its_field() {
         }),
         ("lochanaft=1 hichanaft=9", |r| {
             (r.lochanaft, r.hichanaft) == (Some(1.0), Some(9.0))
+        }),
+        ("lopolyaft=1 hipolyaft=9", |r| {
+            (r.lopolyaft, r.hipolyaft) == (Some(1.0), Some(9.0))
         }),
         ("loprog=2 hiprog=3", |r| (r.loprog, r.hiprog) == (2, 3)),
         ("sw_lolast=c1 sw_hilast=26", |r| {
@@ -1529,6 +1532,36 @@ fn heard(e: &mut region_engine::Engine, frames: usize) -> Vec<f32> {
 
 /// What a flat sound plays at with nothing on it: centred, 3 dB down.
 const FULL: f32 = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+
+/// The pressures are 0 until a message comes, so a region's range on one chooses by it.
+#[test]
+fn a_range_on_a_pressure_chooses_the_region() {
+    for (kind, controller_number) in [
+        ("chanaft", region_engine::PRESSURE),
+        ("polyaft", region_engine::POLY_PRESSURE),
+    ] {
+        let text = format!(
+            "<region> sample=a.wav amp_veltrack=0 hi{kind}=63\n\
+             <region> sample=a.wav amp_veltrack=0 lo{kind}=64 volume=-6"
+        );
+        let mut e = player(&text, false);
+        let mut level = |pressure: Option<u8>| {
+            if let Some(value) = pressure {
+                controller(&mut e, controller_number, value);
+            }
+            note(&mut e, 60, 127);
+            let level = heard(&mut e, 1_000)[900];
+            e.event(region_engine::Event::AllSoundOff);
+            heard(&mut e, 1_000);
+            level
+        };
+        let soft = FULL * 10f32.powf(-6.0 / 20.0);
+        for (pressure, want) in [(None, FULL), (Some(100), soft), (Some(0), FULL)] {
+            let got = level(pressure);
+            assert!((got - want).abs() < 1e-3, "{kind} {pressure:?}: {got}");
+        }
+    }
+}
 
 #[test]
 fn a_crossfade_follows_its_curve_at_its_start_middle_and_end() {

@@ -72,11 +72,14 @@ pub struct SfzRegion {
     pub sw_label: Option<String>,
     /// `on_loccN`, `on_hiccN`: a controller entering one starts the region.
     pub on_cc: Vec<CcRange>,
-    /// `lobend`, `hibend` (-8192..8191) and `lochanaft`, `hichanaft`.
+    /// `lobend`, `hibend` (-8192..8191), `lochanaft`, `hichanaft` and `lopolyaft`,
+    /// `hipolyaft`.
     pub lobend: Option<f32>,
     pub hibend: Option<f32>,
     pub lochanaft: Option<f32>,
     pub hichanaft: Option<f32>,
+    pub lopolyaft: Option<f32>,
+    pub hipolyaft: Option<f32>,
     pub loprog: u8,
     pub hiprog: u8,
     /// `sustain_sw`, `sustain_cc`, `sustain_lo` (0..127), `sostenuto_sw`.
@@ -354,6 +357,8 @@ impl Default for SfzRegion {
             hibend: None,
             lochanaft: None,
             hichanaft: None,
+            lopolyaft: None,
+            hipolyaft: None,
             loprog: 0,
             hiprog: 127,
             sustain_sw: true,

@@ -458,9 +458,13 @@ fn region_of(r: &SfzRegion) -> engine::Region {
         let hi = engine::upper_edge(r.hibend.unwrap_or(8191.0), 8191.0).clamp(-1.0, 1.0);
         conditions.push((engine::BEND, lo..=hi));
     }
-    if r.lochanaft.is_some() || r.hichanaft.is_some() {
-        let range = span(r.lochanaft.unwrap_or(0.0), r.hichanaft.unwrap_or(127.0));
-        conditions.push((engine::PRESSURE, range));
+    for (controller, lo, hi) in [
+        (engine::PRESSURE, r.lochanaft, r.hichanaft),
+        (engine::POLY_PRESSURE, r.lopolyaft, r.hipolyaft),
+    ] {
+        if lo.is_some() || hi.is_some() {
+            conditions.push((controller, span(lo.unwrap_or(0.0), hi.unwrap_or(127.0))));
+        }
     }
     engine::Region {
         keys,

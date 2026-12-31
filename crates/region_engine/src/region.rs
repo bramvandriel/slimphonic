@@ -12,6 +12,8 @@ pub const CONTROLLERS: usize = 512;
 pub const BEND: u16 = 128;
 /// The controller number the channel pressure is heard under.
 pub const PRESSURE: u16 = 129;
+/// The controller number the poly pressure is heard under, the latest of any key.
+pub const POLY_PRESSURE: u16 = 130;
 /// The sostenuto pedal.
 pub const SOSTENUTO: u16 = 66;
 /// The value from which a pedal is down, unless a region says otherwise.

@@ -99,6 +99,8 @@ pub(crate) fn apply(r: &mut SfzRegion, k: &str, v: &str) -> bool {
         "hibend" => r.hibend = f(),
         "lochanaft" => r.lochanaft = f(),
         "hichanaft" => r.hichanaft = f(),
+        "lopolyaft" => r.lopolyaft = f(),
+        "hipolyaft" => r.hipolyaft = f(),
         "loprog" => r.loprog = whole(v).unwrap_or(0),
         "hiprog" => r.hiprog = whole(v).unwrap_or(127),
         "sw_lolast" => r.sw_lolast = parse_key(v),

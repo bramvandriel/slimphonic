@@ -4,8 +4,8 @@
 //! then replaced, at a block's start.
 
 use crate::worker::{Loader, Swap};
-use clap_plugin_support::{NoteEvent, NoteMatch};
-use region_engine::{Engine, Event, BEND, PRESSURE};
+use clap_plugin_support::{ExpressionKind, NoteEvent, NoteMatch};
+use region_engine::{Engine, Event, BEND, POLY_PRESSURE, PRESSURE};
 use std::sync::atomic::Ordering;
 
 const CC_SOUND_OFF: u8 = 120;
@@ -88,6 +88,9 @@ impl AudioSide {
             NoteEvent::Off { note, .. } => self.note_off(note),
             NoteEvent::Choke(_) => {}
             NoteEvent::Expression { note, kind, value } => {
+                if kind == ExpressionKind::Pressure {
+                    self.controller(POLY_PRESSURE, value as f32);
+                }
                 if let Some(kind) = kind.known() {
                     self.send(Event::Expression {
                         key: note.key,
@@ -143,6 +146,7 @@ impl AudioSide {
                 (self.bend, self.pressure) = (0.0, 0.0);
                 self.controller(BEND, 0.0);
                 self.controller(PRESSURE, 0.0);
+                self.controller(POLY_PRESSURE, 0.0);
                 return true;
             }
             (0xB0, CC_NOTES_OFF) => self.send(Event::AllNotesOff),
@@ -152,6 +156,7 @@ impl AudioSide {
                 self.midi_values[usize::from(cc)] = value;
                 self.controller(u16::from(cc), value);
             }
+            (0xA0, _) => self.controller(POLY_PRESSURE, f32::from(b) / 127.0),
             (0xC0, program) => {
                 self.program = Some(program);
                 self.send(Event::Program(program));
