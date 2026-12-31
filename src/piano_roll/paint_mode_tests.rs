@@ -4,7 +4,7 @@
 use super::edit_ops::tests::note;
 use super::performance_pane::GEOMETRY;
 use super::pointer_and_key_tests::{
-    alt_notch, alt_usable, button, drag_down_from_upper_note, key, press_move_release,
+    alt_notch, alt_usable, button, drag_down_from_upper_note, holding, key, press_move_release,
     two_clicked_notes, value_mods, Harness,
 };
 use super::*;
@@ -802,6 +802,66 @@ fn in_paint_a_drag_on_a_note_moves_it_as_in_edit() {
     drag_through(&mut h, &mut clip, &path);
     assert_eq!(clip.notes.len(), 1, "nothing painted");
     assert_eq!(clip.notes[0].start_beat, 2.0, "the note moved");
+}
+
+/// A press and release of `button` at `p`, under the harness's modifiers.
+fn click_button(h: &mut Harness, clip: &mut MidiClip, button: egui::PointerButton, p: egui::Pos2) {
+    let modifiers = h.modifiers;
+    let event = |pressed| egui::Event::PointerButton {
+        pos: p,
+        button,
+        pressed,
+        modifiers,
+    };
+    h.frame(clip, vec![egui::Event::PointerMoved(p), event(true)]);
+    h.frame(clip, vec![event(false)]);
+}
+
+#[test]
+fn a_click_on_the_background_drops_the_selection_in_every_mode_with_either_button() {
+    use egui::PointerButton::{Primary, Secondary};
+    let empty = egui::pos2(300.0, 320.0);
+    for mode in EditTool::ALL {
+        for button in [Primary, Secondary] {
+            for (selected, held) in [(1, false), (2, false), (2, true)] {
+                let mut h = Harness::new();
+                let mut clip = two_clicked_notes(&mut h);
+                clip.selected_notes = clip.notes.iter().take(selected).map(|n| n.id).collect();
+                let before = clip.selected_notes.clone();
+                h.mode = mode;
+                if held {
+                    h.modifiers = holding(crate::controls::Modifier::Ctrl);
+                }
+                click_button(&mut h, &mut clip, button, empty);
+                let case = format!("{mode:?} {button:?} {selected} {held}");
+                // The modifier keeps it, except where the click edits (place or erase).
+                let edits = matches!(mode, EditTool::Edit | EditTool::Paint);
+                let kept = if held && !edits {
+                    before
+                } else {
+                    Default::default()
+                };
+                assert_eq!(clip.selected_notes, kept, "{case}");
+                // Only a left click that edits, and dropped at most one note, places one.
+                let places = button == Primary && edits && (selected == 1 || held);
+                assert_eq!(clip.notes.len(), 2 + usize::from(places), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn in_listen_a_right_press_erases_nothing() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    h.mode = EditTool::Listen;
+    click_button(
+        &mut h,
+        &mut clip,
+        egui::PointerButton::Secondary,
+        egui::pos2(505.0, 200.0),
+    );
+    assert_eq!(clip.notes.len(), 2);
 }
 
 #[test]

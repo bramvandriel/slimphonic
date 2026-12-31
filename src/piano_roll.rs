@@ -1648,6 +1648,28 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
         }
     }
 
+    // The background: the grid off every note, locked ones included, and off the box's handles
+    // (in Listen too, where they are drawn but inert).
+    let on_background = |pos: egui::Pos2, notes: &[MidiNote]| {
+        pos.x >= grid_rect.left()
+            && hit_test(pos, notes).is_none()
+            && !swallowed(pos, notes)
+            && box_rect.is_none_or(|r| {
+                selection_box::handle_at(r, view.beat_to_x(grid_rect, 0.0), pos).is_none()
+            })
+    };
+    // A click there drops the selection, either button, in every mode; the selection modifier
+    // keeps it. Like any pure selection change it takes no undo step.
+    let mut dropped = HashSet::new();
+    if (response.clicked() || response.secondary_clicked())
+        && !toggle_held
+        && response
+            .interact_pointer_pos()
+            .is_some_and(|p| on_background(p, notes))
+    {
+        dropped = std::mem::take(selected_notes);
+    }
+
     // Only the primary button starts a move/resize/box-select (not under Listen), and in Cut, off
     // the box's handles, a cut line (as the right button does anywhere there); a middle-button
     // drag is reserved for panning.
@@ -2228,7 +2250,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
             let released = cur.map(|cur| select_box.release(ui.ctx(), cur));
             match released {
                 // Too short for a box: it was a click on empty space.
-                Some(None) => empty_space_click = Some(anchor),
+                Some(None) => {
+                    empty_space_click = Some(anchor);
+                    if !toggle_held {
+                        dropped = std::mem::take(selected_notes);
+                    }
+                }
                 Some(Some(box_rect)) => {
                     // Any overlap with a note's rect selects it, not just its
                     // start point.
@@ -2341,21 +2368,19 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
             }
         }
     }
-    // With several notes selected, a click on empty space only drops them: someone with notes selected
-    // clicks away to deselect, not to draw, so the note takes a second click. Like any pure
-    // selection change it takes no undo step. The selection modifier keeps the one-click
-    // placement. Otherwise the click drops the selection and places a note (with the last-used
-    // length and velocity), the undo snapshot taken first so one Undo restores the selection.
-    let deselect_only = selected_notes.len() > 1 && !toggle_held;
-    if empty_space_click.is_some() && deselect_only {
-        selected_notes.clear();
-    } else if let Some(pos) = empty_space_click {
+    // A click on empty space that dropped several notes only does that: someone with notes
+    // selected clicks away to deselect, not to draw, so the note takes a second click.
+    // Otherwise it places a note (with the last-used length and velocity), the undo snapshot
+    // holding the selection the click dropped, so one Undo restores it.
+    if let Some(pos) = empty_space_click.filter(|_| dropped.len() <= 1) {
         let beat = snap_place(
             view.x_to_beat(grid_rect, pos.x),
             SnapGrid::new(*grid_division, meter),
         );
         let note = y_to_note(pos.y);
+        selected_notes.extend(dropped);
         push_undo(notes, selected_notes, history);
+        // A placing click drops the selection with the selection modifier held too.
         selected_notes.clear();
         place_note(
             notes,
@@ -2394,8 +2419,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     let erase_id = ui.id().with("eraser_undo_pushed");
     let mut erase_pushed =
         !secondary_pressed_now && ui.data(|d| d.get_temp::<bool>(erase_id)).unwrap_or(false);
-    // In Cut the right button is Cut's own.
-    let pointer_pos = pointer_pos.filter(|_| mode != EditTool::Cut);
+    // In Cut the right button is Cut's own; Listen edits nothing.
+    let pointer_pos = pointer_pos.filter(|_| mode.edits() && mode != EditTool::Cut);
     // Not through a layer above the grid (the performance pane, a popup).
     if let Some(pos) =
         pointer_pos.filter(|p| ui.rect_contains_pointer(full_rect) && !swallowed(*p, notes))
