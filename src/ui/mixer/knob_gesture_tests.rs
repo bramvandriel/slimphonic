@@ -1,7 +1,7 @@
 use super::*;
 use crate::InstrumentKind;
 
-fn run(
+pub(super) fn run(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     time: f64,
@@ -19,7 +19,7 @@ fn run(
     crate::headless_frame::run_frame(ctx, input, |ui| app.draw_mixer(ui))
 }
 
-fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::Event {
+pub(super) fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::Event {
     egui::Event::PointerButton {
         pos,
         button: which,
@@ -28,7 +28,7 @@ fn button(pos: egui::Pos2, pressed: bool, which: egui::PointerButton) -> egui::E
     }
 }
 
-const LEFT: egui::PointerButton = egui::PointerButton::Primary;
+pub(super) const LEFT: egui::PointerButton = egui::PointerButton::Primary;
 
 /// Two Bus tracks, the first selected, the project saved: an app that reads "saved".
 fn rig() -> (egui::Context, SlimphonicApp) {
@@ -45,7 +45,7 @@ fn rig() -> (egui::Context, SlimphonicApp) {
     (ctx, app)
 }
 
-fn rect_of(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
+pub(super) fn rect_of(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
     ctx.data(|d| d.get_temp::<egui::Rect>(id.with("test_rect")))
         .expect("the knob was drawn")
 }
@@ -55,7 +55,13 @@ fn volume(app: &SlimphonicApp, i: usize) -> f32 {
 }
 
 /// Press on `start`, drag `steps` frames of 5 px upward, release; ends 0.5 s after `t`.
-fn drag(app: &mut SlimphonicApp, ctx: &egui::Context, t: f64, start: egui::Pos2, steps: u32) {
+pub(super) fn drag(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    t: f64,
+    start: egui::Pos2,
+    steps: u32,
+) {
     run(
         app,
         ctx,

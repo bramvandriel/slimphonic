@@ -611,7 +611,14 @@ conversation, not ad hoc descriptions like "the left panel":
   shows only the pass being recorded (`ActiveTake::box_span`). "Overdub" is labelled on a
   looping MIDI take.
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
-  width, always visible. One row per track, vertically aligned with the
+  width, always visible: 140 points, 260 while tutorial mode is on (`Tutorial::mixer_width`; the
+  rows' knobs keep their size and place, the extra room is the cables'). In tutorial mode the
+  webcam's picture lies over the Master pane (`ui/mixer/tutorial_picture.rs`): the pane's full
+  width, at most 3:4 of it high, cropped to fill, not mirrored, painted only, so clicks, drags,
+  scroll and keys reach Master; the cables stop at its top edge. With the pointer within 40
+  points it fades out in 0.2 s and, after 1 s away, back in 0.2 s; a drag that began there and
+  a carried cable keep it away. A camera that fails leaves the column wide and says why once
+  on the Status bar. One row per track, vertically aligned with the
   Tracks region's rows: both panes place every row from the one layout
   pass, `track_layout::compute` (each track's `HeightState`, sizes from
   `settings::TrackLayoutConfig`), computed once per frame into

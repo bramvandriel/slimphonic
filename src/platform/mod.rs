@@ -2,7 +2,6 @@
 //! behind `rt`: Linux, Windows, a stub elsewhere, so the audio and pool code
 //! name no OS API. Keeping the system from suspending is `suspend`.
 
-#[allow(dead_code)] // until tutorial mode draws the picture
 pub(crate) mod camera;
 pub(crate) mod channel;
 pub(crate) mod clock;

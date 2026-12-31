@@ -13,6 +13,7 @@ use crate::{
 use super::tracks::track_color;
 
 mod reference_strip;
+mod tutorial_picture;
 use reference_strip::{draw_mixer_segment, MixerRows};
 #[cfg(test)]
 mod endpoint_click_tests;
@@ -20,6 +21,8 @@ mod endpoint_click_tests;
 mod knob_gesture_tests;
 #[cfg(test)]
 mod reference_strip_tests;
+#[cfg(test)]
+mod tutorial_tests;
 #[cfg(test)]
 mod vu_rule_tests;
 
@@ -687,6 +690,8 @@ struct MixerFrame {
     select_master: bool,
     /// Master's whole pane, where a carried effect lands on Master.
     master_pane_rect: egui::Rect,
+    /// The top of the webcam's picture over Master, which the cables stop at.
+    picture_top: f32,
     /// This frame's eraser stroke, checked against the drawn ropes.
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
     /// Why a strip's knobs are greyed: the holder's text per track whose Sound another
@@ -813,6 +818,7 @@ impl SlimphonicApp {
             focus_track_idx,
             select_master,
             master_pane_rect: egui::Rect::NOTHING,
+            picture_top: f32::INFINITY,
             eraser_stroke,
             held_sounds,
         };
@@ -823,7 +829,7 @@ impl SlimphonicApp {
 
         let mixer_panel_response = egui::Panel::right("mixer")
             .resizable(false)
-            .exact_size(140.0)
+            .exact_size(self.tutorial.mixer_width())
             .frame(side_panel_frame)
             .show_inside(ui, |ui| {
                 // Master in its own frameless bottom pane: level with the
@@ -843,7 +849,17 @@ impl SlimphonicApp {
                     .exact_size(
                         super::effects_ui::effects_pane_height(ctx) + MASTER_PANE_LINE_OFFSET,
                     )
-                    .show_inside(ui, |ui| self.draw_master_row(ui, &mut frame));
+                    .show_inside(ui, |ui| {
+                        self.draw_master_row(ui, &mut frame);
+                        // Last, over everything in the pane and its margin.
+                        let pane = frame.master_pane_rect + inner_frame.inner_margin;
+                        let cable =
+                            matches!(self.dragging, Some(DragPayload::RouteConnection { .. }));
+                        let tutorial = &mut self.tutorial;
+                        if let Some(top) = tutorial_picture::draw(ui, tutorial, pane, cable) {
+                            frame.picture_top = top;
+                        }
+                    });
 
                 // The Reference tracks' rows, pinned directly above Master and level with the
                 // Tracks pane's strip. Added after the Master pane, so it sits above it.
@@ -1500,7 +1516,8 @@ impl SlimphonicApp {
 
     /// The routing ropes from the selected track (each pluckable by a
     /// handle at its belly, a right-click removing it) and the live cable
-    /// being pulled, on a layer over the panels, cut off at `top`, the scrolling rows' top edge.
+    /// being pulled, on a layer over the panels, cut off at `top`, the scrolling rows' top edge,
+    /// and at the webcam's picture.
     fn draw_ropes(&mut self, ctx: &egui::Context, frame: &mut MixerFrame, top: f32) {
         // Ropes only while a real track is selected, plus the live cable
         // being pulled. A track scrolled out at the top has its OUT over the Top menu.
@@ -1509,7 +1526,11 @@ impl SlimphonicApp {
                 crate::ui::widgets::CABLE_ORDER,
                 egui::Id::new("mixer_ropes"),
             ))
-            .with_clip_rect(ctx.content_rect().with_min_y(top));
+            .with_clip_rect({
+                let window = ctx.content_rect();
+                let bottom = window.bottom().min(frame.picture_top);
+                window.with_min_y(top).with_max_y(bottom)
+            });
         let in_sight = |(a, b): &(egui::Pos2, egui::Pos2)| a.y.min(b.y) >= top;
         frame.eraser_stroke = frame.eraser_stroke.filter(in_sight);
         let right_limit = ctx.content_rect().right();
@@ -1603,7 +1624,7 @@ impl SlimphonicApp {
 
                     // An invisible drag handle at the belly to pluck it; only
                     // one rope's spring is tracked at a time.
-                    if belly.y < top {
+                    if belly.y < top || belly.y > frame.picture_top {
                         continue;
                     }
                     let handle_size = 22.0;

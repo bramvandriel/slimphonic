@@ -1886,6 +1886,7 @@ struct SlimphonicApp {
     sections: app_state::Sections,
     /// The starter pack of samples and its download (`starter_pack.rs`).
     starter_pack: starter_pack::StarterPack,
+    tutorial: app_state::Tutorial,
 
     /// Per-tab Browser selection: a click or Up/Down moves it,
     /// double-click or Enter acts.
@@ -2134,6 +2135,7 @@ impl SlimphonicApp {
             }),
             link: app_state::LinkState::new(),
             starter_pack: Default::default(),
+            tutorial: Default::default(),
         };
         // Before the session's plugins load, so a plugin that crashed the last run comes back
         // with Crash protection (sandbox) on.
@@ -2608,6 +2610,9 @@ impl eframe::App for SlimphonicApp {
         self.destroy_long_hidden_editors(self.ui_time);
         self.poll_online_libraries();
         self.poll_starter_pack();
+        if let Some(line) = self.tutorial.take_failure() {
+            self.status.warn(line);
+        }
         self.drain_plugin_log();
         self.refresh_inherited_colors();
         self.sync_plugin_track_info();

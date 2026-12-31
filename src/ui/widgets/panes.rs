@@ -16,7 +16,7 @@ pub(crate) const PANE_RIGHT_MARGIN: f32 = 10.0;
 /// The width of the accent strip visible down a pane's own left edge.
 pub(crate) const PANE_ACCENT_EDGE_WIDTH: f32 = 2.0;
 /// Every corner radius of a pane, the fill's and the accent plate's.
-const PANE_ROUNDING: f32 = 2.0;
+pub(crate) const PANE_ROUNDING: f32 = 2.0;
 /// The plate's right edge lies this far inside the fill's flat interior, past the end of the
 /// fill's left curve.
 const PANE_PLATE_OVERLAP: f32 = 2.0;

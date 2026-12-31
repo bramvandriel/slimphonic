@@ -9,6 +9,7 @@
     path = "stub.rs"
 )]
 mod backend;
+#[cfg(any(target_os = "linux", test))]
 mod decode;
 #[cfg(test)]
 pub(crate) mod test_source;
@@ -28,6 +29,7 @@ const RATE: u32 = 30;
 /// The longest one read waits, so a dropped camera is closed soon.
 const READ_WAIT: Duration = Duration::from_millis(200);
 
+#[allow(dead_code)] // until the Tutorial mode dialog lists them
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CameraInfo {
     /// Stays the same after a restart as far as the system allows.
@@ -89,7 +91,9 @@ struct Shared {
 }
 
 /// Held while a device is open: a camera reopened at once would otherwise find itself busy,
-/// as the dropped one's thread needs up to `READ_WAIT` to let go.
+/// as the dropped one's thread needs up to `READ_WAIT` to let go. A driver that hangs keeps later
+/// cameras in Starting until a restart: accepted, since a time limit would also fail them while
+/// the Mac's permission question is open.
 static IN_USE: Mutex<()> = Mutex::new(());
 
 /// A source with its hold on `IN_USE`, let go of after it.
@@ -105,6 +109,7 @@ pub(crate) struct Camera {
 }
 
 /// The cameras there are, listed on a thread of their own and received when done.
+#[allow(dead_code)] // until the Tutorial mode dialog lists them
 pub(crate) fn cameras(
     wake: impl Fn() + Send + 'static,
 ) -> mpsc::Receiver<Result<Vec<CameraInfo>, Failure>> {
@@ -163,7 +168,10 @@ impl Camera {
                 let ran = catch_unwind(AssertUnwindSafe(|| run(open, &theirs, &wake)))
                     .unwrap_or_else(|_| Err(Failure::Broken("the camera code panicked".into())));
                 if let Err(why) = ran {
-                    eprintln!("Camera: {why:?}");
+                    // A camera dropped while waiting for the device has nothing to report.
+                    if !theirs.stop.load(Ordering::Relaxed) {
+                        eprintln!("Camera: {why:?}");
+                    }
                     *theirs.latest.lock_ignore_poison() = None;
                     *theirs.state.lock_ignore_poison() = State::Failed(why);
                     wake();
