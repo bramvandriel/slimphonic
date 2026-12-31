@@ -114,6 +114,8 @@ x11rb = "0.13"
 zbus = { version = "6.2.1", default-features = false, features = ["default-rt"] }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
+# The webcam behind src/platform/camera: plain V4L2 ioctls, no bindgen, no system library.
+linuxvideo = "0.3.5"
 # The same winit eframe already builds, not a new one: its X error hook
 # (`embedded_gui::keep_foreign_x_errors_from_winit`), and the live
 # native-GUI tests' X11 `with_any_thread`.
@@ -171,6 +173,11 @@ windows-core = "0.62"
 # The WebView2 interfaces for the online libraries (online_libraries/win/). The loader it
 # carries is not used: `win/loader.rs` is ours.
 webview2-com = "0.39.1"
+
+# The webcam on the other two systems (src/platform/camera): Media Foundation and
+# AVFoundation. Not used on Linux, where it needs libclang at build time.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cameras = "0.3.2"
 
 # The shared plugin concurrency test (src/clap_host/concurrency_tests.rs
 # runs it against every committed .clap).
