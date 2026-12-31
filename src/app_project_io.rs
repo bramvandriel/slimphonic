@@ -1052,6 +1052,7 @@ impl SlimphonicApp {
     /// other's leftovers.
     fn clear_previous_project(&mut self) {
         self.dialogs.missing_plugins = None;
+        self.dialogs.gone = Default::default();
         // A project dropped from the file manager would else open under it.
         self.dialogs.welcome = None;
         self.save.autosave.forget_files();
@@ -1229,8 +1230,6 @@ impl SlimphonicApp {
                 }
             }
             self.sync_session_marker();
-            // The last song's lost SoundFonts are not this one's.
-            self.dialogs.gone = Default::default();
             // Safe mode leaves plugins out on purpose. Here and not in `install_snapshot`,
             // which undo shares.
             if !self.save.safe_mode {

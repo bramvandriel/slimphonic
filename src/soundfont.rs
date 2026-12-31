@@ -122,8 +122,17 @@ pub(crate) fn info(track: &TrackHandle) -> Option<Arc<SoundfontInfo>> {
 /// Picks `path` for the track's player, the empty path unloading it. The old sound plays on
 /// until the new one is complete.
 pub(crate) fn load(track: &TrackHandle, path: &Path) -> Result<(), String> {
+    ask(track, path, false)
+}
+
+/// [`load`] for the instrument the player asks for, found at `path`: its knobs stay.
+pub(crate) fn relocate(track: &TrackHandle, path: &Path) -> Result<(), String> {
+    ask(track, path, true)
+}
+
+fn ask(track: &TrackHandle, path: &Path, moved: bool) -> Result<(), String> {
     track
-        .with_clap_main_thread(|player| player.load_soundfont(path))
+        .with_clap_main_thread(|player| player.load_soundfont(path, moved))
         .unwrap_or_else(|| Err("the track has no SoundFont Player".to_string()))
 }
 
@@ -279,17 +288,25 @@ pub(crate) fn knob_unused(tracks: &[Track], target: ParameterId) -> bool {
 
 /// A load that failed keeps the old sound and its file, so the preset bar keeps that name.
 fn keep_loaded_name(track: &Track) {
-    let Some((handle, info)) = track.slot.handle().zip(info(&track.track)) else {
+    let Some(info) = info(&track.track) else {
         return;
     };
     if info.loading.is_some() || info.error.is_none() || info.path.as_os_str().is_empty() {
         return;
     }
+    rename_bar(track, &info.path);
+}
+
+/// The preset bar's SoundFont name follows the file at `path`; a preset of the user's own
+/// keeps its name.
+pub(crate) fn rename_bar(track: &Track, path: &Path) {
+    let Some(handle) = track.slot.handle() else {
+        return;
+    };
     let bar = handle.bar.lock_ignore_poison().clone();
-    if (bar.path()).is_some_and(|p| is_sound_font(p) && p != info.path) {
-        track
-            .slot
-            .keep_bar(&BarSnapshot::of_file(&info.path, handle.plugin_id()));
+    if bar.path().is_some_and(|p| is_sound_font(p) && p != path) {
+        let bar = BarSnapshot::of_file(path, handle.plugin_id());
+        track.slot.keep_bar(&bar);
     }
 }
 

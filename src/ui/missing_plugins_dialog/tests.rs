@@ -22,7 +22,11 @@ use crate::web_catalog::tools::Tool;
 #[test]
 fn a_row_says_the_first_line_that_fits() {
     use EntryStatus::*;
-    use RowButton::*;
+    let (install, again, website) = (
+        "missing_plugins.install",
+        "missing_plugins.install_again",
+        "missing_plugins.website",
+    );
     let (queued, failed) = (JobState::Queued, JobState::Failed("no space".into()));
     let (clap, vst3) = (Some(PluginFormat::Clap), Some(PluginFormat::Vst3));
     let facts = |entry, scanned| RowFacts {
@@ -43,38 +47,38 @@ fn a_row_says_the_first_line_that_fits() {
             Some((Busy(&failed), clap)),
             false,
             &failed_line,
-            Some(InstallAgain),
+            Some(again),
         ),
         (
             Some((Busy(&failed), vst3)),
             false,
             &failed_line,
-            Some(Website),
+            Some(website),
         ),
         (
             Some((NotInstalled, clap)),
             false,
             "Available in Slimphonic",
-            Some(Install),
+            Some(install),
         ),
-        (Some((NotInstalled, vst3)), true, only_vst3, Some(Website)),
+        (Some((NotInstalled, vst3)), true, only_vst3, Some(website)),
         (
             Some((InstalledBySystem("/x".into()), vst3)),
             false,
             only_vst3,
-            Some(Website),
+            Some(website),
         ),
         (
             Some((NeedsTool(Tool::Curl), clap)),
             false,
             "Needs curl",
-            Some(Website),
+            Some(website),
         ),
         (
             Some((LinkOnly(""), None)),
             false,
             "Available from its maker",
-            Some(Website),
+            Some(website),
         ),
         (
             by_hand(),
@@ -86,18 +90,21 @@ fn a_row_says_the_first_line_that_fits() {
             by_hand(),
             false,
             "Installed, without this plugin",
-            Some(Website),
+            Some(website),
         ),
         (Some((Quarantined(None), clap)), false, &crashed, None),
     ] {
-        let said = status_and_button(&facts(entry, scanned));
-        assert_eq!(said, (status.to_string(), button));
+        let (said, asked) = status_and_button(&facts(entry, scanned), "x");
+        assert_eq!((said.as_str(), asked.map(|(key, _)| key)), (status, button));
     }
     let mut row = facts(None, false);
     row.did_not_start = Some("boom");
-    assert_eq!(status_and_button(&row).0, "Did not start: boom");
+    assert_eq!(status_and_button(&row, "x").0, "Did not start: boom");
     row.back = true;
-    assert_eq!(status_and_button(&row), ("Back in place".to_string(), None));
+    assert_eq!(
+        status_and_button(&row, "x"),
+        ("Back in place".to_string(), None)
+    );
 }
 
 /// `project_with_plugins` saved to `dir` with every plugin pointed at the unknown `id`.
@@ -137,18 +144,16 @@ fn an_opening_with_a_missing_plugin_asks_once_and_an_undo_or_safe_mode_never() {
 
 #[test]
 fn install_all_takes_each_entry_once_and_only_while_every_row_still_out_has_install() {
-    // A row a letter: '.' is back, '-' has no button, 'w' only a website, 'b' Install again.
+    // A row a letter: '.' is back, '-' has no button, 'w' only a website, else Install.
     let row = |c: char| {
+        let entry = c.to_string();
         let button = match c {
             '.' | '-' => None,
-            'w' => Some(RowButton::Website),
-            'b' => Some(RowButton::InstallAgain),
-            _ => Some(RowButton::Install),
+            'w' => Some(MissingPluginsAction::Website(entry)),
+            _ => Some(MissingPluginsAction::Install(entry)),
         };
         let (name, status, back) = (String::new(), String::new(), c == '.');
-        let buttons = (button.map(|b| plugin_button(b, c.to_string())))
-            .into_iter()
-            .collect();
+        let buttons = button.map(|b| ("", b)).into_iter().collect();
         Row {
             name,
             status,

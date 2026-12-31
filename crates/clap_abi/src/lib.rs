@@ -800,6 +800,9 @@ pub struct ClapPluginSoundfont {
     /// Loads the `.sfz` at this UTF-8 path, the empty path unloading; the old sound plays on
     /// until the new one is complete. The number picks a preset inside the file, 0 for SFZ.
     pub load: unsafe extern "C" fn(*const ClapPlugin, *const c_char, u32) -> bool,
+    /// `load` for the same instrument at another path: the knobs and controllers keep their
+    /// values.
+    pub relocate: unsafe extern "C" fn(*const ClapPlugin, *const c_char, u32) -> bool,
     pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapSoundfontStatus) -> bool,
     /// The file asked for and what the instrument last taken in is, UTF-8, one fact a line:
     /// `p <path>`, `m <missing sound>`, `u <regions> <opcode>`, `s <switch key> <name>`,

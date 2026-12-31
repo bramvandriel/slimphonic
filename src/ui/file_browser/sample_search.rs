@@ -92,9 +92,8 @@ impl LibraryIndex {
     }
 }
 
-/// Every file `test` takes under `root`, in natural path order, the instruments among them
-/// read and their fragments left out.
-pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
+/// Every file under `root`, in natural path order.
+pub(crate) fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     // Symlinked folders are followed, so a link back up the tree must not loop forever.
@@ -106,18 +105,26 @@ pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
         for (path, is_dir) in read_dir_entries(&dir) {
             if is_dir {
                 pending.push(path);
-            } else if test(&path) {
+            } else {
                 paths.push(path);
             }
         }
     }
+    crate::natural_order::sort_paths(&mut paths);
+    paths
+}
+
+/// Every file `test` takes under `root`, in natural path order, the instruments among them
+/// read and their fragments left out.
+pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
+    let mut paths = files_under(root);
+    paths.retain(|path| test(path));
     let mut scan = Scan::default();
     // Includes are followed to any depth and extension, so the `.sfz` files are enough to ask.
     for path in paths.iter().filter(|path| is_sound_font(path)) {
         scan.fragments.extend(included_by(path).iter().cloned());
     }
     paths.retain(|path| !scan.fragments.contains(path));
-    crate::natural_order::sort_paths(&mut paths);
     for path in paths.iter().filter(|path| is_sound_font(path)) {
         if let Ok(facts) = read_sound_font(path) {
             scan.sound_fonts.insert(path.clone(), facts);
@@ -136,17 +143,6 @@ pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
         })
         .collect();
     scan
-}
-
-/// Every instrument under `root` with its facts, in natural path order: where one that is
-/// gone is looked for, on a worker.
-pub(crate) fn sound_fonts_under(root: &Path) -> Vec<(PathBuf, Arc<SoundFont>)> {
-    let test: FileTest = Arc::new(is_sound_font);
-    let mut fonts: Vec<_> = scan(root, &test).sound_fonts.into_iter().collect();
-    fonts.sort_by(|a, b| {
-        crate::natural_order::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy())
-    });
-    fonts
 }
 
 fn file_name(path: &Path) -> &str {

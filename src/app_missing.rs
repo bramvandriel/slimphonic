@@ -179,11 +179,16 @@ impl SlimphonicApp {
         });
     }
 
-    /// Opens the dialog for a SoundFont that was not found, unless it is open.
-    pub(crate) fn show_missing_dialog(&mut self) {
-        (self.dialogs.missing_plugins).get_or_insert_with(|| MissingPluginsDialog {
-            plugins: Vec::new(),
-            queue: Vec::new(),
+    /// Locate's folder browser for `target`, from the nearest folder of `path` still there.
+    pub(crate) fn open_locate(&mut self, target: MissingTarget, path: &Path) {
+        let start = path
+            .ancestors()
+            .find(|d| d.is_dir())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        self.missing_dialogs.locate = Some(LocatePicker {
+            target,
+            dir: start,
+            refused: None,
         });
     }
 
@@ -259,19 +264,7 @@ impl SlimphonicApp {
                 app.rescan_plugins(crate::plugin_library::Rescan::Changed);
                 app.retry_missing(target);
             }),
-            MissingAction::Locate => {
-                let start = missing
-                    .source
-                    .path()
-                    .ancestors()
-                    .find(|d| d.is_dir())
-                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-                self.missing_dialogs.locate = Some(LocatePicker {
-                    target,
-                    dir: start,
-                    refused: None,
-                });
-            }
+            MissingAction::Locate => self.open_locate(target, missing.source.path()),
             MissingAction::Install => {
                 if let Some(id) = self.install_entry_for(&missing) {
                     self.open_plugin_manager_at(id);

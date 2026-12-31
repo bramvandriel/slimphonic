@@ -181,7 +181,10 @@ fn draw_plugin_file_list(
         &[],
         |p| crate::file_kind::has_extension(p, extensions),
         icons::PaintedIcon::Plug,
-        "No plugin files here.",
+        match extensions.contains(&"sfz") {
+            true => "No SoundFonts here.",
+            false => "No plugin files here.",
+        },
     )
 }
 
@@ -211,7 +214,7 @@ impl SlimphonicApp {
                 let prompt = format!("Pick the .{extension} file that holds it.");
                 (missing.display_name.clone(), vec![extension], prompt)
             }
-            (None, Some((name, _))) => {
+            (None, Some(name)) => {
                 let prompt = crate::texts::text("soundfont.locate_prompt").to_string();
                 (name, vec!["sfz", "sf2"], prompt)
             }
@@ -262,9 +265,11 @@ impl SlimphonicApp {
                 }
             }
             Some(LocatePick::File(file)) => {
-                let located = match self.gone_sound_font(target) {
-                    Some((_, track)) => self.locate_gone_sound_font(track, &file),
-                    None => self.locate_missing(target, &file),
+                let located = match (self.gone_sound_font(target), target) {
+                    (Some(_), MissingTarget::Instrument(track)) => {
+                        self.locate_gone_sound_font(track, &file)
+                    }
+                    _ => self.locate_missing(target, &file),
                 };
                 match located {
                     Ok(()) => self.missing_dialogs.locate = None,

@@ -823,8 +823,9 @@ impl ClapMainThread {
         Some(info)
     }
 
-    /// Picks a file for the SoundFont Player; it loads in the background.
-    pub fn load_soundfont(&mut self, path: &std::path::Path) -> Result<(), String> {
+    /// Picks a file for the SoundFont Player; it loads in the background. With `moved` it is
+    /// the one asked for at another place, and the knobs keep their values.
+    pub fn load_soundfont(&mut self, path: &std::path::Path, moved: bool) -> Result<(), String> {
         let Some(ext) = self.core.soundfont_ext else {
             return Err("the plugin is no SoundFont Player".to_string());
         };
@@ -837,7 +838,11 @@ impl ClapMainThread {
         let (path, preset) = crate::file_kind::sf2_preset(path).unwrap_or((path, whole));
         let path = path.to_str().and_then(|p| std::ffi::CString::new(p).ok());
         let path = path.ok_or("the path is not valid UTF-8")?;
-        if !unsafe { ((*ext).load)(self.core.plugin_ptr, path.as_ptr(), preset) } {
+        let ask = match moved {
+            true => unsafe { (*ext).relocate },
+            false => unsafe { (*ext).load },
+        };
+        if !unsafe { ask(self.core.plugin_ptr, path.as_ptr(), preset) } {
             return Err("the plugin refused the file".to_string());
         }
         self.core.host_changed_state();

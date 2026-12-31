@@ -83,6 +83,7 @@ fn curl_download_argv_is_exact() {
         argv(&inv),
         [
             "-fsSL",
+            "--globoff",
             "--proto",
             "=https",
             "--proto-redir",

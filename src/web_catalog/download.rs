@@ -35,7 +35,8 @@ pub(crate) struct Download<'a> {
     pub url: &'a str,
     pub dest: &'a Path,
     pub size_bytes: u64,
-    /// The hosts the download may end on after redirects (`InstallKind::asset_hosts`).
+    /// The hosts the download may end on after redirects (`InstallKind::asset_hosts`); empty
+    /// for any https host, where a hash the caller requires says whether it is the file.
     pub hosts: &'a [&'a str],
 }
 
@@ -150,7 +151,7 @@ fn redirect_problem(stdout: &str, hosts: &[&str]) -> Option<String> {
         .strip_prefix("https://")
         .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""));
     match host {
-        Some(h) if hosts.contains(&h) => None,
+        Some(h) if hosts.is_empty() || hosts.contains(&h) => None,
         _ => Some(format!(
             "the download was redirected to an unexpected place: {url}"
         )),

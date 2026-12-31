@@ -633,6 +633,8 @@ pub(crate) fn curl_download(req: &CurlDownload) -> Result<Invocation, ToolError>
     }
     let mut args: Vec<OsString> = [
         "-fsSL",
+        // An address is one file, whatever brackets it holds.
+        "--globoff",
         "--proto",
         "=https",
         "--proto-redir",

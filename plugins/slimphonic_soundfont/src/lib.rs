@@ -322,6 +322,20 @@ unsafe extern "C" fn soundfont_load(
     path: *const c_char,
     preset: u32,
 ) -> bool {
+    ask(plugin, path, preset, false)
+}
+
+unsafe extern "C" fn soundfont_relocate(
+    plugin: *const ClapPlugin,
+    path: *const c_char,
+    preset: u32,
+) -> bool {
+    ask(plugin, path, preset, true)
+}
+
+/// Starts loading `path`: another instrument, or with `moved` the one asked for found at
+/// another place, whose knobs and controllers keep their values.
+unsafe fn ask(plugin: *const ClapPlugin, path: *const c_char, preset: u32, moved: bool) -> bool {
     clap_abi::ffi_guard(false, || {
         let Some(path) = (!path.is_null())
             .then(|| CStr::from_ptr(path).to_str().ok())
@@ -334,30 +348,34 @@ unsafe extern "C" fn soundfont_load(
             return false;
         }
         let shared = Plugin::shared_of(plugin);
-        // The new file's values count again.
-        for cc in 0..params::CONTROLLERS {
-            if let Some(index) = params::index_of(params::CC_BASE + cc) {
-                shared.set_given(index, false);
+        if !moved {
+            // The new file's values count again.
+            for cc in 0..params::CONTROLLERS {
+                if let Some(index) = params::index_of(params::CC_BASE + cc) {
+                    shared.set_given(index, false);
+                }
             }
-        }
-        // And the knobs over the file go to rest; Level is the listener's and stays.
-        for id in [params::ATTACK, params::RELEASE, params::TONE, params::TUNE] {
-            if let (Some(index), Some(spec)) = (params::index_of(id), params::spec(id)) {
-                shared.put(index, spec.default);
-                shared.set_given(index, false);
+            // And the knobs over the file go to rest; Level is the listener's and stays.
+            for id in [params::ATTACK, params::RELEASE, params::TONE, params::TUNE] {
+                if let (Some(index), Some(spec)) = (params::index_of(id), params::spec(id)) {
+                    shared.put(index, spec.default);
+                    shared.set_given(index, false);
+                }
             }
         }
         {
             let mut main = shared.main();
             // Another file is not known by this one's name, size and note.
-            if main.path != path {
-                main.name.clear();
-                main.size = 0;
-                main.source.clear();
+            if !moved {
+                if main.path != path {
+                    main.name.clear();
+                    main.size = 0;
+                    main.source.clear();
+                }
+                main.fingerprint.clear();
             }
             main.path = path.to_string();
             main.preset = preset;
-            main.fingerprint.clear();
             main.report = None;
             main.revision += 1;
         }
@@ -456,6 +474,7 @@ unsafe extern "C" fn soundfont_describe(
 
 static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
     load: soundfont_load,
+    relocate: soundfont_relocate,
     status: soundfont_status,
     describe: soundfont_describe,
 };

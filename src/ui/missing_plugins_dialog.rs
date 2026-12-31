@@ -27,17 +27,11 @@ pub(crate) struct ListedPlugin {
     pub places: usize,
 }
 
+#[derive(Default)]
 pub(crate) struct MissingPluginsDialog {
     pub plugins: Vec<ListedPlugin>,
     /// The entries Install all has still to start; closing the dialog drops them.
     pub queue: Vec<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum RowButton {
-    Install,
-    InstallAgain,
-    Website,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -73,51 +67,62 @@ impl Row {
     }
 }
 
-/// A plugin row's one button.
-fn plugin_button(button: RowButton, entry: String) -> (&'static str, MissingPluginsAction) {
-    match button {
-        RowButton::Install => (
-            "missing_plugins.install",
-            MissingPluginsAction::Install(entry),
-        ),
-        RowButton::InstallAgain => (
-            "missing_plugins.install_again",
-            MissingPluginsAction::Install(entry),
-        ),
-        RowButton::Website => (
-            "missing_plugins.website",
-            MissingPluginsAction::Website(entry),
-        ),
-    }
-}
-
 /// The rows of the SoundFonts the song lacks, below the plugins'.
 fn gone_rows(app: &SlimphonicApp) -> impl Iterator<Item = Row> + '_ {
     use MissingPluginsAction::{Download, Locate, OpenPage};
-    let lost = app.dialogs.gone.list.iter();
-    let shown = lost
-        .filter(|g| g.state != GoneState::Searching && app.tracks.iter().any(|t| t.id == g.track));
-    shown.map(|gone| {
-        let name = crate::file_kind::sound_font_name(&gone.path);
-        let size = crate::app_online_libraries::format_size(gone.size);
+    let lost = &app.dialogs.gone.list;
+    // One download at a time.
+    let downloading = lost.iter().any(|g| g.state == GoneState::Downloading);
+    let shown = lost.iter().filter(|g| match g.state {
+        GoneState::Wanted | GoneState::Searching => false,
+        GoneState::Back => app.tracks.iter().any(|t| t.id == g.track),
+        // Not once another file was picked for the player.
+        _ => app.lacks(g.track, &g.path),
+    });
+    shown.map(move |gone| {
+        let mut name = crate::file_kind::sound_font_name(&gone.path);
+        if gone.size > 0 {
+            let size = crate::app_online_libraries::format_size(gone.size);
+            name = format!("{name}, {size}");
+        }
+        let archive = gone.source.as_ref().filter(|s| s.archive().is_some());
         let status = match &gone.state {
             GoneState::Downloading => texts::text("missing_plugins.downloading").to_string(),
             GoneState::Failed(why) => why.clone(),
             GoneState::Back => texts::text("missing_plugins.back").to_string(),
-            _ => texts::text("missing_plugins.not_found").to_string(),
+            // Where Download goes and how much it fetches, before the click.
+            _ => match archive {
+                Some(source) => texts::fill(
+                    "missing_plugins.not_found_at",
+                    &[
+                        ("host", &source.host()),
+                        (
+                            "size",
+                            &crate::app_online_libraries::format_size(source.bytes),
+                        ),
+                    ],
+                ),
+                None => texts::text("missing_plugins.not_found").to_string(),
+            },
         };
         let mut buttons = Vec::new();
         if matches!(gone.state, GoneState::NotFound | GoneState::Failed(_)) {
-            if let Some(source) = &gone.source {
-                buttons.push(match source.archive() {
-                    Some(_) => ("missing_plugins.download", Download(gone.track)),
-                    None => ("missing_plugins.open_page", OpenPage(source.url.clone())),
-                });
+            match &gone.source {
+                Some(_) if archive.is_some() => {
+                    if !downloading {
+                        buttons.push(("missing_plugins.download", Download(gone.track)));
+                    }
+                }
+                Some(source) => {
+                    let page = OpenPage(source.url.clone());
+                    buttons.push(("missing_plugins.open_page", page));
+                }
+                None => {}
             }
             buttons.push(("missing_plugins.locate", Locate(gone.track)));
         }
         Row {
-            name: format!("{name}, {size}"),
+            name,
             status,
             back: gone.state == GoneState::Back,
             buttons,
@@ -160,9 +165,16 @@ pub(crate) struct RowFacts<'a> {
     pub scanned: bool,
 }
 
-/// The status and button of a row: the first line that fits.
-pub(crate) fn status_and_button(facts: &RowFacts) -> (String, Option<RowButton>) {
-    use RowButton::*;
+/// The status of a row and its button (text key and action, for the entry `id`): the first
+/// line that fits.
+pub(crate) fn status_and_button(
+    facts: &RowFacts,
+    id: &str,
+) -> (String, Option<(&'static str, MissingPluginsAction)>) {
+    use MissingPluginsAction::{Install, Website};
+    let install = || ("missing_plugins.install", Install(id.to_string()));
+    let again = || ("missing_plugins.install_again", Install(id.to_string()));
+    let website = || ("missing_plugins.website", Website(id.to_string()));
     let say = |key: &str| texts::text(key).to_string();
     let words = |status: &EntryStatus| match state_label(status) {
         (label, Some(why)) if matches!(status, EntryStatus::Busy(_)) => format!("{label}: {why}"),
@@ -183,29 +195,28 @@ pub(crate) fn status_and_button(facts: &RowFacts) -> (String, Option<RowButton>)
     let only = |f: PluginFormat| {
         let label = f.spec().label;
         let line = texts::fill("missing_plugins.only_format", &[("format", &label)]);
-        (line, Some(Website))
+        (line, Some(website()))
     };
     match status {
         EntryStatus::Busy(job) if job.is_active() => (words(status), None),
-        EntryStatus::Busy(JobState::Failed(_) | JobState::Cancelled) => (
-            words(status),
-            Some(if ours { InstallAgain } else { Website }),
-        ),
+        EntryStatus::Busy(JobState::Failed(_) | JobState::Cancelled) => {
+            (words(status), Some(if ours { again() } else { website() }))
+        }
         EntryStatus::NotInstalled | EntryStatus::NeedsTool(_) if other.is_some() => {
             other.map_or_else(Default::default, only)
         }
-        EntryStatus::NotInstalled if ours => (say("missing_plugins.available"), Some(Install)),
+        EntryStatus::NotInstalled if ours => (say("missing_plugins.available"), Some(install())),
         EntryStatus::NeedsTool(tool) => {
             let line = texts::fill("missing_plugins.needs", &[("tool", tool)]);
-            (line, Some(Website))
+            (line, Some(website()))
         }
-        EntryStatus::LinkOnly(_) => (say("missing_plugins.maker"), Some(Website)),
+        EntryStatus::LinkOnly(_) => (say("missing_plugins.maker"), Some(website())),
         _ if facts.scanned => (say("missing_plugins.installed_reopen"), None),
         EntryStatus::Installed(_)
         | EntryStatus::InstalledBySystem(_)
         | EntryStatus::InstalledByUser { .. }
         | EntryStatus::UpdateAvailable { .. } => other.map_or_else(
-            || (say("missing_plugins.without_plugin"), Some(Website)),
+            || (say("missing_plugins.without_plugin"), Some(website())),
             only,
         ),
         _ => (words(status), None),
@@ -237,13 +248,15 @@ fn view(app: &SlimphonicApp, dialog: &MissingPluginsDialog) -> View {
                 Some((status, PluginFormat::chosen_for(entry)))
             });
             let back = slots.is_empty();
-            let (status, button) = status_and_button(&RowFacts {
+            let facts = RowFacts {
                 back,
                 did_not_start,
                 entry,
                 format: plugin.source.format(),
                 scanned: app.scan_has(&plugin.source),
-            });
+            };
+            let id = entry_id.as_deref().unwrap_or_default();
+            let (status, button) = status_and_button(&facts, id);
             let mut name = plugin.name.clone();
             let twin = |p: &&ListedPlugin| p.name == plugin.name;
             if dialog.plugins.iter().filter(twin).count() > 1 {
@@ -259,10 +272,7 @@ fn view(app: &SlimphonicApp, dialog: &MissingPluginsDialog) -> View {
                 name,
                 status,
                 back,
-                buttons: (button.zip(entry_id))
-                    .map(|(button, entry)| plugin_button(button, entry))
-                    .into_iter()
-                    .collect(),
+                buttons: button.into_iter().collect(),
             }
         })
         .collect::<Vec<_>>();
@@ -285,9 +295,29 @@ fn draw(ctx: &egui::Context, view: &View, asking: bool) -> Option<MissingPlugins
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let id = egui::Id::new("missing_plugins");
-    modal_window(ctx, id, texts::text("missing_plugins.title")).show(ctx, |ui| {
+    // What is listed words the title, the intro and the first column.
+    let sounds = view.rows.len() > view.plugins;
+    let [title, intro, column] = match (view.plugins > 0, sounds) {
+        (_, false) => [
+            "missing_plugins.title",
+            "missing_plugins.intro",
+            "missing_plugins.col_plugin",
+        ],
+        (false, true) => [
+            "missing_plugins.title_sounds",
+            "missing_plugins.intro_sounds",
+            "missing_plugins.col_name",
+        ],
+        (true, true) => [
+            "missing_plugins.title_both",
+            "missing_plugins.intro_both",
+            "missing_plugins.col_name",
+        ],
+    }
+    .map(texts::text);
+    modal_window(ctx, id, title).show(ctx, |ui| {
         ui.set_width(COLUMNS[0] + COLUMNS[1] + 130.0);
-        ui.label(texts::text("missing_plugins.intro"));
+        ui.label(intro);
         ui.add_space(8.0);
         let cell = |ui: &mut egui::Ui, width: f32, text: egui::RichText| {
             ui.allocate_ui_with_layout(
@@ -300,9 +330,9 @@ fn draw(ctx: &egui::Context, view: &View, asking: bool) -> Option<MissingPlugins
             );
         };
         ui.horizontal(|ui| {
-            let heads = ["missing_plugins.col_plugin", "missing_plugins.col_status"];
-            for (width, key) in COLUMNS.into_iter().zip(heads) {
-                cell(ui, width, egui::RichText::new(texts::text(key)).weak());
+            let heads = [column, texts::text("missing_plugins.col_status")];
+            for (width, head) in COLUMNS.into_iter().zip(heads) {
+                cell(ui, width, egui::RichText::new(head).weak());
             }
         });
         egui::ScrollArea::vertical()
