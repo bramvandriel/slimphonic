@@ -24,7 +24,8 @@ const PRESSURE: [u8; 3] = [0xA0, 60, 64];
 /// An app recording and playing, a pad plugged in, the routes synced each send.
 struct Rig {
     app: SlimphonicApp,
-    queue: CaptureQueue,
+    /// Boxed: by value its 8,192 events, moved with the app, overflow a test thread's stack.
+    queue: Box<CaptureQueue>,
     dropped: AtomicU64,
     /// Every event the capture rule took, in order.
     captured: Vec<CapturedEvent>,
@@ -34,7 +35,7 @@ impl Rig {
     fn new(app: SlimphonicApp) -> Self {
         let mut rig = Self {
             app,
-            queue: CaptureQueue::new(),
+            queue: Box::new(CaptureQueue::new()),
             dropped: AtomicU64::new(0),
             captured: Vec::new(),
         };
