@@ -4,7 +4,7 @@
 use crate::worker::lock;
 use audio_decode::AudioFileDecoder;
 use region_engine::{Bank, Engine, Frames, Region, SoundData, Source};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -24,6 +24,8 @@ pub struct Request {
     /// Each one region on every key: at its own pitch, the gain in step with the velocity,
     /// the whole file once.
     pub files: Vec<PathBuf>,
+    /// Without one readable sound, a silent engine that names them instead of a failure.
+    pub silence_allowed: bool,
 }
 
 /// What a loaded instrument is, for the host side.
@@ -149,8 +151,9 @@ impl Made {
         let linear = Arc::new(std::array::from_fn(|i| i as f32 / 127.0));
         for file in files {
             let held = self.place(file, read);
-            if held.is_none() {
-                self.description.missing.push(file.display().to_string());
+            let name = file.display().to_string();
+            if held.is_none() && !self.description.missing.contains(&name) {
+                self.description.missing.push(name);
             }
             let mut region = Region::default();
             (region.pitch.key_track, region.pitch.bend_up) = (0.0, 0.0);
@@ -212,10 +215,11 @@ pub fn is_sf2(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
 }
 
-/// Loads `request`, its regions passing through `edit`; `cancel` is looked at between two
-/// sound files.
+/// Loads `request`, an `.sfz` passing through `reduce` before its sounds are chosen and the
+/// regions through `edit`; `cancel` is looked at between two sound files.
 pub(crate) fn load(
     request: &Request,
+    reduce: impl FnOnce(&mut sfz::SfzInstrument),
     edit: impl FnOnce(&mut Vec<Region>, Option<&sfz::SfzInstrument>),
     cache: &Cache,
     cancel: &AtomicBool,
@@ -224,19 +228,24 @@ pub(crate) fn load(
     let (mut made, needs) = match &request.instrument {
         Some((path, preset)) if is_sf2(path) => (load_sf2(path, *preset, cancel, progress)?, None),
         Some((path, _)) => {
-            let needs = sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS)?;
+            let mut needs = sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS)?;
+            reduce(&mut needs.instrument);
             (Made::default(), Some((path, needs)))
         }
         None => (Made::default(), None),
     };
-    let mut wanted: BTreeMap<&Path, u64> = needs
-        .iter()
-        .flat_map(|(_, needs)| &needs.sounds)
-        .map(|f| (f.path.as_path(), f.size))
-        .collect();
+    // Of the instrument's sounds, those its regions still name.
+    let mut wanted = BTreeMap::new();
+    if let Some((_, needs)) = &needs {
+        let regions = needs.instrument.regions.iter();
+        let named: HashSet<&PathBuf> = regions.filter_map(|r| needs.files.get(&r.sample)).collect();
+        let sounds = needs.sounds.iter().filter(|f| named.contains(&f.path));
+        wanted.extend(sounds.map(|f| (f.path.as_path(), f.size)));
+    }
     for file in &request.files {
-        if let Ok(meta) = std::fs::metadata(file) {
-            wanted.insert(file, meta.len());
+        // Not a FIFO or a device: reading one may never end.
+        if let Some(meta) = std::fs::metadata(file).ok().filter(|m| m.is_file()) {
+            wanted.insert(file.as_path(), meta.len());
         }
     }
     let read = read_files(&wanted, cache, cancel, progress)?;
@@ -249,7 +258,7 @@ pub(crate) fn load(
         &mut made.regions,
         needs.as_ref().map(|(_, needs)| &needs.instrument),
     );
-    finish(made)
+    finish(made, request.silence_allowed)
 }
 
 /// The files of `wanted` (path and size) that can be decoded.
@@ -306,7 +315,8 @@ fn from_sfz(path: &Path, needs: &sfz::Needs, read: &Sounds) -> Made {
     // Before a caller's own routes are added: only what the file itself listens to.
     let unnamed = unnamed_controllers(&set.regions, &needs.instrument.cc_labels);
 
-    let mut missing = needs.missing.clone();
+    let named = |m: &&String| set.sounds.contains(&m.as_str());
+    let mut missing: Vec<String> = needs.missing.iter().filter(named).cloned().collect();
     let mut of_name: Vec<Held> = Vec::with_capacity(set.sounds.len());
     for &name in &set.sounds {
         of_name.push(if name.starts_with('*') {
@@ -455,7 +465,7 @@ fn stem(path: &Path) -> String {
 
 /// The engine, and what is left to say about it: the keys that sound, the controllers' start
 /// values and the memory.
-fn finish(made: Made) -> Result<(Engine, Description), String> {
+fn finish(made: Made, silence_allowed: bool) -> Result<(Engine, Description), String> {
     let Made {
         regions,
         sounds,
@@ -464,7 +474,7 @@ fn finish(made: Made) -> Result<(Engine, Description), String> {
         ..
     } = made;
     // Silence must not take the place of the sound that plays.
-    if regions.iter().all(|r| r.sound.index == u32::MAX) {
+    if !silence_allowed && regions.iter().all(|r| r.sound.index == u32::MAX) {
         return Err("none of its sounds could be read".into());
     }
     let playable = regions.iter().filter(|r| r.sound.index != u32::MAX);

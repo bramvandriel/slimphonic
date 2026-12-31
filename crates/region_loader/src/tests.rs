@@ -29,9 +29,10 @@ fn start(loader: &Arc<Loader>, sfz: Option<&Path>, files: &[PathBuf]) {
     let request = Request {
         instrument: sfz.map(|path| (path.to_path_buf(), 0)),
         files: files.to_vec(),
+        ..Request::default()
     };
     let edit = on_keys_from_62(files.len());
-    loader.start(request, move |regions, _| edit(regions), || {});
+    loader.start(request, |_| {}, move |regions, _| edit(regions), || {});
 }
 
 fn wait(loader: &Loader) {
@@ -219,4 +220,63 @@ fn a_missing_and_an_undecodable_sound_are_named_and_the_rest_plays() {
         "none of its sounds could be read"
     );
     assert!(heard(&mut side, 60, 1.0, 100) > 0.3);
+}
+
+/// Loads `request`, an `.sfz` without its regions above key 60, and takes it in.
+fn kit_load(
+    loader: &Arc<Loader>,
+    side: &mut AudioSide,
+    request: Request,
+) -> Result<Description, String> {
+    let key_60 = |sfz: &mut sfz::SfzInstrument| sfz.regions.retain(|r| r.lokey == Some(60));
+    loader.start(request, key_60, |_, _| {}, || {});
+    wait(loader);
+    block(side, loader, &mut [0.0; 512]);
+    loader.take_found().expect("a report")
+}
+
+#[test]
+fn a_region_taken_out_of_an_sfz_is_not_read_missed_or_switched_on() {
+    let dir = TestDir::new("region-loader");
+    sound(&dir, "a.wav", 0.5);
+    sound(&dir, "b.wav", 0.5);
+    let sfz = dir.file(
+        "test.sfz",
+        "<region> sample=a.wav key=60\n<region> sample=b.wav key=61 sw_last=24\n\
+         <region> sample=gone.wav key=62",
+    );
+    let (loader, mut side) = (Arc::new(Loader::default()), audio_side());
+    let request = Request {
+        instrument: Some((sfz, 0)),
+        ..Request::default()
+    };
+    let found = kit_load(&loader, &mut side, request).expect("loads");
+    assert_eq!(holders(&loader), "a.wav 1 ");
+    assert!(found.missing.is_empty(), "{:?}", found.missing);
+    assert!(found.switches.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn files_that_cannot_be_read_are_named_once_and_silent_only_where_allowed() {
+    let dir = TestDir::new("region-loader");
+    let pipe = dir.join("pipe.wav");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo").success());
+    let files = vec![dir.join("lost.wav"), pipe, dir.join("lost.wav")];
+    let (loader, mut side) = (Arc::new(Loader::default()), audio_side());
+    for silence_allowed in [false, true] {
+        let request = Request {
+            files: files.clone(),
+            silence_allowed,
+            ..Request::default()
+        };
+        let found = kit_load(&loader, &mut side, request);
+        assert_eq!(found.is_ok(), silence_allowed);
+        if let Ok(found) = found {
+            let want: Vec<String> = files[..2].iter().map(|f| f.display().to_string()).collect();
+            assert_eq!(found.missing, want);
+            assert_eq!(heard(&mut side, 60, 1.0, 100), 0.0);
+        }
+    }
 }

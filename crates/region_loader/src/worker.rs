@@ -62,12 +62,14 @@ impl Loader {
         self.install.has_offer()
     }
 
-    /// Main thread: loads `request`, cancelling the load before it. `edit` has the regions,
-    /// the single files' the last and in their order, before they are indexed, and the
-    /// `.sfz` they come from. `done` runs on the loading thread once there is news.
+    /// Main thread: loads `request`, cancelling the load before it. `reduce` has a parsed
+    /// `.sfz` first: what it takes out is not read, decoded or missed. `edit` has the
+    /// regions, the single files' the last and in their order, before they are indexed, and
+    /// that `.sfz`. `done` runs on the loading thread once there is news.
     pub fn start(
         self: &Arc<Self>,
         request: Request,
+        reduce: impl FnOnce(&mut sfz::SfzInstrument) + Send + 'static,
         edit: impl FnOnce(&mut Vec<Region>, Option<&sfz::SfzInstrument>) + Send + 'static,
         done: impl FnOnce() + Send + 'static,
     ) {
@@ -87,7 +89,8 @@ impl Loader {
             let result = if request.instrument.is_none() && request.files.is_empty() {
                 Ok((None, Description::default()))
             } else {
-                let load = || load::load(&request, edit, &loader.cache, &cancel, &progress);
+                let cache = &loader.cache;
+                let load = || load::load(&request, reduce, edit, cache, &cancel, &progress);
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(load))
                     .unwrap_or_else(|_| Err("the loader failed".into()))
                     .map(|(engine, found)| (Some(engine), found))

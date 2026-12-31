@@ -136,11 +136,12 @@ impl Shared {
     pub(crate) fn load(&self, path: String, preset: u32, host: *const ClapHost) {
         let request = Request {
             instrument: (!path.is_empty()).then(|| (path.into(), preset)),
-            files: Vec::new(),
+            ..Request::default()
         };
         let host = host as usize;
         self.loader.start(
             request,
+            |_| {},
             |regions, instrument| {
                 if let Some(i) = instrument {
                     sfz::add_player_mix(regions, !i.owns_cc7, !i.owns_cc10);
