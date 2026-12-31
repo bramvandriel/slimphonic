@@ -410,10 +410,11 @@ impl SlimphonicApp {
             let eraser_stroke = self.eraser_stroke.filter(|_| !cutting);
             let eraser_click = self.eraser_stroke_is_click();
             let eraser_first_frame = self.eraser_stroke_is_first();
-            let (waiting, target_whys) = {
+            let (waiting, mut target_whys) = {
                 let routing = self.routing_view();
                 (routing.waiting_clips(), routing.target_whys())
             };
+            target_whys.extend(self.unused_targets());
             let libs = ClipLibraries {
                 midi: &self.midi_library,
                 sample: &self.sample_library,
@@ -587,6 +588,8 @@ impl SlimphonicApp {
                 clip_audio: &self.clip_audio,
                 automation_target_params: &automation_target_params,
                 target_whys: &target_whys,
+                collect_anyway: (self.save.samples == crate::project::SamplesChoice::Collect)
+                    .then_some(&self.save.collect_anyway),
                 last_touched_target: last_touched_target.as_ref(),
                 recent_touch_targets: &recent_touch_targets,
                 input_sources: &self.input_sources,

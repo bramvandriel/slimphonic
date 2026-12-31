@@ -165,13 +165,22 @@ conversation, not ad hoc descriptions like "the left panel":
   the preview: the sound of the region middle C starts at velocity 100 (attack regions, default
   key switch), else of the nearest key, at its own pitch; before the index has read the file a
   worker reads it, and the sound plays if the row is still selected. One that cannot be read or
-  has no playable sound says "<name> could not be played: <reason>". Enter makes a new Drum
-  Kit track with it. A drag (`DragPayload::SoundFont`), let go on a Tracks row (every row and
-  both zones below the tracks light up), makes that track under the row; below the tracks or on
-  the Mixer's empty space, at the end; anywhere else nothing. It imports behind the busy
-  cursor. Inside a Drum Kit or Groovebox window it imports into that kit (no pad lights under
-  it); another editor window takes nothing. Its row menu has Rename and Open Folder, no
-  Delete.
+  has no playable sound says "<name> could not be played: <reason>". What a SoundFont becomes is
+  one rule (`soundfont::drop_sound_font`), for Enter, a double click, a drag from here and files
+  from the system alike: a drum kit (`sfz::is_drum_kit`) is a Drum Kit, anything else the
+  SoundFont Player, a new track taking the file's name, one undo step. Enter and double click
+  always make a new track. A drag (`DragPayload::SoundFont`) let go on a track holding the player
+  loads it there (a drum kit too), a drum kit on a Drum Kit track loads there, on every other row
+  it makes a track below (the gap under the row lights instead of the row), below the tracks or on
+  the Mixer's empty space at the end; a frozen or held track refuses it. Several files make a
+  track each. A part another `.sfz` includes is refused, naming the whole. In the player's window
+  a drop loads there; in a Drum Kit window a drum kit imports (no pad lights under it) and
+  anything else makes a player track below; a Groovebox window imports it; another editor window
+  takes nothing. Its row menu has Add as Drum Kit, Add as SoundFont Player, Rename and Open
+  Folder, no Delete. A Drum Kit's and a player's track menu has "Open in" the other of the two:
+  same track and name, one undo step, pad changes not carried over, greyed with no SoundFont
+  file; the player's also "Collect anyway ({size})" while the song collects and the SoundFont is
+  over 20 MB.
   `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Nothing in the Browser sorts per frame: project clips list in library (creation) order, and a
@@ -1407,7 +1416,8 @@ pane titled with the instrument's name, the five "Shape" knobs, a row of key swi
 view, a scrollbar for more; a held pill plays its key) and the key strip, unplayable keys greyed
 and switches dark, the one in force in the accent. Empty: one line. The window follows the panel
 and grows while the picker or the Save dialog is open. Own versions are ordinary presets carrying
-the state.
+the state. An automation lane or MIDI link on a controller the file does not name is grey ("Not
+used by this SoundFont") and moves nothing until a file names it.
 
 ## The Chorus's panel
 

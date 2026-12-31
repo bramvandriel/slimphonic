@@ -4,8 +4,13 @@
 
 use crate::audio::TrackHandle;
 use crate::effects::EffectControl;
-use crate::ui::preset_ui::PresetHost;
-use crate::SlimphonicApp;
+use crate::file_kind::is_sound_font;
+use crate::lock::LockIgnorePoison;
+use crate::parameters::{ParameterId, ParameterOwner};
+use crate::plugin_source::PluginSource;
+use crate::project::pieces::PieceName;
+use crate::ui::preset_ui::{BarSnapshot, PresetHost};
+use crate::{SlimphonicApp, Track};
 use clap_abi::ClapSoundfontStatus;
 use std::ffi::{c_char, CStr};
 use std::path::{Path, PathBuf};
@@ -168,7 +173,237 @@ fn memory_warning(name: &str, need: u64, free: u64) -> Option<String> {
     })
 }
 
+/// What a track's menu does with its SoundFont.
+pub(crate) enum TrackEntry {
+    /// "Open in" the Drum Kit or the player, whichever the track is not.
+    OpenIn,
+    /// "Collect anyway" for the SoundFont of this fingerprint.
+    CollectAnyway(String),
+}
+
+/// The bundled instrument a SoundFont or a kit file becomes, with its default name.
+fn instrument_for(kit: bool) -> (PluginSource, &'static str) {
+    let (dir, file, id, name) = match kit {
+        true => (
+            "slimphonic_drumkit",
+            "drumkit.clap",
+            crate::BUNDLED_DRUMKIT_ID,
+            "Drum Kit",
+        ),
+        false => (
+            "slimphonic_soundfont",
+            "soundfont.clap",
+            crate::BUNDLED_SOUNDFONT_ID,
+            "SoundFont Player",
+        ),
+    };
+    let path = crate::plugin_library::bundled_clap(dir, file);
+    (PluginSource::clap(&path, id), name)
+}
+
+/// The plugin id of the instrument running on `track`, "" with none.
+fn instrument_id(track: &Track) -> &str {
+    track.slot.handle().map_or("", |h| h.plugin_id())
+}
+
+/// Whether a SoundFont dropped on `track` is loaded there: a player takes any, a Drum Kit a
+/// drum kit. Every other drop makes a track of its own.
+pub(crate) fn lands_here(track: &Track, drum: bool) -> bool {
+    let id = instrument_id(track);
+    id == crate::BUNDLED_SOUNDFONT_ID || (id == crate::BUNDLED_DRUMKIT_ID && drum)
+}
+
+/// The SoundFont `track`'s player or Drum Kit holds, which "Open in" takes along: the file
+/// the player was asked for, or the one the kit was imported from.
+pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
+    let path = match instrument_id(track) {
+        crate::BUNDLED_SOUNDFONT_ID => info(&track.track)?.path.clone(),
+        crate::BUNDLED_DRUMKIT_ID => {
+            let bar = track.slot.handle()?.bar.lock_ignore_poison().clone();
+            bar.path()?.to_path_buf()
+        }
+        _ => return None,
+    };
+    (is_sound_font(&path) && path.is_file()).then_some(path)
+}
+
+/// Whether `target` is a knob of a SoundFont Player that its file does not name: a lane or a
+/// link aimed at it waits, and drives nothing.
+pub(crate) fn knob_unused(tracks: &[Track], target: ParameterId) -> bool {
+    let ParameterId::PluginParam(ParameterOwner::Instrument(id), _) = target else {
+        return false;
+    };
+    let player = |t: &Track| t.id == id && instrument_id(t) == crate::BUNDLED_SOUNDFONT_ID;
+    tracks.iter().any(player)
+        && crate::parameters::control_of(tracks, None, target).is_some_and(|c| c.flags().hidden())
+}
+
 impl SlimphonicApp {
+    /// What a SoundFont let go on the track `onto` (else on empty space) becomes, one undo
+    /// step: the drag, Enter, a double click and a file from the system alike.
+    pub(crate) fn drop_sound_font(&mut self, path: &Path, onto: Option<u64>) {
+        let listed = self.sample_dir_cache.search.sound_font(path).is_some();
+        let fragment = (!listed).then(|| crate::ui::fragment_reason(path));
+        if let Some(why) = fragment.flatten() {
+            self.status.warn(why);
+            return;
+        }
+        let drum = crate::ui::is_drum(path);
+        let row = onto.and_then(|id| self.tracks.iter().position(|t| t.id == id));
+        let Some(idx) = row else {
+            self.add_sound_font_track(path, drum, None);
+            return;
+        };
+        if self.refuse_if_taken(idx) {
+            return;
+        }
+        if !lands_here(&self.tracks[idx], drum) {
+            self.add_sound_font_track(path, drum, onto);
+            return;
+        }
+        let mark = self.undo_mark();
+        self.push_app_undo();
+        self.stash_outgoing_instrument_state(idx);
+        match self.load_into(idx, path) {
+            Ok(said) => {
+                self.record_window_step(idx);
+                if let Some(said) = said {
+                    self.status.info(said);
+                }
+            }
+            Err(why) => {
+                self.retract_to(mark);
+                self.not_imported(path, &why);
+            }
+        }
+    }
+
+    /// Whether track `idx`'s instrument may not change here: frozen, or held elsewhere.
+    fn refuse_if_taken(&mut self, idx: usize) -> bool {
+        let sound = PieceName::Sound(self.tracks[idx].id);
+        self.refuse_lane_edit(idx) || self.refuse_if_held(sound)
+    }
+
+    fn not_imported(&mut self, path: &Path, why: &str) {
+        let file = crate::plugin_file_drop::file_name(path);
+        self.status.warn(format!("{file} was not imported: {why}"));
+    }
+
+    /// Loads `path` into track `idx`'s player or Drum Kit and names it on the preset bar; a
+    /// kit's import has something to say. The caller holds the undo step.
+    fn load_into(&mut self, idx: usize, path: &Path) -> Result<Option<String>, String> {
+        let id = instrument_id(&self.tracks[idx]).to_string();
+        let track = self.tracks[idx].track.clone();
+        let said = match id.as_str() {
+            crate::BUNDLED_DRUMKIT_ID => Some(crate::ui::drumkit_ui::import_kit(&track, path)?),
+            crate::BUNDLED_SOUNDFONT_ID => {
+                crate::ui::read_sound_font(path)?.sound()?;
+                load(&track, path)?;
+                None
+            }
+            _ => return Err("the instrument did not load".to_string()),
+        };
+        let bar = BarSnapshot::of_file(path, &id);
+        self.tracks[idx].slot.keep_bar(&bar);
+        Ok(said)
+    }
+
+    /// A new track under the track `below` (else at the end) with the Drum Kit (`kit`) or the
+    /// SoundFont Player playing `path`, named after it, one undo step. A file that does not
+    /// load takes the track away again, the Status bar saying why. Whether it loaded.
+    pub(crate) fn add_sound_font_track(
+        &mut self,
+        path: &Path,
+        kit: bool,
+        below: Option<u64>,
+    ) -> bool {
+        let mark = self.undo_mark();
+        let (source, label) = instrument_for(kit);
+        let made: Result<_, String> = self.as_one_undo_step(|app| {
+            let (idx, _) = app.add_plugin_track(&source, label);
+            let said = app.load_into(idx, path)?;
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = app.unique_instrument_name(&stem);
+            app.tracks[idx].name = name.clone();
+            if let Some(below) = below {
+                app.move_track_below(idx, below);
+            }
+            Ok((name, said))
+        });
+        let file = crate::plugin_file_drop::file_name(path);
+        match made {
+            Ok((track, said)) => {
+                let told = match said {
+                    Some(said) => format!("New track {track} with the kit {file}: {said}"),
+                    None => format!("New track {track} with {file}"),
+                };
+                self.status.info(told);
+                true
+            }
+            Err(why) => {
+                self.retract_to(mark);
+                self.not_imported(path, &why);
+                false
+            }
+        }
+    }
+
+    /// The track menu's "Open in": the same track and the same SoundFont, the other of the two
+    /// instruments, one undo step. Changes made to pads do not come along.
+    pub(crate) fn open_in_other(&mut self, id: u64) {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let Some(path) = sound_font_of(&self.tracks[idx]) else {
+            return;
+        };
+        if self.refuse_if_taken(idx) {
+            return;
+        }
+        let kit = instrument_id(&self.tracks[idx]) == crate::BUNDLED_SOUNDFONT_ID;
+        let (source, label) = instrument_for(kit);
+        let name = self.tracks[idx].name.clone();
+        let mark = self.undo_mark();
+        let made = self.as_one_undo_step(|app| {
+            app.change_instrument_to_plugin(idx, &source, label);
+            app.tracks[idx].name = name;
+            app.load_into(idx, &path)
+        });
+        match made {
+            Ok(said) => {
+                if let Some(said) = said {
+                    self.status.info(said);
+                }
+            }
+            Err(why) => {
+                self.retract_to(mark);
+                self.not_imported(&path, &why);
+            }
+        }
+    }
+
+    /// The song's "Collect anyway": a save copies the SoundFont of this fingerprint in,
+    /// whatever its size.
+    pub(crate) fn collect_anyway(&mut self, fingerprint: String) {
+        self.save.collect_anyway.insert(fingerprint);
+        crate::edit_history::note_edit();
+    }
+
+    /// The automation targets that wait for their SoundFont to name the knob, as
+    /// (lane, place in the lane, reason).
+    pub(crate) fn unused_targets(&self) -> Vec<(u64, usize, String)> {
+        let mut unused = Vec::new();
+        for lane in &self.tracks {
+            for (at, target) in lane.live_targets_by_place() {
+                if knob_unused(&self.tracks, target) {
+                    let why = crate::texts::text("soundfont.unused").to_string();
+                    unused.push((lane.id, at, why));
+                }
+            }
+        }
+        unused
+    }
+
     /// Each frame: what the players have to say goes to the Status bar.
     pub(crate) fn report_soundfonts(&mut self) {
         for track in &self.tracks {

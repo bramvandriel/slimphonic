@@ -539,6 +539,9 @@ impl SlimphonicApp {
             } else if click.is_single() {
                 self.browser_selection.sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
+            } else if sound_font && click.is_double() {
+                let path = wav.to_path_buf();
+                self.run_busy(move |app, _| app.drop_sound_font(&path, None));
             }
             response.context_menu_until_closed(|ui| {
                 // not a pill: menu entry
@@ -550,6 +553,19 @@ impl SlimphonicApp {
                 }
                 // No Delete for an instrument: it would leave its sounds behind unsaid.
                 if sound_font {
+                    for (kit, key) in [
+                        (true, "soundfont.add_as_kit"),
+                        (false, "soundfont.add_as_player"),
+                    ] {
+                        // not a pill: menu entry
+                        if ui.button(texts::text(key)).clicked() {
+                            let path = wav.to_path_buf();
+                            self.run_busy(move |app, _| {
+                                app.add_sound_font_track(&path, kit, None);
+                            });
+                            ui.close();
+                        }
+                    }
                     open_folder_entry(ui, wav.parent().unwrap_or(wav), &mut self.status);
                     return;
                 }

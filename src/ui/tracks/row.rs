@@ -149,6 +149,9 @@ pub(super) struct RowCtx<'a> {
     pub automation_target_params: &'a [parameters::Parameter],
     /// Why each automation target not in effect is not (lane track, place in the lane, reason).
     pub target_whys: &'a [(u64, usize, String)],
+    /// The SoundFonts a save copies whatever their size; `None` while the song keeps
+    /// references.
+    pub collect_anyway: Option<&'a std::collections::BTreeSet<String>>,
     pub last_touched_target: Option<&'a (parameters::ParameterId, String)>,
     /// Recent touches, newest first, unfiltered (the picker narrows them).
     pub recent_touch_targets: &'a [(parameters::ParameterId, String)],
@@ -1370,12 +1373,19 @@ pub(super) fn draw_row_drop_targets(
             }
         }
         Some(RowDropTarget::WholeRow) => {
-            ui.painter().rect_stroke(
-                row_rect,
-                2.0,
-                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight),
-                egui::StrokeKind::Inside,
-            );
+            let stroke =
+                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight);
+            // A SoundFont the row does not load makes a track below it: the gap lights.
+            let below = matches!(row.dragging, Some(DragPayload::SoundFont(path))
+                if !crate::soundfont::lands_here(track, crate::ui::is_drum(path)));
+            if below {
+                let (x, y) = (row_rect.x_range(), row_rect.bottom());
+                // line, not a border: where the new track comes
+                ui.painter().hline(x, y, stroke);
+            } else {
+                ui.painter()
+                    .rect_stroke(row_rect, 2.0, stroke, egui::StrokeKind::Inside);
+            }
         }
         None => {}
     }

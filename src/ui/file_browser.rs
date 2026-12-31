@@ -51,7 +51,7 @@ pub(crate) use sample_libraries::{
     SAMPLE_LIBRARIES_MENU_ENTRY,
 };
 pub(crate) use sample_search::{FileTest, SampleSearch, SearchResult};
-pub(crate) use sound_fonts::read_sound_font;
+pub(crate) use sound_fonts::{fragment_reason, is_drum, read_sound_font};
 
 /// Browses the real filesystem from the launch directory, for the Clips tab's
 /// MIDI-file import browser. The Samples tab browses configured

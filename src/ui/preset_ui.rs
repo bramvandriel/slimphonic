@@ -148,6 +148,11 @@ impl BarSnapshot {
         BarSnapshot(Some(Box::new(loaded)))
     }
 
+    /// The loaded file, `None` with nothing loaded or after Init.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.0.as_ref()?.path.as_deref()
+    }
+
     /// As the song in `dir` stores it: the file, relative inside the song; "" after Init.
     pub(crate) fn to_stored(&self, dir: &Path) -> Option<String> {
         let path = self.0.as_ref()?.path.as_deref();

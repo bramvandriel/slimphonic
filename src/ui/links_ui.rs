@@ -33,6 +33,8 @@ pub(crate) struct LinkRowView {
     pub device: String,
     pub device_present: bool,
     pub active: bool,
+    /// A SoundFont knob the player's file does not name.
+    pub unused: bool,
     pub mode: LinkMode,
     pub overridden: bool,
 }
@@ -273,13 +275,19 @@ impl SlimphonicApp {
         let rows = self
             .links
             .iter()
-            .map(|l| LinkRowView {
-                target: self.target_text(l.target, (!l.active).then_some(l.saved.name.as_str())),
-                device: cc_label(l.device.short_label(), l.channel, l.cc),
-                device_present: devices.present_index_of(&l.device).is_some(),
-                active: l.active,
-                mode: l.mode,
-                overridden: l.mode_overridden,
+            .map(|l| {
+                let unused = l.active && crate::soundfont::knob_unused(&self.tracks, l.target);
+                // Neither has a row in the parameter list: its saved name stands.
+                let saved = (!l.active || unused).then_some(l.saved.name.as_str());
+                LinkRowView {
+                    target: self.target_text(l.target, saved),
+                    device: cc_label(l.device.short_label(), l.channel, l.cc),
+                    device_present: devices.present_index_of(&l.device).is_some(),
+                    active: l.active,
+                    unused,
+                    mode: l.mode,
+                    overridden: l.mode_overridden,
+                }
             })
             .collect();
         LinksView { pending, rows }
@@ -324,7 +332,12 @@ pub(crate) fn draw_links_dialog(
             let line = ui.horizontal(|ui| {
                 ui.label(&row.device);
                 ui.separator();
-                ui.label(&row.target);
+                if row.unused {
+                    ui.weak(&row.target);
+                    ui.weak(crate::texts::text("soundfont.unused"));
+                } else {
+                    ui.label(&row.target);
+                }
                 if !row.device_present {
                     ui.weak("(not connected)");
                 }

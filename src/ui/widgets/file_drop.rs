@@ -4,7 +4,7 @@
 //! window asks for it itself (`pos`).
 
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// This frame's OS file drag, for the viewport `ctx` is drawing.
 #[derive(Default)]
@@ -39,6 +39,21 @@ impl OsFileDrop {
                 .collect(),
             pos: None,
         })
+    }
+
+    /// Takes the released files `wanted` out of the window's input, so nothing drawn later
+    /// sees them.
+    pub(crate) fn take(ctx: &egui::Context, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let mut taken = Self::capture(ctx).dropped;
+        taken.retain(|path| wanted(path));
+        if !taken.is_empty() {
+            ctx.input_mut(|i| {
+                let gone =
+                    |f: &egui::DroppedFile| f.path.as_ref().is_some_and(|p| taken.contains(p));
+                i.raw.dropped_files.retain(|f| !gone(f));
+            });
+        }
+        taken
     }
 }
 

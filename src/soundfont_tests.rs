@@ -8,7 +8,9 @@ use crate::plugin_source::PluginSource;
 use crate::ui::effects_ui::InstrumentPresetHost;
 use crate::ui::export_ui::{ExportDialog, Stage};
 use crate::ui::preset_ui::PresetTarget;
+use crate::ui::tracks::os_drop::DropTarget;
 use crate::SlimphonicApp;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use test_tmp::TestDir;
 
@@ -291,4 +293,203 @@ fn a_song_saved_during_a_load_opens_with_the_new_files_own_knobs() {
     assert!(app.open_project_reporting(song), "opened");
     settle(&mut app, &mut driver, 0, on(61));
     assert_eq!(knob(&app, 0, "Air (CC 20)"), Some(1.0));
+}
+
+/// An instrument of one key, and a drum kit, beside `a.wav`.
+fn melody_and_kit(dir: &TestDir) -> (PathBuf, PathBuf) {
+    let region = "<region> sample=a.wav key=60";
+    (
+        dir.file("Grand.sfz", region),
+        dir.file("Brush Kit.sfz", region),
+    )
+}
+
+/// The plugin and the loaded file of track `idx`.
+fn holds(app: &SlimphonicApp, idx: usize) -> (&str, Option<PathBuf>) {
+    let Some(handle) = app.tracks[idx].slot.handle() else {
+        return ("", None);
+    };
+    let bar = handle.bar.lock_ignore_poison().clone();
+    (handle.plugin_id(), bar.path().map(Path::to_path_buf))
+}
+
+#[test]
+fn a_dropped_soundfont_loads_where_it_fits_and_else_makes_a_track_below() {
+    const PLAYER: &str = crate::BUNDLED_SOUNDFONT_ID;
+    const KIT: &str = crate::BUNDLED_DRUMKIT_ID;
+    // What the row holds (none: empty space), a drum kit dropped, the instrument that takes it
+    // and whether the row itself does.
+    for (row, drum, taken_by, here) in [
+        (None, false, PLAYER, false),
+        (None, true, KIT, false),
+        (Some("player"), false, PLAYER, true),
+        (Some("player"), true, PLAYER, true),
+        (Some("kit"), true, KIT, true),
+        (Some("kit"), false, PLAYER, false),
+        (Some("other"), false, PLAYER, false),
+        (Some("other"), true, KIT, false),
+        (Some("frozen"), false, PLAYER, false),
+    ] {
+        let case = format!("{row:?} drum {drum}");
+        let (mut app, _driver, dir, player) = app_with_player();
+        let (melody, kit) = melody_and_kit(&dir);
+        let file = if drum { kit.clone() } else { melody.clone() };
+        let at = match row {
+            Some("kit") => {
+                assert!(app.add_sound_font_track(&kit, true, None), "{case}");
+                Some(app.tracks.len() - 1)
+            }
+            Some("other") => Some(app.add_empty_instrument_track()),
+            Some(_) => Some(player),
+            None => None,
+        };
+        app.add_empty_instrument_track();
+        if row == Some("frozen") {
+            app.tracks[player].frozen = Some(crate::Frozen::stub());
+        }
+        let onto = at.map(|i| app.tracks[i].id);
+        let (count, before) = (app.tracks.len(), at.map(|i| holds(&app, i).1));
+        app.drop_sound_font(&file, onto);
+        if row == Some("frozen") {
+            assert_eq!(app.tracks.len(), count, "{case}");
+            assert_eq!(holds(&app, player), (PLAYER, None), "{case}");
+            continue;
+        }
+        let landed = match (here, at) {
+            (true, Some(i)) => i,
+            (_, Some(i)) => i + 1,
+            (_, None) => count,
+        };
+        assert_eq!(app.tracks.len(), count + usize::from(!here), "{case}");
+        assert_eq!(
+            holds(&app, landed),
+            (taken_by, Some(file.clone())),
+            "{case}"
+        );
+        if !here {
+            let stem = file.file_stem().unwrap().to_str().unwrap();
+            assert!(app.tracks[landed].name.starts_with(stem), "{case}");
+        }
+        app.undo();
+        assert_eq!(app.tracks.len(), count, "{case}: one step");
+        if let (Some(i), Some(before)) = (at, before) {
+            assert_eq!(holds(&app, i).1, before, "{case}: one step");
+        }
+    }
+}
+
+#[test]
+fn files_from_the_system_land_as_the_browsers_do_and_several_make_a_track_each() {
+    let (mut app, _driver, dir, idx) = app_with_player();
+    let (melody, kit) = melody_and_kit(&dir);
+    let ctx = crate::fonts::context();
+    let row = DropTarget::Lane {
+        idx,
+        beat: 0.0,
+        over: None,
+    };
+    let land = |app: &mut SlimphonicApp, files: Vec<PathBuf>| {
+        app.land_files(&ctx, files, row);
+        app.run_busy_jobs(&ctx);
+    };
+    land(&mut app, vec![kit.clone()]);
+    assert_eq!(app.tracks.len(), 1);
+    assert_eq!(
+        holds(&app, idx),
+        (crate::BUNDLED_SOUNDFONT_ID, Some(kit.clone()))
+    );
+    land(&mut app, vec![melody.clone(), kit.clone()]);
+    assert_eq!(app.tracks.len(), 3);
+    assert_eq!(holds(&app, idx).1, Some(kit.clone()), "not the row's");
+    assert_eq!(holds(&app, 1).1, Some(melody));
+    assert_eq!(holds(&app, 2), (crate::BUNDLED_DRUMKIT_ID, Some(kit)));
+}
+
+#[test]
+fn a_part_of_an_instrument_is_refused_with_the_whole_it_belongs_to() {
+    let (mut app, _driver, dir, _) = app_with_player();
+    let part = dir.file("keys.sfz", "<region> sample=a.wav key=60");
+    dir.file("Piano.sfz", "#include \"keys.sfz\"\n");
+    app.drop_sound_font(&part, None);
+    assert_eq!(app.tracks.len(), 1);
+    let said = app.status.text().expect("a reason");
+    assert!(
+        said.contains("keys.sfz") && said.contains("Piano.sfz"),
+        "{said}"
+    );
+}
+
+#[test]
+fn open_in_swaps_the_instrument_and_keeps_the_track_and_the_file() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let (melody, _) = melody_and_kit(&dir);
+    assert_eq!(sound_font_of(&app.tracks[idx]), None, "nothing loaded");
+    app.drop_sound_font(&melody, Some(app.tracks[idx].id));
+    settle(&mut app, &mut driver, idx, |i| i.path == melody);
+    let (id, name) = (app.tracks[idx].id, app.tracks[idx].name.clone());
+    for plugin in [crate::BUNDLED_DRUMKIT_ID, crate::BUNDLED_SOUNDFONT_ID] {
+        app.open_in_other(id);
+        assert_eq!(holds(&app, idx), (plugin, Some(melody.clone())));
+        assert_eq!(app.tracks[idx].name, name);
+    }
+    app.undo();
+    assert_eq!(holds(&app, idx).0, crate::BUNDLED_DRUMKIT_ID, "one step");
+}
+
+#[test]
+fn a_lane_and_a_link_on_a_knob_the_file_does_not_name_wait_until_one_does() {
+    const PAD: &str = "Pad:Pad MIDI 1 20:0";
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let (alpha, beta) = (knobbed(&dir, "Alpha", 21), knobbed(&dir, "Beta", 22));
+    let mut pick = |app: &mut SlimphonicApp, path: &Path, key: u8| {
+        load(&app.tracks[idx].track, path).expect("asked");
+        settle(app, &mut driver, idx, |i| i.keys[0] == 1 << key);
+    };
+    pick(&mut app, &alpha, 21);
+    let handle = app.tracks[idx].slot.handle().unwrap().clone();
+    let at = handle
+        .controls
+        .iter()
+        .position(|c| c.has_name("Alpha (CC 21)"));
+    let target = ParameterId::PluginParam(
+        ParameterOwner::Instrument(app.tracks[idx].id),
+        at.expect("the knob"),
+    );
+    let control = handle.controls[at.unwrap()].clone();
+    let lane = app.add_automation_track();
+    assert!(app.add_automation_target(lane, target));
+    let clip = app.create_automation_clip(4.0);
+    app.create_automation_instance(lane, clip, 0.0);
+    app.midi.plug_for_test(&[PAD]);
+    app.add_link(app.link_on("Pad:Pad MIDI 1", target, 74));
+    app.midi.set_routes(app.live_routes());
+    let turn = |app: &mut SlimphonicApp, value: u8| {
+        let device = app
+            .midi
+            .devices()
+            .present_index_of(&crate::midi::DeviceId::new("Pad:Pad MIDI 1"));
+        app.midi
+            .receive_from_for_test(device.expect("plugged"), &[0xB0, 74, value]);
+        app.update_links();
+    };
+    let driven = |app: &SlimphonicApp| {
+        let lanes = app.resolve_automation_tracks();
+        lanes.iter().any(|l| l.target == Some(target))
+    };
+    assert!(driven(&app) && app.unused_targets().is_empty());
+
+    pick(&mut app, &beta, 22);
+    let rest = control.value.get();
+    assert!(!driven(&app));
+    turn(&mut app, 100);
+    assert_eq!(control.value.get(), rest, "the link moves nothing");
+    let lane_id = app.tracks[lane].id;
+    assert_eq!(app.unused_targets().len(), 1);
+    assert_eq!(app.unused_targets()[0].0, lane_id);
+    assert!(app.links_view().rows[0].unused);
+
+    pick(&mut app, &alpha, 21);
+    assert!(driven(&app) && app.unused_targets().is_empty());
+    turn(&mut app, 100);
+    assert_ne!(control.value.get(), rest, "and the link works again");
 }

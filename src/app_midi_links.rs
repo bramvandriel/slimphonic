@@ -255,6 +255,7 @@ impl SlimphonicApp {
         let mut moved: Vec<(ParameterId, EffectControl, f32, f32)> = Vec::new();
         for link in &self.links {
             if !link.active
+                || crate::soundfont::knob_unused(&self.tracks, link.target)
                 || (link.channel, link.cc) != (event.channel, event.cc)
                 || devices.present_index_of(&link.device) != Some(event.device)
             {

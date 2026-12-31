@@ -687,6 +687,8 @@ impl SlimphonicApp {
                     .collect();
                 track
                     .live_targets()
+                    // A SoundFont knob the file does not name is left where it is.
+                    .filter(|&target| !crate::soundfont::knob_unused(&self.tracks, target))
                     .flat_map(|target| lanes.iter().map(move |lane| lane.with_target(Some(target))))
                     .collect::<Vec<_>>()
             })

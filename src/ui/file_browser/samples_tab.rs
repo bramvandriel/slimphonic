@@ -215,7 +215,7 @@ impl SlimphonicApp {
                     if nav.enter {
                         self.run_busy(move |app, _| {
                             if is_sound_font(&path) {
-                                app.add_drum_kit_track_with_kit(&path, None);
+                                app.drop_sound_font(&path, None);
                             } else {
                                 app.add_instrument_track_with_sample(&path);
                             }

@@ -1,11 +1,12 @@
 //! Files dragged in from the OS file manager onto the main window. With the pointer's position
 //! they land where they are dropped, resolved by the rules an in-app drag uses (a lane, the
 //! space below the tracks); without one (`DropTarget::Elsewhere`) an audio or MIDI file lands
-//! on the selected track at the playhead, or on a new one when none fits. A kit file makes a
-//! Drum Kit track, a project folder opens.
+//! on the selected track at the playhead, or on a new one when none fits. A SoundFont makes or
+//! fills a track of its own (`soundfont::drop_sound_font`), as dragged from the Browser; a
+//! project folder opens.
 
 use super::NewTrackDrop;
-use crate::file_kind::FileKind;
+use crate::file_kind::{is_sound_font, FileKind};
 use crate::ui::widgets::OsFileDrop;
 use crate::{DragPayload, SlimphonicApp};
 use std::path::PathBuf;
@@ -52,12 +53,28 @@ impl SlimphonicApp {
             .into_iter()
             .partition(|p| crate::file_kind::has_extension(p, &["zip"]));
         let unpacked: Vec<PathBuf> = zips.iter().flat_map(|z| self.unpack_zip(z)).collect();
-        // A kit makes a Drum Kit track of its own, one undo step each, ahead of the files that
-        // land on the focus track.
-        let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) =
-            files.into_iter().partition(|p| FileKind::Kit.is(p));
-        for kit in &kits {
-            self.add_drum_kit_track_with_kit(kit, None);
+        // A SoundFont or kit file makes or fills a track of its own, one undo step each, ahead
+        // of the files that land on the focus track. Only one let go alone on a row is that
+        // row's: several make a track each.
+        let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) = files
+            .into_iter()
+            .partition(|p| FileKind::Kit.is(p) || is_sound_font(p));
+        let onto = match target {
+            DropTarget::Lane { idx, .. } if kits.len() == 1 && files.is_empty() => {
+                self.tracks.get(idx).map(|t| t.id)
+            }
+            _ => None,
+        };
+        if !kits.is_empty() {
+            self.run_busy(move |app, _| {
+                for file in &kits {
+                    if is_sound_font(file) {
+                        app.drop_sound_font(file, onto);
+                    } else {
+                        app.add_sound_font_track(file, true, None);
+                    }
+                }
+            });
         }
         let single = files.len() == 1 && unpacked.is_empty();
         // The files' own target is moot when only a ZIP's contents are left.
@@ -393,6 +410,7 @@ pub(crate) fn os_drop_payload(files: &[PathBuf]) -> Option<DragPayload> {
     files.iter().find_map(|p| match FileKind::of(p) {
         FileKind::Audio => Some(DragPayload::Wav(p.clone())),
         FileKind::Midi => Some(DragPayload::MidiFile(p.clone())),
+        _ if is_sound_font(p) => Some(DragPayload::SoundFont(p.clone())),
         _ => None,
     })
 }

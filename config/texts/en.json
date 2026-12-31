@@ -1045,6 +1045,14 @@
     "release": "Stretches or shortens the file's release times.",
     "tone": "Low pass over the whole instrument; open leaves the file as it is.",
     "tune": "Tunes the whole instrument, in cents.",
-    "level": "Level of the instrument."
+    "level": "Level of the instrument.",
+    "open_in_kit": "Open in Drum Kit",
+    "open_in_player": "Open in SoundFont Player",
+    "add_as_kit": "Add as Drum Kit",
+    "add_as_player": "Add as SoundFont Player",
+    "no_file": "No SoundFont file to open",
+    "collect_anyway": "Collect anyway ({size})",
+    "unused": "Not used by this SoundFont",
+    "fragment": "{file} is a part of {other}, not an instrument of its own"
   }
 }

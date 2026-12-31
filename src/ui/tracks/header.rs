@@ -3,9 +3,10 @@
 use super::row::{fold_on_double_click, selection_click, start_track_drag, RowCtx};
 use super::*;
 use crate::project::pieces::PieceName;
+use crate::soundfont::TrackEntry;
 use crate::track_layout::Segment;
 use crate::track_selection::{ClickMods, RowVisual};
-use crate::ui::automation_targets_ui::why_of;
+use crate::ui::automation_targets_ui::{why_of, WAITING};
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
 use crate::ui::widgets::{held_scope, round_step_button, widget_state_scope_why, WidgetState};
@@ -750,13 +751,70 @@ pub(super) fn input_knob_rects(column: egui::Rect) -> (egui::Rect, egui::Rect) {
     (pan, gain)
 }
 
+/// A SoundFont Player's or a Drum Kit's own entries: "Open in" the other of the two, and the
+/// player's "Collect anyway" for a large SoundFont a collecting song would only reference.
+fn sound_font_entries(
+    ui: &mut egui::Ui,
+    track: &Track,
+    collect_anyway: Option<&std::collections::BTreeSet<String>>,
+    action: &mut Option<(u64, TrackEntry)>,
+) {
+    let id = track.slot.handle().map_or("", |h| h.plugin_id());
+    let player = id == crate::BUNDLED_SOUNDFONT_ID;
+    let other = match id {
+        crate::BUNDLED_SOUNDFONT_ID => "soundfont.open_in_kit",
+        crate::BUNDLED_DRUMKIT_ID => "soundfont.open_in_player",
+        _ => return,
+    };
+    let path = crate::soundfont::sound_font_of(track);
+    ui.separator();
+    // not a pill: menu entry
+    let entry = ui.add_enabled(path.is_some(), egui::Button::new(texts::text(other)));
+    if entry
+        .on_disabled_hover_text(texts::text("soundfont.no_file"))
+        .clicked()
+    {
+        *action = Some((track.id, TrackEntry::OpenIn));
+        ui.close();
+    }
+    let (true, Some(anyway), Some(path)) = (player, collect_anyway, path) else {
+        return;
+    };
+    let Ok(font) = crate::ui::read_sound_font(&path) else {
+        return;
+    };
+    let large = font.size > crate::soundfont_item::COLLECT_LIMIT;
+    if large && !anyway.contains(&font.fingerprint) {
+        let size = crate::app_online_libraries::format_size(font.size);
+        let label = texts::fill("soundfont.collect_anyway", &[("size", &size)]);
+        // not a pill: menu entry
+        if ui.button(label).clicked() {
+            let entry = TrackEntry::CollectAnyway(font.fingerprint.clone());
+            *action = Some((track.id, entry));
+            ui.close();
+        }
+    }
+}
+
 /// The warning glyph at the right end of an Automation track's name
 /// button while a target of it does not resolve; true when clicked (the caller opens
 /// the target dialog). Drawn over the button, so it takes no row space.
-fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Response) -> bool {
-    if track.automation_targets.iter().all(|t| t.id.is_some()) {
+fn draw_lost_targets_glyph(
+    ui: &mut egui::Ui,
+    track: &Track,
+    whys: &[(u64, usize, String)],
+    name: &egui::Response,
+) -> bool {
+    // Lost, or waiting for its SoundFont to name the knob: the second is grey.
+    let targets = track.automation_targets.iter().enumerate();
+    let idle: Vec<_> = targets
+        .map(|(at, t)| (t, why_of(whys, track.id, at)))
+        .filter(|(t, why)| t.id.is_none() || why.is_some())
+        .collect();
+    if idle.is_empty() {
         return false;
     }
+    let lost = idle.iter().any(|(t, _)| t.id.is_none());
     let size = KNOB_SIZE.min(name.rect.height());
     let rect = egui::Rect::from_min_size(
         egui::pos2(name.rect.right() - size, name.rect.center().y - size / 2.0),
@@ -775,16 +833,20 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
         egui::Align2::CENTER_CENTER,
         icons::WARNING,
         egui::FontId::proportional(size * 0.8),
-        theme::palette().status_error,
+        match lost {
+            true => theme::palette().status_error,
+            false => ui.visuals().weak_text_color(),
+        },
     );
     let hovered = response.hovered();
     let clicked = response.clicked();
     response.on_hover_ui(|ui| {
-        for t in track.automation_targets.iter().filter(|t| t.id.is_none()) {
-            ui.label(texts::fill(
-                "tracks.plugin_gone",
-                &[("name", &t.saved.name)],
-            ));
+        for (t, why) in &idle {
+            let name = &t.saved.name;
+            ui.label(match why {
+                Some(why) if t.id.is_some() => format!("{name} ({why})"),
+                _ => texts::fill("tracks.plugin_gone", &[("name", name)]),
+            });
         }
     });
     if hovered {
@@ -874,7 +936,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         if let Some(action) = action {
             row.actions.automation_targets_edit = Some((track.id, action));
         }
-        if draw_lost_targets_glyph(ui, track, &name_response) {
+        if draw_lost_targets_glyph(ui, track, row.target_whys, &name_response) {
             row.actions.focus_track_idx = Some(i);
             egui::Popup::open_id(ui.ctx(), popup_id);
         }
@@ -914,18 +976,17 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
             ui.label(texts::text("tracks.automating"));
             for (at, t) in track.automation_targets.iter().enumerate() {
-                let name = t.id.map_or_else(
-                    || {
-                        let why = why_of(row.target_whys, track.id, at);
+                let why = why_of(row.target_whys, track.id, at);
+                let name = match (t.id, why) {
+                    (Some(id), None) => crate::ui::automation_targets_ui::target_name(
+                        row.automation_target_params,
+                        id,
+                    ),
+                    (_, why) => {
+                        let why = why.as_deref().unwrap_or(WAITING);
                         format!("{} ({why})", t.saved.name)
-                    },
-                    |id| {
-                        crate::ui::automation_targets_ui::target_name(
-                            row.automation_target_params,
-                            id,
-                        )
-                    },
-                );
+                    }
+                };
                 ui.label(name);
             }
         });
@@ -1189,6 +1250,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     }
                 }
                 add_track_below_entry(ui, track, &mut row.actions.add_track_below);
+                sound_font_entries(ui, track, row.collect_anyway, &mut row.actions.sound_font);
                 if let Some(hover) = crate::app_grouping::add_automation_hover(track.kind) {
                     // not a pill: menu entry
                     if ui.button("Add Automation").on_hover_text(hover).clicked() {

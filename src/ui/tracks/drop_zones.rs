@@ -66,7 +66,8 @@ pub(crate) fn row_drop_target(
         DragPayload::Wav(_) => {
             (on_lane && track_kind.supports_sample_clips()).then_some(RowDropTarget::Lane)
         }
-        // A SoundFont makes a track of its own, over whichever row it is let go.
+        // A SoundFont lands on every row: loaded there, or as a track below
+        // (`soundfont::lands_here`).
         DragPayload::SoundFont(_) => Some(RowDropTarget::WholeRow),
         _ => None,
     }

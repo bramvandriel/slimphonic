@@ -578,7 +578,10 @@ pub(crate) fn load_dropped(
     host: &dyn PresetHost,
     path: &Path,
 ) {
-    source_of(handle, track, host).load(ui, path);
+    match super::fragment_reason(path) {
+        Some(why) => host.report(why),
+        None => source_of(handle, track, host).load(ui, path),
+    }
 }
 
 /// Draws the bar and panel for `handle`; the key held.

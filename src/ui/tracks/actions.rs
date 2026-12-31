@@ -194,6 +194,8 @@ pub(super) struct TracksPaneActions {
     pub group_action: Option<(crate::app_grouping::GroupAction, Vec<u64>)>,
     /// "Add Automation" on this track id.
     pub add_automation_for: Option<u64>,
+    /// A SoundFont entry of a track's menu, on this track id.
+    pub sound_font: Option<(u64, crate::soundfont::TrackEntry)>,
     /// A track menu's Freeze, Bake or Unfreeze entry (any of its variants), on the menu's targets.
     pub freeze_action: Option<(Vec<u64>, crate::app_freeze::FreezeAction)>,
     /// The Listen tool's primary press is down on a lane: the grid line it started from
@@ -357,45 +359,32 @@ impl SlimphonicApp {
         let from_os = !os_files.is_empty();
         let files = match (&self.dragging, from_os) {
             (_, true) => os_files,
-            (Some(DragPayload::Wav(p) | DragPayload::MidiFile(p)), _) => vec![p.clone()],
+            (
+                Some(DragPayload::Wav(p) | DragPayload::MidiFile(p) | DragPayload::SoundFont(p)),
+                _,
+            ) => vec![p.clone()],
             _ => vec![],
         };
         if !files.is_empty() {
             let mut target = actions.take_drop_target(pointer_pos, view);
+            // The Mixer's empty space takes a SoundFont as a new track.
+            let on_mixer = matches!(self.dragging, Some(DragPayload::SoundFont(_)))
+                && ctx.input(|i| i.pointer.any_released())
+                && (self.tracks_view.mixer_free.zip(pointer_pos))
+                    .is_some_and(|(rect, pos)| rect.contains(pos));
             // Only OS files go to the Browser: an in-app sample dragged back is no new import.
             let over_browser = (self.browser_selection.rect.zip(pointer_pos))
                 .is_some_and(|(rect, pos)| rect.contains(pos));
             if from_os && over_browser {
                 target = Some(super::os_drop::DropTarget::Browser);
             }
-            if from_os || target.is_some() {
+            if from_os || target.is_some() || on_mixer {
                 self.dragging = None;
                 self.land_files(
                     ctx,
                     files,
                     target.unwrap_or(super::os_drop::DropTarget::Elsewhere),
                 );
-            }
-        }
-        // A SoundFont makes a track of its own: under the row it is let go on, else (below the
-        // tracks, on the Mixer's empty space) at the end.
-        if let Some(DragPayload::SoundFont(path)) = &self.dragging {
-            let target = actions.take_drop_target(pointer_pos, view);
-            let on_mixer = ctx.input(|i| i.pointer.any_released())
-                && (self.tracks_view.mixer_free.zip(pointer_pos))
-                    .is_some_and(|(rect, pos)| rect.contains(pos));
-            if target.is_some() || on_mixer {
-                let below = match target {
-                    Some(super::os_drop::DropTarget::Lane { idx, .. }) => {
-                        self.tracks.get(idx).map(|t| t.id)
-                    }
-                    _ => None,
-                };
-                let path = path.clone();
-                self.dragging = None;
-                self.run_busy(move |app, _| {
-                    app.add_drum_kit_track_with_kit(&path, below);
-                });
             }
         }
         let TracksPaneActions {
@@ -454,6 +443,7 @@ impl SlimphonicApp {
             track_drop,
             group_action,
             add_automation_for,
+            sound_font,
             freeze_action,
             frozen_refused,
             listen_press,
@@ -640,6 +630,12 @@ impl SlimphonicApp {
         }
         if let Some(parent) = add_automation_for {
             self.add_automation_for(parent, true);
+        }
+        if let Some((id, entry)) = sound_font {
+            self.run_busy(move |app, _| match entry {
+                crate::soundfont::TrackEntry::OpenIn => app.open_in_other(id),
+                crate::soundfont::TrackEntry::CollectAnyway(of) => app.collect_anyway(of),
+            });
         }
         if let Some(idx) = frozen_refused {
             self.refuse_lane_edit(idx);
@@ -1402,7 +1398,7 @@ impl SlimphonicApp {
             DragPayload::EffectSlot { .. } => {}
             // A routing connection only means anything on a mixer dot.
             DragPayload::RouteConnection { .. } => {}
-            // Makes a track of its own (`apply_tracks_pane_actions`), never on a lane.
+            // Lands as a file (`land_files`), never on a lane.
             DragPayload::SoundFont(_) => {}
             // Resolved over all rows at once (`track_drop`).
             DragPayload::TrackReorder { .. } => {}

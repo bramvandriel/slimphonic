@@ -417,7 +417,7 @@ fn draw_targets_column(
     state: &mut DialogState,
     params: &[Parameter],
     lane: &[AutomationTarget],
-    why: &dyn Fn(usize) -> String,
+    why: &dyn Fn(usize) -> Option<String>,
 ) -> Option<AutomationTargetsAction> {
     popup_title(ui, "Automation targets:");
     list_then_floor_button(ui, "automation_targets_list", |ui| {
@@ -426,16 +426,17 @@ fn draw_targets_column(
         }
         for (at, target) in lane.iter().enumerate() {
             // A target not in effect shows its saved name and why, greyed.
-            let name = target.id.map_or_else(
-                || format!("{} ({})", target.saved.name, why(at)),
-                |id| target_name(params, id),
-            );
-            let text = egui::RichText::new(truncate_label(&name, ROW_MAX_CHARS + 6));
-            let text = if target.id.is_none() {
-                text.weak()
-            } else {
-                text
+            let why = why(at);
+            let lost = why.is_some() || target.id.is_none();
+            let name = match target.id {
+                Some(id) if !lost => target_name(params, id),
+                _ => {
+                    let why = why.unwrap_or_else(|| WAITING.to_string());
+                    format!("{} ({why})", target.saved.name)
+                }
             };
+            let text = egui::RichText::new(truncate_label(&name, ROW_MAX_CHARS + 6));
+            let text = if lost { text.weak() } else { text };
             if ui
                 .selectable_label(state.selected_existing == Some(at), text)
                 .on_hover_text(&name)
@@ -454,10 +455,13 @@ fn draw_targets_column(
     action
 }
 
-/// The reason target `at` of lane `lane` is not in effect; "waiting" when the resolver has none.
-pub(crate) fn why_of(whys: &[(u64, usize, String)], lane: u64, at: usize) -> String {
+/// What a lost target says when the resolver has no reason for it.
+pub(crate) const WAITING: &str = "waiting";
+
+/// The reason target `at` of lane `lane` is not in effect, when there is one.
+pub(crate) fn why_of(whys: &[(u64, usize, String)], lane: u64, at: usize) -> Option<String> {
     let found = whys.iter().find(|(l, i, _)| (*l, *i) == (lane, at));
-    found.map_or_else(|| "waiting".to_string(), |(.., text)| text.clone())
+    found.map(|(.., text)| text.clone())
 }
 
 /// A live target's name as the parameter list shows it.
@@ -548,7 +552,7 @@ mod tests {
         };
         let mut action = None;
         let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            action = draw_targets_column(ui, &mut state, &[], &lane, &|_| "waiting".to_string());
+            action = draw_targets_column(ui, &mut state, &[], &lane, &|_| None);
         });
         assert!(
             crate::ui::panel_probe::find_text(&out.shapes, "Bus — Delay — Time (waiting)")

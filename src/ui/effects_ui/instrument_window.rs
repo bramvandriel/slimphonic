@@ -71,6 +71,8 @@ enum InstrumentWindowAction {
     SamplerBrowse(PathBuf),
     /// A Drum Kit drag ended over this window: the Browser's own clear never saw it.
     DragResolved,
+    /// A SoundFont for a player let go on a Drum Kit's window: it makes a track below.
+    SoundFontBelow(PathBuf),
 }
 
 /// What one instrument editor window decided this frame.
@@ -394,7 +396,18 @@ fn draw_instrument_window(
     // for a Drum Kit track, so a sample dragged from the Browser
     // pane can never accidentally "land" on some other open
     // editor's window.
-    let drumkit_drag_path = is_drumkit.then_some(dragging_wav_path.as_deref()).flatten();
+    // A Drum Kit's window keeps a drum SoundFont; another one gets a player track below it
+    // (and a part of an instrument is refused there, as on the Tracks pane).
+    let drum_kit_window = bundled_kind == Some(BundledInstrumentKind::DrumKit);
+    let for_a_player = move |path: &Path| {
+        drum_kit_window && crate::file_kind::is_sound_font(path) && !crate::ui::is_drum(path)
+    };
+    let drumkit_drag_path = is_drumkit
+        .then_some(dragging_wav_path.as_deref())
+        .flatten()
+        .filter(|path| !for_a_player(path));
+    let dragged_for_a_player = dragging_wav_path.as_deref().filter(|p| for_a_player(p));
+    let mut new_tracks: Vec<PathBuf> = Vec::new();
     let mut drumkit_drag_resolved = false;
     // The same drag, offered to every *other* open instrument
     // editor generically — see the `if !is_drumkit` block inside
@@ -502,9 +515,22 @@ fn draw_instrument_window(
         // there's only one drop target here, so the position-less
         // XDND protocol (see `AppDrag`'s doc comment) is no
         // obstacle at all.
+        let arrived = this_local_pos.is_some_and(|p| ctx.input(|i| i.content_rect()).contains(p));
+        if drum_kit_window {
+            new_tracks = super::super::widgets::OsFileDrop::take(ctx, |path| {
+                for_a_player(path)
+                    || crate::file_kind::is_sound_font(path)
+                        && crate::ui::fragment_reason(path).is_some()
+            });
+            if let Some(path) = dragged_for_a_player.filter(|_| arrived) {
+                let text = crate::sample_drag_text(path);
+                super::super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
+                if root_drag_released {
+                    new_tracks.push(path.to_path_buf());
+                }
+            }
+        }
         if !is_drumkit {
-            let arrived =
-                this_local_pos.is_some_and(|p| ctx.input(|i| i.content_rect()).contains(p));
             if let Some(path) = generic_drag_path.filter(|_| arrived) {
                 let text = crate::sample_drag_text(path);
                 super::super::widgets::draw_drag_ghost(ctx, this_local_pos, text);
@@ -862,7 +888,13 @@ fn draw_instrument_window(
             .browse
             .map(InstrumentWindowAction::SamplerBrowse),
     );
-    actions.extend(drumkit_drag_resolved.then_some(InstrumentWindowAction::DragResolved));
+    let resolved = drumkit_drag_resolved || !new_tracks.is_empty();
+    actions.extend(resolved.then_some(InstrumentWindowAction::DragResolved));
+    actions.extend(
+        new_tracks
+            .into_iter()
+            .map(InstrumentWindowAction::SoundFontBelow),
+    );
     outcome
 }
 
@@ -979,6 +1011,9 @@ impl SlimphonicApp {
                 // pane's own release-driven clear (`SlimphonicApp::update`) never saw it,
                 // since it happened in a different OS window.
                 InstrumentWindowAction::DragResolved => self.dragging = None,
+                InstrumentWindowAction::SoundFontBelow(path) => {
+                    self.run_busy(move |app, _| app.drop_sound_font(&path, Some(id)));
+                }
             }
         }
         if space_toggled {

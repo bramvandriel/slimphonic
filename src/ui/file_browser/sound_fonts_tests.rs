@@ -120,6 +120,6 @@ fn a_soundfont_is_a_row_with_its_size_its_fragments_hidden_and_enter_makes_its_t
         app.run_busy_jobs(&ctx);
         assert_eq!(app.tracks.len(), 1);
         let handle = app.tracks[0].slot.handle().unwrap();
-        assert_eq!(handle.plugin_id(), crate::BUNDLED_DRUMKIT_ID);
+        assert_eq!(handle.plugin_id(), crate::BUNDLED_SOUNDFONT_ID);
     });
 }
