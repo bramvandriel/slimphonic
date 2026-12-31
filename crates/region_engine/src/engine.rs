@@ -222,25 +222,18 @@ impl Engine {
         let hit = |v: &Voice| {
             live(v) && v.origin == Origin::Note && regions[v.region as usize].part == part
         };
-        loop {
-            // The oldest event, and how many there are, up to the limit.
-            let (mut oldest, mut newest, mut count) = (None, None, 0);
-            while count < limit.max(1) {
-                let next = self
-                    .voices
-                    .iter()
-                    .filter(|v| hit(v) && newest.is_none_or(|n| v.event > n))
-                    .map(|v| v.event)
-                    .min();
-                let Some(next) = next else { return };
-                oldest.get_or_insert(next);
-                newest = Some(next);
-                count += 1;
-            }
-            for voice in &mut self.voices {
-                if hit(voice) && Some(voice.event) == oldest {
-                    voice.cut();
-                }
+        // The newest `limit - 1` events stay, from the newest down; all older go.
+        let mut kept = u64::MAX;
+        for _ in 1..limit.max(1) {
+            let hits = self.voices.iter().filter(|v| hit(v) && v.event < kept);
+            let Some(next) = hits.map(|v| v.event).max() else {
+                return;
+            };
+            kept = next;
+        }
+        for voice in &mut self.voices {
+            if hit(voice) && voice.event < kept {
+                voice.cut();
             }
         }
     }

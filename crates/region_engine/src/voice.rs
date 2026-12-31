@@ -397,7 +397,7 @@ impl Voice {
         params.release_secs *= part.release;
         let mut env = Envelope::triggered();
         // No attack is full level on the first frame, not a short ramp.
-        let level = if params.attack_secs <= 0.0 {
+        let level = if params.delay_secs <= 0.0 && params.attack_secs <= 0.0 {
             env.advance(1.0, &params)
         } else {
             0.0

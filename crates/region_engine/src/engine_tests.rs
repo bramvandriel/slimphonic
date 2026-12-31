@@ -1608,6 +1608,18 @@ fn a_parts_values_change_what_its_own_regions_play_and_nothing_else() {
         ),
         ("attack", set(|p| p.attack = 2.0), [0.5, 0.5, 0.5]),
         ("release", set(|p| p.release = 0.5), [1.0, 1.0, 0.274]),
+        // An envelope of its own with no attack still waits out its delay.
+        (
+            "delay",
+            set(|p| {
+                p.envelope = Some(AdsrParams {
+                    delay_secs: 0.075,
+                    attack_secs: 0.0,
+                    ..AdsrParams::DEFAULT
+                })
+            }),
+            [0.0, 0.0, 1.826],
+        ),
         (
             "no numbers",
             set(|p| (p.gain, p.pan, p.tune, p.attack) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN)),
