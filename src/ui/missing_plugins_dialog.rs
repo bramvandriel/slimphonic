@@ -10,6 +10,7 @@ use crate::app_web_catalog::{EntryStatus, JobState};
 use crate::missing_plugin::MissingReason;
 use crate::plugin_format::PluginFormat;
 use crate::plugin_source::PluginSource;
+use crate::soundfont_missing::GoneState;
 use crate::texts;
 use crate::SlimphonicApp;
 
@@ -44,6 +45,12 @@ pub(crate) enum MissingPluginsAction {
     Install(String),
     Website(String),
     InstallAll(Vec<String>),
+    /// Fetch the SoundFont the player on this track lacks.
+    Download(u64),
+    /// Open the page it came from.
+    OpenPage(String),
+    /// Pick its file.
+    Locate(u64),
     Continue,
 }
 
@@ -52,17 +59,70 @@ struct Row {
     status: String,
     /// No slot lacks it any more.
     back: bool,
-    button: Option<(RowButton, String)>,
+    /// Each button's text key and what it asks.
+    buttons: Vec<(&'static str, MissingPluginsAction)>,
 }
 
 impl Row {
-    /// The entry the row's button installs.
+    /// The entry one of the row's buttons installs.
     fn installs(&self) -> Option<&String> {
-        match &self.button {
-            Some((RowButton::Install | RowButton::InstallAgain, entry)) => Some(entry),
+        self.buttons.iter().find_map(|(_, action)| match action {
+            MissingPluginsAction::Install(entry) => Some(entry),
             _ => None,
-        }
+        })
     }
+}
+
+/// A plugin row's one button.
+fn plugin_button(button: RowButton, entry: String) -> (&'static str, MissingPluginsAction) {
+    match button {
+        RowButton::Install => (
+            "missing_plugins.install",
+            MissingPluginsAction::Install(entry),
+        ),
+        RowButton::InstallAgain => (
+            "missing_plugins.install_again",
+            MissingPluginsAction::Install(entry),
+        ),
+        RowButton::Website => (
+            "missing_plugins.website",
+            MissingPluginsAction::Website(entry),
+        ),
+    }
+}
+
+/// The rows of the SoundFonts the song lacks, below the plugins'.
+fn gone_rows(app: &SlimphonicApp) -> impl Iterator<Item = Row> + '_ {
+    use MissingPluginsAction::{Download, Locate, OpenPage};
+    let lost = app.dialogs.gone.list.iter();
+    let shown = lost
+        .filter(|g| g.state != GoneState::Searching && app.tracks.iter().any(|t| t.id == g.track));
+    shown.map(|gone| {
+        let name = crate::file_kind::sound_font_name(&gone.path);
+        let size = crate::app_online_libraries::format_size(gone.size);
+        let status = match &gone.state {
+            GoneState::Downloading => texts::text("missing_plugins.downloading").to_string(),
+            GoneState::Failed(why) => why.clone(),
+            GoneState::Back => texts::text("missing_plugins.back").to_string(),
+            _ => texts::text("missing_plugins.not_found").to_string(),
+        };
+        let mut buttons = Vec::new();
+        if matches!(gone.state, GoneState::NotFound | GoneState::Failed(_)) {
+            if let Some(source) = &gone.source {
+                buttons.push(match source.archive() {
+                    Some(_) => ("missing_plugins.download", Download(gone.track)),
+                    None => ("missing_plugins.open_page", OpenPage(source.url.clone())),
+                });
+            }
+            buttons.push(("missing_plugins.locate", Locate(gone.track)));
+        }
+        Row {
+            name: format!("{name}, {size}"),
+            status,
+            back: gone.state == GoneState::Back,
+            buttons,
+        }
+    })
 }
 
 /// The entries Install all works through, each once; none unless every row that is not back
@@ -82,6 +142,8 @@ fn install_all(rows: &[Row]) -> Vec<String> {
 
 struct View {
     rows: Vec<Row>,
+    /// The first rows are the plugins', which Install all works through.
+    plugins: usize,
     /// A listed job runs, or Install all has more to start: a frame is due.
     waiting: bool,
 }
@@ -197,11 +259,22 @@ fn view(app: &SlimphonicApp, dialog: &MissingPluginsDialog) -> View {
                 name,
                 status,
                 back,
-                button: button.zip(entry_id),
+                buttons: (button.zip(entry_id))
+                    .map(|(button, entry)| plugin_button(button, entry))
+                    .into_iter()
+                    .collect(),
             }
         })
-        .collect();
-    View { rows, waiting }
+        .collect::<Vec<_>>();
+    let plugins = rows.len();
+    let mut rows = rows;
+    rows.extend(gone_rows(app));
+    waiting |= (app.dialogs.gone.list.iter()).any(|g| g.state == GoneState::Downloading);
+    View {
+        rows,
+        plugins,
+        waiting,
+    }
 }
 
 /// Draws the dialog. While an install question is open (`asking`), Escape is the question's.
@@ -240,20 +313,10 @@ fn draw(ctx: &egui::Context, view: &View, asking: bool) -> Option<MissingPlugins
                     ui.horizontal(|ui| {
                         cell(ui, COLUMNS[0], egui::RichText::new(&row.name));
                         cell(ui, COLUMNS[1], egui::RichText::new(&row.status));
-                        let Some((button, entry)) = &row.button else {
-                            return;
-                        };
-                        let install = || MissingPluginsAction::Install(entry.clone());
-                        let (key, asked) = match button {
-                            RowButton::Install => ("missing_plugins.install", install()),
-                            RowButton::InstallAgain => ("missing_plugins.install_again", install()),
-                            RowButton::Website => (
-                                "missing_plugins.website",
-                                MissingPluginsAction::Website(entry.clone()),
-                            ),
-                        };
-                        if pill_button(ui, texts::text(key)).clicked() {
-                            action = Some(asked);
+                        for (key, asked) in &row.buttons {
+                            if pill_button(ui, texts::text(key)).clicked() {
+                                action = Some(asked.clone());
+                            }
                         }
                     });
                 }
@@ -263,7 +326,7 @@ fn draw(ctx: &egui::Context, view: &View, asking: bool) -> Option<MissingPlugins
             if pill_button(ui, texts::text("missing_plugins.continue")).clicked() {
                 action = Some(MissingPluginsAction::Continue);
             }
-            let all = install_all(&view.rows);
+            let all = install_all(&view.rows[..view.plugins]);
             if !all.is_empty()
                 && pill_button(ui, texts::text("missing_plugins.install_all")).clicked()
             {
@@ -277,6 +340,10 @@ fn draw(ctx: &egui::Context, view: &View, asking: bool) -> Option<MissingPlugins
 impl SlimphonicApp {
     /// Once a frame, before the install question: that one reads Escape without taking it.
     pub(crate) fn draw_missing_plugins(&mut self, ctx: &egui::Context) {
+        // Locate's picker is a window of its own, which the dialog's backdrop would cover.
+        if self.missing_dialogs.locate.is_some() {
+            return;
+        }
         let Some(dialog) = &self.dialogs.missing_plugins else {
             return;
         };
@@ -301,6 +368,13 @@ impl SlimphonicApp {
                     dialog.queue = all;
                 }
             }
+            Some(MissingPluginsAction::Download(track)) => self.download_gone_sound_font(track),
+            Some(MissingPluginsAction::OpenPage(url)) => {
+                if let Err(e) = super::file_browser::open_url(ctx, &url) {
+                    self.status.error(e);
+                }
+            }
+            Some(MissingPluginsAction::Locate(track)) => self.ask_for_sound_font(track),
         }
         // After the dialog's Escape: a question first drawn in this frame must not take it.
         let busy = self.web_tab.pending_download.is_some()

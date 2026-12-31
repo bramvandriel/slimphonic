@@ -71,6 +71,8 @@ pub(crate) struct Dialogs {
     pub(crate) links_popup_open: bool,
     /// The missing-plugins dialog an open shows (`ui/missing_plugins_dialog.rs`).
     pub(crate) missing_plugins: Option<ui::missing_plugins_dialog::MissingPluginsDialog>,
+    /// The SoundFonts the song lacks, listed in that dialog (`soundfont_missing.rs`).
+    pub(crate) gone: crate::soundfont_missing::GoneSoundFonts,
     /// The welcome screen while it is open (`ui/welcome_dialog.rs`).
     pub(crate) welcome: Option<ui::welcome_dialog::WelcomeDialog>,
     /// The details line of the About dialog while it is open (`ui/about_dialog.rs`).
@@ -102,6 +104,7 @@ impl Dialogs {
             midi_devices_popup_open: false,
             links_popup_open: false,
             missing_plugins: None,
+            gone: Default::default(),
             welcome: None,
             about: None,
             last_crash: None,

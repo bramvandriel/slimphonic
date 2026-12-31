@@ -1229,6 +1229,8 @@ impl SlimphonicApp {
                 }
             }
             self.sync_session_marker();
+            // The last song's lost SoundFonts are not this one's.
+            self.dialogs.gone = Default::default();
             // Safe mode leaves plugins out on purpose. Here and not in `install_snapshot`,
             // which undo shares.
             if !self.save.safe_mode {

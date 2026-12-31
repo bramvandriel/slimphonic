@@ -1913,7 +1913,15 @@ While the original's fingerprint equals the copy's, every tier keeps naming the
 copy. One whose needs cannot be told is copied as the lone `.sfz`, with the
 reason said. The player's own state keeps name, fingerprint, size and
 `source.json` (our fields only, a web address without user part, query or
-fragment: `sfz::source_note`) for an instrument that is gone. Clean Up takes a
+fragment: `sfz::source_note`) for an instrument that is gone. A player whose
+file is not there after a load fails is looked for by that fingerprint in the
+sample libraries and download folders, on a worker (`soundfont_missing.rs`):
+found, it is loaded and the Status bar says so; not found, it is a row of the
+missing-plugins dialog with Download (a direct https archive of a known size,
+SHA-256 checked, unpacked into the download folders' `Instruments`), else Open
+page, and Locate… (another file only when it has the old name, with a warning).
+The player keeps asking for the old path until then, so a save keeps the
+reference. Clean Up takes a
 folder only when it is provably ours and nothing was added to it
 (`is_own_folder`), and removes half-filled `.incoming-*` folders over a day old. `pieces::sample_entries` is the
 one walk of `samples/` (files, and the `<name>-<hash>` folders with everything

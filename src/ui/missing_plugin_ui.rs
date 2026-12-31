@@ -167,17 +167,19 @@ fn plugin_extension(format: PluginFormat) -> &'static str {
     }
 }
 
-/// The folder browser of the Locate picker: folders and the files of one plugin format.
-fn draw_plugin_file_list(ui: &mut egui::Ui, dir: &mut PathBuf, extension: &str) -> Option<PathBuf> {
+/// The folder browser of the Locate picker: folders and the files of one plugin format, or
+/// SoundFonts.
+fn draw_plugin_file_list(
+    ui: &mut egui::Ui,
+    dir: &mut PathBuf,
+    extensions: &[&str],
+) -> Option<PathBuf> {
     super::file_browser::draw_file_picker(
         ui,
         dir,
         "locate_missing_plugin_list",
         &[],
-        |p| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
-        },
+        |p| crate::file_kind::has_extension(p, extensions),
         icons::PaintedIcon::Plug,
         "No plugin files here.",
     )
@@ -201,18 +203,30 @@ impl SlimphonicApp {
             return;
         };
         let target = picker.target;
-        let Some(missing) = self.missing_at(target) else {
-            self.missing_dialogs.locate = None;
-            return;
+        // A missing plugin, else the SoundFont the player on that track lacks.
+        let gone = self.gone_sound_font(target);
+        let (name, extensions, prompt) = match (self.missing_at(target), gone) {
+            (Some(missing), _) => {
+                let extension = plugin_extension(missing.source.format());
+                let prompt = format!("Pick the .{extension} file that holds it.");
+                (missing.display_name.clone(), vec![extension], prompt)
+            }
+            (None, Some((name, _))) => {
+                let prompt = crate::texts::text("soundfont.locate_prompt").to_string();
+                (name, vec!["sfz", "sf2"], prompt)
+            }
+            (None, None) => {
+                self.missing_dialogs.locate = None;
+                return;
+            }
         };
-        let extension = plugin_extension(missing.source.format());
         let dir = picker.dir.clone();
         let refused = picker.refused.clone();
         // The list takes the arrows, so the Tracks selection must not move on them too.
         crate::ui::window_placement::note_modal_dialog(ctx);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut pick: Option<LocatePick> = escape.then_some(LocatePick::Cancel);
-        egui::Window::new(format!("Locate {}", missing.display_name))
+        egui::Window::new(format!("Locate {name}"))
             .id(egui::Id::new("locate_missing_plugin"))
             .order(crate::ui::widgets::DIALOG_ORDER)
             .collapsible(false)
@@ -220,10 +234,10 @@ impl SlimphonicApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(format!("Pick the .{extension} file that holds it."));
+                ui.label(&prompt);
                 let mut shown = dir.clone();
                 ui.allocate_ui(egui::vec2(420.0, 240.0), |ui| {
-                    if let Some(file) = draw_plugin_file_list(ui, &mut shown, extension) {
+                    if let Some(file) = draw_plugin_file_list(ui, &mut shown, &extensions) {
                         pick = Some(LocatePick::File(file));
                     }
                 });
@@ -247,14 +261,20 @@ impl SlimphonicApp {
                     picker.refused = None;
                 }
             }
-            Some(LocatePick::File(file)) => match self.locate_missing(target, &file) {
-                Ok(()) => self.missing_dialogs.locate = None,
-                Err(why) => {
-                    if let Some(picker) = &mut self.missing_dialogs.locate {
-                        picker.refused = Some(why);
+            Some(LocatePick::File(file)) => {
+                let located = match self.gone_sound_font(target) {
+                    Some((_, track)) => self.locate_gone_sound_font(track, &file),
+                    None => self.locate_missing(target, &file),
+                };
+                match located {
+                    Ok(()) => self.missing_dialogs.locate = None,
+                    Err(why) => {
+                        if let Some(picker) = &mut self.missing_dialogs.locate {
+                            picker.refused = Some(why);
+                        }
                     }
                 }
-            },
+            }
         }
     }
 
@@ -391,7 +411,7 @@ mod tests {
         let mut dir = root.0.clone();
         let full = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_plugin_file_list(ui, &mut dir, "clap");
+                draw_plugin_file_list(ui, &mut dir, &["clap"]);
             });
         });
         let shown = texts(&full.shapes);

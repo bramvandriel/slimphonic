@@ -179,6 +179,14 @@ impl SlimphonicApp {
         });
     }
 
+    /// Opens the dialog for a SoundFont that was not found, unless it is open.
+    pub(crate) fn show_missing_dialog(&mut self) {
+        (self.dialogs.missing_plugins).get_or_insert_with(|| MissingPluginsDialog {
+            plugins: Vec::new(),
+            queue: Vec::new(),
+        });
+    }
+
     /// The scan has the plugin, here or elsewhere.
     pub(crate) fn scan_has(&self, source: &PluginSource) -> bool {
         scanned_source(&self.available_plugins, source).is_some()

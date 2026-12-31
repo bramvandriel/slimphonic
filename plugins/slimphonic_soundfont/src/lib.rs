@@ -416,6 +416,11 @@ fn describe(main: &Main) -> String {
     if load::is_sf2(Path::new(&main.path)) {
         fact('n', &main.preset.to_string());
     }
+    // What a file that is gone is looked for by: a state's, kept through a failed load.
+    if !main.fingerprint.is_empty() {
+        fact('i', &format!("{} {}", main.fingerprint, main.size));
+        fact('o', &main.source);
+    }
     // The pick's own, not what still sounds while it comes in.
     if let Some(Ok(asked)) = &main.report {
         for name in &asked.missing {

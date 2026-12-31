@@ -138,6 +138,17 @@ pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
     scan
 }
 
+/// Every instrument under `root` with its facts, in natural path order: where one that is
+/// gone is looked for, on a worker.
+pub(crate) fn sound_fonts_under(root: &Path) -> Vec<(PathBuf, Arc<SoundFont>)> {
+    let test: FileTest = Arc::new(is_sound_font);
+    let mut fonts: Vec<_> = scan(root, &test).sound_fonts.into_iter().collect();
+    fonts.sort_by(|a, b| {
+        crate::natural_order::natural_cmp(&a.0.to_string_lossy(), &b.0.to_string_lossy())
+    });
+    fonts
+}
+
 fn file_name(path: &Path) -> &str {
     path.file_name().and_then(|s| s.to_str()).unwrap_or("")
 }

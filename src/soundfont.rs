@@ -37,6 +37,13 @@ pub(crate) struct SoundfontInfo {
     pub keys: [u64; 2],
     /// The controllers the file uses without naming them.
     pub unnamed: Vec<u8>,
+    /// The preset of an `.sf2`.
+    pub preset: Option<u32>,
+    /// What the file is known by when it is gone ("" before it was ever read): its
+    /// fingerprint, size and `source.json` note.
+    pub fingerprint: String,
+    pub size: u64,
+    pub note: String,
 }
 
 impl SoundfontInfo {
@@ -49,7 +56,6 @@ impl SoundfontInfo {
             text.to_string_lossy().into_owned()
         };
         let error = text(&status.error);
-        let mut preset = None;
         let mut info = Self {
             loading: status
                 .loading
@@ -66,7 +72,12 @@ impl SoundfontInfo {
             let (first, second) = rest.split_once(' ').unwrap_or((rest, ""));
             match kind {
                 "p" => info.path = rest.into(),
-                "n" => preset = rest.parse::<u32>().ok(),
+                "n" => info.preset = rest.parse().ok(),
+                "i" => {
+                    info.fingerprint = first.into();
+                    info.size = second.parse().unwrap_or(0);
+                }
+                "o" => info.note = rest.into(),
                 "m" => info.missing.push(rest.into()),
                 "u" => {
                     if let Ok(regions) = first.parse() {
@@ -83,7 +94,7 @@ impl SoundfontInfo {
                 _ => {}
             }
         }
-        if let Some(number) = preset {
+        if let Some(number) = info.preset {
             info.path = preset_in(&info.path, number);
         }
         info
@@ -92,7 +103,7 @@ impl SoundfontInfo {
 
 /// The path of the preset of `number` (or `sf2::FIRST`) in the `.sf2` at `file`, `file`
 /// itself when its presets cannot be read or have no such number.
-fn preset_in(file: &Path, number: u32) -> PathBuf {
+pub(crate) fn preset_in(file: &Path, number: u32) -> PathBuf {
     let presets = crate::ui::sf2_presets(file);
     let of = |path: &&PathBuf| sf2_preset(path).is_some_and(|(_, n)| n == number);
     let found = presets.iter().find(of);
@@ -452,6 +463,7 @@ impl SlimphonicApp {
 
     /// Each frame: what the players have to say goes to the Status bar.
     pub(crate) fn report_soundfonts(&mut self) {
+        self.poll_gone_sound_fonts();
         for track in &self.tracks {
             keep_loaded_name(track);
             let news = track.track.with_clap_main_thread(|player| {

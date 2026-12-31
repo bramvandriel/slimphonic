@@ -454,7 +454,12 @@
     "install_again": "Install again",
     "website": "Go to website",
     "install_all": "Install all",
-    "continue": "Continue"
+    "continue": "Continue",
+    "not_found": "Not found",
+    "downloading": "Downloading…",
+    "download": "Download",
+    "open_page": "Open page",
+    "locate": "Locate…"
   },
   "source": {
     "unresolved": "{warning} This pick is stored but not in effect: {why}.",
@@ -1054,6 +1059,10 @@
     "kit_plays_sfz": "The Drum Kit plays SFZ files only",
     "collect_anyway": "Collect anyway ({size})",
     "collected": "{name} is saved with the song from now on",
+    "found": "{name} was found in {folder}",
+    "locate_prompt": "Pick the SoundFont.",
+    "locate_refused": "{file} is not {name}",
+    "other_content": "This file differs from the song's {name}; it is used from now on",
     "unused": "Not used by this SoundFont",
     "fragment": "{file} is a part of {other}, not an instrument of its own"
   }

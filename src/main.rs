@@ -198,6 +198,7 @@ mod soundfont;
 mod soundfont_item;
 #[cfg(test)]
 mod soundfont_item_tests;
+mod soundfont_missing;
 #[cfg(test)]
 mod source_audit;
 mod span_edit;

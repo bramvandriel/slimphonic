@@ -146,12 +146,14 @@ fn install_all_takes_each_entry_once_and_only_while_every_row_still_out_has_inst
             _ => Some(RowButton::Install),
         };
         let (name, status, back) = (String::new(), String::new(), c == '.');
-        let button = button.map(|b| (b, c.to_string()));
+        let buttons = (button.map(|b| plugin_button(b, c.to_string())))
+            .into_iter()
+            .collect();
         Row {
             name,
             status,
             back,
-            button,
+            buttons,
         }
     };
     for (rows, entries) in [("aba.", "ab"), ("aw", ""), ("a-", ""), (".", "")] {

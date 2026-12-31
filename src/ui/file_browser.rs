@@ -50,7 +50,7 @@ pub(crate) use sample_libraries::{
     queue_sample_library_edits, remap_path, SampleDirCache, SampleLibrary, SAMPLE_LIBRARIES_BUTTON,
     SAMPLE_LIBRARIES_MENU_ENTRY,
 };
-pub(crate) use sample_search::{FileTest, SampleSearch, SearchResult};
+pub(crate) use sample_search::{sound_fonts_under, FileTest, SampleSearch, SearchResult};
 pub(crate) use sound_fonts::{
     first_preset, fragment_reason, is_drum, read_sound_font, sf2_presets, top_reaching,
 };
