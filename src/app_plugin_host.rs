@@ -408,14 +408,15 @@ impl SlimphonicApp {
     /// collapsed), WARNING and worse to the status bar through
     /// the Status line's rule, at most once a second. Once per frame.
     pub(crate) fn drain_plugin_log(&mut self) {
-        let dropped = plugin_log::GLOBAL_LOG.take_dropped();
+        let log = plugin_log::global_log();
+        let dropped = log.take_dropped();
         if dropped > 0 {
             eprintln!("[plugin log] {dropped} message(s) dropped: the queue was full");
         }
         if let Some(warning) = crate::audio::take_latency_clamp_warning() {
             self.status.warn(warning);
         }
-        while let Some(message) = plugin_log::GLOBAL_LOG.pop() {
+        while let Some(message) = log.pop() {
             let shown = plugin_log::shows_on_stderr(message.severity, plugin_log::plugin_debug());
             if let Some(line) = shown
                 .then(|| self.plugin_log.stderr_line(&message))

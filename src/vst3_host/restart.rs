@@ -306,7 +306,7 @@ impl Vst3Gui {
         self.while_host_loads_state(|gui| unsafe {
             let refused = state.restore_into(core.component_obj, gui.controller_obj);
             if refused {
-                crate::plugin_log::GLOBAL_LOG.push(
+                crate::plugin_log::global_log().push(
                     clap_abi::CLAP_LOG_WARNING,
                     &crate::plugin_log::LogName::new(&gui.name),
                     b"refused its own state while reloading",

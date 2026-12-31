@@ -113,8 +113,22 @@ impl LogQueue {
     }
 }
 
-/// Every hosted CLAP instance logs here (`ClapHostData::log_queue`).
-pub(crate) static GLOBAL_LOG: LogQueue = LogQueue::new();
+/// Where a hosted instance logs and the app drains: one queue for the process.
+#[cfg(not(test))]
+pub(crate) fn global_log() -> &'static LogQueue {
+    static LOG: LogQueue = LogQueue::new();
+    &LOG
+}
+
+/// In tests one per thread, the one that loads the plugin and runs its app, so no app shows
+/// the lines of a test running beside it. Never freed: a plugin's thread may outlive a test.
+#[cfg(test)]
+pub(crate) fn global_log() -> &'static LogQueue {
+    thread_local! {
+        static LOG: &'static LogQueue = Box::leak(Box::new(LogQueue::new()));
+    }
+    LOG.with(|log| *log)
+}
 
 /// The bytes of the C string at `ptr`, read up to one byte past what
 /// `LogQueue::push` keeps, so a truncation is still detected without

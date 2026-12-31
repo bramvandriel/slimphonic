@@ -927,7 +927,7 @@ pub(super) struct HostFrameObj {
     /// Built on the thread that loaded the plugin (the app's GUI thread),
     /// the only one the frame's and run loop's callbacks accept: `services`
     /// and `sizing` are used there, without a lock. Its log is
-    /// `plugin_log::GLOBAL_LOG` outside tests.
+    /// `plugin_log::global_log`.
     pub(super) guard: crate::plugin_callback_guard::CallbackGuard,
 }
 

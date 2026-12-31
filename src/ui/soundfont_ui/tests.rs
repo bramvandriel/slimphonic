@@ -167,7 +167,10 @@ fn a_pick_that_fails_leaves_the_old_name_and_path_and_says_so_above_the_old_fact
         mark
     };
     frame(Some(&good));
-    settle(&mut app, &mut driver, idx, |i| i.path == good);
+    // Its keys say the sounds are taken; only then is it the file a failed pick goes back to.
+    settle(&mut app, &mut driver, idx, |i| {
+        i.path == good && i.keys[0] == 1 << 60
+    });
     frame(None);
     frame(Some(&bad));
     let failed = settle(&mut app, &mut driver, idx, |i| i.error.is_some());

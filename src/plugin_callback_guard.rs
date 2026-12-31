@@ -87,11 +87,11 @@ pub(crate) struct CallbackGuard {
 
 impl CallbackGuard {
     /// Built on the calling thread, which becomes the main thread;
-    /// warnings go to `plugin_log::GLOBAL_LOG` under `name`.
+    /// warnings go to `plugin_log::global_log` under `name`.
     pub(crate) fn new(name: &str) -> Self {
         Self {
             main: std::thread::current().id(),
-            log: &crate::plugin_log::GLOBAL_LOG,
+            log: crate::plugin_log::global_log(),
             name: LogName::new(name),
             warned: WarnedCallbacks::new(),
         }
