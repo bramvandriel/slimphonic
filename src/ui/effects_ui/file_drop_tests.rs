@@ -758,6 +758,17 @@ fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {
             );
         }
         let said = app.status.text().unwrap_or_default();
-        assert!(said.contains("ignored: k.wav"), "{said}");
+        assert!(said.contains("SoundFont: k.wav"), "{said}");
+        // A refused SoundFont keeps its reason.
+        std::fs::write(dir.join("Whole.sfz"), "#include \"Part.sfz\"\n").unwrap();
+        std::fs::write(dir.join("Part.sfz"), "<region> sample=k.wav key=50\n").unwrap();
+        let (part, wav) = (dir.join("Part.sfz"), dir.join("k.wav"));
+        drop_on(&ctx, &mut app, &[&part, &wav], draw_instruments);
+        app.run_busy_jobs(&ctx);
+        let said = app.status.text().unwrap_or_default();
+        assert!(
+            said.contains("Whole.sfz") && said.contains("SoundFont: k.wav"),
+            "{said}"
+        );
     });
 }

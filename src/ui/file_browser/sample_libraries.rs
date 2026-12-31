@@ -641,11 +641,11 @@ impl SlimphonicApp {
                 } else {
                     DragPayload::Wav(wav.to_path_buf())
                 });
-                self.browser_selection.tree_drag = Some(wav.to_path_buf());
+                self.browser_selection.tree_drag = preset.is_none().then(|| wav.to_path_buf());
                 self.stop_sample_preview();
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
-            // A preset is no file of its own to rename.
+            // A preset is no file of its own to move or rename.
             if preset.is_none() && rename_click(ui, click, &response) {
                 self.renames
                     .sample_rename

@@ -458,7 +458,7 @@ pub(crate) fn run_kit_work(
 }
 
 /// What a drop says of the files a kit among them left out.
-pub(crate) fn kit_won<'a>(ignored: impl Iterator<Item = &'a PathBuf>) -> String {
+fn kit_won<'a>(ignored: impl Iterator<Item = &'a PathBuf>) -> String {
     let names: Vec<String> = ignored
         .map(|p| crate::plugin_file_drop::file_name(p))
         .collect();

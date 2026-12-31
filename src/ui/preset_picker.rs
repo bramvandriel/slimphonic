@@ -428,7 +428,11 @@ pub(super) fn draw(
     }
     drop(search);
 
-    let dir = picked.into.unwrap_or(dir);
+    if let Some(into) = picked.into {
+        dir = into;
+        // A filtered list would go on showing its hits.
+        state.filter.clear();
+    }
     state.dir = Some(dir.clone());
     if let Some(path) = &picked.load {
         state.tried = Some(path.clone());

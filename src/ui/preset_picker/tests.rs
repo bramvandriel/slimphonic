@@ -396,6 +396,7 @@ fn the_players_picker_lists_the_folders_that_hold_a_soundfont() {
         let pianos = TestDir::new("picker-pianos");
         crate::soundfont::tests::sound(&pianos);
         pianos.file("Upright.sfz", "<region> sample=a.wav key=60");
+        pianos.file("Twin.sf2", sf2::fixture::font().bytes());
         pianos.file("source.json", r#"{"licence":"CC0","maker":"FreePats"}"#);
         let loops = TestDir::new("picker-loops");
         crate::soundfont::tests::sound(&loops);
@@ -425,6 +426,11 @@ fn the_players_picker_lists_the_folders_that_hold_a_soundfont() {
         for detail in ["Sounds", "CC0", "FreePats"] {
             assert!(w.shows(detail), "{detail}");
         }
+        // An `.sf2` hit opens on its presets, which the filter would hide.
+        w.click("Filter");
+        w.type_text("twin");
+        w.click("Twin.sf2");
+        w.wait_for(&format!("{} Keys", icons::SOUND_FONT));
     });
 }
 

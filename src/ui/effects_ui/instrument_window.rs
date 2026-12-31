@@ -1010,15 +1010,25 @@ impl SlimphonicApp {
                     let (fonts, rest): (Vec<PathBuf>, Vec<PathBuf>) = files
                         .into_iter()
                         .partition(|p| crate::file_kind::is_sound_font(p));
+                    let rest: Vec<String> = rest
+                        .iter()
+                        .map(|p| crate::plugin_file_drop::file_name(p))
+                        .collect();
                     self.run_busy(move |app, _| {
+                        app.status.clear();
                         let onto = (fonts.len() == 1).then_some(id);
                         for font in &fonts {
                             app.drop_sound_font(font, onto);
                         }
-                        // After the imports, so their lines do not hide it.
-                        if !rest.is_empty() {
-                            let said = super::super::drumkit_ui::kit_won(rest.iter());
-                            app.status.warn(said);
+                        if rest.is_empty() {
+                            return;
+                        }
+                        // Behind what the SoundFonts themselves had to say.
+                        let ignored = format!("Ignored beside the SoundFont: {}.", rest.join(", "));
+                        if app.status.text().is_some() {
+                            app.status.amend(|said| format!("{said} {ignored}"));
+                        } else {
+                            app.status.warn(ignored);
                         }
                     });
                 }
