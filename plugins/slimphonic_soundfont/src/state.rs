@@ -15,7 +15,6 @@ use clap_plugin_support::{
     stream_write_all, write_str, write_u32, PluginParams,
 };
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
 pub(crate) const VERSION: u32 = 3;
@@ -28,9 +27,7 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         // block or not; one still being read is noted, for `settle` to mark the song.
         let loader = &shared.loader;
         let found = loader.found_latest().filter(|_| !main.is_in());
-        if found.is_none()
-            && loader.finished.load(Ordering::SeqCst) != loader.seq.load(Ordering::SeqCst)
-        {
+        if found.is_none() && loader.loading() {
             main.saved_early |= main.name.is_empty();
         }
         let (fingerprint, name, size, source) = match &found {
@@ -204,7 +201,7 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             !held
         };
         if load {
-            shared.loader.start(path, saved.preset, host);
+            shared.load(path, saved.preset, host);
         }
         crate::rescan(host);
         Plugin::request_process(plugin);

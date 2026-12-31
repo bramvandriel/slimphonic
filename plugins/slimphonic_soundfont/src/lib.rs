@@ -1,21 +1,18 @@
 //! The Slim SoundFont Player, a CLAP instrument: it plays the `.sfz` its state names, through
-//! `crates/sfz` and `crates/region_engine`, in any host. `load.rs` turns the path into an engine,
-//! `process.rs` is the audio half, `state.rs` what a project keeps, `params.rs` the parameters:
-//! Attack, Release, Tone, Tune, Level and one per MIDI controller, hidden until the file names
-//! it.
+//! `crates/sfz` and `crates/region_engine`, in any host. `process.rs` is the audio half,
+//! `state.rs` what a project keeps, `params.rs` the parameters: Attack, Release, Tone, Tune,
+//! Level and one per MIDI controller, hidden until the file names it.
 //!
-//! The sounds load in the background (`worker.rs`), started by a state or by the host's pick
+//! The sounds load in the background (`crates/region_loader`), started by a state or by the host's pick
 //! (`com.slimphonic.soundfont`); the old sound plays on until the new one is complete, and a
 //! load that fails keeps it. A failure and sounds left out are said through `clap.log`.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_soundfont
 
-mod load;
 mod params;
 mod process;
 mod state;
-mod worker;
 
 use clap_abi::*;
 use clap_plugin_support::{
@@ -24,13 +21,13 @@ use clap_plugin_support::{
     PluginParams,
 };
 use process::AudioState;
+use region_loader::{is_sf2, Description, Loader, Request};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use worker::Loader;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -59,11 +56,11 @@ pub(crate) struct Main {
     /// Their values at load.
     pub defaults: [f32; 128],
     /// The last instrument that came in: what sounds.
-    pub heard: load::Description,
+    pub heard: Description,
     /// Counts the changes of what the host is told about.
     pub revision: u32,
     /// The latest load; `None` while it runs.
-    pub report: Option<Result<load::Description, String>>,
+    pub report: Option<Result<Description, String>>,
     /// The playing file's values, kept while a state that names another one loads.
     pub before: Option<Values>,
 }
@@ -129,8 +126,37 @@ impl Shared {
         main.name = main.heard.name.clone();
         main.size = main.heard.size;
         main.source = main.heard.source.clone();
-        main.names = main.heard.labels.clone();
+        let labels = main.heard.labels.iter();
+        main.names = labels.map(|(&cc, label)| (cc, short(label))).collect();
         main.defaults = main.heard.controls;
+    }
+
+    /// Loads `path` (of an `.sf2`, the preset of number `preset`; empty: nothing) in the
+    /// background, the player's own volume and pan on an `.sfz` that leaves them free.
+    pub(crate) fn load(&self, path: String, preset: u32, host: *const ClapHost) {
+        let request = Request {
+            instrument: (!path.is_empty()).then(|| (path.into(), preset)),
+            files: Vec::new(),
+        };
+        let host = host as usize;
+        self.loader.start(
+            request,
+            |regions, instrument| {
+                if let Some(i) = instrument {
+                    sfz::add_player_mix(regions, !i.owns_cc7, !i.owns_cc10);
+                }
+            },
+            move || {
+                let host = host as *const ClapHost;
+                // SAFETY: `destroy` joins this thread, so the host still has the plugin.
+                unsafe {
+                    if !host.is_null() {
+                        ((*host).request_process)(host);
+                    }
+                    clap_plugin_support::request_callback(host);
+                }
+            },
+        );
     }
 }
 
@@ -195,6 +221,16 @@ impl PluginParams for Shared {
 /// The instance behind `plugin_data`.
 type Plugin = Instance<Shared, AudioState>;
 
+/// A host cuts a long name at its end: the label gives way, never the " (CC n)" after it.
+fn short(label: &str) -> String {
+    let room = clap_abi::CLAP_NAME_SIZE - 1 - " (CC 127)".len();
+    let mut end = label.len().min(room);
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    label[..end].to_string()
+}
+
 /// Tells the host that names and values changed (`[main-thread]`).
 pub(crate) unsafe fn rescan(host: *const ClapHost) {
     if let Some(ext) = host_extension::<ClapHostParams>(host, CLAP_EXT_PARAMS) {
@@ -221,7 +257,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             saved_early: false,
             names: BTreeMap::new(),
             defaults: [0.0; 128],
-            heard: load::Description::default(),
+            heard: Description::default(),
             revision: 0,
             report: None,
             before: None,
@@ -333,7 +369,7 @@ unsafe extern "C" fn soundfont_load(
             return false;
         };
         // An `.sfz` holds one instrument.
-        if preset != 0 && !load::is_sf2(Path::new(path)) {
+        if preset != 0 && !is_sf2(Path::new(path)) {
             return false;
         }
         let shared = Plugin::shared_of(plugin);
@@ -366,9 +402,7 @@ unsafe extern "C" fn soundfont_load(
             main.report = None;
             main.revision += 1;
         }
-        shared
-            .loader
-            .start(path.to_string(), preset, Plugin::host_of(plugin));
+        shared.load(path.to_string(), preset, Plugin::host_of(plugin));
         true
     })
 }
@@ -385,7 +419,7 @@ unsafe extern "C" fn soundfont_status(
         settle(plugin);
         let shared = Plugin::shared_of(plugin);
         let loader = &shared.loader;
-        let loading = loader.finished.load(Ordering::SeqCst) != loader.seq.load(Ordering::SeqCst);
+        let loading = loader.loading();
         let main = shared.main();
         let job = loader.job();
         out.loading = loading;
@@ -418,7 +452,7 @@ fn describe(main: &Main) -> String {
     };
     let heard = &main.heard;
     fact('p', &main.path);
-    if load::is_sf2(Path::new(&main.path)) {
+    if is_sf2(Path::new(&main.path)) {
         fact('n', &main.preset.to_string());
     }
     // What a file that is gone is looked for by: a state's, kept through a failed load.
@@ -466,7 +500,7 @@ static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
 };
 
 /// A load of `path` that failed or left sounds out, to the host's log and stderr.
-unsafe fn say(host: *const ClapHost, path: &str, report: &Result<load::Description, String>) {
+unsafe fn say(host: *const ClapHost, path: &str, report: &Result<Description, String>) {
     let name = Path::new(path).file_stem().unwrap_or_default();
     let name = name.to_string_lossy();
     let (severity, text) = match report {

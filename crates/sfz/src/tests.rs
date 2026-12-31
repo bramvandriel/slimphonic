@@ -1437,7 +1437,7 @@ fn the_players_own_volume_and_pan_are_added_where_asked() {
     let i = parsed("<region> sample=a.wav");
     for (volume, pan) in [(true, true), (true, false), (false, false)] {
         let mut set = crate::regions(&i);
-        set.add_player_mix(volume, pan);
+        crate::add_player_mix(&mut set.regions, volume, pan);
         let added = |n| set.regions[0].routes.iter().any(|r| r.source == n);
         let cc = region_engine::Source::Cc;
         assert_eq!((added(cc(7)), added(cc(10))), (volume, pan));

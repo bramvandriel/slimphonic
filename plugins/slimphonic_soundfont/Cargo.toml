@@ -11,16 +11,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-audio_decode = { path = "../../crates/audio_decode" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }
 region_engine = { path = "../../crates/region_engine" }
-rt_handoff = { path = "../../crates/rt_handoff" }
-sf2 = { path = "../../crates/sf2" }
+region_loader = { path = "../../crates/region_loader" }
 sfz = { path = "../../crates/sfz" }
-wav_meta = { path = "../../crates/wav_meta" }
-xorshift = { path = "../../crates/xorshift" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }

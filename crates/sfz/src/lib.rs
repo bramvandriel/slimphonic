@@ -1696,7 +1696,7 @@ pub use needs::{
     clean_address, includes, is_instrument, needs, read_note, source_note, NeededFile, Needs,
     SOURCE_FILE,
 };
-pub use regions::{regions, RegionSet};
+pub use regions::{add_player_mix, regions, RegionSet};
 pub use write::write;
 
 #[cfg(test)]

@@ -97,7 +97,7 @@ fn playing(path: &Path) -> TestPlugin {
     with_state(&state_of(path))
 }
 
-fn report(plugin: &TestPlugin) -> Option<Result<load::Description, String>> {
+fn report(plugin: &TestPlugin) -> Option<Result<Description, String>> {
     unsafe { Plugin::shared_of(plugin.ptr()).main().report.clone() }
 }
 
@@ -595,7 +595,7 @@ fn a_16_bit_file_is_held_as_it_is() {
     let tags = wav_writer::WavTags::default();
     let path = dir.join("a.wav");
     wav_writer::write_wav_pcm(&path, 2, 44_100, 16, &samples, &tags).expect("write");
-    let data = load::decode(&path).expect("decodes");
+    let data = region_loader::decode(&path).expect("decodes");
     assert_eq!(data.bytes(), samples.len() * 2);
     let whole = region_engine::Sound {
         frames: 0..4,

@@ -246,6 +246,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "region_loader"
+version = "0.1.0"
+dependencies = [
+ "audio_decode",
+ "region_engine",
+ "rt_handoff",
+ "sf2",
+ "sfz",
+ "wav_meta",
+ "xorshift",
+]
+
+[[package]]
 name = "resampling"
 version = "0.1.0"
 dependencies = [
@@ -354,19 +367,16 @@ name = "slimphonic_soundfont"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
- "audio_decode",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
  "decibel",
  "region_engine",
- "rt_handoff",
+ "region_loader",
  "sf2",
  "sfz",
  "test_tmp",
- "wav_meta",
  "wav_writer",
- "xorshift",
 ]
 
 [[package]]

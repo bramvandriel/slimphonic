@@ -30,27 +30,27 @@ pub struct RegionSet<'a> {
     pub unsupported: BTreeMap<String, usize>,
 }
 
-impl RegionSet<'_> {
-    /// The player's own volume (CC 7, on sfizz's squared curve) and pan
-    /// (CC 10) on every region, each where the file does not claim the
-    /// controller; before `Bank::new`, whose controls give their start.
-    pub fn add_player_mix(&mut self, volume: bool, pan: bool) {
-        let route = |wanted: bool, cc, curve, to| {
-            wanted.then(|| engine::Route {
-                curve: Some(Arc::new(engine::builtin_curve(curve))),
-                smooth: 0.03,
-                ..engine::Route::new(cc, to, 1.0)
-            })
-        };
-        let routes = [
-            route(volume, 7, 4, Target::Amplitude),
-            route(pan, 10, 1, Target::Pan),
-        ];
-        for region in &mut self.regions {
-            region.routes.extend(routes.iter().flatten().cloned());
-        }
+/// The player's own volume (CC 7, on sfizz's squared curve) and pan
+/// (CC 10) on every region, each where the file does not claim the
+/// controller; before `Bank::new`, whose controls give their start.
+pub fn add_player_mix(regions: &mut [engine::Region], volume: bool, pan: bool) {
+    let route = |wanted: bool, cc, curve, to| {
+        wanted.then(|| engine::Route {
+            curve: Some(Arc::new(engine::builtin_curve(curve))),
+            smooth: 0.03,
+            ..engine::Route::new(cc, to, 1.0)
+        })
+    };
+    let routes = [
+        route(volume, 7, 4, Target::Amplitude),
+        route(pan, 10, 1, Target::Pan),
+    ];
+    for region in regions {
+        region.routes.extend(routes.iter().flatten().cloned());
     }
+}
 
+impl RegionSet<'_> {
     /// Region `i`'s sound file has been read and has `file_loop` (end
     /// outside): the loader calls it for each region with loop points in its
     /// file, before `Bank::new`. What the SFZ says wins; loop points without

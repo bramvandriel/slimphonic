@@ -1,0 +1,24 @@
+[package]
+name = "region_loader"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace root: referenced by path from the bundled plugins,
+# which are separate Cargo projects.
+[workspace]
+
+[dependencies]
+audio_decode = { path = "../audio_decode" }
+region_engine = { path = "../region_engine" }
+rt_handoff = { path = "../rt_handoff" }
+sf2 = { path = "../sf2" }
+sfz = { path = "../sfz" }
+wav_meta = { path = "../wav_meta" }
+xorshift = { path = "../xorshift" }
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
+test_tmp = { path = "../test_tmp" }
+wav_writer = { path = "../wav_writer" }

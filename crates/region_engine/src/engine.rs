@@ -3,6 +3,8 @@
 //! regions an event starts; what each start silences is here, as sfizz's
 //! `Instrument` and `VoiceManager` do it.
 
+use std::sync::Arc;
+
 use note_expression::{Kind, NoteExpressions, Tilt};
 use resampling::SincBank;
 use xorshift::XorShift64Star;
@@ -62,7 +64,7 @@ pub enum Event {
 /// at the next swap send it [`Event::AllSoundOff`].
 pub struct Engine {
     chooser: Chooser,
-    sounds: Vec<SoundData>,
+    sounds: Vec<Arc<SoundData>>,
     /// Per region; `None` when its sound is not there.
     playbacks: Vec<Option<Playback>>,
     tables: SincBank,
@@ -108,8 +110,15 @@ fn neutral(sample_rate: f32) -> (NoteExpressions, Tilt) {
 }
 
 impl Engine {
-    /// A region whose sound index is not in `sounds` stays silent.
-    pub fn new(bank: Bank, sounds: Vec<SoundData>, sample_rate: f32, seed: u64) -> Self {
+    /// A region whose sound index is not in `sounds` stays silent. An `Arc` given is shared
+    /// with whoever else holds it.
+    pub fn new<S: Into<Arc<SoundData>>>(
+        bank: Bank,
+        sounds: Vec<S>,
+        sample_rate: f32,
+        seed: u64,
+    ) -> Self {
+        let sounds: Vec<Arc<SoundData>> = sounds.into_iter().map(Into::into).collect();
         let playbacks = bank
             .regions()
             .iter()

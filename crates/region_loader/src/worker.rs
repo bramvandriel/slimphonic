@@ -2,78 +2,93 @@
 //! before, which the pick has cancelled. The engine reaches the audio thread through a mailbox,
 //! and the one it replaced comes back to be freed on such a thread.
 
-use crate::load::{self, Description, Progress};
-use clap_abi::ClapHost;
-use region_engine::Engine;
+use crate::load::{self, Cache, Description, Progress, Request};
+use region_engine::{Engine, Region};
 use rt_handoff::Mailbox;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
-/// An engine on its way to the audio thread (`None`: the empty path), with what that needs to
-/// take it; on the way back, the engine it replaced.
-pub(crate) struct Swap {
-    pub engine: Option<Engine>,
-    pub seq: u64,
+/// An engine on its way to the audio thread (`None`: the empty request), with what that needs
+/// to take it; on the way back, the engine it replaced.
+pub struct Swap {
+    pub(crate) engine: Option<Engine>,
+    pub(crate) seq: u64,
     /// The file's controller values.
     pub controls: [f32; 128],
 }
 
 /// The latest pick's load.
 #[derive(Default)]
-pub(crate) struct Job {
+pub struct Job {
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<Progress>,
 }
 
 #[derive(Default)]
-pub(crate) struct Loader {
-    pub install: Mailbox<Swap>,
+pub struct Loader {
+    pub(crate) install: Mailbox<Swap>,
     /// The latest pick's number, 0 before the first.
-    pub seq: AtomicU64,
+    pub(crate) seq: AtomicU64,
     /// The last pick the worker is done with.
-    pub finished: AtomicU64,
+    finished: AtomicU64,
     /// The pick whose engine the audio thread has taken.
-    pub installed: AtomicU64,
-    /// Audio to main: `on_main_thread` has something to do.
+    pub(crate) installed: AtomicU64,
+    /// Audio to main: there is something for [`Loader::take_found`] or [`Loader::free`].
     pub wake: AtomicBool,
     job: Mutex<Job>,
     /// What the worker found, until the main thread takes it.
     found: Mutex<Option<(u64, Result<Description, String>)>>,
     last: Mutex<Option<JoinHandle<()>>>,
+    pub(crate) cache: Cache,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Loader {
-    pub(crate) fn job(&self) -> MutexGuard<'_, Job> {
+    pub fn job(&self) -> MutexGuard<'_, Job> {
         lock(&self.job)
     }
 
-    /// Main thread: loads `path` (of an `.sf2`, the preset of number `preset`), cancelling
-    /// the load before it.
-    pub(crate) fn start(self: &Arc<Self>, path: String, preset: u32, host: *const ClapHost) {
+    /// Whether the latest pick is still being read.
+    pub fn loading(&self) -> bool {
+        self.finished.load(Ordering::SeqCst) != self.seq.load(Ordering::SeqCst)
+    }
+
+    /// Whether an engine waits for the audio thread.
+    pub fn has_offer(&self) -> bool {
+        self.install.has_offer()
+    }
+
+    /// Main thread: loads `request`, cancelling the load before it. `edit` has the regions,
+    /// the single files' the last and in their order, before they are indexed, and the
+    /// `.sfz` they come from. `done` runs on the loading thread once there is news.
+    pub fn start(
+        self: &Arc<Self>,
+        request: Request,
+        edit: impl FnOnce(&mut Vec<Region>, Option<&sfz::SfzInstrument>) + Send + 'static,
+        done: impl FnOnce() + Send + 'static,
+    ) {
         let job = Job::default();
         let (cancel, progress) = (job.cancel.clone(), job.progress.clone());
         std::mem::replace(&mut *self.job(), job)
             .cancel
             .store(true, Ordering::Relaxed);
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let (loader, host) = (self.clone(), host as usize);
+        let loader = self.clone();
         let spawned = self.spawn(move || {
             // What the audio thread handed back goes before the next one is built.
             loader.install.collect_retired();
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let result = if path.is_empty() {
+            let result = if request.instrument.is_none() && request.files.is_empty() {
                 Ok((None, Description::default()))
             } else {
-                let path = Path::new(&path);
-                std::panic::catch_unwind(|| load::load(path, preset, &cancel, &progress))
+                let load = || load::load(&request, edit, &loader.cache, &cancel, &progress);
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(load))
                     .unwrap_or_else(|_| Err("the loader failed".into()))
                     .map(|(engine, found)| (Some(engine), found))
             };
@@ -95,14 +110,7 @@ impl Loader {
                 }));
             }
             loader.finished.store(seq, Ordering::SeqCst);
-            let host = host as *const ClapHost;
-            // SAFETY: `destroy` joins this thread, so the host still has the plugin.
-            unsafe {
-                if !host.is_null() {
-                    ((*host).request_process)(host);
-                }
-                clap_plugin_support::request_callback(host);
-            }
+            done();
         });
         if let Err(e) = spawned {
             *lock(&self.found) = Some((seq, Err(format!("no loading thread: {e}"))));
@@ -111,7 +119,7 @@ impl Loader {
     }
 
     /// What the latest load found: a failure at once, a success once its engine is taken.
-    pub(crate) fn take_found(&self) -> Option<Result<Description, String>> {
+    pub fn take_found(&self) -> Option<Result<Description, String>> {
         let seq = self.seq.load(Ordering::SeqCst);
         let installed = self.installed.load(Ordering::SeqCst) == seq;
         lock(&self.found)
@@ -120,7 +128,7 @@ impl Loader {
     }
 
     /// What the latest load found when it went well, its engine taken or not.
-    pub(crate) fn found_latest(&self) -> Option<Description> {
+    pub fn found_latest(&self) -> Option<Description> {
         let seq = self.seq.load(Ordering::SeqCst);
         match &*lock(&self.found) {
             Some((of, Ok(found))) if *of == seq => Some(found.clone()),
@@ -128,8 +136,14 @@ impl Loader {
         }
     }
 
+    /// Audio thread: hands `swap` back and asks for [`Loader::free`].
+    pub(crate) fn retire(&self, swap: Box<Swap>) {
+        self.install.retire(swap);
+        self.wake.store(true, Ordering::Release);
+    }
+
     /// Frees the engine the audio thread handed back, off the main thread.
-    pub(crate) fn free(self: &Arc<Self>) {
+    pub fn free(self: &Arc<Self>) {
         let loader = self.clone();
         if self
             .spawn(move || loader.install.collect_retired())
@@ -142,7 +156,7 @@ impl Loader {
     fn spawn(&self, job: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
         let mut last = lock(&self.last);
         let before = last.take();
-        let thread = std::thread::Builder::new().name("soundfont-load".into());
+        let thread = std::thread::Builder::new().name("region-load".into());
         *last = Some(thread.spawn(move || {
             if let Some(before) = before {
                 let _ = before.join();
@@ -153,14 +167,14 @@ impl Loader {
     }
 
     /// Main thread: until every load is done or given up.
-    pub(crate) fn join(&self) {
+    pub fn join(&self) {
         let last = lock(&self.last).take();
         if let Some(last) = last {
             let _ = last.join();
         }
     }
 
-    pub(crate) fn cancel(&self) {
+    pub fn cancel(&self) {
         self.job().cancel.store(true, Ordering::Relaxed);
     }
 }
