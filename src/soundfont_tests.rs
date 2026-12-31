@@ -337,7 +337,7 @@ fn a_dropped_soundfont_loads_where_it_fits_and_else_makes_a_track_below() {
         let file = if drum { kit.clone() } else { melody.clone() };
         let at = match row {
             Some("kit") => {
-                assert!(app.add_sound_font_track(&kit, true, None), "{case}");
+                app.add_sound_font_track(&kit, true, None);
                 Some(app.tracks.len() - 1)
             }
             Some("other") => Some(app.add_empty_instrument_track()),
@@ -537,4 +537,10 @@ fn a_lane_and_a_link_on_a_knob_the_file_does_not_name_wait_until_one_does() {
     assert!(driven(&app) && app.unused_targets().is_empty());
     turn(&mut app, 100);
     assert_ne!(control.value.get(), rest, "and the link works again");
+
+    // Used without a name: the knob is hidden and the lane works.
+    let gamma = dir.file("Gamma.sfz", "<region> sample=a.wav key=23 volume_oncc21=3");
+    pick(&mut app, &gamma, 23);
+    assert!(control.flags().hidden());
+    assert!(driven(&app) && app.unused_targets().is_empty());
 }

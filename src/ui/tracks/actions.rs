@@ -97,6 +97,8 @@ pub(super) struct TracksPaneActions {
     pub sections: Vec<super::SectionAction>,
     /// A drop released over a row: `(track_idx, lane rect, the clip drawn under the pointer)`.
     pub drop_target: Option<(usize, egui::Rect, Option<u64>)>,
+    /// The track a hovering SoundFont would make its new track under.
+    pub sound_gap: Option<u64>,
     pub new_track_slot: Option<PickedInstrument>,
     /// "Add Track below" on the track with this id: the new track lands right under it.
     pub add_track_below: Option<(u64, PickedInstrument)>,
@@ -396,6 +398,7 @@ impl SlimphonicApp {
             ruler,
             sections,
             drop_target,
+            sound_gap: _,
             new_track_slot,
             add_track_below,
             drop_below_tracks,
@@ -634,7 +637,9 @@ impl SlimphonicApp {
         if let Some((id, entry)) = sound_font {
             self.run_busy(move |app, _| match entry {
                 crate::soundfont::TrackEntry::OpenIn => app.open_in_other(id),
-                crate::soundfont::TrackEntry::CollectAnyway(of) => app.collect_anyway(of),
+                crate::soundfont::TrackEntry::CollectAnyway { fingerprint, name } => {
+                    app.collect_anyway(fingerprint, &name)
+                }
             });
         }
         if let Some(idx) = frozen_refused {

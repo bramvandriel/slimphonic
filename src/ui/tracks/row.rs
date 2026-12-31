@@ -1271,6 +1271,26 @@ pub(super) fn draw_landing_preview(
     );
 }
 
+/// The line where a dragged SoundFont's new track comes: under `below` and, for a group, all
+/// that is in it.
+pub(super) fn draw_sound_font_gap(
+    ui: &egui::Ui,
+    tracks: &[Track],
+    below: Option<u64>,
+    rows: &[(u64, egui::Rect)],
+) {
+    let Some(block) = below.map(|id| crate::track_hierarchy::subtree(tracks, id)) else {
+        return;
+    };
+    let rects = rows.iter().filter(|(id, _)| block.contains(id));
+    let Some(rect) = rects.map(|(_, r)| *r).reduce(egui::Rect::union) else {
+        return;
+    };
+    let stroke = egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight);
+    // line, not a border: where the new track comes
+    ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
+}
+
 /// Every drop onto one track row, resolved through [`tracks_drop_zone`]
 /// and [`row_drop_target`]. A track reorder is resolved over all rows
 /// at once (`draw_track_drop_indicator`).
@@ -1373,18 +1393,19 @@ pub(super) fn draw_row_drop_targets(
             }
         }
         Some(RowDropTarget::WholeRow) => {
-            let stroke =
-                egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight);
-            // A SoundFont the row does not load makes a track below it: the gap lights.
-            let below = matches!(row.dragging, Some(DragPayload::SoundFont(path))
-                if !crate::soundfont::lands_here(track, crate::ui::is_drum(path)));
-            if below {
-                let (x, y) = (row_rect.x_range(), row_rect.bottom());
-                // line, not a border: where the new track comes
-                ui.painter().hline(x, y, stroke);
+            // A SoundFont the row does not load makes a track below it: the gap lights
+            // (`draw_sound_font_gap`).
+            if matches!(row.dragging, Some(DragPayload::SoundFont(path))
+                if !crate::soundfont::lands_here(track, crate::ui::is_drum(path)))
+            {
+                row.actions.sound_gap = Some(track_id);
             } else {
-                ui.painter()
-                    .rect_stroke(row_rect, 2.0, stroke, egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    row_rect,
+                    2.0,
+                    egui::Stroke::new(theme::BORDER_WIDTH, theme::palette().drag_drop_highlight),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         None => {}

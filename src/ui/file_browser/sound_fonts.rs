@@ -89,19 +89,13 @@ pub(crate) fn is_drum(path: &Path) -> bool {
 }
 
 /// Why `path` is refused when another `.sfz` includes it: it is a part of that instrument.
-/// Looked for beside it, in the folder above and in that folder's other folders.
+/// Looked for beside it and in the folder above.
 pub(crate) fn fragment_reason(path: &Path) -> Option<String> {
-    let above = path.parent()?.parent()?;
-    let entries = |dir: &Path| crate::polled_cache::read_dir_entries(dir).into_iter();
-    let beside = entries(above).flat_map(|(entry, is_dir)| match is_dir {
-        true => entries(&entry)
-            .filter(|(_, d)| !d)
-            .map(|(p, _)| p)
-            .collect(),
-        false => vec![entry],
-    });
-    let whole = beside
-        .filter(|other| crate::file_kind::is_sound_font(other))
+    let beside = path.parent()?;
+    let dirs = [Some(beside), beside.parent()].into_iter().flatten();
+    let whole = dirs
+        .flat_map(crate::polled_cache::read_dir_entries)
+        .map(|(entry, _)| entry)
         .find(|other| included_by(other).iter().any(|part| part == path))?;
     let name = |p: &Path| crate::plugin_file_drop::file_name(p);
     Some(crate::texts::fill(

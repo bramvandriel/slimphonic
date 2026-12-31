@@ -27,7 +27,7 @@ use super::widgets::{
 use crate::app_online_libraries::format_size;
 use crate::effects::{self, find_control};
 use crate::file_kind::{is_sound_font, sf2_preset, sound_font_file};
-use crate::soundfont::{self, SoundfontInfo};
+use crate::soundfont::{self, SoundfontInfo, CC_IDS};
 use crate::texts;
 use crate::InstrumentHandle;
 
@@ -39,8 +39,6 @@ const SHAPE: [(&str, &str); 5] = [
     ("Tune", "soundfont.tune"),
     ("Level", "soundfont.level"),
 ];
-/// The parameter ids of the file's controllers: controller `n` is `CC_BASE + n`.
-const CC_IDS: std::ops::Range<u32> = 100..228;
 /// Knobs on the face before the fold.
 const FACE_KNOBS: usize = 8;
 const KNOB_ROW: usize = 4;

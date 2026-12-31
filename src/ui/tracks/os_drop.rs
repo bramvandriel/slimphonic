@@ -53,9 +53,8 @@ impl SlimphonicApp {
             .into_iter()
             .partition(|p| crate::file_kind::has_extension(p, &["zip"]));
         let unpacked: Vec<PathBuf> = zips.iter().flat_map(|z| self.unpack_zip(z)).collect();
-        // A SoundFont or kit file makes or fills a track of its own, one undo step each, ahead
-        // of the files that land on the focus track. Only one let go alone on a row is that
-        // row's: several make a track each.
+        // A SoundFont or kit file makes or fills a track of its own, one undo step each. Only
+        // one let go alone on a row is that row's: several make a track each, at the end.
         let (kits, files): (Vec<PathBuf>, Vec<PathBuf>) = files
             .into_iter()
             .partition(|p| FileKind::Kit.is(p) || is_sound_font(p));
@@ -410,7 +409,8 @@ pub(crate) fn os_drop_payload(files: &[PathBuf]) -> Option<DragPayload> {
     files.iter().find_map(|p| match FileKind::of(p) {
         FileKind::Audio => Some(DragPayload::Wav(p.clone())),
         FileKind::Midi => Some(DragPayload::MidiFile(p.clone())),
-        _ if is_sound_font(p) => Some(DragPayload::SoundFont(p.clone())),
+        // Several make a track each at the end, so only one alone lands on a row.
+        _ if files.len() == 1 && is_sound_font(p) => Some(DragPayload::SoundFont(p.clone())),
         _ => None,
     })
 }

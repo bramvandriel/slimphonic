@@ -1053,6 +1053,7 @@
     "no_file": "No SoundFont file to open",
     "kit_plays_sfz": "The Drum Kit plays SFZ files only",
     "collect_anyway": "Collect anyway ({size})",
+    "collected": "{name} is saved with the song from now on",
     "unused": "Not used by this SoundFont",
     "fragment": "{file} is a part of {other}, not an instrument of its own"
   }

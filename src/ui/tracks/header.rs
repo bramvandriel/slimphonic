@@ -786,20 +786,38 @@ fn sound_font_entries(
     let (true, Some(anyway), Some(path)) = (player, collect_anyway, path) else {
         return;
     };
-    let Ok(font) = crate::ui::read_sound_font(&path) else {
+    let Some((size, fingerprint)) = facts_once_per_opening(ui, &path) else {
         return;
     };
-    let large = font.size > crate::soundfont_item::COLLECT_LIMIT;
-    if large && !anyway.contains(&font.fingerprint) {
-        let size = crate::app_online_libraries::format_size(font.size);
+    if size > crate::soundfont_item::COLLECT_LIMIT && !anyway.contains(&fingerprint) {
+        let size = crate::app_online_libraries::format_size(size);
         let label = texts::fill("soundfont.collect_anyway", &[("size", &size)]);
         // not a pill: menu entry
         if ui.button(label).clicked() {
-            let entry = TrackEntry::CollectAnyway(font.fingerprint.clone());
+            let name = crate::file_kind::sound_font_name(&path);
+            let entry = TrackEntry::CollectAnyway { fingerprint, name };
             *action = Some((track.id, entry));
             ui.close();
         }
     }
+}
+
+/// The SoundFont's size and fingerprint, read once per opening of the menu: one with missing
+/// sounds is not kept by the index, and reading it walks all its files.
+fn facts_once_per_opening(ui: &egui::Ui, path: &std::path::Path) -> Option<(u64, String)> {
+    type Seen = (u64, Option<(u64, String)>);
+    let id = egui::Id::new(("sound_font_menu", path));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let kept: Option<Seen> = ui.data(|d| d.get_temp(id));
+    let facts = match kept {
+        Some((seen, facts)) if pass <= seen + 1 => facts,
+        _ => {
+            let font = crate::ui::read_sound_font(path).ok();
+            font.map(|font| (font.size, font.fingerprint.clone()))
+        }
+    };
+    ui.data_mut(|d| d.insert_temp(id, (pass, facts.clone())));
+    facts
 }
 
 /// The warning glyph at the right end of an Automation track's name

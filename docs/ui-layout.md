@@ -177,9 +177,9 @@ conversation, not ad hoc descriptions like "the left panel":
   loads it there (a drum kit too), a drum kit on a Drum Kit track loads there, on every other row
   it makes a track below (the gap under the row lights instead of the row), below the tracks or on
   the Mixer's empty space at the end; a frozen or held track refuses it. Several files make a
-  track each. A part another `.sfz` includes is refused, naming the whole. In the player's window
-  a drop loads there; in a Drum Kit window a drum kit imports (no pad lights under it) and
-  anything else makes a player track below; a Groovebox window imports it; another editor window
+  track each, at the end. A part that an `.sfz` beside it or one folder up includes is refused,
+  naming the whole. In the player's window a drop loads there; a drop on a Drum Kit window is a
+  drop on its track (no pad lights under it); a Groovebox window imports it; another editor window
   takes nothing. Its row menu has Add as Drum Kit, Add as SoundFont Player, Rename and Open
   Folder, no Delete. A Drum Kit's and a player's track menu has "Open in" the other of the two:
   same track and name, one undo step, pad changes not carried over, greyed with no SoundFont
@@ -1422,8 +1422,8 @@ and switches dark, the one in force in the accent. Empty: one line. The window f
 and grows while the picker or the Save dialog is open. Own versions are ordinary presets carrying
 the state. In the picker an `.sf2` opens like a folder of its presets; a preset's name is in the
 name box, the `.sf2`'s first in the line of info. A MIDI bank select or program change does not
-pick another preset of the file. An automation lane or MIDI link on a controller the file does not name is grey ("Not
-used by this SoundFont") and moves nothing until a file names it.
+pick another preset of the file. An automation lane or MIDI link on a controller the file neither names nor uses is grey
+("Not used by this SoundFont") and moves nothing until a file names or uses it.
 
 ## The Chorus's panel
 

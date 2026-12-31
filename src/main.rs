@@ -1499,14 +1499,6 @@ impl Track {
         self.automation_targets.iter().filter_map(|t| t.id)
     }
 
-    /// [`Self::live_targets`] with each one's place among the lane's targets.
-    pub(crate) fn live_targets_by_place(
-        &self,
-    ) -> impl Iterator<Item = (usize, parameters::ParameterId)> + '_ {
-        let targets = self.automation_targets.iter().enumerate();
-        targets.filter_map(|(at, t)| Some((at, t.id?)))
-    }
-
     pub(crate) fn drives(&self, target: parameters::ParameterId) -> bool {
         self.live_targets().any(|t| t == target)
     }

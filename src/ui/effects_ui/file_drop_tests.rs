@@ -742,6 +742,7 @@ fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {
         app.tracks[idx].view.show_editor = true;
         run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
         drop_on(&ctx, &mut app, &[&dir.join("Kit.sfz")], draw_instruments);
+        app.run_busy_jobs(&ctx);
         let names = app.tracks[idx].track.note_names_cached();
         assert_eq!(
             names

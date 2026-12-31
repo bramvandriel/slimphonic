@@ -188,12 +188,15 @@ fn memory_warning(name: &str, need: u64, free: u64) -> Option<String> {
     })
 }
 
+/// The ids of the player's parameters for the controllers 0 to 127.
+pub(crate) const CC_IDS: std::ops::Range<u32> = 100..228;
+
 /// What a track's menu does with its SoundFont.
 pub(crate) enum TrackEntry {
     /// "Open in" the Drum Kit or the player, whichever the track is not.
     OpenIn,
-    /// "Collect anyway" for the SoundFont of this fingerprint.
-    CollectAnyway(String),
+    /// "Collect anyway" for the SoundFont of this fingerprint and name.
+    CollectAnyway { fingerprint: String, name: String },
 }
 
 /// The bundled instrument a SoundFont or a kit file becomes, with its default name.
@@ -242,15 +245,41 @@ pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
     (is_sound_font(&path) && sound_font_file(&path).is_file()).then_some(path)
 }
 
-/// Whether `target` is a knob of a SoundFont Player that its file does not name: a lane or a
-/// link aimed at it waits, and drives nothing.
+/// Whether `target` is a knob of a SoundFont Player that its file neither names nor uses: a
+/// lane or a link aimed at it waits, and drives nothing.
 pub(crate) fn knob_unused(tracks: &[Track], target: ParameterId) -> bool {
     let ParameterId::PluginParam(ParameterOwner::Instrument(id), _) = target else {
         return false;
     };
-    let player = |t: &Track| t.id == id && instrument_id(t) == crate::BUNDLED_SOUNDFONT_ID;
-    tracks.iter().any(player)
-        && crate::parameters::control_of(tracks, None, target).is_some_and(|c| c.flags().hidden())
+    let player = |t: &&Track| t.id == id && instrument_id(t) == crate::BUNDLED_SOUNDFONT_ID;
+    let Some(track) = tracks.iter().find(player) else {
+        return false;
+    };
+    let hidden = crate::parameters::control_of(tracks, None, target).filter(|c| c.flags().hidden());
+    let Some(control) = hidden else {
+        return false;
+    };
+    let cc = control
+        .stable_id
+        .and_then(|id| id.checked_sub(CC_IDS.start));
+    let uses = |info: Arc<SoundfontInfo>| info.unnamed.iter().any(|&u| cc == Some(u32::from(u)));
+    !info(&track.track).is_some_and(uses)
+}
+
+/// A load that failed keeps the old sound and its file, so the preset bar keeps that name.
+fn keep_loaded_name(track: &Track) {
+    let Some((handle, info)) = track.slot.handle().zip(info(&track.track)) else {
+        return;
+    };
+    if info.loading.is_some() || info.error.is_none() || info.path.as_os_str().is_empty() {
+        return;
+    }
+    let bar = handle.bar.lock_ignore_poison().clone();
+    if (bar.path()).is_some_and(|p| is_sound_font(p) && p != info.path) {
+        track
+            .slot
+            .keep_bar(&BarSnapshot::of_file(&info.path, handle.plugin_id()));
+    }
 }
 
 impl SlimphonicApp {
@@ -275,6 +304,11 @@ impl SlimphonicApp {
         }
         if !lands_here(&self.tracks[idx], drum) {
             self.add_sound_font_track(path, drum, onto);
+            return;
+        }
+        // A refused file makes no step, so the old instrument is not loaded again.
+        if let Err(why) = crate::ui::read_sound_font(path).and_then(|font| font.sound()) {
+            self.not_imported(path, &why);
             return;
         }
         let mark = self.undo_mark();
@@ -326,13 +360,8 @@ impl SlimphonicApp {
 
     /// A new track under the track `below` (else at the end) with the Drum Kit (`kit`) or the
     /// SoundFont Player playing `path`, named after it, one undo step. A file that does not
-    /// load takes the track away again, the Status bar saying why. Whether it loaded.
-    pub(crate) fn add_sound_font_track(
-        &mut self,
-        path: &Path,
-        kit: bool,
-        below: Option<u64>,
-    ) -> bool {
+    /// load takes the track away again, the Status bar saying why.
+    pub(crate) fn add_sound_font_track(&mut self, path: &Path, kit: bool, below: Option<u64>) {
         let path = &crate::ui::first_preset(path);
         let mark = self.undo_mark();
         let (source, label) = instrument_for(kit);
@@ -355,12 +384,10 @@ impl SlimphonicApp {
                     None => format!("New track {track} with {file}"),
                 };
                 self.status.info(told);
-                true
             }
             Err(why) => {
                 self.retract_to(mark);
                 self.not_imported(path, &why);
-                false
             }
         }
     }
@@ -401,9 +428,11 @@ impl SlimphonicApp {
 
     /// The song's "Collect anyway": a save copies the SoundFont of this fingerprint in,
     /// whatever its size.
-    pub(crate) fn collect_anyway(&mut self, fingerprint: String) {
+    pub(crate) fn collect_anyway(&mut self, fingerprint: String, name: &str) {
         self.save.collect_anyway.insert(fingerprint);
         crate::edit_history::note_edit();
+        let said = crate::texts::fill("soundfont.collected", &[("name", &name)]);
+        self.status.info(said);
     }
 
     /// The automation targets that wait for their SoundFont to name the knob, as
@@ -411,8 +440,8 @@ impl SlimphonicApp {
     pub(crate) fn unused_targets(&self) -> Vec<(u64, usize, String)> {
         let mut unused = Vec::new();
         for lane in &self.tracks {
-            for (at, target) in lane.live_targets_by_place() {
-                if knob_unused(&self.tracks, target) {
+            for (at, target) in lane.automation_targets.iter().enumerate() {
+                if target.id.is_some_and(|id| knob_unused(&self.tracks, id)) {
                     let why = crate::texts::text("soundfont.unused").to_string();
                     unused.push((lane.id, at, why));
                 }
@@ -424,6 +453,7 @@ impl SlimphonicApp {
     /// Each frame: what the players have to say goes to the Status bar.
     pub(crate) fn report_soundfonts(&mut self) {
         for track in &self.tracks {
+            keep_loaded_name(track);
             let news = track.track.with_clap_main_thread(|player| {
                 let info = player.soundfont_info()?;
                 let free = crate::platform::memory::available_bytes;

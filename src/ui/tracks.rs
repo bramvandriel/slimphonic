@@ -892,6 +892,12 @@ impl SlimphonicApp {
                                 );
                             }
                         }
+                        row::draw_sound_font_gap(
+                            ui,
+                            &self.tracks,
+                            row.actions.sound_gap,
+                            &row_rects,
+                        );
                         reorder::draw_track_drop_indicator(
                             ui,
                             &self.tracks,
