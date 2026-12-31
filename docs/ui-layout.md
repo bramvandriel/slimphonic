@@ -913,7 +913,10 @@ whether a right-click deletes or opens the item's menu, and Shift
 picks the other. Where it deletes, the right button held is the
 eraser (`app_eraser.rs`): the stroke since last frame is sampled every
 `STROKE_STEP` points and each pane removes what it crosses, one undo
-step per sweep. The placed clip's menu (Open, Rename…, Consolidate on one of several selected clips of a track, Remove) is
+step per sweep. The placed clip's menu (Open, Clone, Rename…, Consolidate on one of several selected clips of a track, Remove;
+Clone makes a new library clip under the next name, as the Browser's does for MIDI, and places a copy of
+this placement, trim and fades included, on the same lane at the first bar line at or after its end where it
+is free for its whole length, one undo step; greyed with the reason on a frozen or held lane) is
 `draw_clip_menu` in `ui/tracks/actions.rs`, an Area at the click that a
 press elsewhere or Escape closes; the piano roll's note menu is one
 entry, "Delete note". Where right-click means the menu, a curve point's menu (`ui/point_menu.rs`, one for every free-drawn curve) offers "Set value…" (types the value in the axis's unit, Enter applies, Escape cancels) and, on an interior point, "Delete". Never erased: tracks, library clips, the loop

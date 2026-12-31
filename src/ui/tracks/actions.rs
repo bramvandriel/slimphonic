@@ -812,6 +812,7 @@ impl SlimphonicApp {
 /// What the placed clip's menu was asked.
 enum ClipMenuPick {
     Open,
+    Clone,
     Rename,
     ToggleStretch,
     HalveTempo,
@@ -925,6 +926,7 @@ impl SlimphonicApp {
                 }),
             _ => None,
         };
+        let clone_refusal = self.clone_refusal(&menu.owner, menu.clip);
         let area = crate::ui::widgets::menu_at_point(
             ctx,
             egui::Id::new("placed_clip_menu"),
@@ -934,6 +936,14 @@ impl SlimphonicApp {
                 // not a pill: menu entry
                 if ui.button("Open").clicked() {
                     pick = Some(ClipMenuPick::Open);
+                }
+                // not a pill: menu entry
+                let mut clone = ui.add_enabled(clone_refusal.is_none(), egui::Button::new("Clone"));
+                if let Some(reason) = &clone_refusal {
+                    clone = clone.on_disabled_hover_text(reason);
+                }
+                if clone.clicked() {
+                    pick = Some(ClipMenuPick::Clone);
                 }
                 // not a pill: menu entry
                 if ui.button("Rename\u{2026}").clicked() {
@@ -1013,6 +1023,9 @@ impl SlimphonicApp {
                 }
                 ClipRef::Automation(_) => {}
             },
+            Some(ClipMenuPick::Clone) => {
+                self.clone_placed_clip(&menu.owner, menu.kind, menu.instance_id);
+            }
             Some(ClipMenuPick::Rename) => {
                 let name = self.clip_libraries().name(menu.clip).unwrap_or_default();
                 self.start_clip_rename(menu.clip, name, Some(menu.rect));

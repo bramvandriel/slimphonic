@@ -4,7 +4,87 @@
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiAutomationTarget;
-use crate::{ClipRef, DragPayload, InstrumentKind, SlimphonicApp};
+use crate::{ClipKind, ClipRef, DragPayload, InstrumentKind, SlimphonicApp};
+
+#[test]
+fn a_clone_takes_the_first_bar_line_where_it_is_free_for_its_whole_length() {
+    // (the lane's spans, the cloned clip's end, the bar, the length at a start, the start).
+    type Case = (&'static [(f32, f32)], f32, f32, fn(f32) -> f32, f32);
+    let cases: [Case; 5] = [
+        // At the end of the lane, on and off a bar line.
+        (&[(0.0, 4.0)], 4.0, 4.0, |_| 4.0, 4.0),
+        (&[(0.0, 5.0)], 5.0, 4.0, |_| 4.0, 8.0),
+        // A gap too small for it is passed over.
+        (&[(0.0, 4.0), (10.0, 14.0)], 4.0, 4.0, |_| 8.0, 16.0),
+        // 7/8: bars of 3.5 beats.
+        (&[(0.0, 4.0)], 4.0, 3.5, |_| 3.5, 7.0),
+        // A sample is shorter in beats where the song is slower.
+        (
+            &[(0.0, 4.0), (9.0, 12.0)],
+            4.0,
+            4.0,
+            |at| if at < 8.0 { 6.0 } else { 2.0 },
+            12.0,
+        ),
+    ];
+    for (spans, from, bar, length, want) in cases {
+        assert_eq!(super::free_bar(spans, from, bar, length), want, "{spans:?}");
+    }
+}
+
+#[test]
+fn cloning_a_placed_clip_of_each_kind_is_one_undo_step() {
+    let mut app = SlimphonicApp::for_test();
+    let instrument = app.add_empty_instrument_track();
+    let midi = app.create_kept_midi_clip(Some(instrument));
+    app.create_midi_instance(instrument, midi, 0.0);
+    let sample = app.add_track(InstrumentKind::Sample);
+    let wav = temp_wav("clone_placed", 44100, 44100);
+    app.create_sample_instance(sample, &wav, 1.0);
+    std::fs::remove_file(&wav).ok();
+    let automation = app.add_automation_track();
+    let knob = app.create_automation_clip(4.0);
+    app.create_automation_instance(automation, knob, 0.0);
+
+    let rows = [
+        (instrument, ClipKind::Midi),
+        (sample, ClipKind::Sample),
+        (automation, ClipKind::Automation),
+    ];
+    for (row, kind) in rows {
+        let libraries = |app: &SlimphonicApp| {
+            (
+                app.midi_library.len(),
+                app.sample_library.len(),
+                app.automation_library.len(),
+            )
+        };
+        let before = libraries(&app);
+        let owner = LaneOwner::Track(row);
+        let id = app.tracks[row].clip_ids(kind)[0];
+        app.clone_placed_clip(&owner, kind, id);
+        let ids = app.tracks[row].clip_ids(kind);
+        assert_eq!(ids.len(), 2, "{kind:?}");
+        let [old, new] = [ids[0], ids[1]].map(|id| {
+            let copy = app.instance_copy(&owner, kind, id).unwrap();
+            let name = app.clip_libraries().name(copy.clip_ref()).unwrap();
+            (copy.start_beat(), name)
+        });
+        assert_eq!(new.0, 4.0, "{kind:?}: the next bar line");
+        assert_ne!(new.1, old.1, "{kind:?}");
+        app.undo();
+        assert_eq!(app.tracks[row].clip_ids(kind).len(), 1, "{kind:?}");
+        assert_eq!(libraries(&app), before, "{kind:?}");
+    }
+
+    // A frozen track's menu greys it with the reason.
+    app.tracks[sample].frozen = Some(crate::Frozen::stub());
+    let owner = LaneOwner::Track(sample);
+    let clip = app.tracks[sample].clip_ids(ClipKind::Sample)[0];
+    let clip = app.instance_copy(&owner, ClipKind::Sample, clip).unwrap();
+    let reason = app.clone_refusal(&owner, clip.clip_ref()).expect("greyed");
+    assert!(reason.starts_with("Unfreeze"), "{reason}");
+}
 
 #[test]
 fn a_clip_fits_the_lanes_the_old_call_sites_offered_it() {

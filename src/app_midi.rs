@@ -141,7 +141,7 @@ fn split_trailing_token(name: &str) -> Option<(&str, char, &str)> {
 
 /// Clone naming: increments a trailing token ("Vital A" -> "Vital B",
 /// "Bass-3" -> "Bass-4"), else `make_unique_name`.
-fn clone_midi_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn clone_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if let Some((prefix, sep, token)) = split_trailing_token(base) {
         let incremented = if let Ok(n) = token.parse::<u64>() {
             Some((n + 1).to_string())
@@ -853,19 +853,13 @@ impl SlimphonicApp {
         result
     }
 
-    /// Duplicates a clip under a new name (`clone_midi_name`) as one undo
+    /// Duplicates a clip under a new name (`clone_library_clip`) as one undo
     /// step; the clone starts unplaced.
     pub(crate) fn clone_midi_clip(&mut self, midi_id: u64) {
-        let Some(source) = self.midi_library.iter().find(|c| c.id == midi_id) else {
-            return;
-        };
-        let notes = Vec::clone(&source.notes);
-        let loop_markers = source.loop_markers();
-        let new_name = clone_midi_name(&source.name, |n| {
-            self.midi_library.iter().any(|c| c.name == n)
-        });
-        self.push_app_undo();
-        self.clone_midi_clip_with(midi_id, notes, loop_markers, new_name);
+        if self.midi_library.iter().any(|c| c.id == midi_id) {
+            self.push_app_undo();
+            self.clone_library_clip(crate::ClipRef::Midi(midi_id));
+        }
     }
 
     /// A new unplaced library clip named `name` holding `notes` and `loop_markers`, with
@@ -924,7 +918,7 @@ impl SlimphonicApp {
             seed: source.performance.seed,
             ..crate::midi_performance::Performance::new(source_id)
         };
-        let name = clone_midi_name(&format!("{} {suffix}", source.name), |n| {
+        let name = clone_name(&format!("{} {suffix}", source.name), |n| {
             self.midi_library.iter().any(|c| c.name == n)
         });
         let notes = played

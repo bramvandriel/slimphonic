@@ -553,7 +553,7 @@ fn shift_right_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Po
     );
 }
 
-/// Opens the menu on the row's clip at `beat` and clicks its entry `n` of 3.
+/// Opens the menu on the row's clip at `beat` and clicks its entry `n` of 4.
 fn pick_menu_entry(app: &mut SlimphonicApp, ctx: &egui::Context, beat: f32, n: f32) {
     let probe = layout_at(app, ctx, 1200.0);
     let at = row_clip_point(app, &probe, beat);
@@ -565,7 +565,7 @@ fn pick_menu_entry(app: &mut SlimphonicApp, ctx: &egui::Context, beat: f32, n: f
         .expect("the menu was drawn");
     let at = egui::pos2(
         rect.left() + 12.0,
-        rect.top() + rect.height() * (n * 2.0 - 1.0) / 6.0,
+        rect.top() + rect.height() * (n * 2.0 - 1.0) / 8.0,
     );
     click(app, ctx, at);
     frame(app, ctx, Vec::new());
@@ -588,7 +588,7 @@ fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
     );
     app.close_editor();
     // Rename.
-    pick_menu_entry(&mut app, &ctx, 2.0, 2.0);
+    pick_menu_entry(&mut app, &ctx, 2.0, 3.0);
     assert!(
         app.renames.clip_rename.is(&ClipRef::Automation(clip)),
         "Rename starts"
@@ -596,7 +596,7 @@ fn the_clip_menu_on_a_tempo_clip_opens_renames_and_removes() {
     app.renames.clip_rename.finish();
     // Remove.
     let depth = app.undo.undo_stack.len();
-    pick_menu_entry(&mut app, &ctx, 2.0, 3.0);
+    pick_menu_entry(&mut app, &ctx, 2.0, 4.0);
     assert!(app.tempo_row.instances.is_empty());
     assert!(app.dialogs.clip_menu.is_none());
     assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");

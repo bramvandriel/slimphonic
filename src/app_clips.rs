@@ -10,6 +10,8 @@
 //! `stamp_clips`/`remove_clip_instance`/`finish_duplicate_clip_instance`,
 //! each one `match` that picks the kind's own entry point.
 
+use crate::app_freeze::unfreeze_to_edit_message;
+use crate::app_midi::clone_name;
 use crate::app_state::new_id;
 use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::{
@@ -454,6 +456,32 @@ impl ClipInstanceCopy {
             Self::Midi(c) => ClipRef::Midi(c.midi_id),
             Self::Sample(c) => ClipRef::Sample(c.sample_id),
             Self::Automation(c) => ClipRef::Automation(c.clip_id),
+        }
+    }
+
+    /// Places library clip `clip`, of the copy's own kind, instead.
+    fn set_clip_ref(&mut self, clip: ClipRef) {
+        match (self, clip) {
+            (Self::Midi(c), ClipRef::Midi(id)) => c.midi_id = id,
+            (Self::Sample(c), ClipRef::Sample(id)) => c.sample_id = id,
+            (Self::Automation(c), ClipRef::Automation(id)) => c.clip_id = id,
+            _ => {}
+        }
+    }
+}
+
+/// The first bar line at or after `from` where a clip fits whole between the lane's `spans`
+/// (start, end); `length` is its length at a start (a sample's beats follow the tempo there).
+fn free_bar(spans: &[(f32, f32)], from: f32, bar: f32, length: impl Fn(f32) -> f32) -> f32 {
+    const EPS: f32 = 1e-3;
+    let bar_at_or_after = |beat: f32| ((beat - EPS) / bar).ceil() * bar;
+    let mut at = bar_at_or_after(from);
+    loop {
+        let end = at + length(at);
+        let in_the_way = spans.iter().filter(|s| s.0 < end - EPS && s.1 > at + EPS);
+        match in_the_way.map(|s| s.1).reduce(f32::max) {
+            None => return at,
+            Some(taken) => at = bar_at_or_after(taken).max(at + bar),
         }
     }
 }
@@ -1857,6 +1885,98 @@ impl SlimphonicApp {
             ClipInstanceCopy::Automation(c) => self.instances_mut(owner).map(|l| l.push(c)),
         }
         .is_some()
+    }
+
+    /// A new unplaced library clip like `clip`, under the next name (`clone_name`); pushes no
+    /// undo step. `None` without the source.
+    pub(crate) fn clone_library_clip(&mut self, clip: ClipRef) -> Option<ClipRef> {
+        match clip {
+            ClipRef::Midi(source_id) => {
+                let source = self.midi_library.iter().find(|c| c.id == source_id)?;
+                let notes = Vec::clone(&source.notes);
+                let loop_markers = source.loop_markers();
+                let name = clone_name(&source.name, |n| {
+                    self.midi_library.iter().any(|c| c.name == n)
+                });
+                self.clone_midi_clip_with(source_id, notes, loop_markers, name)
+                    .map(ClipRef::Midi)
+            }
+            ClipRef::Sample(source_id) => {
+                let mut copy = self
+                    .sample_library
+                    .iter()
+                    .find(|c| c.id == source_id)?
+                    .clone();
+                copy.id = new_id();
+                copy.name = clone_name(&copy.name, |n| {
+                    self.sample_library.iter().any(|c| c.name == n)
+                });
+                // A reply still under way lands on the source alone.
+                if copy.overview.is_none() {
+                    let overviews = &mut self.sample_files.overviews;
+                    overviews.request(copy.id, copy.path.clone());
+                }
+                let id = copy.id;
+                self.sample_library.push(copy);
+                Some(ClipRef::Sample(id))
+            }
+            ClipRef::Automation(source_id) => {
+                let source = self.automation_library.iter().find(|c| c.id == source_id)?;
+                let mut copy = source.snapshot_clone();
+                copy.id = new_id();
+                copy.name = clone_name(&source.name, |n| {
+                    self.automation_library.iter().any(|c| c.name == n)
+                });
+                copy.show_editor = false;
+                copy.discard_if_closed_untouched = None;
+                let id = copy.id;
+                self.automation_library.push(copy);
+                Some(ClipRef::Automation(id))
+            }
+        }
+    }
+
+    /// Why the clip menu's Clone is greyed for `clip` on `owner`'s lane, if it is.
+    pub(crate) fn clone_refusal(&self, owner: &LaneOwner, clip: ClipRef) -> Option<String> {
+        if self.clip_libraries().name(clip).is_none() {
+            return Some(NOT_THERE_YET.to_string());
+        }
+        let held = self.owner_piece(owner).and_then(|p| self.edit_refusal(p));
+        held.or_else(|| {
+            let track = self.tracks.get(owner.track_idx()?)?;
+            (track.is_frozen()).then(|| unfreeze_to_edit_message(&track.name))
+        })
+    }
+
+    /// The clip menu's Clone: a new library clip like placement `id`'s, placed like it on the
+    /// same lane at the first bar line at or after its end where it is free for its whole
+    /// length. One undo step.
+    pub(crate) fn clone_placed_clip(&mut self, owner: &LaneOwner, kind: ClipKind, id: u64) {
+        let Some(mut copy) = self.instance_copy(owner, kind, id) else {
+            return;
+        };
+        self.push_app_undo();
+        let Some(clip) = self.clone_library_clip(copy.clip_ref()) else {
+            return;
+        };
+        copy.set_clip_ref(clip);
+        let on_lane = match owner {
+            LaneOwner::Track(idx) => self.tracks[*idx].clip_ids(kind),
+            _ => self.tempo_row.instances.iter().map(|c| c.id).collect(),
+        };
+        let libs = self.clip_libraries();
+        let span = |c: ClipInstanceCopy| (c.start_beat(), c.start_beat() + c.drawn_length(&libs));
+        let spans: Vec<(f32, f32)> = on_lane
+            .into_iter()
+            .filter_map(|id| self.instance_copy(owner, kind, id).map(span))
+            .collect();
+        let end = copy.start_beat() + copy.drawn_length(&libs);
+        let at = free_bar(&spans, end, libs.beats_per_bar, |at| {
+            copy.drawn_length_at(at, &libs)
+        });
+        copy.set_start(at, &libs.map);
+        drop(libs);
+        self.place_copy(owner, new_id(), copy);
     }
 
     /// A release nothing claimed (`SlimphonicApp::update`'s catch-all): the drag ends, and a
