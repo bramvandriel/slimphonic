@@ -44,7 +44,7 @@ pub(super) fn draw(
     pane: egui::Rect,
     carried_cable: bool,
 ) -> Option<f32> {
-    if !tutorial.has_picture() {
+    if !tutorial.is_on() {
         return None;
     }
     let ctx = ui.ctx();

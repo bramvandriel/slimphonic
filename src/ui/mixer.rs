@@ -1624,7 +1624,7 @@ impl SlimphonicApp {
 
                     // An invisible drag handle at the belly to pluck it; only
                     // one rope's spring is tracked at a time.
-                    if belly.y < top || belly.y > frame.picture_top {
+                    if belly.y < top {
                         continue;
                     }
                     let handle_size = 22.0;

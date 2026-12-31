@@ -5,34 +5,40 @@ use crate::app_state::Fade;
 use crate::platform::camera::{test_source, Failure, State};
 use crate::ui::panel_probe::walk;
 use crate::InstrumentKind;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Waits until the app's camera has a picture newer than `number`.
-fn wait_for_picture(app: &SlimphonicApp, number: u64) -> u64 {
-    let start = Instant::now();
-    loop {
-        match app.tutorial.latest() {
-            Some(picture) if picture.number > number => return picture.number,
-            _ => assert!(start.elapsed() < Duration::from_secs(5), "no picture"),
-        }
-        std::thread::sleep(Duration::from_millis(5));
+/// Waits for a picture published after this call: the first wake may be of one already seen.
+fn wait_for_picture(woken: &mpsc::Receiver<()>) {
+    while woken.try_recv().is_ok() {}
+    for _ in 0..2 {
+        woken
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a picture");
     }
 }
 
+/// Switches the mode on with the moving bars, once they deliver.
+fn switch_on(app: &mut SlimphonicApp) -> mpsc::Receiver<()> {
+    let (wake, woken) = mpsc::channel();
+    app.tutorial.show(test_source::bars(move || {
+        let _ = wake.send(());
+    }));
+    wait_for_picture(&woken);
+    woken
+}
+
 /// A Bus track (selected, its cable to Master drawn), the mode off or on with a first picture.
-fn rig(on: bool) -> (egui::Context, SlimphonicApp) {
+fn rig(on: bool) -> (egui::Context, SlimphonicApp, Option<mpsc::Receiver<()>>) {
     let ctx = crate::fonts::context();
     let mut app = SlimphonicApp::new(ctx.clone(), None, None);
     app.add_track(InstrumentKind::Bus);
     app.select_track(0);
-    if on {
-        app.tutorial.show(test_source::bars(|| {}));
-        wait_for_picture(&app, 0);
-    }
+    let woken = on.then(|| switch_on(&mut app));
     for k in 0..3 {
         run(&mut app, &ctx, k as f64 * 0.01, Vec::new());
     }
-    (ctx, app)
+    (ctx, app, woken)
 }
 
 fn master_pane(ctx: &egui::Context) -> egui::Rect {
@@ -40,14 +46,14 @@ fn master_pane(ctx: &egui::Context) -> egui::Rect {
         .expect("the pane was drawn")
 }
 
-/// The picture's rect in a frame's shapes, if it was painted.
-fn picture_in(app: &SlimphonicApp, out: &egui::FullOutput) -> Option<egui::Rect> {
-    let id = app.tutorial.texture_id()?;
+/// The picture's texture and rect, if a frame painted it: the one shape with a texture of its
+/// own (text uses the font's, the default).
+fn picture_in(out: &egui::FullOutput) -> Option<(egui::TextureId, egui::Rect)> {
     let mut found = None;
     for clipped in &out.shapes {
         walk(&clipped.shape, &mut |shape| {
-            if shape.texture_id() == id {
-                found = Some(shape.visual_bounding_rect());
+            if shape.texture_id() != egui::TextureId::default() {
+                found = Some((shape.texture_id(), shape.visual_bounding_rect()));
             }
         });
     }
@@ -56,15 +62,14 @@ fn picture_in(app: &SlimphonicApp, out: &egui::FullOutput) -> Option<egui::Rect>
 
 #[test]
 fn the_column_is_wider_and_the_picture_fills_the_master_part_while_the_mode_is_on() {
-    let (ctx, mut app) = rig(false);
+    let (ctx, mut app, _) = rig(false);
     let off = master_pane(&ctx).width();
-    app.tutorial.show(test_source::bars(|| {}));
-    wait_for_picture(&app, 0);
+    switch_on(&mut app);
     run(&mut app, &ctx, 1.0, Vec::new());
     let out = run(&mut app, &ctx, 1.1, Vec::new());
     let pane = master_pane(&ctx);
     assert_eq!(pane.width() - off, 120.0);
-    let picture = picture_in(&app, &out).expect("painted");
+    let (_, picture) = picture_in(&out).expect("painted");
     assert_eq!(picture.width(), pane.width() + 16.0, "the margin too");
     assert!((180.0..=195.0).contains(&picture.height()), "{picture:?}");
     app.tutorial.switch_off();
@@ -75,7 +80,7 @@ fn the_column_is_wider_and_the_picture_fills_the_master_part_while_the_mode_is_o
 #[test]
 fn a_click_and_a_knob_drag_reach_the_master_under_the_picture() {
     let results = [false, true].map(|on| {
-        let (ctx, mut app) = rig(on);
+        let (ctx, mut app, _woken) = rig(on);
         // The first press meets the picture still whole: nothing has faded yet.
         let knob = rect_of(&ctx, egui::Id::new("master_vol")).center();
         drag(&mut app, &ctx, 1.0, knob, 8);
@@ -152,29 +157,28 @@ fn the_picture_goes_when_the_pointer_or_a_drag_is_there_and_returns_after_a_seco
 
 #[test]
 fn a_picture_is_uploaded_only_when_new_due_and_seen() {
-    let (ctx, mut app) = rig(true);
-    let uploaded = |app: &SlimphonicApp, out: &egui::FullOutput| {
-        let id = app.tutorial.texture_id().expect("a texture");
-        out.textures_delta.set.iter().any(|(t, _)| *t == id)
-    };
-    let number = wait_for_picture(&app, app.tutorial.uploaded_number());
+    let (ctx, mut app, woken) = rig(true);
+    let woken = woken.unwrap();
+    wait_for_picture(&woken);
     let out = run(&mut app, &ctx, 1.0, Vec::new());
-    assert!(uploaded(&app, &out), "a new picture");
-    wait_for_picture(&app, number);
+    let (id, _) = picture_in(&out).expect("painted");
+    let uploaded = |out: &egui::FullOutput| out.textures_delta.set.iter().any(|(t, _)| *t == id);
+    assert!(uploaded(&out), "a new picture");
+    wait_for_picture(&woken);
     let out = run(&mut app, &ctx, 1.02, Vec::new());
-    assert!(!uploaded(&app, &out), "not 20 ms after the last");
+    assert!(!uploaded(&out), "not 20 ms after the last");
     let out = run(&mut app, &ctx, 1.06, Vec::new());
-    assert!(uploaded(&app, &out), "20 a second");
+    assert!(uploaded(&out), "20 a second");
 
     let over = master_pane(&ctx).center();
     run(&mut app, &ctx, 2.0, vec![egui::Event::PointerMoved(over)]);
     for k in 1..=6 {
         run(&mut app, &ctx, 2.0 + f64::from(k) * 0.05, Vec::new());
     }
-    wait_for_picture(&app, app.tutorial.uploaded_number());
+    wait_for_picture(&woken);
     let out = run(&mut app, &ctx, 3.0, Vec::new());
-    assert!(picture_in(&app, &out).is_none(), "faded out");
-    assert!(!uploaded(&app, &out), "nothing while faded out");
+    assert!(picture_in(&out).is_none(), "faded out");
+    assert!(!uploaded(&out), "nothing while faded out");
 }
 
 /// The lowest clip edge of the cables' plug nubs.
@@ -193,7 +197,7 @@ fn cable_bottom(app: &mut SlimphonicApp, ctx: &egui::Context, time: f64) -> f32 
 
 #[test]
 fn cables_stop_at_the_picture_while_it_shows() {
-    let (ctx, mut app) = rig(true);
+    let (ctx, mut app, _woken) = rig(true);
     let top = master_pane(&ctx).top() - 8.0;
     assert_eq!(cable_bottom(&mut app, &ctx, 1.0), top);
     let over = master_pane(&ctx).center();
@@ -214,7 +218,7 @@ fn a_camera_that_fails_leaves_the_column_wide_and_says_why_once() {
         (Failure::Unplugged, "unplugged"),
         (Failure::Broken(words.into()), words),
     ] {
-        let (ctx, mut app) = rig(false);
+        let (ctx, mut app, _) = rig(false);
         let (camera, _closed) = test_source::failing(0, why.clone(), || {});
         let start = Instant::now();
         while camera.state() != State::Failed(why.clone()) {
@@ -224,7 +228,7 @@ fn a_camera_that_fails_leaves_the_column_wide_and_says_why_once() {
         assert_eq!(app.tutorial.take_failure(), Some(format!("Webcam: {line}")));
         assert_eq!(app.tutorial.take_failure(), None);
         let out = run(&mut app, &ctx, 1.0, Vec::new());
-        assert!(picture_in(&app, &out).is_none());
+        assert!(picture_in(&out).is_none());
         assert_eq!(app.tutorial.mixer_width(), 260.0);
     }
 }

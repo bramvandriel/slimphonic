@@ -119,6 +119,7 @@ impl Tutorial {
         if std::mem::replace(&mut self.failure_said, true) {
             return None;
         }
+        self.texture = None;
         Some(match why {
             Failure::Busy => "Webcam: used by another program".to_string(),
             Failure::NoSuchCamera => "Webcam: not found".to_string(),
@@ -126,30 +127,6 @@ impl Tutorial {
             Failure::Unplugged => "Webcam: unplugged".to_string(),
             Failure::Broken(words) => format!("Webcam: {words}"),
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn latest(&self) -> Option<std::sync::Arc<crate::platform::camera::Picture>> {
-        self.camera.as_ref()?.latest()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn texture_id(&self) -> Option<egui::TextureId> {
-        self.texture.as_ref().map(egui::TextureHandle::id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn uploaded_number(&self) -> u64 {
-        self.uploaded.0
-    }
-
-    /// Whether there is a picture to show: none while starting, failed or off.
-    pub(crate) fn has_picture(&mut self) -> bool {
-        let has = self.camera.as_ref().and_then(Camera::latest).is_some();
-        if !has {
-            self.texture = None;
-        }
-        has
     }
 
     /// The one texture, brought to the latest picture if that is new and due. Ask only for a
