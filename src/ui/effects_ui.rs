@@ -373,7 +373,7 @@ impl crate::SlimphonicApp {
     pub(crate) fn wav_drop_claimed_by_editor(&self, ctx: &egui::Context) -> bool {
         if !matches!(
             self.dragging,
-            Some(DragPayload::Wav(_) | DragPayload::SoundFont(_))
+            Some(DragPayload::Wav(_) | DragPayload::SoundFont(_) | DragPayload::SampleFolder(_))
         ) {
             return false;
         }

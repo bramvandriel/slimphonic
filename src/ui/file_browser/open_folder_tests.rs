@@ -47,14 +47,18 @@ pub(super) fn frame(
             _ => {}
         }
     }
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 700.0),
-        )),
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+    let mut input = egui::RawInput {
+        screen_rect: Some(screen),
         events,
         ..Default::default()
     };
+    // Where the window sits, for a drag judged against the other windows.
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .inner_rect = Some(screen);
     let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
     let mut out = Vec::new();
     output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));

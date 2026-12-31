@@ -1721,6 +1721,15 @@ impl SlimphonicApp {
                 return Err(false);
             }
         }
+        // A kit or a player may have loaded from the place this move leaves (no step says so).
+        let binned = trash::is_in_wastebasket(from) || trash::is_in_wastebasket(to);
+        if !binned && self.named_by_a_plugin(from) {
+            let name = from.file_name().unwrap_or_default().to_string_lossy();
+            self.status.error(format!(
+                "{name} is used in this song: not moved. Undo history cleared."
+            ));
+            return Err(true);
+        }
         // A file going into the wastebasket (redo of a delete) leaves the selection on its
         // neighbour, as the delete did; read before the file leaves its folder.
         let neighbour = (trash::is_in_wastebasket(to)
@@ -1734,7 +1743,7 @@ impl SlimphonicApp {
             // `rename` would silently replace a file on Linux.
             Err(format!("{} already exists", to.display()))
         } else {
-            crate::platform::fs::move_path(from, to)
+            std::fs::rename(from, to)
                 .map(|()| to.clone())
                 .map_err(|e| e.to_string())
         };
@@ -1782,7 +1791,17 @@ impl SlimphonicApp {
         new: &Path,
     ) -> Result<(), String> {
         self.move_on_disk_with_undo(old, || {
-            crate::platform::fs::move_path(old, new).map_err(|e| e.to_string())?;
+            let name = old.file_name().unwrap_or_default().to_string_lossy();
+            // Asked again here: `rename` would silently replace a file on Linux.
+            if new.symlink_metadata().is_ok() {
+                return Err(format!("{name} already exists."));
+            }
+            std::fs::rename(old, new).map_err(|e| match e.kind() {
+                std::io::ErrorKind::CrossesDevices => {
+                    format!("{name} lies on another disk: move it in your file manager")
+                }
+                _ => e.to_string(),
+            })?;
             Ok(new.to_path_buf())
         })
     }

@@ -36,6 +36,8 @@ pub(crate) struct BrowserSelection {
     /// One-frame flag after Up/Down moved the sample selection: scroll it
     /// into view. Not set on clicks.
     pub(crate) scroll_to_selection: bool,
+    /// The Samples tree row last dragged, which a folder there takes.
+    pub(crate) tree_drag: Option<PathBuf>,
     /// The project clip whose row was clicked this frame: Paint loads it as the brush.
     pub(crate) clicked_clip: Option<crate::ClipRef>,
     /// Where the Browser panel was drawn this frame: OS files released inside it go to the lists.

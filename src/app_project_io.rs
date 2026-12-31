@@ -2688,7 +2688,7 @@ impl SlimphonicApp {
     /// keeping a file. `Err` (the Status line) when a saved file is there but cannot be read.
     /// Without `followers` an instrument with a `sample_path` (the Sampler) is left out: a
     /// move rewrites that path.
-    fn files_plugin_states_name(
+    pub(crate) fn files_plugin_states_name(
         &self,
         dir: &Path,
         followers: bool,
@@ -2752,15 +2752,6 @@ impl SlimphonicApp {
             .filter(|f| used.contains(*f) || names_file(&unlisted, f))
             .cloned()
             .collect()
-    }
-
-    /// Whether a plugin's state names one of `files` (canonical), a Drum Kit pad's or the
-    /// SoundFont Player's, which a move cannot follow. True when that cannot be told.
-    pub(crate) fn named_by_a_plugin(&self, files: &[PathBuf]) -> bool {
-        let states = self.files_plugin_states_name(self.save.home.dir(), false);
-        states.map_or(true, |(named, unlisted)| {
-            (files.iter()).any(|f| named.contains(f) || names_file(&unlisted, f))
-        })
     }
 
     /// The files of `unused` no kept version names. `Err` (with the Status line) when a version

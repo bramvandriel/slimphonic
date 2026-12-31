@@ -46,6 +46,17 @@ fn sibling(path: &std::path::Path, name: &str) -> PathBuf {
     path.parent().unwrap().join(name)
 }
 
+/// Puts the clip's file into `samples/drums/`, a folder that may be renamed; returns it.
+fn in_a_folder(r: &mut Rig) -> PathBuf {
+    let folder = sibling(&r.file, "drums");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join(r.file.file_name().unwrap());
+    std::fs::rename(&r.file, &file).unwrap();
+    r.app.sample_library[0].path = file.clone();
+    r.file = file;
+    folder
+}
+
 #[test]
 fn undo_renames_a_sample_file_back_and_redo_forward() {
     crate::settings::with_temp_config_home(|| {
@@ -68,7 +79,7 @@ fn undo_renames_a_sample_file_back_and_redo_forward() {
 fn undo_renames_a_folder_back() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("folder");
-        let folder = r.file.parent().unwrap().to_path_buf();
+        let folder = in_a_folder(&mut r);
         let renamed = r.app.rename_sample_folder(&folder, "moved").unwrap();
         let inside = renamed.join(r.file.file_name().unwrap());
         assert_eq!(r.app.sample_library[0].path, inside);
@@ -158,7 +169,7 @@ fn a_save_after_undoing_a_rename_names_an_existing_file() {
 fn undoing_a_folder_rename_moves_a_library_root_inside_it_back() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("root");
-        let folder = r.file.parent().unwrap().to_path_buf();
+        let folder = in_a_folder(&mut r);
         let root = folder.join("lib");
         std::fs::create_dir(&root).unwrap();
         r.app.sample_libraries = vec![crate::ui::SampleLibrary::new("Lib".into(), root.clone())];

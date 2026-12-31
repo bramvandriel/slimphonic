@@ -398,6 +398,7 @@ impl SlimphonicApp {
                 });
                 if row_drag_started(&response) {
                     self.dragging = Some(DragPayload::SampleFolder(child.clone()));
+                    self.browser_selection.tree_drag = Some(child.clone());
                 }
                 if rename_click(ui, ListClick::of(&response), &response) {
                     self.renames
@@ -516,20 +517,20 @@ impl SlimphonicApp {
         rect: egui::Rect,
         folder: &Path,
     ) -> Option<(PathBuf, PathBuf)> {
+        // A tree row's drag only: a Project row is a clip of the song's and moves nothing.
         let source = match &self.dragging {
             Some(
                 DragPayload::Wav(path)
                 | DragPayload::SoundFont(path)
                 | DragPayload::SampleFolder(path),
-            ) => path.clone(),
+            ) if self.browser_selection.tree_drag.as_ref() == Some(path) => path.clone(),
             _ => return None,
         };
         let (at, released) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_released()));
         let over = at.is_some_and(|p| rect.intersect(ui.clip_rect()).contains(p));
-        // Its own place takes nothing, nor does a row for a file outside every tree (a
-        // Project row is a clip of the song's).
+        // Its own place takes nothing, and a window over the row takes the drop itself.
         let own = source == folder || source.parent() == Some(folder);
-        if !over || own || self.with_sample_tree(&source, |_, _| ()).is_none() {
+        if !over || own || self.wav_drop_claimed_by_editor(ui.ctx()) {
             return None;
         }
         let stroke = egui::Stroke::new(
@@ -644,6 +645,7 @@ impl SlimphonicApp {
                 } else {
                     DragPayload::Wav(wav.to_path_buf())
                 });
+                self.browser_selection.tree_drag = Some(wav.to_path_buf());
                 self.stop_sample_preview();
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);

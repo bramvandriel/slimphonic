@@ -213,12 +213,15 @@ conversation, not ad hoc descriptions like "the left panel":
   folder, Rename and Delete, a library heading's menu New folder: the new folder's name opens for
   typing, and undo removes it while it is empty. A file, a `.sf2` or a folder dragged onto a
   folder row or library heading moves there as one undo step (the row is outlined while it would);
-  its own folder takes nothing, an `.sfz` never moves alone (its folder does), nothing moves into
-  itself or onto a taken name, and across disks the copy's sizes are checked before the source
-  goes. Clips and the Sampler follow a move as they follow a rename; both are refused while a
-  plugin's state names a file inside (a Drum Kit pad, the SoundFont Player). Delete asks, naming
-  the number of files, and puts the folder in the wastebasket, which alone brings it back; it is
-  refused while the song uses a file inside. A library's own top folder is neither moved nor
+  its own folder takes nothing, nothing moves into itself or onto a taken name, and a move is
+  only ever a rename (another disk is refused). An instrument is never parted from its sounds: an
+  `.sfz` alone, a folder holding one that needs a file outside it, and a folder of sounds of one
+  the Browser has read are refused, naming the folder that holds it all. Clips and the Sampler
+  follow a move as they follow a rename; both, their undo and redo too, are refused while a
+  plugin's state names something inside (a Drum Kit pad, the SoundFont Player), and inside the
+  open song's folder only what lies in `samples/` moves. A Project row moves nothing. Delete asks,
+  naming the number of files, and puts the folder in the wastebasket, which alone brings it back;
+  it is refused while the song uses a file inside. A library's own top folder is neither moved nor
   deleted.
   The Samples tab's `Online libraries` section has a row per service, a tree row like a
   library folder's: the triangle or the name shows or hides that service's downloads (its folder

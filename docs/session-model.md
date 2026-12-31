@@ -160,7 +160,7 @@ Paths are relative to `src/`.
 | `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler loading paths. |
 | `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (park, undo, redo, purge on close). |
 | `app_samples/sample_delete_tests.rs` | Test-only: a sample file's Delete refused while the song uses it, and a wastebasket that cannot be written leaving file and history alone, and "Delete for good?" for a file without one. |
-| `app_sample_folders/tests.rs` | Test-only: what a move of the Samples tab's files and folders follows and refuses, New folder's undo, deleting a folder, the copy across disks. |
+| `app_sample_folders/tests.rs` | Test-only: what a move of the Samples tab's files and folders follows and refuses, New folder's undo, deleting a folder. |
 | `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
 | `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
 | `sample_analysis/saved.rs` | The note names of the song's own samples, `samples/notes.json`: its form, the load and the save. |

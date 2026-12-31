@@ -52,7 +52,7 @@ pub(crate) use sample_libraries::{
 };
 pub(crate) use sample_search::{FileTest, SampleSearch, SearchResult};
 pub(crate) use sound_fonts::{
-    first_preset, fragment_reason, is_drum, read_sound_font, sf2_presets,
+    first_preset, fragment_reason, is_drum, read_sound_font, sf2_presets, top_reaching,
 };
 
 /// Browses the real filesystem from the launch directory, for the Clips tab's

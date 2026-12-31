@@ -510,6 +510,7 @@ impl SlimphonicApp {
             });
             if row_drag_started(&response) {
                 self.dragging = Some(DragPayload::Wav(path.clone()));
+                self.browser_selection.tree_drag = None;
                 self.stop_sample_preview();
             }
             response.context_menu_until_closed(|ui| {
