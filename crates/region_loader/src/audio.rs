@@ -4,6 +4,7 @@
 //! then replaced, at a block's start.
 
 use crate::worker::{Loader, Swap};
+use clap_plugin_support::{NoteEvent, NoteMatch};
 use region_engine::{Engine, Event, BEND, PRESSURE};
 use std::sync::atomic::Ordering;
 
@@ -23,6 +24,8 @@ pub struct AudioSide {
     bend: f32,
     pressure: f32,
     program: Option<u8>,
+    /// Per key, the id of its latest note-on; -1 for none.
+    ids: [i64; 128],
 }
 
 impl Default for AudioSide {
@@ -36,6 +39,7 @@ impl Default for AudioSide {
             bend: 0.0,
             pressure: 0.0,
             program: None,
+            ids: [-1; 128],
         }
     }
 }
@@ -56,6 +60,61 @@ impl AudioSide {
         self.midi_moved = 0;
         (self.bend, self.pressure) = (0.0, 0.0);
         self.program = None;
+        self.ids = [-1; 128];
+    }
+
+    /// Takes a host's note event. A choke is the caller's: what it cuts differs. True as
+    /// [`AudioSide::midi`].
+    pub fn note(&mut self, event: NoteEvent) -> bool {
+        match event {
+            NoteEvent::On {
+                key,
+                velocity,
+                note_id,
+                ..
+            } => {
+                let id = note_id.map_or(-1, i64::from);
+                if velocity <= 0.0 {
+                    self.send(Event::NoteOff { key, id });
+                } else {
+                    self.ids[usize::from(key & 0x7F)] = id;
+                    self.send(Event::NoteOn {
+                        key,
+                        velocity: velocity as f32,
+                        id,
+                    });
+                }
+            }
+            NoteEvent::Off { note, .. } => self.note_off(note),
+            NoteEvent::Choke(_) => {}
+            NoteEvent::Expression { note, kind, value } => {
+                if let Some(kind) = kind.known() {
+                    self.send(Event::Expression {
+                        key: note.key,
+                        id: note.note_id.map_or(-1, i64::from),
+                        kind,
+                        value,
+                    });
+                }
+            }
+            NoteEvent::Midi(data) => return self.midi(data),
+        }
+        false
+    }
+
+    /// Releases the notes `note` addresses.
+    pub fn note_off(&mut self, note: NoteMatch) {
+        let id = note.note_id.map_or(-1, i64::from);
+        match note.key {
+            Some(key) => self.send(Event::NoteOff { key, id }),
+            None => {
+                for key in 0..128u8 {
+                    if id < 0 || self.ids[usize::from(key)] == id {
+                        self.send(Event::NoteOff { key, id });
+                    }
+                }
+            }
+        }
     }
 
     pub fn send(&mut self, event: Event) {
@@ -69,11 +128,11 @@ impl AudioSide {
         self.send(Event::Controller { number, value });
     }
 
-    /// Takes a MIDI message that is no note. True for CC 121: the wheel and the pressure are
+    /// A MIDI message that is no note. True for CC 121: the wheel and the pressure are
     /// back, and the caller gives back what stands for the controllers of [`take_moved`].
     ///
     /// [`take_moved`]: AudioSide::take_moved
-    pub fn midi(&mut self, data: [u8; 3]) -> bool {
+    fn midi(&mut self, data: [u8; 3]) -> bool {
         let [status, a, b] = data;
         let (a, b) = (a & 0x7F, b & 0x7F);
         match (status & 0xF0, a) {

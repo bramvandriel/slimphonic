@@ -822,6 +822,79 @@ pub struct ClapPluginKeyRange {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut [u64; 2]),
 }
 
+// com.slimphonic.drumkit.kit: what a Drum Kit's pads play. A kit is at most one `.sfz` plus
+// single sound files; its sounds load in the background.
+
+pub const CLAP_EXT_DRUMKIT: &[u8] = b"com.slimphonic.drumkit.kit\0";
+
+/// `ClapDrumkitPadData::source`: nothing, the `.sfz`'s regions of the pad's key, or one file.
+pub const CLAP_DRUMKIT_SOURCE_EMPTY: u32 = 0;
+pub const CLAP_DRUMKIT_SOURCE_KIT: u32 = 1;
+pub const CLAP_DRUMKIT_SOURCE_FILE: u32 = 2;
+
+/// One pad as it is set. The pointers must stay valid for the call only.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClapDrumkitPadData {
+    /// 0 to 127, -1 for none. A key another pad had moves to this one. A pad that sounds and
+    /// gets -1 keeps its key, and one without gets 36 + its index when no pad holds that,
+    /// else the next free key above (the nearest free one below past the top).
+    pub key: i32,
+    /// `CLAP_DRUMKIT_SOURCE_*`.
+    pub source: u32,
+    /// UTF-8: the file of a `CLAP_DRUMKIT_SOURCE_FILE` pad.
+    pub path: *const u8,
+    pub path_len: u32,
+    /// UTF-8: the pad's own name; empty shows its first sound's.
+    pub name: *const u8,
+    pub name_len: u32,
+}
+
+/// How far the latest load is.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClapDrumkitStatus {
+    /// The sounds are still being read; after it, `process` takes them.
+    pub loading: bool,
+    /// Bytes of the sound files read, of `total`.
+    pub done: u64,
+    pub total: u64,
+    /// Why it did not load; empty otherwise.
+    pub error: [c_char; CLAP_NAME_SIZE],
+}
+
+/// Every call is `[main-thread]`. A path copied out takes up to `capacity` bytes (UTF-8) into
+/// `out` and returns its full length, 0 for none.
+#[repr(C)]
+pub struct ClapPluginDrumkit {
+    /// Replaces the whole kit: the `.sfz` (length 0: none) and the first `count` pads, the
+    /// rest empty and without a key.
+    pub set_kit: unsafe extern "C" fn(
+        *const ClapPlugin,
+        sfz: *const u8,
+        sfz_len: u32,
+        pads: *const ClapDrumkitPadData,
+        count: u32,
+    ) -> bool,
+    /// Sets one pad, or with `CLAP_DRUMKIT_SOURCE_EMPTY` clears it. The `.sfz` is dropped
+    /// with its last pad.
+    pub set_pad: unsafe extern "C" fn(*const ClapPlugin, u32, *const ClapDrumkitPadData) -> bool,
+    /// Overrides a pad's name (what `clap.note-name` reports); empty goes back to its sound's.
+    pub set_pad_name: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
+    /// The key the pad plays on, -1 for none or a bad index.
+    pub get_pad_key: unsafe extern "C" fn(*const ClapPlugin, u32) -> i32,
+    /// `CLAP_DRUMKIT_SOURCE_*`, empty for a bad index.
+    pub get_pad_source: unsafe extern "C" fn(*const ClapPlugin, u32) -> u32,
+    /// The sound file the pad plays first: a file pad's own, there or not.
+    pub get_pad_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
+    /// The first of the pad's files that is not there or cannot be read; the `.sfz` itself
+    /// when that is.
+    pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
+    /// The kit's `.sfz`.
+    pub get_kit_path: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
+    pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDrumkitStatus) -> bool,
+}
+
 // com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
 // implements, to target one pad (a WAV dropped onto pad 7) without
 // resending the whole `clap.state`. What a pad holds is read back

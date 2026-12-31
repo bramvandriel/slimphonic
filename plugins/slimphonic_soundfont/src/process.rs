@@ -8,7 +8,7 @@ use crate::params;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_SLEEP};
 use clap_plugin_support::{
-    event_walk, host_transport, is_quiet, port_channels, stereo_slices_mut, NoteEvent, NoteMatch,
+    event_walk, host_transport, is_quiet, port_channels, stereo_slices_mut, NoteEvent,
     PluginParams, Step,
 };
 use decibel::db_to_gain_f64;
@@ -22,8 +22,6 @@ pub(crate) struct AudioState {
     seen: [f32; 128],
     /// The engine's controller values at load.
     initial: [f32; 128],
-    /// Per key, the id of its latest note-on; -1 for none.
-    ids: [i64; 128],
     playing: bool,
     /// Attack, Release, Tone, Tune and Level as last given to the engine.
     knobs: [f64; params::KNOBS as usize],
@@ -35,7 +33,6 @@ impl AudioState {
             side: AudioSide::default(),
             seen: [0.0; 128],
             initial: [0.0; 128],
-            ids: [-1; 128],
             playing: false,
             knobs: [f64::NAN; params::KNOBS as usize],
         }
@@ -52,7 +49,6 @@ impl AudioState {
     pub(crate) fn reset(&mut self, shared: &Shared) {
         self.side.reset();
         self.seen = self.initial;
-        self.ids = [-1; 128];
         self.sync(shared);
         // What a controller's change just started has not sounded: gone without a fade.
         self.side.send(Event::AllSoundOff);
@@ -168,60 +164,17 @@ impl AudioState {
 
     fn note(&mut self, shared: &Shared, event: NoteEvent) {
         match event {
-            NoteEvent::On {
-                key,
-                velocity,
-                note_id,
-                ..
-            } => {
-                let id = note_id.map_or(-1, i64::from);
-                if velocity <= 0.0 {
-                    self.side.send(Event::NoteOff { key, id });
-                    return;
-                }
-                self.ids[usize::from(key & 0x7F)] = id;
-                self.side.send(Event::NoteOn {
-                    key,
-                    velocity: velocity as f32,
-                    id,
-                });
-            }
-            NoteEvent::Off { note, .. } => self.note_off(note),
             // The engine cannot cut one key: it releases, and a choke of all is silence.
             NoteEvent::Choke(note) => {
                 if note.key.is_none() && note.note_id.is_none() {
                     self.side.send(Event::AllSoundOff);
                 } else {
-                    self.note_off(note);
+                    self.side.note_off(note);
                 }
             }
-            NoteEvent::Expression { note, kind, value } => {
-                if let Some(kind) = kind.known() {
-                    self.side.send(Event::Expression {
-                        key: note.key,
-                        id: note.note_id.map_or(-1, i64::from),
-                        kind,
-                        value,
-                    });
-                }
-            }
-            NoteEvent::Midi(data) => {
-                if self.side.midi(data) {
+            event => {
+                if self.side.note(event) {
                     self.forget_midi(shared);
-                }
-            }
-        }
-    }
-
-    fn note_off(&mut self, note: NoteMatch) {
-        let id = note.note_id.map_or(-1, i64::from);
-        match note.key {
-            Some(key) => self.side.send(Event::NoteOff { key, id }),
-            None => {
-                for key in 0..128u8 {
-                    if id < 0 || self.ids[usize::from(key)] == id {
-                        self.side.send(Event::NoteOff { key, id });
-                    }
                 }
             }
         }

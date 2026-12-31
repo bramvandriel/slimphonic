@@ -1887,3 +1887,33 @@ fn a_random_value_stays_in_its_range_differs_per_note_and_repeats_with_the_seed(
         assert_eq!(values, take().collect::<Vec<_>>(), "{text}");
     }
 }
+
+/// A kit keeps the regions its pads' keys play at the starting key switch, each on one key; a
+/// controller-started region goes to the first pad it covers.
+#[test]
+fn a_kit_keeps_what_its_pads_keys_play() {
+    let mut instrument = parsed(
+        "<region> sample=span.wav lokey=36 hikey=40\n\
+         <region> sample=off.wav key=36 sw_lokey=24 sw_hikey=25 sw_last=25 sw_default=24\n\
+         <region> sample=on.wav key=36 sw_lokey=24 sw_hikey=25 sw_last=24 sw_default=24\n\
+         <region> sample=pedal.wav lokey=36 hikey=40 on_locc4=64\n\
+         <region> sample=nobody.wav key=50\n\
+         <region> sample=keyless.wav\n",
+    );
+    keep_kit_keys(&mut instrument, &[38, 36]);
+    let kept: Vec<_> = instrument
+        .regions
+        .iter()
+        .map(|r| (r.sample.as_str(), r.lokey, r.hikey, r.sw_last))
+        .collect();
+    let on = |sample, key| (sample, Some(key), Some(key), None);
+    assert_eq!(
+        kept,
+        [
+            on("span.wav", 38),
+            on("pedal.wav", 38),
+            on("span.wav", 36),
+            on("on.wav", 36),
+        ]
+    );
+}

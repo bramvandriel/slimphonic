@@ -1690,7 +1690,7 @@ mod needs;
 mod opcodes;
 mod regions;
 mod write;
-pub use drums::is_drum_kit;
+pub use drums::{is_drum_kit, keep_kit_keys};
 pub use modulators::{LfoParam, SfzEg, SfzLfoN};
 pub use needs::{
     clean_address, includes, is_instrument, needs, read_note, source_note, NeededFile, Needs,

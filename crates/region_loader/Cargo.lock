@@ -56,6 +56,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "clap_abi"
+version = "0.1.0"
+
+[[package]]
+name = "clap_plugin_support"
+version = "0.1.0"
+dependencies = [
+ "clap_abi",
+ "decibel",
+ "note_expression",
+ "note_values",
+ "sweep_clock",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -188,6 +203,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "note_values"
+version = "0.1.0"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -224,6 +243,7 @@ version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "audio_decode",
+ "clap_plugin_support",
  "region_engine",
  "rt_handoff",
  "sf2",
@@ -356,6 +376,13 @@ version = "0.1.0"
 dependencies = [
  "fft",
  "xorshift",
+]
+
+[[package]]
+name = "sweep_clock"
+version = "0.1.0"
+dependencies = [
+ "smoothing",
 ]
 
 [[package]]

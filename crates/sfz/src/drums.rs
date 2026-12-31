@@ -1,4 +1,7 @@
-//! Whether an `.sfz` is a drum kit, told by its file name and the names of its sounds.
+//! Drum kits: whether an `.sfz` is one, told by its file name and the names of its sounds, and
+//! what a kit's pads play of one.
+
+use crate::{SfzInstrument, SfzRegion};
 
 /// One row per drum: a sound name holding any of a row's words counts that drum once.
 const DRUM_WORDS: &[&[&str]] = &[
@@ -38,6 +41,37 @@ fn words(text: &str) -> String {
 fn holds(text: &str, word: &str) -> bool {
     text.match_indices(word)
         .any(|(at, _)| !text[..at].ends_with(|c: char| c.is_ascii_lowercase()))
+}
+
+/// Cuts `instrument` down to what a drum kit plays of it, `keys` being those of the pads that
+/// play it, in pad order: for each the regions sounding on it at the starting key switch, on
+/// that key alone and without a key switch. A region a controller starts goes to the first
+/// pad it covers only.
+pub fn keep_kit_keys(instrument: &mut SfzInstrument, keys: &[u8]) {
+    let regions = std::mem::take(&mut instrument.regions);
+    let mut started = vec![false; regions.len()];
+    for &key in keys {
+        let key = i32::from(key);
+        for (region, started) in regions.iter().zip(&mut started) {
+            if !region.plays_at_start() || !region.covers_key(key) {
+                continue;
+            }
+            if !region.on_cc.is_empty() && std::mem::replace(started, true) {
+                continue;
+            }
+            instrument.regions.push(SfzRegion {
+                lokey: Some(key),
+                hikey: Some(key),
+                sw_last: None,
+                sw_lolast: None,
+                sw_hilast: None,
+                sw_lokey: None,
+                sw_hikey: None,
+                sw_default: None,
+                ..region.clone()
+            });
+        }
+    }
 }
 
 /// Whether the file called `name`, whose samples and region and group labels are `sounds`, is

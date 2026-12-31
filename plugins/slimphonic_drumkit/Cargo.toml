@@ -12,18 +12,16 @@ crate-type = ["cdylib"]
 
 [dependencies]
 decibel = { path = "../../crates/decibel" }
-resampling = { path = "../../crates/resampling" }
-note_expression = { path = "../../crates/note_expression" }
 sample_asset = { path = "../../crates/sample_asset" }
 compressor = { path = "../../crates/compressor" }
 warmth = { path = "../../crates/warmth" }
 transient_core = { path = "../../crates/transient_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
-rt_handoff = { path = "../../crates/rt_handoff" }
 audio_decode = { path = "../../crates/audio_decode" }
-xorshift = { path = "../../crates/xorshift" }
-biquad = { path = "../../crates/biquad" }
+region_engine = { path = "../../crates/region_engine" }
+region_loader = { path = "../../crates/region_loader" }
+sfz = { path = "../../crates/sfz" }
 smoothing = { path = "../../crates/smoothing" }
 
 [dev-dependencies]
@@ -31,6 +29,7 @@ alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
 test_tmp = { path = "../../crates/test_tmp" }
 crossover = { path = "../../crates/crossover" }
+wav_writer = { path = "../../crates/wav_writer" }
 
 [profile.release]
 opt-level = 2
