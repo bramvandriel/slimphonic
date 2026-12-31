@@ -185,7 +185,7 @@
     "automation_unfold": "Unfold: show automation",
     "automation_fold": "Fold: collapse automation",
     "layers_unfold": "Unfold: show each clip on its own layer",
-    "layers_fold": "Fold: collapse the layers to lines",
+    "layers_fold": "Fold: show the clips on one lane again",
     "plugin_gone": "{name}: its plugin is not here. Remove it or bring the plugin back.",
     "automation_unconnected": "Not connected — click to add automation targets",
     "automating": "Automating:",

@@ -473,7 +473,7 @@ impl ClipInstanceCopy {
 /// The first bar line at or after `from` where a clip fits whole between the lane's `spans`
 /// (start, end); `length` is its length at a start (a sample's beats follow the tempo there).
 fn free_bar(spans: &[(f32, f32)], from: f32, bar: f32, length: impl Fn(f32) -> f32) -> f32 {
-    const EPS: f32 = 1e-3;
+    const EPS: f32 = crate::clip_mix::ROW_EPS as f32;
     let bar_at_or_after = |beat: f32| ((beat - EPS) / bar).ceil() * bar;
     let mut at = bar_at_or_after(from);
     loop {
@@ -1964,7 +1964,11 @@ impl SlimphonicApp {
             LaneOwner::Track(idx) => self.tracks[*idx].clip_ids(kind),
             _ => self.tempo_row.instances.iter().map(|c| c.id).collect(),
         };
-        let libs = self.clip_libraries();
+        // The project's map, as duplicate and paste place by: an outside tempo moves no clip.
+        let libs = ClipLibraries {
+            map: self.project_map(),
+            ..self.clip_libraries()
+        };
         let span = |c: ClipInstanceCopy| (c.start_beat(), c.start_beat() + c.drawn_length(&libs));
         let spans: Vec<(f32, f32)> = on_lane
             .into_iter()
@@ -1976,7 +1980,14 @@ impl SlimphonicApp {
         });
         copy.set_start(at, &libs.map);
         drop(libs);
-        self.place_copy(owner, new_id(), copy);
+        let new_id = new_id();
+        self.place_copy(owner, new_id, copy);
+        self.clip_selection.replace(vec![match owner {
+            LaneOwner::Track(idx) => {
+                SelectedClipInstance::on_track(self.tracks[*idx].id, kind, new_id)
+            }
+            _ => SelectedClipInstance::on_tempo_row(new_id),
+        }]);
     }
 
     /// A release nothing claimed (`SlimphonicApp::update`'s catch-all): the drag ends, and a

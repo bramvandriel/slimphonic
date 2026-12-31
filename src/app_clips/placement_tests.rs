@@ -33,6 +33,13 @@ fn a_clone_takes_the_first_bar_line_where_it_is_free_for_its_whole_length() {
 }
 
 #[test]
+fn a_clones_number_keeps_its_digits() {
+    for (name, next) in [("Snare 01", "Snare 02"), ("Bass-09", "Bass-10")] {
+        assert_eq!(crate::app_midi::clone_name(name, |_| false), next);
+    }
+}
+
+#[test]
 fn cloning_a_placed_clip_of_each_kind_is_one_undo_step() {
     let mut app = SlimphonicApp::for_test();
     let instrument = app.add_empty_instrument_track();
@@ -45,6 +52,9 @@ fn cloning_a_placed_clip_of_each_kind_is_one_undo_step() {
     let automation = app.add_automation_track();
     let knob = app.create_automation_clip(4.0);
     app.create_automation_instance(automation, knob, 0.0);
+    // An outside tempo twice the project's moves no clip: the clone lands by the project's.
+    app.tempo_row.from_outside = true;
+    app.tempo_row.external_bpm = Some(240.0);
 
     let rows = [
         (instrument, ClipKind::Midi),
@@ -72,6 +82,8 @@ fn cloning_a_placed_clip_of_each_kind_is_one_undo_step() {
         });
         assert_eq!(new.0, 4.0, "{kind:?}: the next bar line");
         assert_ne!(new.1, old.1, "{kind:?}");
+        let selected: Vec<u64> = (app.clip_selection.iter().map(|s| s.instance_id)).collect();
+        assert_eq!(selected, ids[1..], "{kind:?}: the clone is selected");
         app.undo();
         assert_eq!(app.tracks[row].clip_ids(kind).len(), 1, "{kind:?}");
         assert_eq!(libraries(&app), before, "{kind:?}");

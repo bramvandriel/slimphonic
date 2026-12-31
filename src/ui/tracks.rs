@@ -1095,7 +1095,15 @@ impl SlimphonicApp {
                 list_floor
             };
             let timeline = egui::Rect::from_x_y_ranges(split_x..=ruler.right(), ruler.top()..=bottom);
-            let right = scroll_output.inner_rect.right();
+            // The floating scrollbar, there only while the list is taller than its view.
+            let list = scroll_output.inner_rect;
+            let scroll = &ui.spacing().scroll;
+            let bar = if scroll_output.content_size.y > list.height() {
+                scroll.bar_width + scroll.bar_outer_margin
+            } else {
+                0.0
+            };
+            let right = list.right() - bar;
             draw_playhead(
                 &ui.painter()
                     .with_clip_rect(timeline.with_max_x(timeline.right().min(right))),

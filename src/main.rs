@@ -2200,6 +2200,7 @@ impl SlimphonicApp {
                 let layers = clip_mix::layers(&clips, silent);
                 if layers == clip_mix::Layers::None {
                     rows.clear();
+                    track.view.layers_open = false;
                 }
                 track.view.layer_rows = rows;
                 track.view.layer_lines = layers == clip_mix::Layers::Shown;

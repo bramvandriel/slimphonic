@@ -2232,6 +2232,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
                     end.drop_shorter,
                     next_note_id,
                 );
+            } else if !toggle_held {
+                // A dragged or long click on the background is no click to egui.
+                selected_notes.clear();
             }
         } else {
             cut_line.cancel(ui.ctx());
@@ -2427,18 +2430,16 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> (Option<u8>, Vec<(
     {
         let hit_idx = hit_test(pos, notes);
         if eraser {
-            if secondary_pressed_now {
-                // Only burn an undo slot if something will change.
-                if !selected_notes.is_empty() {
-                    push_undo_once(&mut erase_pushed, notes, selected_notes, history);
-                }
-                selected_notes.clear();
-            }
             if let Some(idx) = hit_idx {
                 push_undo_once(&mut erase_pushed, notes, selected_notes, history);
                 let id = notes[idx].id;
                 notes.remove(idx);
                 selected_notes.remove(&id);
+            }
+            // The press drops the selection, with no step of its own: a press on a note has
+            // it in that note's step, taken just above.
+            if secondary_pressed_now {
+                selected_notes.clear();
             }
         } else if secondary_pressed_now {
             if let Some(idx) = hit_idx {

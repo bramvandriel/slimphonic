@@ -5,7 +5,7 @@ use super::edit_ops::tests::note;
 use super::performance_pane::GEOMETRY;
 use super::pointer_and_key_tests::{
     alt_notch, alt_usable, button, drag_down_from_upper_note, holding, key, press_move_release,
-    two_clicked_notes, value_mods, Harness,
+    two_clicked_notes, undo_depth, value_mods, Harness,
 };
 use super::*;
 use crate::edit_history::UndoStep;
@@ -832,6 +832,7 @@ fn a_click_on_the_background_drops_the_selection_in_every_mode_with_either_butto
                 if held {
                     h.modifiers = holding(crate::controls::Modifier::Ctrl);
                 }
+                let depth = undo_depth(&clip);
                 click_button(&mut h, &mut clip, button, empty);
                 let case = format!("{mode:?} {button:?} {selected} {held}");
                 // The modifier keeps it, except where the click edits (place or erase).
@@ -845,6 +846,8 @@ fn a_click_on_the_background_drops_the_selection_in_every_mode_with_either_butto
                 // Only a left click that edits, and dropped at most one note, places one.
                 let places = button == Primary && edits && (selected == 1 || held);
                 assert_eq!(clip.notes.len(), 2 + usize::from(places), "{case}");
+                // Dropping a selection is no undo step; the placed note is one.
+                assert_eq!(undo_depth(&clip), depth + usize::from(places), "{case}");
             }
         }
     }

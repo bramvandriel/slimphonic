@@ -140,11 +140,11 @@ fn split_trailing_token(name: &str) -> Option<(&str, char, &str)> {
 }
 
 /// Clone naming: increments a trailing token ("Vital A" -> "Vital B",
-/// "Bass-3" -> "Bass-4"), else `make_unique_name`.
+/// "Bass-3" -> "Bass-4", "Snare 01" -> "Snare 02"), else `make_unique_name`.
 pub(crate) fn clone_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if let Some((prefix, sep, token)) = split_trailing_token(base) {
         let incremented = if let Ok(n) = token.parse::<u64>() {
-            Some((n + 1).to_string())
+            Some(format!("{:0width$}", n + 1, width = token.len()))
         } else {
             let ch = token.chars().next().unwrap();
             if (ch.is_ascii_uppercase() && ch != 'Z') || (ch.is_ascii_lowercase() && ch != 'z') {
