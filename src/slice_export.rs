@@ -49,10 +49,13 @@ pub(crate) struct SliceFiles {
 }
 
 /// `<sample stem> slice NN`: the slice's number from 1, two digits, three once an export
-/// numbers a hundred or more, so the files sort in slice order.
+/// numbers a hundred or more, so the files sort in slice order. The kit's `.sfz` writes the
+/// name unescaped, so `=`, `#` and whitespace but a plain space do not get into it.
 pub(crate) fn slice_file_stem(sample_stem: &str, number: usize, highest: usize) -> String {
     let width = if highest >= 100 { 3 } else { 2 };
-    format!("{sample_stem} slice {number:0width$}")
+    let odd = |c: char| c == '=' || c == '#' || (c.is_whitespace() && c != ' ');
+    let stem = sample_stem.replace(odd, "_");
+    format!("{stem} slice {number:0width$}")
 }
 
 /// A hidden file in `samples` for one slice to be written to before it is named by its content;

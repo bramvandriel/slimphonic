@@ -66,7 +66,8 @@ fn renaming_a_drum_kit_pad_reads_unsaved_and_a_save_and_reopen_keeps_the_name() 
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("rename");
         let track = rig.track();
-        assert_eq!(drumkit_ui::load_pad(&track, 0, &rig.wav()), Some(true));
+        let loaded = track.with_clap_main_thread(|m| m.load_drum_pad(0, &rig.wav()));
+        assert_eq!(loaded, Some(true));
         rig.app.save_project_as(rig.project.clone()).expect("save");
         assert!(!rig.app.differs_from_saved());
 

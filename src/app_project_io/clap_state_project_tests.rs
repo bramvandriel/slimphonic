@@ -266,7 +266,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
         );
         assert!(!msg.contains("pad 1 "), "only the missing pad: {msg:?}");
         assert!(
-            msg.contains("Drum Kit: 1 sounds could not be read"),
+            msg.contains("Drum Kit: 1 sound could not be read"),
             "{msg:?}"
         );
 

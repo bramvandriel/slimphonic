@@ -431,7 +431,8 @@ pub(crate) fn draw_panel(
                     );
                 }
                 if let Some(path) = drag.dropped_path() {
-                    super::drumkit_ui::load_pad(track, rows, &path.display().to_string());
+                    let window = kit_window(handle);
+                    super::drumkit_ui::drop_on_pad(ui.ctx(), track, &window, rows, path);
                     selected = rows;
                 }
             }

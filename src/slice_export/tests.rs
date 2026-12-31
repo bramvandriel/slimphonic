@@ -242,6 +242,9 @@ fn a_hundred_slices_or_more_number_with_three_digits() {
     assert_eq!(slice_file_stem("kick", 99, 99), "kick slice 99");
     assert_eq!(slice_file_stem("kick", 7, 100), "kick slice 007");
     assert_eq!(slice_file_stem("kick", 128, 128), "kick slice 128");
+    // What an `.sfz` would read otherwise in a name.
+    let odd = "#define bpm=1\u{a0}2\tx";
+    assert_eq!(slice_file_stem(odd, 1, 1), "_define bpm_1_2_x slice 01");
 }
 
 #[test]

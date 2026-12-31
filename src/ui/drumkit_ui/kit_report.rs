@@ -70,7 +70,12 @@ impl KitOutcome {
 /// The one line a load has for the sounds that only decoding found bad: `n` of them in `kit`,
 /// none for none.
 pub(crate) fn unreadable_sounds(kit: &str, n: usize) -> Option<String> {
-    (n > 0).then(|| texts::fill("drumkit.unreadable", &[("kit", &kit), ("n", &n)]))
+    let key = if n == 1 {
+        "drumkit.unreadable_one"
+    } else {
+        "drumkit.unreadable"
+    };
+    (n > 0).then(|| texts::fill(key, &[("kit", &kit), ("n", &n)]))
 }
 
 /// One window's report store, found from its instrument handle: the panel, the file drop and

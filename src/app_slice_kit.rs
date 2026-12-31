@@ -132,19 +132,19 @@ impl SlimphonicApp {
                 return;
             }
         };
-        let mut problems = Vec::new();
-        let made = self.as_one_undo_step(|app| {
+        let mark = self.undo_mark();
+        let made: Result<_, String> = self.as_one_undo_step(|app| {
             let (idx, loaded) = app.add_plugin_track(&source, "Drum Kit");
             let id = app.tracks[idx].id;
             app.tracks[idx].name = app.unique_name_excluding(&format!("{stem} kit"), Some(idx));
+            let not_loaded = || "the Drum Kit did not load".to_string();
             if !loaded {
-                return None;
+                return Err(not_loaded());
             }
             app.drop_tracks(id, slot_under(&app.tracks, sampler_id));
-            let idx = app.tracks.iter().position(|t| t.id == id)?;
-            let kit = app.tracks[idx].track.clone();
-            let outcome = drumkit_ui::import_kit_outcome(&kit, &sfz).unwrap_or_else(|e| e);
-            problems = outcome.problems;
+            let idx = app.tracks.iter().position(|t| t.id == id);
+            let idx = idx.ok_or_else(not_loaded)?;
+            drumkit_ui::import_kit(&app.tracks[idx].track, &sfz)?;
             let kit_clip = SliceClipSource {
                 slices,
                 ..send.clip.clone()
@@ -164,10 +164,10 @@ impl SlimphonicApp {
                         ));
                 }
             }
-            Some((app.tracks[idx].name.clone(), pads))
+            Ok((app.tracks[idx].name.clone(), pads))
         });
         match made {
-            Some((name, pads)) => {
+            Ok((name, pads)) => {
                 let mut line = format!("Sent {pads} slices to {name}.");
                 let beyond = pads.saturating_sub(drumkit_ui::PAD_COUNT);
                 if beyond > 0 {
@@ -187,18 +187,16 @@ impl SlimphonicApp {
                         files.skipped
                     );
                 }
-                for problem in &problems {
-                    line += &format!(" {problem}");
-                }
-                if over > 0 || files.skipped > 0 || !problems.is_empty() {
+                if over > 0 || files.skipped > 0 {
                     self.status.warn(line);
                 } else {
                     self.status.info(line);
                 }
             }
-            None => self
-                .status
-                .error("Send to Drum Kit failed: the Drum Kit did not load"),
+            Err(why) => {
+                self.retract_to(mark);
+                self.status.error(format!("Send to Drum Kit failed: {why}"));
+            }
         }
     }
 }

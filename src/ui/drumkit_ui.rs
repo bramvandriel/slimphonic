@@ -180,11 +180,7 @@ fn choke_group_of(handle: &Arc<InstrumentHandle>, pad: usize) -> u8 {
 
 /// Puts the sound file at `path` on `pad` if its header reads: `None` if not (the pad is
 /// left alone), else whether the plugin could also decode it, which only the load can tell.
-pub(crate) fn load_pad(
-    track: &Arc<crate::audio::TrackHandle>,
-    pad: usize,
-    path: &str,
-) -> Option<bool> {
+fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> Option<bool> {
     audio_decode::AudioFileDecoder::open(Path::new(path)).ok()?;
     let read = track.with_clap_main_thread(|main| main.load_drum_pad(pad as u32, path));
     Some(read.unwrap_or(false))
@@ -334,7 +330,7 @@ pub(crate) fn import_kit(
 }
 
 /// `import_kit` with the outcome's two parts kept apart.
-pub(crate) fn import_kit_outcome(
+fn import_kit_outcome(
     track: &Arc<crate::audio::TrackHandle>,
     picked: &Path,
 ) -> Result<KitOutcome, KitOutcome> {
@@ -567,9 +563,13 @@ struct KitPlan {
     notes: LoadWarnings,
 }
 
-/// Whether `pad` has something to play: a silent layer or a file on disk.
+/// Whether a layer of `path` has what it plays: nothing (a silent one) or a file on disk.
+fn on_disk(path: &str) -> bool {
+    path.is_empty() || Path::new(path).is_file()
+}
+
 fn has_sound(pad: &sfz_import::KitPad) -> bool {
-    (pad.layers.iter()).any(|(path, _)| path.is_empty() || Path::new(path).is_file())
+    pad.layers.iter().any(|(path, _)| on_disk(path))
 }
 
 /// The plan of the kit `picked` names. `Err` when it cannot be parsed or none of its sounds is
@@ -670,9 +670,8 @@ fn plan_kit(picked: &Path) -> Result<KitPlan, KitOutcome> {
             pad.label = Some(named.name.clone());
         }
     }
-    let gone = |path: &str| !path.is_empty() && !Path::new(path).is_file();
-    if (kit.pads.iter()).any(|pad| pad.layers.iter().any(|(path, _)| gone(path))) {
-        warnings.push("one or more sample files were not found or couldn't be loaded");
+    if (kit.pads.iter()).any(|pad| pad.layers.iter().any(|(path, _)| !on_disk(path))) {
+        warnings.push("one or more sample files were not found");
     }
     if !kit.pads.iter().any(has_sound) {
         let mut problems = warnings.into_list();
@@ -810,7 +809,7 @@ mod import_kit_warning_tests {
             "expected a warning for the region missing key=/lokey=, got: {msg:?}"
         );
         assert!(
-            msg.contains("not found or couldn't be loaded"),
+            msg.contains("sample files were not found"),
             "expected a warning for the region that failed to load (no plugin on this bare track), got: {msg:?}"
         );
 
@@ -1679,20 +1678,22 @@ fn draw_sample_browser_dialog(
         pick_sample(ui, dir_id, "drumkit_sample_browser_scroll")
     });
     if let Some(path) = picked {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let outcome = match load_pad(track, selected_pad, &path.display().to_string()) {
-            Some(read) => {
-                let mut loaded =
-                    KitOutcome::info(format!("Loaded {name} onto pad {}.", selected_pad + 1));
-                loaded
-                    .problems
-                    .extend(unreadable_sounds(&window.name, usize::from(!read)));
-                loaded
-            }
-            None => KitOutcome::problem(format!("Failed to load {name}.")),
-        };
-        window.post(ui.ctx(), outcome);
+        drop_on_pad(ui.ctx(), track, window, selected_pad, &path);
     }
+}
+
+/// One file put on `pad`, by the rule of a drop (`drop_files_on_pads`), its outcome posted to
+/// `window`.
+pub(crate) fn drop_on_pad(
+    ctx: &egui::Context,
+    track: &Arc<crate::audio::TrackHandle>,
+    window: &KitWindow,
+    pad: usize,
+    path: &Path,
+) {
+    let files = [path.to_path_buf()];
+    let outcome = drop_files_on_pads(track, &window.name, &files, pad..pad + 1);
+    window.post(ctx, outcome);
 }
 
 /// `pad`'s name from the kit's `clap.note-name` list, looked up by its
@@ -1882,7 +1883,7 @@ pub(crate) fn draw_pad(
     // shows the pad just loaded.
     let dropped_here = drag.precise && is_drag_target && drag.dropped_path.is_some();
     if let Some(path) = drag.dropped_path.as_ref().filter(|_| dropped_here) {
-        load_pad(track, pad, &path.display().to_string());
+        drop_on_pad(ui.ctx(), track, &kit_window(handle), pad, path);
     }
     let sample_hint = pad_name(pad, names).unwrap_or("(empty)");
     let response = response.on_hover_text(texts::fill(

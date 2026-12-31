@@ -602,7 +602,7 @@ fn a_sound_only_decoding_finds_bad_is_said_in_one_line() {
         let (_, line) = rig.status().expect("the outcome");
         assert!(line.starts_with(loaded), "{line}");
         let problems = kit_window(&rig.handle()).problems(&rig.ctx);
-        let said = format!("{kit}: 1 sounds could not be read");
+        let said = format!("{kit}: 1 sound could not be read");
         assert_eq!(problems, [said]);
     }
 }
