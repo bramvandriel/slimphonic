@@ -153,13 +153,13 @@ fn fetch(source: &Source, root: &Path, ctx: ToolCtx, wanted: &Wanted) -> Result<
     let fetched = root.join(FETCHED);
     let folder = [fetched.join(archive_stem(&archive))];
     let held = || find(&files_under(&folder), wanted).is_some();
-    if held() {
-        return Ok(());
-    }
     let incoming = root.join(INCOMING_DIR);
     std::fs::create_dir_all(&incoming).map_err(|e| e.to_string())?;
     // One at a time, across windows too.
     let _lock = LockFile::acquire(&incoming, FETCHED).map_err(|e| e.to_string())?;
+    if held() {
+        return Ok(());
+    }
     let zip = incoming.join(archive);
     let request = Download {
         url: &source.url,
