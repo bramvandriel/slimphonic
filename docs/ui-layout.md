@@ -209,6 +209,17 @@ conversation, not ad hoc descriptions like "the left panel":
   (`web_catalog::tools::show_folder`: `xdg-open`, not egui's `open_url`, whose `webbrowser` would
   hand a `file://` folder to the web browser); inactive while the folder does not exist, a failure
   to start the opener a Status bar line. The plugin tabs' groups are categories, not folders.
+  The Samples tab organises its folders (`app_sample_folders.rs`). A folder row's menu has New
+  folder, Rename and Delete, a library heading's menu New folder: the new folder's name opens for
+  typing, and undo removes it while it is empty. A file, a `.sf2` or a folder dragged onto a
+  folder row or library heading moves there as one undo step (the row is outlined while it would);
+  its own folder takes nothing, an `.sfz` never moves alone (its folder does), nothing moves into
+  itself or onto a taken name, and across disks the copy's sizes are checked before the source
+  goes. Clips and the Sampler follow a move as they follow a rename; both are refused while a
+  plugin's state names a file inside (a Drum Kit pad, the SoundFont Player). Delete asks, naming
+  the number of files, and puts the folder in the wastebasket, which alone brings it back; it is
+  refused while the song uses a file inside. A library's own top folder is neither moved nor
+  deleted.
   The Samples tab's `Online libraries` section has a row per service, a tree row like a
   library folder's: the triangle or the name shows or hides that service's downloads (its folder
   under the download root, ordinary sample rows, "No downloads yet" while empty), and an

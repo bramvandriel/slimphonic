@@ -1405,6 +1405,8 @@ impl SlimphonicApp {
             DragPayload::RouteConnection { .. } => {}
             // Lands as a file (`land_files`), never on a lane.
             DragPayload::SoundFont(_) => {}
+            // Only the Samples tab's folders take one.
+            DragPayload::SampleFolder(_) => {}
             // Resolved over all rows at once (`track_drop`).
             DragPayload::TrackReorder { .. } => {}
         }

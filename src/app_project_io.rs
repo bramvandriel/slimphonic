@@ -2686,12 +2686,23 @@ impl SlimphonicApp {
     /// Every file a plugin's state lists (a Drum Kit pad's sample), and the text of every state
     /// (the saved file for a plugin that answers none) to search for names, a false hit only
     /// keeping a file. `Err` (the Status line) when a saved file is there but cannot be read.
-    fn files_plugin_states_name(&self, dir: &Path) -> Result<(HashSet<PathBuf>, String), String> {
+    /// Without `followers` an instrument with a `sample_path` (the Sampler) is left out: a
+    /// move rewrites that path.
+    fn files_plugin_states_name(
+        &self,
+        dir: &Path,
+        followers: bool,
+    ) -> Result<(HashSet<PathBuf>, String), String> {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
         let mut unlisted = Vec::new();
         files.run(|| {
             for (_, _, held) in self.plugins_by_owner() {
+                if let piece_build::Held::Instrument(_, handle) = &held {
+                    if !followers && handle.sample_path.lock_ignore_poison().is_some() {
+                        continue;
+                    }
+                }
                 match held.state(heartbeat) {
                     Some(SavedPluginState::Clap(bytes)) => unlisted.extend(bytes),
                     Some(SavedPluginState::Vst3(state)) => {
@@ -2732,7 +2743,7 @@ impl SlimphonicApp {
     /// Which of `files` (canonical) the project in `dir` uses: what its plugin states name, each
     /// instrument's sample and the sample library's clips. All of them when that cannot be told.
     pub(crate) fn files_in_use(&self, dir: &Path, files: &[PathBuf]) -> HashSet<PathBuf> {
-        let Ok((named, unlisted)) = self.files_plugin_states_name(dir) else {
+        let Ok((named, unlisted)) = self.files_plugin_states_name(dir, true) else {
             return files.iter().cloned().collect();
         };
         let mut used = self.in_memory_sample_files();
@@ -2741,6 +2752,15 @@ impl SlimphonicApp {
             .filter(|f| used.contains(*f) || names_file(&unlisted, f))
             .cloned()
             .collect()
+    }
+
+    /// Whether a plugin's state names one of `files` (canonical), a Drum Kit pad's or the
+    /// SoundFont Player's, which a move cannot follow. True when that cannot be told.
+    pub(crate) fn named_by_a_plugin(&self, files: &[PathBuf]) -> bool {
+        let states = self.files_plugin_states_name(self.save.home.dir(), false);
+        states.map_or(true, |(named, unlisted)| {
+            (files.iter()).any(|f| named.contains(f) || names_file(&unlisted, f))
+        })
     }
 
     /// The files of `unused` no kept version names. `Err` (with the Status line) when a version
@@ -2788,7 +2808,7 @@ impl SlimphonicApp {
             &project::pieces::machine_folder_or_temp(self.save.home.dir(), self.save.project_id)
                 .join("takes"),
         );
-        let (mut keep, unlisted) = self.files_plugin_states_name(&dir)?;
+        let (mut keep, unlisted) = self.files_plugin_states_name(&dir, true)?;
         keep.extend(self.instrument_sample_paths().map(|p| real(&p)));
         let gone: Vec<u64> = (self.sample_library.iter())
             .filter(|c| {
@@ -2853,7 +2873,7 @@ impl SlimphonicApp {
             let originals = fresh.iter().map(|item| item.original.clone()).collect();
             if let (Ok(left), Ok((named, unlisted))) = (
                 self.without_versions(dir, originals),
-                self.files_plugin_states_name(dir),
+                self.files_plugin_states_name(dir, true),
             ) {
                 unnamed = left;
                 unnamed.retain(|file| {
@@ -2917,7 +2937,10 @@ impl SlimphonicApp {
 
     /// `Err` with the holder's text when a Sound or a library Clip whose sample path `moves`
     /// is held by another installation: a rename rewrites those paths.
-    fn refuse_held_sample_move(&self, moves: impl Fn(&Path) -> bool) -> Result<(), String> {
+    pub(crate) fn refuse_held_sample_move(
+        &self,
+        moves: impl Fn(&Path) -> bool,
+    ) -> Result<(), String> {
         let sounds = self.tracks.iter().filter_map(|t| match &t.slot {
             InstrumentSlot::Plugin(h)
                 if h.sample_path
@@ -2960,27 +2983,10 @@ impl SlimphonicApp {
         if new_path == old_path {
             return Ok(());
         }
-        self.refuse_inside_a_read_only_song(old_path)?;
         if new_path.exists() {
             return Err(format!("{desired} already exists."));
         }
-        self.refuse_held_sample_move(|p| p == old_path)?;
-        self.rename_on_disk_with_undo(old_path, &new_path)?;
-        for track in &mut self.tracks {
-            if let InstrumentSlot::Plugin(handle) = &track.slot {
-                let mut sample_path = handle.sample_path.lock_ignore_poison();
-                if sample_path.as_deref() == Some(old_path) {
-                    *sample_path = Some(new_path.clone());
-                }
-            }
-        }
-        for clip in &mut self.sample_library {
-            if clip.path == old_path {
-                clip.path = new_path.clone();
-            }
-        }
-        self.follow_sample_move(old_path, &new_path);
-        Ok(())
+        self.relocate_sample(old_path, &new_path, "renamed")
     }
 
     /// The sample file below `path` in its folder's listing (above, for the last one). Search
@@ -3120,15 +3126,6 @@ impl SlimphonicApp {
         if self.sample_libraries.iter().any(|l| l.root == old_dir) {
             return Err("Rename a library from its heading instead.".to_string());
         }
-        if self
-            .save
-            .home
-            .saved()
-            .is_some_and(|p| p.starts_with(old_dir))
-        {
-            return Err("That folder holds the open project.".to_string());
-        }
-        self.refuse_inside_a_read_only_song(old_dir)?;
         let Some(parent) = old_dir.parent() else {
             return Err("Can't rename this folder.".to_string());
         };
@@ -3139,23 +3136,7 @@ impl SlimphonicApp {
         if new_dir.exists() {
             return Err(format!("{desired} already exists."));
         }
-        let remap = |p: &Path| crate::ui::remap_path(p, old_dir, &new_dir);
-        self.refuse_held_sample_move(|p| remap(p).is_some())?;
-        self.rename_on_disk_with_undo(old_dir, &new_dir)?;
-        for track in &mut self.tracks {
-            if let InstrumentSlot::Plugin(handle) = &track.slot {
-                let mut sample_path = handle.sample_path.lock_ignore_poison();
-                if let Some(moved) = sample_path.as_deref().and_then(remap) {
-                    *sample_path = Some(moved);
-                }
-            }
-        }
-        for clip in &mut self.sample_library {
-            if let Some(moved) = remap(&clip.path) {
-                clip.path = moved;
-            }
-        }
-        self.follow_sample_move(old_dir, &new_dir);
+        self.relocate_sample(old_dir, &new_dir, "renamed")?;
         Ok(new_dir)
     }
 

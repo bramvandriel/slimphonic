@@ -14,7 +14,7 @@ const PLAYER_ID: &str = "com.slimphonic.soundfont";
 
 /// An instrument under `dir` whose `.sfz` includes a fragment and reaches its sound with
 /// `..`, beside a file it does not name; returns the `.sfz`.
-fn instrument(dir: &Path, level: f32) -> PathBuf {
+pub(crate) fn instrument(dir: &Path, level: f32) -> PathBuf {
     let (programs, samples) = (dir.join("Programs"), dir.join("Samples"));
     std::fs::create_dir_all(&programs).unwrap();
     std::fs::create_dir_all(&samples).unwrap();
@@ -31,7 +31,7 @@ fn instrument(dir: &Path, level: f32) -> PathBuf {
 }
 
 /// A new track playing the player on `sfz`.
-fn add_player(app: &mut SlimphonicApp, sfz: &Path) -> usize {
+pub(crate) fn add_player(app: &mut SlimphonicApp, sfz: &Path) -> usize {
     let path = sfz.to_str().unwrap();
     let mut state = Vec::new();
     for word in [0x5446_5353, 3, path.len() as u32] {

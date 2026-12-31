@@ -6,6 +6,46 @@ use super::*;
 use test_tmp::TestDir;
 
 #[test]
+fn a_row_dragged_onto_a_folder_row_moves_there_and_elsewhere_stays_a_drag() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TestDir::new("slim_drag_to_folder");
+        dir.file("a.wav", b"");
+        std::fs::create_dir(dir.join("dest")).unwrap();
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.left_tab = LeftTab::Samples;
+        app.sample_libraries = vec![SampleLibrary::new("Lib".into(), dir.to_path_buf())];
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for onto_the_folder in [false, true] {
+            let drawn = frame(&mut app, &ctx, Vec::new());
+            let from = rect_of(&drawn, "a.wav").center();
+            let to = match onto_the_folder {
+                true => rect_of(&drawn, "dest").center(),
+                false => egui::pos2(900.0, 500.0),
+            };
+            let press = vec![egui::Event::PointerMoved(from), button(from, true)];
+            frame(&mut app, &ctx, press);
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
+            frame(&mut app, &ctx, vec![button(to, false)]);
+            if onto_the_folder {
+                assert!(app.dragging.is_none());
+                assert!(dir.join("dest/a.wav").exists() && !dir.join("a.wav").exists());
+            } else {
+                // Still the drag the Tracks pane makes a track of.
+                let wav = dir.join("a.wav");
+                assert!(matches!(&app.dragging, Some(DragPayload::Wav(p)) if *p == wav));
+                app.dragging = None;
+            }
+        }
+    });
+}
+
+#[test]
 fn the_delete_entry_moves_the_file_to_the_wastebasket_and_undo_and_redo_follow_it() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("slim_delete_menu");

@@ -1,0 +1,169 @@
+//! Test-only: what a move of the Samples tab's files and folders does and refuses, undo,
+//! New folder, deleting a folder, and the copy a move across disks makes.
+
+use crate::soundfont_item_tests::{add_player, instrument};
+use crate::ui::widgets::modal_tests::Screen;
+use crate::ui::SampleLibrary;
+use crate::SlimphonicApp;
+use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
+
+/// An app with one library holding `inst/` (`Programs/tone.sfz` and its sound
+/// `Samples/a.wav`) and an empty `dest/`.
+fn library(tag: &str) -> (SlimphonicApp, TestDir, PathBuf) {
+    let dir = TestDir::new(tag);
+    let sfz = instrument(&dir.join("lib/inst"), 0.5);
+    // What a Drum Kit imports: the same sound on a pad.
+    let pad = "<region> sample=../Samples/a.wav key=36";
+    std::fs::write(sfz.with_file_name("kit.sfz"), pad).unwrap();
+    std::fs::create_dir_all(dir.join("lib/dest")).unwrap();
+    let mut app = SlimphonicApp::for_test();
+    app.sample_libraries = vec![SampleLibrary::new("Lib".into(), dir.join("lib"))];
+    (app, dir, sfz)
+}
+
+#[test]
+fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
+    const USED: &str = "is used in this song: not moved";
+    const SFZ: &str = "Move the folder Programs: its sounds lie there";
+    // (what moves, what the song does with it or what stands in the way, the refusal).
+    let cases = [
+        ("file", "free", None),
+        ("file", "taken", Some("a.wav already exists.")),
+        ("file", "clip", None),
+        ("file", "kit", Some(USED)),
+        ("file", "player", Some(USED)),
+        ("folder", "free", None),
+        ("folder", "taken", Some("inst already exists.")),
+        ("folder", "itself", Some("Can't move inst into itself.")),
+        ("folder", "clip", None),
+        ("folder", "kit", Some(USED)),
+        ("folder", "player", Some(USED)),
+        ("sfz", "free", Some(SFZ)),
+        ("sfz", "kit", Some(SFZ)),
+    ];
+    for (what, case, refusal) in cases {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, dir, sfz) = library("move_table");
+            let inst = dir.join("lib/inst");
+            let source = match what {
+                "file" => inst.join("Samples/a.wav"),
+                "folder" => inst.clone(),
+                _ => sfz.clone(),
+            };
+            let mut target = dir.join("lib/dest");
+            let wav = inst.join("Samples/a.wav");
+            match case {
+                "taken" => std::fs::create_dir(target.join(source.file_name().unwrap())).unwrap(),
+                "itself" => target = inst.join("Samples"),
+                "clip" => {
+                    let track = app.add_track(crate::InstrumentKind::Sample);
+                    app.create_sample_instance(track, &wav, 0.0);
+                }
+                "kit" => assert!(
+                    app.add_drum_kit_track_with_kit(&sfz.with_file_name("kit.sfz"), None),
+                    "{:?}",
+                    app.status.text()
+                ),
+                "player" => drop(add_player(&mut app, &sfz)),
+                _ => {}
+            }
+            let clip = |app: &SlimphonicApp| app.sample_library.first().map(|c| c.path.clone());
+            let before = clip(&app);
+            let moved = app.move_sample(&source, &target);
+            let label = format!("{what} {case}: {moved:?}");
+            if let Some(refusal) = refusal {
+                assert!(moved.unwrap_err().contains(refusal), "{label}");
+                assert!(source.exists(), "{label}");
+                return;
+            }
+            let new = moved.unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert!(new.exists() && !source.exists(), "{label}");
+            let followed = before.as_deref().map(|p| {
+                let rest = p.strip_prefix(&source).unwrap();
+                if rest.as_os_str().is_empty() {
+                    new.clone()
+                } else {
+                    new.join(rest)
+                }
+            });
+            assert_eq!(clip(&app), followed, "{label}");
+            app.undo();
+            assert!(source.exists() && !new.exists(), "{label}: undone");
+            assert_eq!(clip(&app), before, "{label}: undone");
+        });
+    }
+}
+
+#[test]
+fn a_rename_is_refused_as_a_move_is_while_a_kit_names_a_file_inside() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, dir, sfz) = library("rename_used");
+        assert!(app.add_drum_kit_track_with_kit(&sfz.with_file_name("kit.sfz"), None));
+        let inst = dir.join("lib/inst");
+        let refused = app.rename_sample_folder(&inst, "other").unwrap_err();
+        assert_eq!(refused, "inst is used in this song: not renamed");
+        assert!(inst.exists());
+    });
+}
+
+#[test]
+fn undo_takes_a_new_folder_away_only_while_it_is_empty() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, dir, _) = library("new_folder");
+        let lib = dir.join("lib");
+        let first = app.new_sample_folder(&lib).unwrap();
+        let second = app.new_sample_folder(&lib).unwrap();
+        assert_eq!(first, lib.join("New folder"));
+        assert_eq!(second, lib.join("New folder (2)"));
+        assert!(app.renames.sample_rename.is(&second), "named inline");
+        app.undo();
+        assert!(!second.exists() && first.exists());
+        app.redo();
+        assert!(second.exists());
+        std::fs::write(second.join("kept.wav"), b"x").unwrap();
+        app.undo();
+        assert!(second.join("kept.wav").exists());
+    });
+}
+
+#[test]
+fn a_folder_goes_to_the_wastebasket_after_a_yes_unless_the_song_uses_it() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, dir, _) = library("delete_folder");
+        let inst = dir.join("lib/inst");
+        let track = app.add_track(crate::InstrumentKind::Sample);
+        app.create_sample_instance(track, &inst.join("Samples/a.wav"), 0.0);
+        let refused = app.refuse_folder_delete(&inst).unwrap_err();
+        assert_eq!(refused, "inst is used in this song: not deleted");
+        app.sample_library.clear();
+        app.tracks[track].sample_instances.clear();
+
+        // tone.sfz, kit.sfz, more.sfzh, a.wav and readme.txt.
+        app.dialogs.delete_folder = Some((inst.clone(), app.refuse_folder_delete(&inst).unwrap()));
+        assert_eq!(app.dialogs.delete_folder.as_ref().unwrap().1, 5);
+        let screen = Screen::new();
+        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_delete_folder_question(ui.ctx());
+        screen.settle(&mut draw);
+        assert!(inst.exists(), "asked first");
+        screen.click_text("Delete", &mut draw);
+        let kept = crate::settings::trash_home().unwrap().join("files/inst");
+        assert!(!inst.exists() && kept.join("Samples/a.wav").exists());
+    });
+}
+
+#[test]
+fn a_move_across_disks_copies_everything_before_the_source_goes() {
+    let dir = TestDir::new("copy_then_delete");
+    instrument(&dir.join("from"), 0.5);
+    let (from, to): (PathBuf, PathBuf) = (dir.join("from"), dir.join("to"));
+    std::fs::create_dir(&to).unwrap();
+    let copy = |from: &Path, to: &Path| crate::platform::fs::copy_then_delete(from, to);
+    assert!(copy(&from, &to).is_err() && from.exists() && to.exists());
+    std::fs::remove_dir(&to).unwrap();
+    let size = std::fs::metadata(from.join("Samples/a.wav")).unwrap().len();
+    copy(&from, &to).unwrap();
+    assert!(!from.exists());
+    let moved = std::fs::metadata(to.join("Samples/a.wav")).unwrap().len();
+    assert_eq!(moved, size);
+}

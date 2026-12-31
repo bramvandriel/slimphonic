@@ -251,6 +251,49 @@ pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// Moves a file or folder, to another disk too. `to` must not exist.
+pub(crate) fn move_path(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_when_free(from, to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_then_delete(from, to),
+        done => done,
+    }
+}
+
+/// A move where no rename reaches: copies, checks every file's size, and only then removes
+/// `from`. A failed copy leaves `from` alone and takes its own half away.
+pub(crate) fn copy_then_delete(from: &Path, to: &Path) -> io::Result<()> {
+    fn copy(from: &Path, to: &Path) -> io::Result<()> {
+        if !from.is_dir() {
+            if std::fs::copy(from, to)? != from.metadata()?.len() {
+                return Err(io::Error::other("the copy is not the size of the original"));
+            }
+            return Ok(());
+        }
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    }
+    fn remove(path: &Path) -> io::Result<()> {
+        if path.symlink_metadata()?.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        }
+    }
+    // Checked first, so the clean-up below never takes something that was there before.
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if let Err(e) = copy(from, to) {
+        remove(to).ok();
+        return Err(e);
+    }
+    remove(from)
+}
+
 /// Flushes a finished file to disk. Linux syncs through a read-only open, so a copy that kept
 /// a read-only source's mode still syncs.
 #[cfg(not(windows))]

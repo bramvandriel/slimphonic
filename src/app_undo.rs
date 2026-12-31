@@ -171,10 +171,17 @@ pub(crate) struct AppSnapshot {
     /// restores (empty in every other checkpoint): written as user edits, and the
     /// values they replaced go to the reverse step (`restore_params`).
     params: Vec<(crate::parameters::ParameterId, f32)>,
-    /// A sample file or folder rename on disk, `(from, to)`: crossing this checkpoint, in
-    /// either direction, moves `from` to `to` first (`move_on_disk`). The other checkpoints
-    /// name files as they stand, so none is rewritten.
-    disk_move: Option<(PathBuf, PathBuf)>,
+    /// What crossing this checkpoint, in either direction, first does on disk
+    /// (`move_on_disk`). The other checkpoints name files as they stand, so none is rewritten.
+    disk_step: Option<DiskStep>,
+}
+
+/// One undoable change to the Browser's files and folders, as the step that reverses it.
+enum DiskStep {
+    Move(PathBuf, PathBuf),
+    MakeFolder(PathBuf),
+    /// Only while it is still empty.
+    RemoveFolder(PathBuf),
 }
 
 /// The project-wide values that have no track to live on. Master volume and pan travel
@@ -606,7 +613,7 @@ impl SlimphonicApp {
             song: self.song_settings(),
             parked_samples: self.save.parked_samples.clone(),
             params: Vec::new(),
-            disk_move: None,
+            disk_step: None,
         }
     }
 
@@ -1674,8 +1681,31 @@ impl SlimphonicApp {
         current: &mut AppSnapshot,
     ) -> Result<(), bool> {
         use crate::platform::trash;
-        let Some((from, to)) = &snapshot.disk_move else {
-            return Ok(());
+        let (from, to) = match &snapshot.disk_step {
+            None => return Ok(()),
+            Some(DiskStep::Move(from, to)) => (from, to),
+            Some(DiskStep::MakeFolder(dir)) => {
+                if let Err(e) = std::fs::create_dir(dir) {
+                    let dir = dir.display();
+                    self.status.error(format!(
+                        "Can't make {dir} again: {e}. Undo history cleared."
+                    ));
+                    return Err(true);
+                }
+                current.disk_step = Some(DiskStep::RemoveFolder(dir.clone()));
+                self.sample_dir_cache.clear();
+                return Ok(());
+            }
+            Some(DiskStep::RemoveFolder(dir)) => {
+                if let Err(e) = std::fs::remove_dir(dir) {
+                    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                    self.status.warn(format!("{name} is not removed: {e}"));
+                    return Err(false);
+                }
+                current.disk_step = Some(DiskStep::MakeFolder(dir.clone()));
+                self.sample_dir_cache.clear();
+                return Ok(());
+            }
         };
         if trash::is_in_wastebasket(from) && from.symlink_metadata().is_err() {
             let name = to.file_name().unwrap_or_default().to_string_lossy();
@@ -1704,7 +1734,7 @@ impl SlimphonicApp {
             // `rename` would silently replace a file on Linux.
             Err(format!("{} already exists", to.display()))
         } else {
-            std::fs::rename(from, to)
+            crate::platform::fs::move_path(from, to)
                 .map(|()| to.clone())
                 .map_err(|e| e.to_string())
         };
@@ -1722,7 +1752,7 @@ impl SlimphonicApp {
                 return Err(true);
             }
         };
-        current.disk_move = Some((to.clone(), from.clone()));
+        current.disk_step = Some(DiskStep::Move(to.clone(), from.clone()));
         trash::release(from);
         self.follow_sample_move(from, &to);
         if let Some(next) = neighbour {
@@ -1733,16 +1763,26 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// Renames `old` to `new` on disk as an undo step of its own: undo moves it back, redo
-    /// forward (`move_on_disk`). The caller has checked `new` is free; the links are its to
-    /// update afterwards.
+    /// Makes the folder `dir` as an undo step of its own: undo removes it while it is empty.
+    pub(crate) fn make_folder_with_undo(&mut self, dir: &Path) -> Result<(), String> {
+        let mut snapshot = self.snapshot_tracks();
+        std::fs::create_dir(dir).map_err(|e| e.to_string())?;
+        snapshot.disk_step = Some(DiskStep::RemoveFolder(dir.to_path_buf()));
+        self.push_app_undo_snapshot(snapshot);
+        self.sample_dir_cache.clear();
+        Ok(())
+    }
+
+    /// Renames or moves `old` to `new` on disk as an undo step of its own: undo moves it back,
+    /// redo forward (`move_on_disk`). The caller has checked `new` is free; the links are its
+    /// to update afterwards.
     pub(crate) fn rename_on_disk_with_undo(
         &mut self,
         old: &Path,
         new: &Path,
     ) -> Result<(), String> {
         self.move_on_disk_with_undo(old, || {
-            std::fs::rename(old, new).map_err(|e| e.to_string())?;
+            crate::platform::fs::move_path(old, new).map_err(|e| e.to_string())?;
             Ok(new.to_path_buf())
         })
     }
@@ -1754,7 +1794,7 @@ impl SlimphonicApp {
         mv: impl FnOnce() -> Result<PathBuf, E>,
     ) -> Result<(), E> {
         let mut snapshot = self.snapshot_tracks();
-        snapshot.disk_move = Some((mv()?, old.to_path_buf()));
+        snapshot.disk_step = Some(DiskStep::Move(mv()?, old.to_path_buf()));
         self.push_app_undo_snapshot(snapshot);
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();

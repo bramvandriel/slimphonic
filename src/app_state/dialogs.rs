@@ -26,6 +26,8 @@ pub(crate) struct Dialogs {
     /// The sample file no wastebasket can take, waiting on "Delete for good?"
     /// (`draw_delete_for_good_question`).
     pub(crate) delete_for_good: Option<std::path::PathBuf>,
+    /// The Samples folder waiting on "Delete folder?", with the files in it.
+    pub(crate) delete_folder: Option<(std::path::PathBuf, usize)>,
     /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
     pub(crate) clip_menu: Option<ui::tracks::ClipMenu>,
     /// The open Sample editor window (`ui/tracks/sample_editor_window.rs`).
@@ -115,6 +117,7 @@ impl Dialogs {
             pending_feedback_confirm: None,
             pending_delete: None,
             delete_for_good: None,
+            delete_folder: None,
             clip_menu: None,
             sample_editor: None,
             lane_menu: None,

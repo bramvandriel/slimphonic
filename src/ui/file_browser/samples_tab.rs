@@ -150,7 +150,11 @@ impl SlimphonicApp {
                                     "browser.sample_library",
                                     &[("path", &root.display()), ("rename", &rename_hint())],
                                 ));
+                                self.drop_into_folder(ui, header.rect, &root);
                                 header.context_menu_until_closed(|ui| {
+                                    if self.new_folder_entry(ui, &root) {
+                                        self.set_sample_dir_open(ui.ctx(), &root, true);
+                                    }
                                     // not a pill: menu entry
                                     if ui.button("Rename").clicked() {
                                         self.renames

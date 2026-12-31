@@ -69,6 +69,7 @@ mod app_presence_tests;
 mod app_project_io;
 mod app_routing;
 mod app_rt_raise;
+mod app_sample_folders;
 mod app_samples;
 #[cfg(test)]
 mod app_save_undo_tests;
@@ -673,6 +674,8 @@ enum DragPayload {
     Wav(PathBuf),
     /// An `.sfz` row of the Samples tab: makes a track of its own where it is let go.
     SoundFont(PathBuf),
+    /// A folder row of the Samples tab, to drop on another folder there.
+    SampleFolder(PathBuf),
     /// A cable pulled from a track's routing endpoint; carries the source
     /// id since a reorder can happen mid-drag.
     RouteConnection {
@@ -737,6 +740,7 @@ impl SlimphonicApp {
         match payload {
             DragPayload::Wav(wav) => (icons::SAMPLE, sample_name(wav)),
             DragPayload::SoundFont(path) => (icons::SOUND_FONT, sample_name(path)),
+            DragPayload::SampleFolder(path) => (icons::FOLD_CLOSED, sample_name(path)),
             DragPayload::Instance {
                 kind: ClipKind::Midi,
                 ..
@@ -2535,6 +2539,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_take_over_question(ctx);
         self.draw_diverged_leave_question(ctx);
         self.draw_delete_for_good_question(ctx);
+        self.draw_delete_folder_question(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status.error(notice);
         }

@@ -389,13 +389,16 @@ impl SlimphonicApp {
                         &lead,
                         icons::PaintedIcon::Folder,
                         &name,
-                        egui::Sense::click(),
+                        egui::Sense::click_and_drag(),
                     )
                     .on_hover_text(texts::fill(
                         "browser.sample_folder",
                         &[("name", &name), ("rename", &rename_hint())],
                     ))
                 });
+                if row_drag_started(&response) {
+                    self.dragging = Some(DragPayload::SampleFolder(child.clone()));
+                }
                 if rename_click(ui, ListClick::of(&response), &response) {
                     self.renames
                         .sample_rename
@@ -409,6 +412,9 @@ impl SlimphonicApp {
                     }
                 }
                 response.context_menu_until_closed(|ui| {
+                    if self.new_folder_entry(ui, child) {
+                        expanded.insert(child.clone());
+                    }
                     // not a pill: menu entry
                     if ui.button("Rename").clicked() {
                         self.renames
@@ -416,10 +422,22 @@ impl SlimphonicApp {
                             .start(child.clone(), name.clone());
                         ui.close();
                     }
+                    // not a pill: menu entry
+                    if ui.button("Delete").clicked() {
+                        match self.refuse_folder_delete(child) {
+                            Ok(count) => self.dialogs.delete_folder = Some((child.clone(), count)),
+                            Err(e) => self.status.error(e),
+                        }
+                        ui.close();
+                    }
                     open_folder_entry(ui, child, &mut self.status);
                 });
                 response
             });
+            if let Some((from, to)) = self.drop_into_folder(ui, row.response.rect, child) {
+                // This library's open folders are out of `self` during the walk.
+                remap_paths_under(expanded, &from, &to);
+            }
             // Keyboard Up/Down pulls the new selection into view — only if
             // it isn't already (`None`): recentering on every step moved the
             // whole list under the cursor each keypress.
@@ -473,6 +491,62 @@ impl SlimphonicApp {
                 order.push(NavRow::new(preset.clone(), depth + 2, None));
                 let indent = indent + INDENT_PX;
                 self.draw_sample_file_row(ui, preset, indent, &name, &name, None, scroll);
+            }
+        }
+    }
+
+    /// The "New folder" entry of a folder's or library heading's menu; whether it made one, so
+    /// the caller opens `parent` to show its name field.
+    pub(super) fn new_folder_entry(&mut self, ui: &mut egui::Ui, parent: &Path) -> bool {
+        // not a pill: menu entry
+        if !ui.button("New folder").clicked() {
+            return false;
+        }
+        ui.close();
+        let made = self.new_sample_folder(parent);
+        made.map_err(|e| self.status.error(e)).is_ok()
+    }
+
+    /// `rect`, a folder row or a library's heading, as where a dragged row of this tab is let
+    /// go: it lights while the pointer holds one over it. Where the file or folder was and is
+    /// once it moved.
+    pub(super) fn drop_into_folder(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        folder: &Path,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let source = match &self.dragging {
+            Some(
+                DragPayload::Wav(path)
+                | DragPayload::SoundFont(path)
+                | DragPayload::SampleFolder(path),
+            ) => path.clone(),
+            _ => return None,
+        };
+        let (at, released) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_released()));
+        let over = at.is_some_and(|p| rect.intersect(ui.clip_rect()).contains(p));
+        // Its own place takes nothing, nor does a row for a file outside every tree (a
+        // Project row is a clip of the song's).
+        let own = source == folder || source.parent() == Some(folder);
+        if !over || own || self.with_sample_tree(&source, |_, _| ()).is_none() {
+            return None;
+        }
+        let stroke = egui::Stroke::new(
+            crate::theme::BORDER_WIDTH,
+            ui.visuals().selection.stroke.color,
+        );
+        ui.painter()
+            .rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+        if !released {
+            return None;
+        }
+        self.dragging = None;
+        match self.move_sample(&source, folder) {
+            Ok(new) => Some((source, new)),
+            Err(e) => {
+                self.status.error(e);
+                None
             }
         }
     }
