@@ -46,8 +46,8 @@ fn state_of(path: &Path) -> Vec<u8> {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
     bytes.extend_from_slice(path.as_bytes());
-    // No fingerprint, name, size, source, values or controller names.
-    bytes.extend_from_slice(&[0; 28]);
+    // No preset, fingerprint, name, size, source, values or controller names.
+    bytes.extend_from_slice(&[0; 32]);
     bytes
 }
 
@@ -531,6 +531,29 @@ fn a_pick_is_never_known_by_the_old_files_name_and_by_its_own_once_read() {
     let saved = plugin.save().expect("save");
     let named = b"\x05\0\0\0other";
     assert!(saved.windows(named.len()).any(|w| w == named));
+}
+
+#[test]
+fn an_sf2_loads_the_preset_asked_for_and_its_state_keeps_the_number() {
+    let dir = TestDir::new("soundfont-sf2");
+    let path = dir.file("two.sf2", sf2::fixture::font().bytes());
+    let name = CString::new(path.to_str().expect("a UTF-8 test path")).expect("no NUL");
+    // "Keys" is bank 0 program 5 and reads four sounds, "Drums" bank 128 one; 0 is the first.
+    for (preset, sounds) in [(128 << 16, 1), (5, 4), (0, 4)] {
+        let plugin = new();
+        assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), preset) });
+        wait(&plugin);
+        assert_eq!(status(&plugin).memory, sounds * 200, "{preset}");
+        plugin.restart();
+        let saved = plugin.save().expect("save");
+        let reopened = with_state(&saved);
+        assert_eq!(status(&reopened).memory, sounds * 200, "{preset}: reopened");
+        assert_eq!(reopened.save().expect("save"), saved, "{preset}");
+    }
+    let plugin = new();
+    assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), 6) });
+    wait(&plugin);
+    assert!(text(&status(&plugin).error).contains("no such preset"));
 }
 
 #[test]

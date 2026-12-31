@@ -932,7 +932,7 @@ impl SlimphonicApp {
             Ok(sound) => self.play_preview(&sound),
             Err(why) => {
                 self.stop_sample_preview();
-                let file = crate::plugin_file_drop::file_name(path);
+                let file = crate::file_kind::sound_font_name(path);
                 self.status
                     .warn(format!("{file} could not be played: {why}"));
             }

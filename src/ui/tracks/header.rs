@@ -768,12 +768,18 @@ fn sound_font_entries(
     };
     let path = crate::soundfont::sound_font_of(track);
     ui.separator();
+    // The Drum Kit plays no `.sf2`.
+    let sf2 = (path.as_deref()).is_some_and(|p| {
+        crate::file_kind::has_extension(crate::file_kind::sound_font_file(p), &["sf2"])
+    });
+    let can = path.is_some() && !(player && sf2);
+    let why = match sf2 {
+        true => "soundfont.kit_plays_sfz",
+        false => "soundfont.no_file",
+    };
     // not a pill: menu entry
-    let entry = ui.add_enabled(path.is_some(), egui::Button::new(texts::text(other)));
-    if entry
-        .on_disabled_hover_text(texts::text("soundfont.no_file"))
-        .clicked()
-    {
+    let entry = ui.add_enabled(can, egui::Button::new(texts::text(other)));
+    if entry.on_disabled_hover_text(texts::text(why)).clicked() {
         *action = Some((track.id, TrackEntry::OpenIn));
         ui.close();
     }

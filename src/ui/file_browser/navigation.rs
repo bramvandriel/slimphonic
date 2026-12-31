@@ -98,16 +98,31 @@ pub(crate) struct NavRow<K> {
     pub(crate) key: K,
     depth: usize,
     open: Option<bool>,
+    /// A file that unfolds: Left and Right fold it, Enter acts on it.
+    file: bool,
 }
 
 impl<K> NavRow<K> {
     /// `open`: `None` for a leaf, a folder's state otherwise.
     pub(crate) fn new(key: K, depth: usize, open: Option<bool>) -> Self {
-        Self { key, depth, open }
+        Self {
+            key,
+            depth,
+            open,
+            file: false,
+        }
+    }
+
+    /// A file with rows of its own below it (an `.sf2` and its presets).
+    pub(crate) fn unfolding(key: K, depth: usize, open: bool) -> Self {
+        Self {
+            file: true,
+            ..Self::new(key, depth, Some(open))
+        }
     }
 
     pub(crate) fn is_folder(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() && !self.file
     }
 }
 
@@ -168,7 +183,7 @@ pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
                     .get(i + 1)
                     .filter(|n| n.depth > row.depth)
                     .map(|_| i + 1);
-                let set_open = if out.enter {
+                let set_open = if out.enter && !row.file {
                     Some(!open)
                 } else if right && !open {
                     Some(true)
@@ -181,7 +196,7 @@ pub(super) fn handle_tree_navigation<K: PartialEq + Clone>(
                 } else if left && !open {
                     goto = parent;
                 }
-                out.enter = false;
+                out.enter &= row.file;
             }
             None if left => goto = parent,
             None => {}

@@ -1900,7 +1900,10 @@ PCM), and VST3 has no such mechanism. A SoundFont is one item of `samples/`
 (`soundfont_item.rs`): a state that names an `.sfz` gets a folder
 `samples/<name>-<hash8>/` (hash8 of `sfz::needs`' fingerprint) with the
 `.sfz`, its includes and every sound at their places below the instrument's top
-folder, plus `source.json`; written beside its place and renamed, reused only
+folder, plus `source.json` (an `.sf2` is such a folder with the one file, its
+fingerprint the SHA-256 of its length and tables, `Sf2::fingerprint`, so no load
+reads the sounds for it; the player's state keeps the preset as bank and program);
+written beside its place and renamed, reused only
 when every file holds the same bytes. Under Collect one up to 20 MB
 (`COLLECT_LIMIT`) is copied, a larger one stays a reference unless its
 fingerprint is in `song.json`'s `collect_anyway`; Keep references copies

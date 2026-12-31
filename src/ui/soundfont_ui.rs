@@ -26,7 +26,7 @@ use super::widgets::{
 };
 use crate::app_online_libraries::format_size;
 use crate::effects::{self, find_control};
-use crate::file_kind::is_sound_font;
+use crate::file_kind::{is_sound_font, sf2_preset, sound_font_file};
 use crate::soundfont::{self, SoundfontInfo};
 use crate::texts;
 use crate::InstrumentHandle;
@@ -329,7 +329,9 @@ fn picked_id(track: &crate::audio::TrackHandle) -> egui::Id {
 /// The licence and maker the `source.json` beside `path` states.
 fn credit(path: &Path) -> [Option<String>; 2] {
     use std::io::Read;
-    let file = path.parent().map(|dir| dir.join("source.json"));
+    let file = sound_font_file(path)
+        .parent()
+        .map(|dir| dir.join("source.json"));
     let mut text = String::new();
     let read = file.and_then(|file| std::fs::File::open(file).ok());
     // Foreign text: only its first part, and only two strings of it.
@@ -340,13 +342,14 @@ fn credit(path: &Path) -> [Option<String>; 2] {
     ["licence", "maker"].map(|key| json[key].as_str().map(str::to_string))
 }
 
-/// "33.0 MB · CC0".
+/// "33.0 MB · CC0"; for a preset of an `.sf2` the file's name first.
 fn size_line(path: &Path) -> String {
+    let file = sf2_preset(path).and_then(|(file, _)| file_name(file));
     let size = read_sound_font(path)
         .ok()
         .map(|font| format_size(font.size));
     let [licence, _] = credit(path);
-    let parts: Vec<String> = size.into_iter().chain(licence).collect();
+    let parts: Vec<String> = file.into_iter().chain(size).chain(licence).collect();
     parts.join(" · ")
 }
 
@@ -413,6 +416,7 @@ impl SoundfontSource<'_> {
         let Some(host) = self.target.host else {
             return;
         };
+        let path = &super::first_preset(path);
         let name = file_name(path).unwrap_or_default();
         let before = host.bar_snapshot();
         let loaded = read_sound_font(path)
@@ -466,7 +470,7 @@ impl PickerSource for SoundfontSource<'_> {
     }
 
     fn file_test(&self) -> FileTest {
-        sound_font_test(&self.target)
+        sound_font_test(&self.target, is_sound_font)
     }
 
     /// The User folder, which is always listed.
@@ -533,7 +537,8 @@ impl PickerSource for SoundfontSource<'_> {
         let [licence, maker] = credit(path);
         rows.extend(licence.map(|licence| ("Licence", licence)));
         rows.extend(maker.map(|maker| ("Maker", maker)));
-        let folder = path.parent().unwrap_or(path).display().to_string();
+        let file = sound_font_file(path);
+        let folder = file.parent().unwrap_or(file).display().to_string();
         Details {
             rows,
             more: More::RowHover(folder),

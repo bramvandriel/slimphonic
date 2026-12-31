@@ -34,11 +34,11 @@ fn instrument(dir: &Path, level: f32) -> PathBuf {
 fn add_player(app: &mut SlimphonicApp, sfz: &Path) -> usize {
     let path = sfz.to_str().unwrap();
     let mut state = Vec::new();
-    for word in [0x5446_5353, 2, path.len() as u32] {
+    for word in [0x5446_5353, 3, path.len() as u32] {
         state.extend_from_slice(&u32::to_le_bytes(word));
     }
     state.extend_from_slice(path.as_bytes());
-    state.extend_from_slice(&[0; 28]);
+    state.extend_from_slice(&[0; 32]);
     let clap = crate::plugin_library::bundled_clap("slimphonic_soundfont", "soundfont.clap");
     let idx = app.add_track_with_clap_plugin(&clap, PLAYER_ID, "Player");
     let loaded = app.load_instrument_onto_track(

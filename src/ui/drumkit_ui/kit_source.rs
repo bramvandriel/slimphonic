@@ -14,7 +14,7 @@ use super::super::preset_ui::{
     library_places, own_places, sample_libraries, show_loaded, sound_font_test, PresetTarget,
 };
 use super::{run_kit_work, KitWindow, KitWork};
-use crate::file_kind::FileKind;
+use crate::file_kind::{has_extension, FileKind};
 use crate::ui::icons;
 
 pub(crate) struct KitSource<'a> {
@@ -52,7 +52,7 @@ impl PickerSource for KitSource<'_> {
 
     /// Kits are listed by their `.sfz`: an `.idf` cannot load without one.
     fn file_test(&self) -> FileTest {
-        sound_font_test(&self.target)
+        sound_font_test(&self.target, |path| has_extension(path, &["sfz"]))
     }
 
     fn start_dir(&self) -> PathBuf {

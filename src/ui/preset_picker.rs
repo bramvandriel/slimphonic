@@ -10,14 +10,15 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use super::file_browser::{
-    cached_listing, dir_up_header, forget_dir_entries, selectable_row, truncating_label,
-    BrowserKeys, FileTest, SampleSearch, SearchResult, TreeNav,
+    cached_listing, dir_up_header, forget_dir_entries, selectable_row, sf2_presets,
+    truncating_label, BrowserKeys, FileTest, SampleSearch, SearchResult, TreeNav,
 };
 use super::icons;
 use super::library_dialog::{self, LibraryDialog, LibraryEdit};
 use super::list_click::{list_click, ListClick};
 use super::preset_ui::{loaded_path, PresetTarget};
 use super::widgets::{dialog_popup_with, filter_field, icon_label, pill_button, CalloutKind};
+use crate::file_kind::has_extension;
 use crate::lock::LockIgnorePoison;
 use crate::{natural_order, presets};
 
@@ -152,7 +153,8 @@ fn keep(ui: &egui::Ui, last_id: egui::Id, state: State) {
 fn home_dir(source: &dyn PickerSource) -> PathBuf {
     loaded_path(source.target())
         .and_then(|path| path.parent().map(Path::to_path_buf))
-        .filter(|dir| dir.is_dir())
+        // An `.sf2` holding the loaded preset counts as its folder.
+        .filter(|dir| dir.exists())
         .unwrap_or_else(|| source.start_dir())
 }
 
@@ -208,17 +210,24 @@ fn listing(
     filter: &str,
 ) -> Listing {
     let mut folders = Vec::new();
+    let is_sf2 = |path: &Path| has_extension(path, &["sf2"]);
     if filter.is_empty() {
         let mut files = Vec::new();
+        // An `.sf2` opens like a folder of its presets, by bank and number.
+        if is_sf2(dir) && !dir.is_dir() {
+            files = sf2_presets(dir).to_vec();
+        }
         for (path, is_dir) in cached_listing(ui, dir).iter() {
-            if *is_dir {
+            if *is_dir || (is_sf2(path) && search.takes(path)) {
                 folders.push(path.clone());
             } else if search.takes(path) && !search.is_fragment(path) {
                 files.push(path.clone());
             }
         }
         natural_order::sort_paths(&mut folders);
-        natural_order::sort_paths(&mut files);
+        if !is_sf2(dir) || dir.is_dir() {
+            natural_order::sort_paths(&mut files);
+        }
         let files = files.into_iter().map(|file| (file, None)).collect();
         return Listing { folders, files };
     }

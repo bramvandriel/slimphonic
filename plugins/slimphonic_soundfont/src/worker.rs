@@ -53,8 +53,9 @@ impl Loader {
         lock(&self.job)
     }
 
-    /// Main thread: loads `path`, cancelling the load before it.
-    pub(crate) fn start(self: &Arc<Self>, path: String, host: *const ClapHost) {
+    /// Main thread: loads `path` (of an `.sf2`, the preset of number `preset`), cancelling
+    /// the load before it.
+    pub(crate) fn start(self: &Arc<Self>, path: String, preset: u32, host: *const ClapHost) {
         let job = Job::default();
         let (cancel, progress) = (job.cancel.clone(), job.progress.clone());
         std::mem::replace(&mut *self.job(), job)
@@ -71,7 +72,8 @@ impl Loader {
             let result = if path.is_empty() {
                 Ok((None, Description::default()))
             } else {
-                std::panic::catch_unwind(|| load::load(Path::new(&path), &cancel, &progress))
+                let path = Path::new(&path);
+                std::panic::catch_unwind(|| load::load(path, preset, &cancel, &progress))
                     .unwrap_or_else(|_| Err("the loader failed".into()))
                     .map(|(engine, found)| (Some(engine), found))
             };

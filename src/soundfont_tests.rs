@@ -3,6 +3,7 @@
 use super::*;
 use crate::app_ab_tests::app_with_engine;
 use crate::audio_backend::fake::FakeDriver;
+use crate::file_kind::preset_path;
 use crate::param_undo::StateAccess;
 use crate::plugin_source::PluginSource;
 use crate::ui::effects_ui::InstrumentPresetHost;
@@ -403,6 +404,50 @@ fn files_from_the_system_land_as_the_browsers_do_and_several_make_a_track_each()
     assert_eq!(holds(&app, idx).1, Some(kit.clone()), "not the row's");
     assert_eq!(holds(&app, 1).1, Some(melody));
     assert_eq!(holds(&app, 2), (crate::BUNDLED_DRUMKIT_ID, Some(kit)));
+}
+
+#[test]
+fn an_sf2_lands_as_its_first_preset_and_a_song_keeps_the_one_picked() {
+    let (mut app, mut driver, dir, _) = app_with_player();
+    let file = dir.file("Two.sf2", sf2::fixture::font().bytes());
+    let preset = |name: &str, number| preset_path(&file, name, number);
+    let (keys, drums) = (preset("Keys", 5), preset("Drums", 128 << 16));
+    assert_eq!(
+        *crate::ui::sf2_presets(&file),
+        [keys.clone(), drums.clone()]
+    );
+    let audio =
+        crate::audio::load_audio_file_resampled_reporting(&drums, 48_000, &mut Default::default());
+    assert!(
+        audio.expect("plays").frames > 0,
+        "the preset's sound is the preview"
+    );
+
+    app.drop_sound_font(&file, None);
+    assert_eq!(app.tracks.len(), 2);
+    assert_eq!(
+        holds(&app, 1),
+        (crate::BUNDLED_SOUNDFONT_ID, Some(keys.clone()))
+    );
+    assert_eq!(app.tracks[1].name, "Keys");
+    settle(&mut app, &mut driver, 1, |i| i.path == keys);
+
+    load(&app.tracks[1].track, &drums).expect("asked");
+    settle(&mut app, &mut driver, 1, |i| i.path == drums);
+    app.save.samples = crate::project::SamplesChoice::Collect;
+    let song = dir.join("song");
+    app.save_project_as_into(song.clone(), None, Some("song"))
+        .expect("saved");
+    std::fs::remove_file(&file).expect("the original is gone");
+    assert!(app.open_project_reporting(song.clone()), "opened");
+    let heard = settle(&mut app, &mut driver, 1, |i| i.memory > 0);
+    assert!(heard.error.is_none(), "{:?}", heard.error);
+    assert!(
+        heard.path.starts_with(crate::project::samples_dir(&song)),
+        "{:?}",
+        heard.path
+    );
+    assert_eq!(heard.path.file_name(), drums.file_name(), "the same preset");
 }
 
 #[test]

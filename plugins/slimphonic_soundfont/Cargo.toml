@@ -17,6 +17,7 @@ clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }
 region_engine = { path = "../../crates/region_engine" }
 rt_handoff = { path = "../../crates/rt_handoff" }
+sf2 = { path = "../../crates/sf2" }
 sfz = { path = "../../crates/sfz" }
 wav_meta = { path = "../../crates/wav_meta" }
 xorshift = { path = "../../crates/xorshift" }
@@ -24,6 +25,7 @@ xorshift = { path = "../../crates/xorshift" }
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
+sf2 = { path = "../../crates/sf2", features = ["fixture"] }
 test_tmp = { path = "../../crates/test_tmp" }
 wav_writer = { path = "../../crates/wav_writer" }
 

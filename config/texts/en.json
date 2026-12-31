@@ -1051,6 +1051,7 @@
     "add_as_kit": "Add as Drum Kit",
     "add_as_player": "Add as SoundFont Player",
     "no_file": "No SoundFont file to open",
+    "kit_plays_sfz": "The Drum Kit plays SFZ files only",
     "collect_anyway": "Collect anyway ({size})",
     "unused": "Not used by this SoundFont",
     "fragment": "{file} is a part of {other}, not an instrument of its own"

@@ -1482,12 +1482,12 @@ mod soundfont_hosting_tests {
         let path = b"/no/such/instrument.sfz";
         let name = b"Vibrato";
         let mut state = Vec::new();
-        for word in [0x5446_5353u32, 2, path.len() as u32] {
+        for word in [0x5446_5353u32, 3, path.len() as u32] {
             state.extend_from_slice(&word.to_le_bytes());
         }
         state.extend_from_slice(path);
-        // No fingerprint, name, size (two words), source or values; one name: CC 21.
-        for word in [0u32, 0, 0, 0, 0, 0, 1, 21, name.len() as u32] {
+        // No preset, fingerprint, name, size (two words), source or values; one name: CC 21.
+        for word in [0u32, 0, 0, 0, 0, 0, 0, 1, 21, name.len() as u32] {
             state.extend_from_slice(&word.to_le_bytes());
         }
         state.extend_from_slice(name);

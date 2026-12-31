@@ -3,8 +3,11 @@
 
 use super::super::library_dialog::LibraryEdit;
 use super::sample_search::{SampleSearch, SearchHit, SearchResult};
+use super::sound_fonts::sf2_presets;
 use super::*;
-use crate::file_kind::is_sound_font;
+use crate::file_kind::{
+    has_extension, is_sound_font, sf2_preset, sound_font_file, sound_font_name,
+};
 use crate::polled_cache::{read_dir_entries, PolledCache};
 use crate::ui::widgets::icon_label_after;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -281,7 +284,8 @@ impl SlimphonicApp {
         );
         let Some(first) = hits.first() else { return };
         let top = ui.cursor().top();
-        self.draw_sample_file_row(ui, &first.path, 0.0, &first.display, &first.display, false);
+        let text = &first.display;
+        self.draw_sample_file_row(ui, &first.path, 0.0, text, text, None, false);
         let row_height = (ui.cursor().top() - top).max(1.0);
         let gap = |ui: &mut egui::Ui, rows: usize| {
             if rows > 0 {
@@ -294,7 +298,8 @@ impl SlimphonicApp {
         let start = (((clip.top() - top) / row_height).floor().max(1.0) as usize).min(end);
         gap(ui, start - 1);
         for hit in &hits[start..end] {
-            self.draw_sample_file_row(ui, &hit.path, 0.0, &hit.display, &hit.display, false);
+            let text = &hit.display;
+            self.draw_sample_file_row(ui, &hit.path, 0.0, text, text, None, false);
         }
         gap(ui, hits.len() - end.max(start));
         if scroll_to_selection {
@@ -446,13 +451,36 @@ impl SlimphonicApp {
                 texts::text("browser.sample_file.select"),
                 texts::fill("browser.sample_file.drag", &[("rename", &rename_hint())])
             );
-            order.push(NavRow::new(wav.clone(), depth + 1, None));
-            self.draw_sample_file_row(ui, wav, indent, &name, &hover, scroll_to_selection);
+            // An `.sf2` unfolds to its presets.
+            let open = has_extension(wav, &["sf2"]).then(|| expanded.contains(wav));
+            order.push(match open {
+                Some(open) => NavRow::unfolding(wav.clone(), depth + 1, open),
+                None => NavRow::new(wav.clone(), depth + 1, None),
+            });
+            let scroll = scroll_to_selection;
+            if self.draw_sample_file_row(ui, wav, indent, &name, &hover, open, scroll) {
+                if expanded.contains(wav) {
+                    expanded.remove(wav);
+                } else {
+                    expanded.insert(wav.clone());
+                }
+            }
+            if open != Some(true) {
+                continue;
+            }
+            for preset in sf2_presets(wav).iter() {
+                let name = sound_font_name(preset);
+                order.push(NavRow::new(preset.clone(), depth + 2, None));
+                let indent = indent + INDENT_PX;
+                self.draw_sample_file_row(ui, preset, indent, &name, &name, None, scroll);
+            }
         }
     }
 
     /// One sample-file row, shared by the tree (bare filename, indented)
-    /// and search mode (path relative to the root, flat).
+    /// and search mode (path relative to the root, flat). `open` is the fold of an `.sf2` row
+    /// in the tree; whether its arrow was clicked.
+    #[allow(clippy::too_many_arguments)]
     fn draw_sample_file_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -460,10 +488,22 @@ impl SlimphonicApp {
         indent: f32,
         display: &str,
         hover_text: &str,
+        open: Option<bool>,
         scroll_to_selection: bool,
-    ) {
+    ) -> bool {
+        let mut fold = false;
         ui.horizontal(|ui| {
             ui.add_space(indent);
+            if let Some(open) = open {
+                let arrow = if open {
+                    icons::FOLD_OPEN
+                } else {
+                    icons::FOLD_CLOSED
+                };
+                let arrow = egui::Label::new(arrow).sense(egui::Sense::click());
+                fold = ui.add(arrow).clicked();
+            }
+            let preset = sf2_preset(wav);
             if self.renames.sample_rename.target().map(PathBuf::as_path) == Some(wav) {
                 let event = self.renames.sample_rename.show(ui, |ui, edit| {
                     ui.add_sized([ui.available_width(), 20.0], edit)
@@ -488,8 +528,9 @@ impl SlimphonicApp {
             let facts = sound_font
                 .then(|| self.sample_dir_cache.search.sound_font(wav))
                 .flatten();
+            let file = sound_font_file(wav);
             let (glyph, hover) = if sound_font {
-                let folder = wav.parent().unwrap_or(wav).display();
+                let folder = file.parent().unwrap_or(file).display();
                 let mut hover = format!("{name}\n{folder}");
                 if let Some(facts) = facts {
                     let plural = if facts.sounds == 1 { "" } else { "s" };
@@ -532,7 +573,8 @@ impl SlimphonicApp {
                 self.stop_sample_preview();
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
-            if rename_click(ui, click, &response) {
+            // A preset is no file of its own to rename.
+            if preset.is_none() && rename_click(ui, click, &response) {
                 self.renames
                     .sample_rename
                     .start(wav.to_path_buf(), name.clone());
@@ -545,7 +587,7 @@ impl SlimphonicApp {
             }
             response.context_menu_until_closed(|ui| {
                 // not a pill: menu entry
-                if ui.button("Rename").clicked() {
+                if preset.is_none() && ui.button("Rename").clicked() {
                     self.renames
                         .sample_rename
                         .start(wav.to_path_buf(), name.clone());
@@ -553,12 +595,14 @@ impl SlimphonicApp {
                 }
                 // No Delete for an instrument: it would leave its sounds behind unsaid.
                 if sound_font {
+                    // The Drum Kit plays `.sfz` files only.
+                    let kit_too = has_extension(wav, &["sfz"]);
                     for (kit, key) in [
                         (true, "soundfont.add_as_kit"),
                         (false, "soundfont.add_as_player"),
                     ] {
                         // not a pill: menu entry
-                        if ui.button(texts::text(key)).clicked() {
+                        if (kit_too || !kit) && ui.button(texts::text(key)).clicked() {
                             let path = wav.to_path_buf();
                             self.run_busy(move |app, _| {
                                 app.add_sound_font_track(&path, kit, None);
@@ -566,7 +610,8 @@ impl SlimphonicApp {
                             ui.close();
                         }
                     }
-                    open_folder_entry(ui, wav.parent().unwrap_or(wav), &mut self.status);
+                    let file = sound_font_file(wav);
+                    open_folder_entry(ui, file.parent().unwrap_or(file), &mut self.status);
                     return;
                 }
                 // not a pill: menu entry
@@ -578,6 +623,7 @@ impl SlimphonicApp {
                 }
             });
         });
+        fold
     }
 
     /// The question a Delete asks when no wastebasket can take the file

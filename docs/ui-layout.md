@@ -156,9 +156,13 @@ conversation, not ad hoc descriptions like "the left panel":
   Manage libraries at the left and `Gain` plus the `Preview gain` knob at the right edge (-24..0 dB,
   default -6, double-click resets, saved as `preview_gain_db` in `settings.json`, never the song: a
   Browser audition goes straight to the output, past the Master effects).
-  A **SoundFont** (`.sfz`) is a row in its folder, among the sounds, its sound folders ordinary
-  folders below it: its own icon, then at the right in weak text the size of what it needs
-  (texts and sounds); the hover gives name, folder and the number of sounds. A `.sfz` that
+  A **SoundFont** (`.sfz`, `.sf2`) is a row in its folder, among the sounds, its sound folders
+  ordinary folders below it: its own icon, then at the right in weak text the size of what it
+  needs (texts and sounds, or the `.sf2`). An `.sf2` row unfolds (its arrow, or Right) to its
+  presets by bank and number, rows that preview, drag, filter and Enter as an `.sfz` does; the
+  file's row stands for its first preset. One preset is the path
+  `<file>.sf2/<name>.<bank>-<program>` (`file_kind::preset_path`), so picker, arrows, drag, bar,
+  undo and songs carry it like a file. For an `.sfz`: the hover gives name, folder and the number of sounds. A `.sfz` that
   another file in the library includes is a fragment and is not listed, here, in search hits or
   in the preset picker. Both come from the library's index, built on its worker: until it has
   read the folder, every `.sfz` shows, without a size. A click or Up/Down plays one note through
@@ -1416,7 +1420,9 @@ pane titled with the instrument's name, the five "Shape" knobs, a row of key swi
 view, a scrollbar for more; a held pill plays its key) and the key strip, unplayable keys greyed
 and switches dark, the one in force in the accent. Empty: one line. The window follows the panel
 and grows while the picker or the Save dialog is open. Own versions are ordinary presets carrying
-the state. An automation lane or MIDI link on a controller the file does not name is grey ("Not
+the state. In the picker an `.sf2` opens like a folder of its presets; a preset's name is in the
+name box, the `.sf2`'s first in the line of info. A MIDI bank select or program change does not
+pick another preset of the file. An automation lane or MIDI link on a controller the file does not name is grey ("Not
 used by this SoundFont") and moves nothing until a file names it.
 
 ## The Chorus's panel

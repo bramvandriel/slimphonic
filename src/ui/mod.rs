@@ -81,7 +81,9 @@ mod wrapper_overlay;
 mod wummsgeber_ui;
 mod zuiver_ui;
 
-pub(crate) use file_browser::{fragment_reason, is_drum, read_sound_font};
+pub(crate) use file_browser::{
+    first_preset, fragment_reason, is_drum, read_sound_font, sf2_presets,
+};
 pub(crate) use file_browser::{
     remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache,
     SampleLibrary,

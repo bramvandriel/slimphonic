@@ -25,7 +25,6 @@ use super::icons;
 use super::library_dialog::{folder_name, LibraryEdit};
 use super::preset_picker::{self, Details, Libraries, More, PickerSource, Place};
 use super::widgets::{callout, callout_size, dialog_popup_with, CalloutKind, PILL_HEIGHT};
-use crate::file_kind::is_sound_font;
 use crate::load_safety::LoadWarnings;
 use crate::param_undo::{load_state_as_user_edit, StateAccess};
 use crate::{effects, parameters, presets, settings};
@@ -536,10 +535,10 @@ pub(super) fn sample_libraries() -> Libraries {
     }
 }
 
-/// SoundFonts beside `target`'s own presets.
-pub(super) fn sound_font_test(target: &PresetTarget<'_>) -> FileTest {
+/// The SoundFonts `takes` accepts beside `target`'s own presets.
+pub(super) fn sound_font_test(target: &PresetTarget<'_>, takes: fn(&Path) -> bool) -> FileTest {
     let preset = target.file_test();
-    Arc::new(move |path| is_sound_font(path) || preset(path))
+    Arc::new(move |path| takes(path) || preset(path))
 }
 
 /// Factory (when it exists) and the always-present User folder.

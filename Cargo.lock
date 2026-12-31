@@ -3007,6 +3007,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sf2"
+version = "0.1.0"
+dependencies = [
+ "region_engine",
+ "sha2",
+ "wav_meta",
+]
+
+[[package]]
 name = "sfz"
 version = "0.1.0"
 dependencies = [
@@ -3140,6 +3149,7 @@ dependencies = [
  "scale_steps",
  "serde",
  "serde_json",
+ "sf2",
  "sfz",
  "sha2",
  "smoothing",

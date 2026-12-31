@@ -2,6 +2,7 @@
 //! loading fill, and a pick with its undo.
 
 use super::*;
+use crate::file_kind::preset_path;
 use crate::param_undo::{EditScope, GestureInput, ParamUndo, StateAccess};
 use crate::soundfont::tests::{app_with_player, settle};
 use crate::ui::effects_ui::InstrumentPresetHost;
@@ -140,6 +141,39 @@ fn a_switch_pill_holds_its_key_and_more_than_eight_scroll() {
     }
     assert!(shade.a() == 255 && keys > 8, "{keys}");
     assert_eq!(click(&ctx, &view, &controls, "Sw 26"), Some(26));
+}
+
+#[test]
+fn an_sf2_opens_like_a_folder_and_the_arrows_step_through_its_presets_in_bank_order() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let file = dir.file("Two.sf2", sf2::fixture::font().bytes());
+    let handle = app.tracks[idx].slot.handle().expect("a player").clone();
+    let track = app.tracks[idx].track.clone();
+    let host = InstrumentPresetHost::new(&track, None, Some(&handle));
+    let ctx = crate::fonts::context();
+    let frame = |act: &dyn Fn(&mut egui::Ui, &SoundfontSource)| {
+        let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                act(ui, &source_of(&handle, &track, &host));
+            });
+        });
+    };
+    let bar = egui::Id::new("sf2_bar");
+    // The `.sf2` itself stands for its first preset.
+    frame(&|ui, source| source.load(ui, &file));
+    let keys = preset_path(&file, "Keys", 5);
+    settle(&mut app, &mut driver, idx, |i| {
+        i.path == keys && i.memory > 0
+    });
+    assert_eq!(host.bar_snapshot().name(), "Keys");
+    for (forward, name, number) in [(true, "Drums", 128 << 16), (false, "Keys", 5)] {
+        frame(&|ui, source| {
+            assert!(crate::ui::preset_picker::step(ui, source, bar, forward));
+        });
+        let preset = preset_path(&file, name, number);
+        settle(&mut app, &mut driver, idx, |i| i.path == preset);
+        assert_eq!(host.bar_snapshot().name(), name);
+    }
 }
 
 #[test]

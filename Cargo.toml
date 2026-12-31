@@ -64,6 +64,7 @@ clap_abi = { path = "crates/clap_abi" }
 vst3_abi = { path = "crates/vst3_abi" }
 delay_line = { path = "crates/delay_line" }
 stereo = { path = "crates/stereo" }
+sf2 = { path = "crates/sf2" }
 sfz = { path = "crates/sfz" }
 idf = { path = "crates/idf" }
 dynamics_core = { path = "crates/dynamics_core" }
@@ -180,6 +181,7 @@ cc = "1.11.3"
 [dev-dependencies]
 alloc_counter = { path = "crates/alloc_counter" }
 clap_test_host = { path = "crates/clap_test_host" }
+sf2 = { path = "crates/sf2", features = ["fixture"] }
 test_tmp = { path = "crates/test_tmp" }
 # Export tests read tags back and decode with gapless on, as audio_decode does.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }

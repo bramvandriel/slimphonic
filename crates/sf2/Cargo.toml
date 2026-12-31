@@ -7,7 +7,12 @@ publish = false
 
 [dependencies]
 region_engine = { path = "../region_engine" }
+sha2 = "0.11"
 wav_meta = { path = "../wav_meta" }
+
+[features]
+# The small SoundFont builder, for the tests of what loads one.
+fixture = []
 
 [dev-dependencies]
 test_tmp = { path = "../test_tmp" }

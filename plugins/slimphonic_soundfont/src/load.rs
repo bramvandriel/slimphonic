@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 use xorshift::XorShift64Star;
 
@@ -122,21 +122,29 @@ fn unnamed_controllers(regions: &[Region], labels: &BTreeMap<u16, String>) -> Ve
         .collect()
 }
 
-/// Loads the `.sfz` at `path`; `cancel` is looked at between two sound files.
+/// Whether the file at `path` holds presets (`.sf2`), else one instrument (`.sfz`).
+pub(crate) fn is_sf2(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
+}
+
+/// Loads the `.sfz` at `path`, or of an `.sf2` the preset of number `preset`; `cancel` is
+/// looked at between two sound files.
 pub(crate) fn load(
     path: &Path,
+    preset: u32,
     cancel: &AtomicBool,
     progress: &Progress,
 ) -> Result<(Engine, Description), String> {
+    if is_sf2(path) {
+        return load_sf2(path, preset, cancel, progress);
+    }
     let needs = sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS)?;
     let mut set = sfz::regions(&needs.instrument);
     // Before the player's own mix is added: only what the file itself listens to.
     let unnamed = unnamed_controllers(&set.regions, &needs.instrument.cc_labels);
     set.add_player_mix(!needs.instrument.owns_cc7, !needs.instrument.owns_cc10);
-    let going = || match cancel.load(Ordering::Relaxed) {
-        true => Err(audio_decode::DECODE_CANCELLED.to_string()),
-        false => Ok(()),
-    };
+    let going = || going(cancel);
 
     // What each file's headers say, beside `needs.sounds`.
     let mut known = Vec::with_capacity(needs.sounds.len());
@@ -148,16 +156,7 @@ pub(crate) fn load(
     let memory = known.iter().map(|(bytes, _)| bytes).sum();
     progress.memory.store(memory, Ordering::Relaxed);
 
-    // One player decodes at a time: a song's players would share the disk and the cores.
-    static DECODING: Mutex<()> = Mutex::new(());
-    let turn = loop {
-        going()?;
-        match DECODING.try_lock() {
-            Ok(turn) => break turn,
-            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
-        }
-    };
+    let turn = turn(cancel)?;
 
     // Files decode independently: a few at once, each taken by one thread.
     let next = AtomicUsize::new(0);
@@ -227,14 +226,6 @@ pub(crate) fn load(
     }
 
     let regions = set.regions;
-    // Silence must not take the place of the sound that plays.
-    if regions.iter().all(|r| r.sound.index == u32::MAX) {
-        return Err("none of its sounds could be read".into());
-    }
-    let playable = regions.iter().filter(|r| r.sound.index != u32::MAX);
-    let keys = playable.fold(0u128, |keys, r| {
-        r.keys.clone().fold(keys, |keys, k| keys | 1 << (k & 127))
-    });
     let mut switches = BTreeMap::new();
     for range in regions.iter().filter_map(|r| r.switches.last.clone()) {
         for key in range {
@@ -242,17 +233,8 @@ pub(crate) fn load(
             switches.insert(key, label.to_string());
         }
     }
-    let mut controls = [0.0; 128];
-    for &(cc, value) in &set.controls {
-        if let Some(c) = controls.get_mut(cc as usize) {
-            *c = value.clamp(0.0, 1.0);
-        }
-    }
     let description = Description {
-        name: path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        name: stem(path),
         fingerprint: needs.fingerprint.clone(),
         size: needs
             .texts
@@ -268,17 +250,132 @@ pub(crate) fn load(
             .filter(|(&cc, _)| cc < 128)
             .map(|(&cc, label)| (cc as u8, short(label)))
             .collect(),
-        controls,
         switches: switches.into_iter().collect(),
-        keys,
         missing,
         unsupported: set.unsupported,
-        bytes: sounds.iter().map(|s| s.bytes() as u64).sum(),
         unnamed,
+        ..Description::default()
     };
-    let bank = Bank::new(regions, &set.controls).map_err(|e| e.to_string())?;
+    finish(regions, &set.controls, sounds, description)
+}
+
+/// The preset of number `preset` in the `.sf2` at `path`. Its modulators carry volume and
+/// pan, so the player adds no mix of its own.
+fn load_sf2(
+    path: &Path,
+    preset: u32,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Engine, Description), String> {
+    let mut file = sf2::Sf2::open(path)?;
+    let index = file.find(preset).ok_or("it has no such preset")?;
+    let zones = file.preset(index)?;
+    let set = sf2::regions(&zones, &file);
+    let bytes: u64 = (set.sounds.iter())
+        .map(|&i| u64::from(file.samples()[i].frames) * 2)
+        .sum();
+    progress.total.store(bytes, Ordering::Relaxed);
+    progress.memory.store(bytes, Ordering::Relaxed);
+
+    let turn = turn(cancel)?;
+    let mut sounds = Vec::new();
+    let mut missing = Vec::new();
+    let mut of_sample = Vec::with_capacity(set.sounds.len());
+    for &sample in &set.sounds {
+        going(cancel)?;
+        let header = &file.samples()[sample];
+        let (name, rate, frames) = (header.name.clone(), header.rate, header.frames);
+        let read = file.read(sample).ok();
+        let data =
+            read.and_then(|read| SoundData::new(Frames::Int(read.into_boxed_slice()), 1, rate));
+        let bytes = u64::from(frames) * 2;
+        progress.done.fetch_add(bytes, Ordering::Relaxed);
+        of_sample.push(match data {
+            Some(data) => {
+                sounds.push(data);
+                sounds.len() as u32 - 1
+            }
+            None => {
+                missing.push(name);
+                u32::MAX
+            }
+        });
+    }
+    drop(turn);
+    let mut regions = set.regions;
+    for region in &mut regions {
+        region.sound.index = of_sample[region.sound.index as usize];
+    }
+    let mut unsupported = set.unsupported;
+    if zones.skipped > 0 {
+        unsupported.insert("sounds not in the file".into(), zones.skipped);
+    }
+    let description = Description {
+        name: stem(path),
+        fingerprint: file.fingerprint()?,
+        size: std::fs::metadata(path).map_err(|e| e.to_string())?.len(),
+        source: sfz::source_note(path).unwrap_or_default(),
+        missing,
+        unsupported,
+        // A preset names no controller: all it listens to are in use.
+        unnamed: unnamed_controllers(&regions, &BTreeMap::new()),
+        ..Description::default()
+    };
+    finish(regions, &set.controls, sounds, description)
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The engine over `regions` and the `sounds` read, and what is left to say about them: the
+/// keys that sound, the controllers' start values and the memory.
+fn finish(
+    regions: Vec<Region>,
+    controls: &[(u16, f32)],
+    sounds: Vec<SoundData>,
+    mut description: Description,
+) -> Result<(Engine, Description), String> {
+    // Silence must not take the place of the sound that plays.
+    if regions.iter().all(|r| r.sound.index == u32::MAX) {
+        return Err("none of its sounds could be read".into());
+    }
+    let playable = regions.iter().filter(|r| r.sound.index != u32::MAX);
+    description.keys = playable.fold(0u128, |keys, r| {
+        r.keys.clone().fold(keys, |keys, k| keys | 1 << (k & 127))
+    });
+    for &(cc, value) in controls {
+        if let Some(c) = description.controls.get_mut(cc as usize) {
+            *c = value.clamp(0.0, 1.0);
+        }
+    }
+    description.bytes = sounds.iter().map(|s| s.bytes() as u64).sum();
+    let bank = Bank::new(regions, controls).map_err(|e| e.to_string())?;
     // The audio thread gives it the host's rate when it takes it.
     Ok((Engine::new(bank, sounds, 48_000.0, SEED), description))
+}
+
+/// Errs once `cancel` is set.
+fn going(cancel: &AtomicBool) -> Result<(), String> {
+    match cancel.load(Ordering::Relaxed) {
+        true => Err(audio_decode::DECODE_CANCELLED.to_string()),
+        false => Ok(()),
+    }
+}
+
+/// One player reads its sounds at a time: a song's players would share the disk and the cores.
+fn turn(cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>, String> {
+    static DECODING: Mutex<()> = Mutex::new(());
+    loop {
+        going(cancel)?;
+        match DECODING.try_lock() {
+            Ok(turn) => return Ok(turn),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 /// A host cuts a long name at its end: the label gives way, never the " (CC n)" after it.

@@ -202,8 +202,24 @@ pub(crate) fn load_resampled(
     target_sample_rate: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Arc<AudioBuffer>, u64), String> {
-    let decoded = decode_audio_file_cancellable(path, cancel)?;
-    let (stereo_src, src_rate) = (decoded.samples, decoded.sample_rate);
+    // A preset of an `.sf2` stands for the one sound a list plays for it.
+    let (stereo_src, src_rate, invalid_samples) = match crate::file_kind::sf2_preset(path) {
+        Some((file, preset)) => {
+            let mut sf2 = sf2::Sf2::open(file)?;
+            let index = sf2.find(preset).ok_or("it has no such preset")?;
+            let (frames, rate) = sf2.preview(index)?;
+            let stereo = frames.iter().flat_map(|&s| [f32::from(s) / 32768.0; 2]);
+            (stereo.collect(), rate, 0)
+        }
+        None => {
+            let decoded = decode_audio_file_cancellable(path, cancel)?;
+            (
+                decoded.samples,
+                decoded.sample_rate,
+                decoded.invalid_samples,
+            )
+        }
+    };
     let frame_count_src = stereo_src.len() / 2;
 
     let resampled = if src_rate == target_sample_rate || frame_count_src == 0 {
@@ -230,7 +246,7 @@ pub(crate) fn load_resampled(
         samples: resampled,
         frames,
     });
-    Ok((buffer, decoded.invalid_samples))
+    Ok((buffer, invalid_samples))
 }
 
 #[cfg(test)]

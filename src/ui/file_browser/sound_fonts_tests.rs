@@ -3,6 +3,7 @@
 use super::navigation_tests::{frame, lists, search_for};
 use super::*;
 use crate::audio_backend::fake::FakeBackend;
+use crate::file_kind::preset_path;
 use test_tmp::TestDir;
 
 /// Frames until no index is building; returns the next frame's texts.
@@ -121,5 +122,51 @@ fn a_soundfont_is_a_row_with_its_size_its_fragments_hidden_and_enter_makes_its_t
         assert_eq!(app.tracks.len(), 1);
         let handle = app.tracks[0].slot.handle().unwrap();
         assert_eq!(handle.plugin_id(), crate::BUNDLED_SOUNDFONT_ID);
+    });
+}
+
+#[test]
+fn an_sf2_row_unfolds_to_its_presets_which_the_filter_finds_and_enter_adds() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TestDir::new("slimphonic_sf2_rows");
+        let file = dir.file("two.sf2", sf2::fixture::font().bytes());
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Samples;
+        app.sample_libraries = vec![SampleLibrary::new("Lib".into(), dir.to_path_buf())];
+        let row = |name: &str| format!("{} {name}", icons::SOUND_FONT);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        // The first frame starts the index.
+        frame(&mut app, &ctx, Vec::new());
+        let folded = indexed(&mut app, &ctx);
+        assert!(lists(&folded, &row("two.sf2")) && !lists(&folded, &row("Drums")));
+        let size = std::fs::metadata(&file).unwrap().len();
+        assert!(lists(
+            &folded,
+            &crate::app_online_libraries::format_size(size)
+        ));
+        app.browser_selection.sample = Some(file.clone());
+        app.browser_active = true;
+        frame(&mut app, &ctx, vec![key(egui::Key::ArrowRight)]);
+        let open = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&open, &row("Keys")) && lists(&open, &row("Drums")));
+        assert_eq!(app.tracks.len(), 0, "unfolding adds nothing");
+
+        let hits = search_for(&mut app, &ctx, "drum");
+        assert!(lists(&hits, "two.sf2/Drums") && !lists(&hits, "Keys"));
+
+        app.browser_selection.sample = Some(preset_path(&file, "Drums", 128 << 16));
+        app.browser_active = true;
+        frame(&mut app, &ctx, vec![key(egui::Key::Enter)]);
+        app.run_busy_jobs(&ctx);
+        assert_eq!(app.tracks.len(), 1);
+        assert_eq!(app.tracks[0].name, "Drums");
     });
 }

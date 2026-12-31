@@ -89,9 +89,43 @@ impl FileKind {
     }
 }
 
-/// Whether `path` is an instrument the Browser lists as a SoundFont.
+/// Whether `path` is a SoundFont: an `.sfz`, an `.sf2`, or one preset of an `.sf2`.
 pub(crate) fn is_sound_font(path: &Path) -> bool {
-    has_extension(path, &["sfz"])
+    has_extension(path, &["sfz", "sf2"]) || sf2_preset(path).is_some()
+}
+
+/// One preset of an `.sf2` is the path `<file>.sf2/<name>.<bank>-<program>`, so the picker,
+/// its arrows, a drag, the preset bar, undo and a song carry it as they carry a file, and its
+/// name is the file stem as everywhere.
+pub(crate) fn preset_path(file: &Path, name: &str, number: u32) -> std::path::PathBuf {
+    let name = name.replace(['/', '\\', '\0'], " ");
+    let name = if name.is_empty() { "Preset" } else { &name };
+    file.join(format!("{name}.{}-{}", number >> 16, number & 0xffff))
+}
+
+/// The `.sf2` and the preset's number that [`preset_path`] put together.
+pub(crate) fn sf2_preset(path: &Path) -> Option<(&Path, u32)> {
+    let file = path.parent()?;
+    if !has_extension(file, &["sf2"]) {
+        return None;
+    }
+    let (bank, program) = path.extension()?.to_str()?.split_once('-')?;
+    let (bank, program): (u16, u16) = (bank.parse().ok()?, program.parse().ok()?);
+    Some((file, u32::from(bank) << 16 | u32::from(program)))
+}
+
+/// What a SoundFont is called in a row or a sentence: the preset's name, else the file's.
+pub(crate) fn sound_font_name(path: &Path) -> String {
+    let name = match sf2_preset(path) {
+        Some(_) => path.file_stem(),
+        None => path.file_name(),
+    };
+    name.unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The file on disk behind `path`, which may name a preset inside it.
+pub(crate) fn sound_font_file(path: &Path) -> &Path {
+    sf2_preset(path).map_or(path, |(file, _)| file)
 }
 
 /// Whether `path`'s extension is one of `extensions` (lower case), in any case: the one

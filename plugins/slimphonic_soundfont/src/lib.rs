@@ -39,10 +39,13 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 /// What only the main thread touches; `process` never locks it.
 pub(crate) struct Main {
-    /// The `.sfz` asked for, and after a failed load the one that plays; empty for none.
+    /// The file asked for, and after a failed load the one that plays; empty for none.
     pub path: String,
-    /// The one `heard` was built from.
+    /// The number of the preset asked for in an `.sf2`, 0 for an `.sfz`.
+    pub preset: u32,
+    /// What `heard` was built from.
     pub loaded: String,
+    pub loaded_preset: u32,
     /// Of the files when they were last read.
     pub fingerprint: String,
     /// Then too: the file's name, the files' size on disk and `source.json`'s text.
@@ -63,6 +66,13 @@ pub(crate) struct Main {
     pub report: Option<Result<load::Description, String>>,
     /// The playing file's values, kept while a state that names another one loads.
     pub before: Option<Values>,
+}
+
+impl Main {
+    /// Whether what was asked for is what plays.
+    pub(crate) fn is_in(&self) -> bool {
+        self.path == self.loaded && self.preset == self.loaded_preset
+    }
 }
 
 /// Every parameter's value, and whether it was given.
@@ -201,7 +211,9 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         given: std::array::from_fn(|_| AtomicBool::new(false)),
         main: Mutex::new(Main {
             path: String::new(),
+            preset: 0,
             loaded: String::new(),
+            loaded_preset: 0,
             fingerprint: String::new(),
             name: String::new(),
             size: 0,
@@ -241,7 +253,10 @@ unsafe fn settle(plugin: *const ClapPlugin) {
         return;
     };
     let host = Plugin::host_of(plugin);
-    let asked = shared.main().path.clone();
+    let (asked, preset) = {
+        let main = shared.main();
+        (main.path.clone(), main.preset)
+    };
     say(host, &asked, &report);
     let mut went_back = false;
     let stale;
@@ -251,11 +266,13 @@ unsafe fn settle(plugin: *const ClapPlugin) {
             Ok(found) => {
                 main.heard = found.clone();
                 main.loaded = asked;
+                main.loaded_preset = preset;
                 main.before = None;
             }
             // What plays is what is kept; with nothing playing, what was asked for.
             Err(_) if !main.loaded.is_empty() => {
                 main.path = main.loaded.clone();
+                main.preset = main.loaded_preset;
                 went_back = true;
                 for (i, (value, given)) in main.before.take().into_iter().flatten().enumerate() {
                     shared.put(i, value);
@@ -266,7 +283,7 @@ unsafe fn settle(plugin: *const ClapPlugin) {
         }
         main.revision += 1;
         main.report = Some(report);
-        if main.path == main.loaded {
+        if main.is_in() {
             shared.apply(&mut main);
         }
         stale = std::mem::take(&mut main.saved_early) || went_back;
@@ -306,13 +323,16 @@ unsafe extern "C" fn soundfont_load(
     preset: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        // An `.sfz` holds one instrument.
-        let Some(path) = (!path.is_null() && preset == 0)
+        let Some(path) = (!path.is_null())
             .then(|| CStr::from_ptr(path).to_str().ok())
             .flatten()
         else {
             return false;
         };
+        // An `.sfz` holds one instrument.
+        if preset != 0 && !load::is_sf2(Path::new(path)) {
+            return false;
+        }
         let shared = Plugin::shared_of(plugin);
         // The new file's values count again.
         for cc in 0..params::CONTROLLERS {
@@ -336,13 +356,14 @@ unsafe extern "C" fn soundfont_load(
                 main.source.clear();
             }
             main.path = path.to_string();
+            main.preset = preset;
             main.fingerprint.clear();
             main.report = None;
             main.revision += 1;
         }
         shared
             .loader
-            .start(path.to_string(), Plugin::host_of(plugin));
+            .start(path.to_string(), preset, Plugin::host_of(plugin));
         true
     })
 }
@@ -367,7 +388,7 @@ unsafe extern "C" fn soundfont_status(
         out.total = job.progress.total.load(Ordering::Relaxed);
         out.revision = main.revision;
         out.switch = shared.switch.load(Ordering::Relaxed);
-        out.pending = main.path != main.loaded;
+        out.pending = !main.is_in();
         out.memory = match main.report {
             None => job.progress.memory.load(Ordering::Relaxed),
             Some(_) => main.heard.bytes,
@@ -392,6 +413,9 @@ fn describe(main: &Main) -> String {
     };
     let heard = &main.heard;
     fact('p', &main.path);
+    if load::is_sf2(Path::new(&main.path)) {
+        fact('n', &main.preset.to_string());
+    }
     // The pick's own, not what still sounds while it comes in.
     if let Some(Ok(asked)) = &main.report {
         for name in &asked.missing {

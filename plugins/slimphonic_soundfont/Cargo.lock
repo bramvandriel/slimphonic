@@ -314,6 +314,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sf2"
+version = "0.1.0"
+dependencies = [
+ "region_engine",
+ "sha2",
+ "wav_meta",
+]
+
+[[package]]
 name = "sfz"
 version = "0.1.0"
 dependencies = [
@@ -352,6 +361,7 @@ dependencies = [
  "decibel",
  "region_engine",
  "rt_handoff",
+ "sf2",
  "sfz",
  "test_tmp",
  "wav_meta",

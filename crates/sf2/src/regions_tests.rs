@@ -1,4 +1,5 @@
-use crate::tests::{bag, open, range, Bag, Font, INSTRUMENT, KEYS, SAMPLE, VELS};
+use crate::fixture::{bag, range, Bag, Font, INSTRUMENT, KEYS, SAMPLE, VELS};
+use crate::tests::open;
 use crate::{regions, RegionSet};
 use region_engine::{Bank, Engine, Event, Frames, LoopMode, Region, SoundData, Source, Target};
 use test_tmp::TestDir;

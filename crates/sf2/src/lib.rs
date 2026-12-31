@@ -2,6 +2,8 @@
 //! its tables (never the sounds), [`Sf2::preset`] resolves one preset into
 //! zones, [`Sf2::read`] fetches one sound. The file is untrusted.
 
+#[cfg(any(test, feature = "fixture"))]
+pub mod fixture;
 mod regions;
 mod resolve;
 
@@ -9,6 +11,7 @@ pub use regions::{regions, RegionSet};
 pub use resolve::{generator, Modulator, Preset, Zone, MAX_ZONES};
 
 use resolve::Level;
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -17,6 +20,8 @@ use wav_meta::riff::{chunks_between, Chunk};
 /// Bags, generators and instruments are reached by 16-bit indices: a longer
 /// table is nonsense, and not worth the memory.
 const MAX_RECORDS: usize = 65_537;
+/// The most of the tables a fingerprint reads; real ones are under a megabyte.
+const MAX_TABLES: u64 = 64 << 20;
 
 /// What the file says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,6 +42,13 @@ pub struct PresetHeader {
     pub program: u16,
     /// Its zones in `pbag`, as the file says: checked when resolved.
     bags: (u16, u16),
+}
+
+impl PresetHeader {
+    /// Bank and program as one number: what a saved state keeps to find the preset again.
+    pub fn number(&self) -> u32 {
+        u32::from(self.bank) << 16 | u32::from(self.program)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +73,8 @@ pub struct Sf2 {
     file: File,
     /// Where the 16-bit sample data starts in the file.
     data: u64,
+    /// Where the tables (`pdta`) lie, and their length.
+    tables: (u64, u64),
     info: Info,
     presets: Vec<PresetHeader>,
     /// Each instrument's first bag, the terminal record included.
@@ -160,6 +174,7 @@ impl Sf2 {
 
         // The three lists' own chunks.
         let (mut info_list, mut sdta, mut pdta) = (Vec::new(), Vec::new(), Vec::new());
+        let mut tables = (0, 0);
         for c in chunks_between(&mut file, 12, len).map_err(io)?.list {
             if &c.id != b"LIST" || c.size < 4 {
                 continue;
@@ -172,7 +187,10 @@ impl Sf2 {
             match &kind {
                 b"INFO" => info_list = inner.list,
                 b"sdta" => sdta = inner.list,
-                b"pdta" => pdta = inner.list,
+                b"pdta" => {
+                    pdta = inner.list;
+                    tables = (c.offset, u64::from(c.size));
+                }
                 _ => {}
             }
         }
@@ -236,6 +254,7 @@ impl Sf2 {
         Ok(Sf2 {
             info,
             data,
+            tables,
             presets,
             preset_level: level(b"pbag", b"pgen", b"pmod")?,
             instrument_level: level(b"ibag", b"igen", b"imod")?,
@@ -252,6 +271,51 @@ impl Sf2 {
     /// By bank, then program.
     pub fn presets(&self) -> &[PresetHeader] {
         &self.presets
+    }
+
+    /// The preset of [`PresetHeader::number`]; 0, which says none in particular, finds the
+    /// first when the file has no preset of that number.
+    pub fn find(&self, number: u32) -> Option<usize> {
+        let found = self.presets.iter().position(|p| p.number() == number);
+        found.or((number == 0 && !self.presets.is_empty()).then_some(0))
+    }
+
+    /// SHA-256, in hex, of the file's length and its tables: the presets, instruments and
+    /// sound headers. The sounds themselves are not read, so no load pays for their size.
+    pub fn fingerprint(&mut self) -> Result<String, String> {
+        let len = self.file.metadata().map_err(io)?.len();
+        let (at, size) = self.tables;
+        let mut hash = Sha256::new();
+        hash.update(len.to_le_bytes());
+        self.file.seek(SeekFrom::Start(at)).map_err(io)?;
+        let mut tables = (&self.file).take(size.min(MAX_TABLES));
+        let mut part = vec![0; 1 << 16];
+        loop {
+            let n = tables.read(&mut part).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&part[..n]);
+        }
+        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// What a list plays for the preset at `index`: the sound middle C starts at velocity
+    /// 100, else that of the nearest key, and its rate.
+    pub fn preview(&mut self, index: usize) -> Result<(Vec<i16>, u32), String> {
+        let preset = self.preset(index)?;
+        let zone = preset.zones.iter().min_by_key(|z| {
+            let (lo, hi) = z.keys;
+            let away = lo.saturating_sub(60).max(60_u8.saturating_sub(hi));
+            let soft = !(z.velocities.0..=z.velocities.1).contains(&100);
+            (soft, away)
+        });
+        let zone = zone.ok_or("it has no playable sound")?;
+        let rate = self.samples.get(zone.sample).map_or(44_100, |s| s.rate);
+        let mut frames = self.read(zone.sample)?;
+        frames.truncate(zone.end as usize);
+        frames.drain(..frames.len().min(zone.start as usize));
+        Ok((frames, rate))
     }
 
     /// Every sound's header; [`Zone::sample`] indexes this.

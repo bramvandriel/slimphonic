@@ -4,7 +4,7 @@
 
 use crate::audio::TrackHandle;
 use crate::effects::EffectControl;
-use crate::file_kind::is_sound_font;
+use crate::file_kind::{is_sound_font, sf2_preset, sound_font_file, sound_font_name};
 use crate::lock::LockIgnorePoison;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_source::PluginSource;
@@ -49,6 +49,7 @@ impl SoundfontInfo {
             text.to_string_lossy().into_owned()
         };
         let error = text(&status.error);
+        let mut preset = None;
         let mut info = Self {
             loading: status
                 .loading
@@ -65,6 +66,7 @@ impl SoundfontInfo {
             let (first, second) = rest.split_once(' ').unwrap_or((rest, ""));
             match kind {
                 "p" => info.path = rest.into(),
+                "n" => preset = rest.parse::<u32>().ok(),
                 "m" => info.missing.push(rest.into()),
                 "u" => {
                     if let Ok(regions) = first.parse() {
@@ -81,8 +83,21 @@ impl SoundfontInfo {
                 _ => {}
             }
         }
+        if let Some(number) = preset {
+            info.path = preset_in(&info.path, number);
+        }
         info
     }
+}
+
+/// The path of the preset of `number` in the `.sf2` at `file` (0 also its first), `file`
+/// itself when its presets cannot be read.
+fn preset_in(file: &Path, number: u32) -> PathBuf {
+    let presets = crate::ui::sf2_presets(file);
+    let of = |path: &&PathBuf| sf2_preset(path).is_some_and(|(_, n)| n == number);
+    let found = presets.iter().find(of);
+    let found = found.or_else(|| presets.first().filter(|_| number == 0));
+    found.map_or_else(|| file.to_path_buf(), Clone::clone)
 }
 
 /// What the track's player says, built anew only when that changed; `None` when its instrument
@@ -224,7 +239,7 @@ pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
         }
         _ => return None,
     };
-    (is_sound_font(&path) && path.is_file()).then_some(path)
+    (is_sound_font(&path) && sound_font_file(&path).is_file()).then_some(path)
 }
 
 /// Whether `target` is a knob of a SoundFont Player that its file does not name: a lane or a
@@ -242,6 +257,7 @@ impl SlimphonicApp {
     /// What a SoundFont let go on the track `onto` (else on empty space) becomes, one undo
     /// step: the drag, Enter, a double click and a file from the system alike.
     pub(crate) fn drop_sound_font(&mut self, path: &Path, onto: Option<u64>) {
+        let path = &crate::ui::first_preset(path);
         let listed = self.sample_dir_cache.search.sound_font(path).is_some();
         let fragment = (!listed).then(|| crate::ui::fragment_reason(path));
         if let Some(why) = fragment.flatten() {
@@ -285,7 +301,7 @@ impl SlimphonicApp {
     }
 
     fn not_imported(&mut self, path: &Path, why: &str) {
-        let file = crate::plugin_file_drop::file_name(path);
+        let file = sound_font_name(path);
         self.status.warn(format!("{file} was not imported: {why}"));
     }
 
@@ -317,6 +333,7 @@ impl SlimphonicApp {
         kit: bool,
         below: Option<u64>,
     ) -> bool {
+        let path = &crate::ui::first_preset(path);
         let mark = self.undo_mark();
         let (source, label) = instrument_for(kit);
         let made: Result<_, String> = self.as_one_undo_step(|app| {
@@ -330,7 +347,7 @@ impl SlimphonicApp {
             }
             Ok((name, said))
         });
-        let file = crate::plugin_file_drop::file_name(path);
+        let file = sound_font_name(path);
         match made {
             Ok((track, said)) => {
                 let told = match said {

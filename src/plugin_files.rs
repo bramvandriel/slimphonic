@@ -20,6 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::file_kind::is_sound_font;
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::Durability;
 use crate::soundfont_item;
@@ -214,7 +215,7 @@ impl ProjectFiles {
             Mode::List => {
                 let listed = self.copies.borrow().get(path).cloned();
                 let listed = listed.unwrap_or_else(|| path.to_path_buf());
-                if soundfont_item::is_sfz(&listed) {
+                if is_sound_font(&listed) {
                     // Every file the instrument needs is in use, not only the `.sfz`.
                     self.named
                         .borrow_mut()
@@ -287,7 +288,7 @@ impl ProjectFiles {
             path.to_path_buf()
         } else if !path.is_file() {
             return None;
-        } else if soundfont_item::is_sfz(path) {
+        } else if is_sound_font(path) {
             self.copy_instrument(path)?
         } else {
             self.copy_file(path)?
@@ -400,7 +401,7 @@ impl ProjectFiles {
 /// alone says nothing of its sounds, the same fingerprint. A damaged original (refused, or the
 /// same text with more sounds gone) never replaces the copy.
 fn unchanged(path: &Path, copy: &Path) -> bool {
-    if soundfont_item::is_sfz(path) {
+    if is_sound_font(path) {
         let Ok(kept) = soundfont_item::needs(copy) else {
             return false;
         };

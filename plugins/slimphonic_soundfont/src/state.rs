@@ -1,5 +1,6 @@
-//! `clap.state`: what was asked for, never what sounds. Magic, version, the `.sfz`'s path
-//! (through the host's `com.slimphonic.state-paths`, as is without it), fingerprint, name,
+//! `clap.state`: what was asked for, never what sounds. Magic, version, the file's path
+//! (through the host's `com.slimphonic.state-paths`, as is without it), the preset's number in an
+//! `.sf2`, fingerprint, name,
 //! size on disk and `source.json`'s text (what an instrument that is gone is known by),
 //! parameter values by id, and the controllers' names, so they are right before the sounds are
 //! in and when the file is gone. Before the sounds are in only the parameters a state or the
@@ -17,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     ffi_guard(false, || {
@@ -26,7 +27,7 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         // What the file is known by. A load the worker has finished is known, taken by a
         // block or not; one still being read is noted, for `settle` to mark the song.
         let loader = &shared.loader;
-        let found = loader.found_latest().filter(|_| main.path != main.loaded);
+        let found = loader.found_latest().filter(|_| !main.is_in());
         if found.is_none()
             && loader.finished.load(Ordering::SeqCst) != loader.seq.load(Ordering::SeqCst)
         {
@@ -41,7 +42,7 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         } else {
             abstract_state_path(Plugin::host_of(plugin), &main.path)
         };
-        let inside = main.path == main.loaded;
+        let inside = main.is_in();
         let ids: Vec<u32> = (0..params::COUNT as u32)
             .filter_map(params::id_at)
             .filter(|&id| inside || shared.given(id))
@@ -49,6 +50,7 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         if !(write_u32(stream, MAGIC)
             && write_u32(stream, VERSION)
             && write_str(stream, &path)
+            && write_u32(stream, main.preset)
             && write_str(stream, fingerprint)
             && write_str(stream, name)
             && stream_write_all(stream, &size.to_le_bytes())
@@ -73,6 +75,7 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
 
 struct Saved {
     path: String,
+    preset: u32,
     fingerprint: String,
     name: String,
     size: u64,
@@ -86,6 +89,7 @@ unsafe fn read(stream: *const ClapIStream) -> Option<Saved> {
         return None;
     }
     let path = read_str(stream)?;
+    let preset = read_u32(stream)?;
     let fingerprint = read_str(stream)?;
     let name = read_str(stream)?;
     let mut size = [0u8; 8];
@@ -117,6 +121,7 @@ unsafe fn read(stream: *const ClapIStream) -> Option<Saved> {
     }
     Some(Saved {
         path,
+        preset,
         fingerprint,
         name,
         size: u64::from_le_bytes(size),
@@ -158,10 +163,11 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             let mut main = shared.main();
             // Asked for already, and playing or on its way: no second load.
             let failed = matches!(main.report, Some(Err(_)));
-            let held = path == main.path && (path == main.loaded || !failed);
+            let playing = path == main.loaded && saved.preset == main.loaded_preset;
+            let held = path == main.path && saved.preset == main.preset && (playing || !failed);
             // This state's values are for its file: the playing one's come back if that one
             // does not load.
-            if path == main.loaded {
+            if playing {
                 main.before = None;
             } else if !main.loaded.is_empty() && main.before.is_none() {
                 main.before = Some(shared.values());
@@ -179,13 +185,14 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
                 }
             }
             main.path = path.clone();
+            main.preset = saved.preset;
             main.fingerprint = saved.fingerprint;
             main.name = saved.name;
             main.size = saved.size;
             main.source = saved.source;
             main.names = saved.names;
             if held {
-                if main.path == main.loaded {
+                if playing {
                     shared.start_values(&main.heard.controls);
                     shared.apply(&mut main);
                 }
@@ -197,7 +204,7 @@ unsafe extern "C" fn load(plugin: *const ClapPlugin, stream: *const ClapIStream)
             !held
         };
         if load {
-            shared.loader.start(path, host);
+            shared.loader.start(path, saved.preset, host);
         }
         crate::rescan(host);
         Plugin::request_process(plugin);

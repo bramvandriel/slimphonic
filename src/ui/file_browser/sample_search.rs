@@ -2,9 +2,9 @@
 //! the GUI thread, and the ranked results memoized per (query, index version), so a frame with
 //! nothing new does no work.
 
-use super::sound_fonts::{included_by, read_sound_font, SoundFont};
+use super::sound_fonts::{included_by, read_sound_font, sf2_presets, SoundFont};
 use super::{rank_matches, FileKind, Path, PathBuf};
-use crate::file_kind::is_sound_font;
+use crate::file_kind::{has_extension, is_sound_font, sf2_preset, sound_font_name};
 use crate::one_shot::{JobPoll, OneShot};
 use crate::polled_cache::read_dir_entries;
 use std::borrow::Cow;
@@ -123,10 +123,15 @@ pub(super) fn scan(root: &Path, test: &FileTest) -> Scan {
             scan.sound_fonts.insert(path.clone(), facts);
         }
     }
+    // The presets of an `.sf2` are found by their names, as files are.
+    let presets: Vec<PathBuf> = (paths.iter().filter(|p| has_extension(p, &["sf2"])))
+        .flat_map(|file| sf2_presets(file).to_vec())
+        .collect();
     scan.files = paths
         .into_iter()
+        .chain(presets)
         .map(|path| IndexedFile {
-            lower: file_name(&path).to_lowercase(),
+            lower: sound_font_name(&path).to_lowercase(),
             path,
         })
         .collect();
@@ -223,14 +228,20 @@ impl SampleSearch {
             |f| file_name(&f.path),
         )
         .into_iter()
-        .map(|f| SearchHit {
-            path: f.path.clone(),
-            display: f
-                .path
-                .strip_prefix(root)
-                .unwrap_or(&f.path)
-                .display()
-                .to_string(),
+        .map(|f| {
+            // A preset's number is no part of its name.
+            let shown = match sf2_preset(&f.path) {
+                Some(_) => f.path.with_extension(""),
+                None => f.path.clone(),
+            };
+            SearchHit {
+                path: f.path.clone(),
+                display: shown
+                    .strip_prefix(root)
+                    .unwrap_or(&shown)
+                    .display()
+                    .to_string(),
+            }
         })
         .collect();
         library.memo = Some(Memo {

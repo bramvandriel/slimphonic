@@ -828,10 +828,11 @@ impl ClapMainThread {
         let Some(ext) = self.core.soundfont_ext else {
             return Err("the plugin is no SoundFont Player".to_string());
         };
+        // A preset of an `.sf2` goes as its file and number; an `.sfz` holds one instrument.
+        let (path, preset) = crate::file_kind::sf2_preset(path).unwrap_or((path, 0));
         let path = path.to_str().and_then(|p| std::ffi::CString::new(p).ok());
         let path = path.ok_or("the path is not valid UTF-8")?;
-        // Preset 0: an `.sfz` holds one instrument.
-        if !unsafe { ((*ext).load)(self.core.plugin_ptr, path.as_ptr(), 0) } {
+        if !unsafe { ((*ext).load)(self.core.plugin_ptr, path.as_ptr(), preset) } {
             return Err("the plugin refused the file".to_string());
         }
         self.core.host_changed_state();

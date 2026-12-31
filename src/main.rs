@@ -727,10 +727,7 @@ pub(crate) fn sample_drag_text(path: &std::path::Path) -> String {
 }
 
 fn sample_name(path: &std::path::Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into()
+    file_kind::sound_font_name(path)
 }
 
 impl SlimphonicApp {

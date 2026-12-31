@@ -177,7 +177,7 @@ impl SlimphonicApp {
         let ahead = now + std::time::Duration::from_secs(u32::MAX.into());
         let instruments = old_staged_files(&staging, ahead)
             .into_iter()
-            .filter(|f| crate::soundfont_item::is_sfz(f))
+            .filter(|f| crate::file_kind::is_sound_font(f))
             .filter_map(canonical);
         old.extend(instruments);
         old.sort();
@@ -210,7 +210,7 @@ impl SlimphonicApp {
             .collect();
         // A version or an unsaved song names only the `.sfz`; its sounds are as used.
         let needed: Vec<PathBuf> = (used.iter())
-            .filter(|f| crate::soundfont_item::is_sfz(f))
+            .filter(|f| crate::file_kind::is_sound_font(f))
             .flat_map(|f| crate::soundfont_item::files_of(f))
             .collect();
         used.extend(needed);

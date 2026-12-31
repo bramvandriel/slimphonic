@@ -1,6 +1,6 @@
 //! A SoundFont as one item of a song's `samples/`: a folder `<name>-<hash8>` holding the
-//! `.sfz`, what it includes and every sound it needs, at their places below the instrument's
-//! own folder, plus `source.json` when there is one. And `source.json` itself, which says
+//! `.sf2`, or the `.sfz`, what it includes and every sound it needs, at their places below the
+//! instrument's own folder, plus `source.json` when there is one. And `source.json` itself, which says
 //! where a downloaded pack came from.
 
 use std::collections::HashSet;
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use sfz::Needs;
 
+use crate::file_kind::{has_extension, is_sound_font};
 use crate::platform::fs::{copy_atomic, rename_when_free, sync_parent, write_atomic, Durability};
 use crate::plugin_files::CopyCounts;
 
@@ -19,13 +20,25 @@ const FILLING: &str = ".incoming-";
 /// The largest instrument "Collect into project" copies without being asked, on disk.
 pub(crate) const COLLECT_LIMIT: u64 = 20_000_000;
 
-pub(crate) fn is_sfz(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
-}
-
+/// What the SoundFont at `path` needs: for an `.sf2` itself alone, known by its tables.
 pub(crate) fn needs(path: &Path) -> Result<Needs, String> {
-    sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS)
+    if !has_extension(path, &["sf2"]) {
+        return sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS);
+    }
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut sf2 = sf2::Sf2::open(&path)?;
+    let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    let top = path.parent().ok_or("it is in no folder")?.to_path_buf();
+    Ok(Needs {
+        instrument: Default::default(),
+        files: Default::default(),
+        texts: vec![sfz::NeededFile { path, size }],
+        sounds: Vec::new(),
+        missing: Vec::new(),
+        top,
+        fingerprint: sf2.fingerprint()?,
+        preview: None,
+    })
 }
 
 /// What the instrument takes on disk.
@@ -154,7 +167,7 @@ pub(crate) fn is_own_folder(folder: &Path) -> bool {
         return false;
     };
     let note = folder.join(sfz::SOURCE_FILE);
-    files.iter().filter(|f| is_sfz(f)).any(|sfz| {
+    files.iter().filter(|f| is_sound_font(f)).any(|sfz| {
         needs(sfz).is_ok_and(|needs| {
             let needed: HashSet<&Path> = (needs.texts.iter().chain(&needs.sounds))
                 .map(|f| f.path.as_path())
