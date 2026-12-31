@@ -35,9 +35,9 @@ pub(crate) struct Download<'a> {
     pub url: &'a str,
     pub dest: &'a Path,
     pub size_bytes: u64,
-    /// The hosts the download may end on after redirects (`InstallKind::asset_hosts`); empty
+    /// The hosts the download may end on after redirects (`InstallKind::asset_hosts`); `None`
     /// for any https host, where a hash the caller requires says whether it is the file.
-    pub hosts: &'a [&'a str],
+    pub hosts: Option<&'a [&'a str]>,
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -104,8 +104,7 @@ pub(crate) fn download(
         Ok(Err(ToolError::Cancelled)) if too_big.load(Ordering::Relaxed) => {
             let _ = std::fs::remove_file(&part);
             return Err(InstallError::Failed(
-                "the file is larger than the catalogue says; the catalogue may be out of date"
-                    .into(),
+                "the file is larger than stated; it may have been replaced since".into(),
             ));
         }
         Ok(Err(ToolError::Cancelled)) => return Err(InstallError::Cancelled),
@@ -143,7 +142,7 @@ fn resume_refused(e: &ToolError) -> bool {
 /// curl's `-w` output is `<http code> <final url>`; a redirect may only have ended on an
 /// allowed host (curl's `--proto-redir` already limits the scheme to https, and
 /// `--max-redirs` the hops).
-fn redirect_problem(stdout: &str, hosts: &[&str]) -> Option<String> {
+fn redirect_problem(stdout: &str, hosts: Option<&[&str]>) -> Option<String> {
     let Some(url) = stdout.split_whitespace().nth(1) else {
         return Some("the download server's answer could not be checked".into());
     };
@@ -151,7 +150,7 @@ fn redirect_problem(stdout: &str, hosts: &[&str]) -> Option<String> {
         .strip_prefix("https://")
         .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""));
     match host {
-        Some(h) if hosts.is_empty() || hosts.contains(&h) => None,
+        Some(h) if hosts.is_none_or(|hosts| hosts.contains(&h)) => None,
         _ => Some(format!(
             "the download was redirected to an unexpected place: {url}"
         )),

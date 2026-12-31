@@ -578,7 +578,7 @@ fn a_download_past_the_size_limit_is_killed_and_removed() {
             url: URL,
             dest: &dest,
             size_bytes: 1000,
-            hosts: &GITHUB_ASSET_HOSTS,
+            hosts: Some(&GITHUB_ASSET_HOSTS),
         },
         &|_| {},
     )
@@ -608,7 +608,7 @@ fn a_resume_the_server_cannot_continue_deletes_the_partial_so_the_next_try_start
         url: URL,
         dest: &dest,
         size_bytes: 100,
-        hosts: &GITHUB_ASSET_HOSTS,
+        hosts: Some(&GITHUB_ASSET_HOSTS),
     };
     assert!(download::download(&ctx, &req, &|_| {}).is_err());
     assert!(!part.exists());
@@ -635,7 +635,7 @@ fn progress_reports_the_growing_file() {
             url: URL,
             dest: &dest,
             size_bytes: 100,
-            hosts: &GITHUB_ASSET_HOSTS,
+            hosts: Some(&GITHUB_ASSET_HOSTS),
         },
         &|bytes| {
             seen.fetch_max(bytes, Ordering::Relaxed);
@@ -664,7 +664,7 @@ fn a_redirect_to_another_host_is_refused() {
         url: URL,
         dest: &dest,
         size_bytes: 100,
-        hosts: &GITHUB_ASSET_HOSTS,
+        hosts: Some(&GITHUB_ASSET_HOSTS),
     };
     let err = download::download(&ctx, &req, &|_| {}).unwrap_err();
     assert!(err.to_string().contains("redirected"), "{err}");
@@ -691,7 +691,7 @@ fn ends_on(end: &str, hosts: &[&str]) -> bool {
         url: URL,
         dest: &dest,
         size_bytes: 100,
-        hosts,
+        hosts: Some(hosts),
     };
     download::download(&ctx, &req, &|_| {}).is_ok()
 }
@@ -711,6 +711,7 @@ fn a_redirect_must_end_on_the_install_kinds_own_hosts() {
         &GITHUB_ASSET_HOSTS
     ));
     assert!(ends_on("uhe-dl.b-cdn.net", &VENDOR_ASSET_HOSTS));
+    assert!(!ends_on("uhe-dl.b-cdn.net", &[]));
 }
 
 /// A GitLab file ends on `gitlab.com` itself (no storage host: GitLab served every shape
@@ -2144,7 +2145,7 @@ fn live_every_catalogue_archive_lists_safely() {
                     url,
                     dest: &archive_path,
                     size_bytes: size,
-                    hosts: install.kind.asset_hosts(),
+                    hosts: Some(install.kind.asset_hosts()),
                 },
                 &|_| {},
             )

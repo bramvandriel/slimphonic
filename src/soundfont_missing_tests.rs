@@ -172,13 +172,13 @@ fn only_a_checked_archive_at_a_direct_address_is_downloaded_and_the_rest_opens_a
             "https://x.org/a/Harp.tar.xz",
             5,
             &*hash,
-            Some("Harp-01234567.tar.xz"),
+            Some("Harp-0123456789abcdef.tar.xz"),
         ),
         (
             "https://x.org/pack.zip",
             5,
             &*hash,
-            Some("pack-01234567.zip"),
+            Some("pack-0123456789abcdef.zip"),
         ),
         ("http://x.org/pack.zip", 5, &*hash, None),
         ("https://x.org/pack.zip", 0, &*hash, None),
@@ -235,7 +235,14 @@ fn a_download_is_checked_unpacked_once_and_holds_the_soundfont_or_says_why_not()
         ("downloaded", &good, sha(&good), Ok(())),
         // The folder is there: nothing is fetched.
         ("there already", &good, sha(&good), Ok(())),
+        // It has lost the SoundFont: fetched again.
+        ("incomplete folder", &good, sha(&good), Ok(())),
     ] {
+        let folder = format!("root/{FETCHED}/pack-{}", &sha(&good)[..16]);
+        let unpacked = dir.join(folder).join("Pack/Grand.sfz");
+        if what == "incomplete folder" {
+            std::fs::remove_file(&unpacked).expect("removed");
+        }
         let script = match what {
             "there already" => "exit 7".to_string(),
             _ => format!(
@@ -257,7 +264,7 @@ fn a_download_is_checked_unpacked_once_and_holds_the_soundfont_or_says_why_not()
         };
         let got = fetch(&source, &dir.join("root"), ctx, &wanted);
         match expected {
-            Ok(()) => assert!(got.expect(what).join("Pack/Grand.sfz").is_file(), "{what}"),
+            Ok(()) => assert!(got.is_ok() && unpacked.is_file(), "{what}: {got:?}"),
             Err(why) => {
                 let said = got.expect_err(what);
                 assert!(said.to_lowercase().contains(why), "{what}: {said}");

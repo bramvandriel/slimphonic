@@ -54,7 +54,7 @@ impl Source {
         }
         let stem = archive_stem(&name);
         let ext = name.strip_prefix(&stem)?;
-        Some(format!("{stem}-{}{ext}", &self.sha256[..8]))
+        Some(format!("{stem}-{}{ext}", &self.sha256[..16]))
     }
 
     pub(crate) fn host(&self) -> &str {
@@ -95,7 +95,7 @@ pub(crate) struct Gone {
     fingerprint: String,
     pub(crate) source: Option<Source>,
     pub(crate) state: GoneState,
-    download: Option<OneShot<Result<PathBuf, String>>>,
+    download: Option<OneShot<Result<(), String>>>,
 }
 
 impl Gone {
@@ -146,38 +146,35 @@ fn files_under(roots: &[PathBuf]) -> Vec<PathBuf> {
     files.filter(|path| is_sound_font(path)).collect()
 }
 
-/// Downloads the archive of `source`, checks it and unpacks it below `root`, unless it is
-/// there already; the folder that holds `wanted`.
-fn fetch(source: &Source, root: &Path, ctx: ToolCtx, wanted: &Wanted) -> Result<PathBuf, String> {
+/// Downloads the archive of `source`, checks it and unpacks it below `root`, unless its
+/// folder there holds `wanted` already.
+fn fetch(source: &Source, root: &Path, ctx: ToolCtx, wanted: &Wanted) -> Result<(), String> {
     let archive = source.archive().ok_or("it has no address to download")?;
     let fetched = root.join(FETCHED);
-    let mut folder = fetched.join(archive_stem(&archive));
-    if !folder.is_dir() {
-        let incoming = root.join(INCOMING_DIR);
-        std::fs::create_dir_all(&incoming).map_err(|e| e.to_string())?;
-        // One at a time, across windows too.
-        let _lock = LockFile::acquire(&incoming, FETCHED).map_err(|e| e.to_string())?;
-        let zip = incoming.join(archive);
-        let request = Download {
-            url: &source.url,
-            dest: &zip,
-            size_bytes: source.bytes,
-            // Any https host: the hash says whether it is the right file.
-            hosts: &[],
-        };
-        // The size is the song's here, not a catalogue's.
-        download(&ctx, &request, &|_| crate::gui_wake::wake())
-            .map_err(|e| e.to_string().replace("the catalogue", "the song"))?;
-        verify_sha256(&zip, &source.sha256, false)?;
-        let host = source.host();
-        folder =
-            crate::app_online_libraries::unpack_pack(&zip, &fetched, &incoming, &source.url, host)?;
+    let folder = [fetched.join(archive_stem(&archive))];
+    let held = || find(&files_under(&folder), wanted).is_some();
+    if held() {
+        return Ok(());
     }
-    let files = files_under(std::slice::from_ref(&folder));
-    match find(&files, wanted) {
-        Some(_) => Ok(folder),
-        None => Err("the download does not hold it".to_string()),
-    }
+    let incoming = root.join(INCOMING_DIR);
+    std::fs::create_dir_all(&incoming).map_err(|e| e.to_string())?;
+    // One at a time, across windows too.
+    let _lock = LockFile::acquire(&incoming, FETCHED).map_err(|e| e.to_string())?;
+    let zip = incoming.join(archive);
+    let request = Download {
+        url: &source.url,
+        dest: &zip,
+        size_bytes: source.bytes,
+        // Any https host: the hash says whether it is the right file.
+        hosts: None,
+    };
+    download(&ctx, &request, &|_| crate::gui_wake::wake()).map_err(|e| e.to_string())?;
+    verify_sha256(&zip, &source.sha256, false)?;
+    let host = source.host();
+    crate::app_online_libraries::unpack_pack(&zip, &fetched, &incoming, &source.url, host)?;
+    held()
+        .then_some(())
+        .ok_or_else(|| "the download does not hold it".to_string())
 }
 
 impl SlimphonicApp {
@@ -275,6 +272,9 @@ impl SlimphonicApp {
         };
         self.dialogs.gone.search = None;
         for (track, path, found) in searched {
+            if !self.lacks(track, &path) {
+                continue;
+            }
             match found {
                 Some(file) => {
                     if let Some(name) = self.load_gone(track, &file) {
@@ -284,13 +284,12 @@ impl SlimphonicApp {
                         self.status.info(said);
                     }
                 }
-                None if self.lacks(track, &path) => {
+                None => {
                     if let Some(gone) = self.gone_mut(track) {
                         gone.state = GoneState::NotFound;
                         self.dialogs.missing_plugins.get_or_insert_default();
                     }
                 }
-                None => {}
             }
         }
     }
@@ -309,7 +308,7 @@ impl SlimphonicApp {
         for (track, found) in done {
             match found {
                 // The next search finds it, and whatever else came with it.
-                Ok(_) => {
+                Ok(()) => {
                     for gone in &mut self.dialogs.gone.list {
                         let out = matches!(gone.state, GoneState::NotFound | GoneState::Failed(_));
                         if gone.track == track || out && !gone.fingerprint.is_empty() {

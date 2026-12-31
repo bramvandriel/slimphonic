@@ -131,7 +131,7 @@ fn install(
         url: pack.url,
         dest: &zip,
         size_bytes: pack.size,
-        hosts: &GITHUB_ASSET_HOSTS,
+        hosts: Some(&GITHUB_ASSET_HOSTS),
     };
     download(ctx, &request, &|bytes| {
         done.store(bytes, Ordering::Relaxed);

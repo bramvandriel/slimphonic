@@ -317,25 +317,14 @@ unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     })
 }
 
+/// Starts loading `path`: another instrument, or with `moved` the one asked for found at
+/// another place, whose knobs and controllers keep their values.
 unsafe extern "C" fn soundfont_load(
     plugin: *const ClapPlugin,
     path: *const c_char,
     preset: u32,
+    moved: bool,
 ) -> bool {
-    ask(plugin, path, preset, false)
-}
-
-unsafe extern "C" fn soundfont_relocate(
-    plugin: *const ClapPlugin,
-    path: *const c_char,
-    preset: u32,
-) -> bool {
-    ask(plugin, path, preset, true)
-}
-
-/// Starts loading `path`: another instrument, or with `moved` the one asked for found at
-/// another place, whose knobs and controllers keep their values.
-unsafe fn ask(plugin: *const ClapPlugin, path: *const c_char, preset: u32, moved: bool) -> bool {
     clap_abi::ffi_guard(false, || {
         let Some(path) = (!path.is_null())
             .then(|| CStr::from_ptr(path).to_str().ok())
@@ -365,15 +354,13 @@ unsafe fn ask(plugin: *const ClapPlugin, path: *const c_char, preset: u32, moved
         }
         {
             let mut main = shared.main();
-            // Another file is not known by this one's name, size and note.
-            if !moved {
-                if main.path != path {
-                    main.name.clear();
-                    main.size = 0;
-                    main.source.clear();
-                }
-                main.fingerprint.clear();
+            // Another path is not known by this one's name, size and note.
+            if main.path != path {
+                main.name.clear();
+                main.size = 0;
+                main.source.clear();
             }
+            main.fingerprint.clear();
             main.path = path.to_string();
             main.preset = preset;
             main.report = None;
@@ -474,7 +461,6 @@ unsafe extern "C" fn soundfont_describe(
 
 static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
     load: soundfont_load,
-    relocate: soundfont_relocate,
     status: soundfont_status,
     describe: soundfont_describe,
 };

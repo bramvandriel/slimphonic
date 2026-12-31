@@ -442,7 +442,7 @@ pub(crate) fn install(
                 url,
                 dest: &dest,
                 size_bytes,
-                hosts: install.kind.asset_hosts(),
+                hosts: Some(install.kind.asset_hosts()),
             };
             download::download(&ctx, &req, &|bytes| {
                 let bytes = done + bytes;

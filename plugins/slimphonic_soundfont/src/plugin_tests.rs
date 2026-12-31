@@ -56,8 +56,12 @@ fn soundfont(plugin: &TestPlugin) -> &ClapPluginSoundfont {
 }
 
 fn pick(plugin: &TestPlugin, path: &Path) {
+    ask(plugin, path, false);
+}
+
+fn ask(plugin: &TestPlugin, path: &Path, moved: bool) {
     let path = CString::new(path.to_str().expect("a UTF-8 test path")).expect("no NUL");
-    assert!(unsafe { (soundfont(plugin).load)(plugin.ptr(), path.as_ptr(), 0) });
+    assert!(unsafe { (soundfont(plugin).load)(plugin.ptr(), path.as_ptr(), 0, moved) });
 }
 
 /// Polls until the latest pick is read, without a block processed.
@@ -518,19 +522,25 @@ fn an_instrument_built_for_another_rate_keeps_its_pitch() {
 #[test]
 fn a_pick_is_never_known_by_the_old_files_name_and_by_its_own_once_read() {
     let (dir, first) = instrument(A);
-    let plugin = playing(&first);
-    let known = || {
-        let main = unsafe { Plugin::shared_of(plugin.ptr()).main() };
-        (main.name.clone(), main.size > 0)
-    };
-    assert_eq!(known(), ("test".to_string(), true));
-    pick(&plugin, &dir.file("other.sfz", A));
-    assert_eq!(known(), (String::new(), false));
-    // Read, its sounds taken by no block yet.
-    wait(&plugin);
-    let saved = plugin.save().expect("save");
-    let named = b"\x05\0\0\0other";
-    assert!(saved.windows(named.len()).any(|w| w == named));
+    for moved in [false, true] {
+        let plugin = playing(&first);
+        let known = || {
+            let main = unsafe { Plugin::shared_of(plugin.ptr()).main() };
+            (
+                main.name.clone(),
+                main.size > 0,
+                main.fingerprint.is_empty(),
+            )
+        };
+        assert_eq!(known(), ("test".to_string(), true, false));
+        ask(&plugin, &dir.file("other.sfz", A), moved);
+        assert_eq!(known(), (String::new(), false, true), "{moved}");
+        // Read, its sounds taken by no block yet.
+        wait(&plugin);
+        let saved = plugin.save().expect("save");
+        let named = b"\x05\0\0\0other";
+        assert!(saved.windows(named.len()).any(|w| w == named));
+    }
 }
 
 #[test]
@@ -541,7 +551,7 @@ fn an_sf2_loads_the_preset_asked_for_and_its_state_keeps_the_number() {
     // "Keys" is bank 0 program 5 and reads four sounds, "Drums" bank 128 one.
     for (preset, sounds) in [(128 << 16, 1), (5, 4), (sf2::FIRST, 4)] {
         let plugin = new();
-        assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), preset) });
+        assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), preset, false) });
         wait(&plugin);
         assert_eq!(status(&plugin).memory, sounds * 200, "{preset}");
         plugin.restart();
@@ -551,7 +561,7 @@ fn an_sf2_loads_the_preset_asked_for_and_its_state_keeps_the_number() {
         assert_eq!(reopened.save().expect("save"), saved, "{preset}");
     }
     let plugin = new();
-    assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), 6) });
+    assert!(unsafe { (soundfont(&plugin).load)(plugin.ptr(), name.as_ptr(), 6, false) });
     wait(&plugin);
     assert!(text(&status(&plugin).error).contains("no such preset"));
 
