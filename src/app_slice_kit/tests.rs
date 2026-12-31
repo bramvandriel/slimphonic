@@ -189,12 +189,24 @@ impl Rig {
         (rms, crossings)
     }
 
-    /// Every name in the project's samples folder, sorted.
+    /// The kit files a send wrote beside the slices.
+    fn kit_files(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.home.join("samples"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "sfz"))
+            .collect()
+    }
+
+    /// Every sound's name in the project's samples folder, sorted.
     fn sample_files(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.home.join("samples"))
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|e| e.path().extension().is_some_and(|e| e == "wav"))
             .map(|e| {
                 let stem = e.path().file_stem().unwrap().to_string_lossy().into_owned();
                 format!("{}.wav", sample_asset::sample_stem_without_hash(&stem))
@@ -259,6 +271,20 @@ fn forty_slices_land_on_forty_pads_with_keys_and_each_slices_gain_and_pitch() {
             (octave - 2.0).abs() < 0.1,
             "an octave up on bank C's pad: {octave}"
         );
+
+        // The kit written beside the slices says it all: imported again, the same pads.
+        let [sfz] = rig.kit_files().try_into().expect("one kit file");
+        crate::ui::drumkit_ui::import_kit(&rig.kit(), &sfz).expect("the kit imports again");
+        let pads = crate::ui::drumkit_ui::running_kit_pads(&rig.kit());
+        assert_eq!(pads.len(), 40);
+        for (pad, gain, cents) in [(0, 0.0, 0.0), (20, 6.0, 0.0), (39, 0.0, 1200.0)] {
+            let (_, kit_pad) = &pads[pad];
+            let (_, layer) = &kit_pad.layers[0];
+            assert_eq!((layer.gain_db, layer.tune_cents), (gain, cents), "{pad}");
+            assert_eq!(kit_pad.key, keys[pad], "{pad}");
+            let name = format!("Slice {:02}", pad + 1);
+            assert_eq!(kit_pad.label.as_deref(), Some(name.as_str()));
+        }
     });
 }
 
@@ -515,6 +541,9 @@ fn slices_past_the_kits_128_pads_are_left_out_and_counted() {
         let sampler = rig.sampler;
         rig.app.make_slice_kit(sampler, &send, &files);
         assert!(rig.pad_path(127).is_some());
+        // All 128 keys are needed, so they start at 0 and the pads keep the slices' order.
+        let key = |pad| crate::ui::drumkit_ui::pad_key(&rig.kit(), pad);
+        assert_eq!((key(0), key(127)), (Some(0), Some(127)));
         let line = rig.app.status.text().unwrap_or_default().to_string();
         assert!(
             line.contains("Sent 128 slices") && line.contains("2 slices were left out"),

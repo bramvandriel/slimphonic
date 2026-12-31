@@ -705,7 +705,7 @@ impl SlimphonicApp {
             self.status.warn("There is no audio engine to render with.");
             return;
         }
-        if self.soundfonts_loading() {
+        if self.sounds_loading() {
             self.freeze.waiting = Some((tracks, purpose));
             return;
         }
@@ -797,7 +797,7 @@ impl SlimphonicApp {
     /// Once a frame: finishes the render when the engine reports its end.
     pub(crate) fn poll_freeze(&mut self) {
         if let Some((tracks, purpose)) = self.freeze.waiting.take() {
-            if self.soundfonts_loading() {
+            if self.sounds_loading() {
                 self.freeze.waiting = Some((tracks, purpose));
             } else {
                 self.begin_freeze_run(tracks, purpose);

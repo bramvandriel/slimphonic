@@ -8,7 +8,7 @@ use sfz::{
     FilterType, LfoParam, ModTarget, OffMode, SfzInstrument, SfzRegion, StaticMods, Trigger,
 };
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One pad of an imported kit.
 pub(crate) struct KitPad {
@@ -41,10 +41,14 @@ pub(crate) struct KitImport {
     pub(crate) ignored: BTreeMap<&'static str, usize>,
 }
 
-/// `instrument`'s pads, its sample paths joined to `dir` (the `.sfz`
-/// file's folder). A region that is disabled or needs a keyswitch other
-/// than the starting one plays nowhere.
-pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
+/// `instrument`'s pads, each sample path the file `found` for it (`sfz::needs`), else the name
+/// joined to `dir` (the `.sfz` file's folder). A region that is disabled or needs a keyswitch
+/// other than the starting one plays nowhere.
+pub(crate) fn kit_pads(
+    instrument: &SfzInstrument,
+    dir: &Path,
+    found: &BTreeMap<String, PathBuf>,
+) -> KitImport {
     let mut import = KitImport::default();
     let mut by_key: BTreeMap<u8, KitPad> = BTreeMap::new();
     for region in instrument.regions.iter().filter(|r| r.plays_at_start()) {
@@ -57,7 +61,11 @@ pub(crate) fn kit_pads(instrument: &SfzInstrument, dir: &Path) -> KitImport {
             import.generator_regions += 1;
             continue;
         } else {
-            dir.join(&region.sample).display().to_string()
+            let found = found.get(&region.sample).cloned();
+            found
+                .unwrap_or_else(|| dir.join(&region.sample))
+                .display()
+                .to_string()
         };
         let (Some(lo), Some(hi)) = (region.lokey.or(region.hikey), region.hikey.or(region.lokey))
         else {
@@ -462,7 +470,11 @@ mod tests {
     use super::*;
 
     fn import(text: &str) -> KitImport {
-        kit_pads(&sfz::parse(text).unwrap(), Path::new("/kit"))
+        kit_pads(
+            &sfz::parse(text).unwrap(),
+            Path::new("/kit"),
+            &BTreeMap::new(),
+        )
     }
 
     #[test]
@@ -770,7 +782,7 @@ mod tests {
             pad(43, None, vec![("/kit/tom.wav", busy_layer(2.0))]),
         ];
         let text = sfz::write(&kit_instrument(&pads));
-        let back = kit_pads(&sfz::parse(&text).unwrap(), Path::new("/kit")).pads;
+        let back = import(&text).pads;
         assert_eq!(back.len(), 2);
         for (a, b) in back.iter().zip(&pads) {
             assert_eq!((a.key, &a.label, &a.layers), (b.key, &b.label, &b.layers));
@@ -785,7 +797,7 @@ mod tests {
             layers: vec![("/kit/a.wav".to_string(), ClapDrumkitLayer::default())],
         };
         let text = sfz::write(&kit_instrument(&[pad]));
-        let back = kit_pads(&sfz::parse(&text).unwrap(), Path::new("/kit")).pads;
+        let back = import(&text).pads;
         let gain = back[0].layers[0].1.velocity_gain;
         for (v, g) in gain.iter().enumerate() {
             assert!((g - v as f32 / 127.0).abs() < 1e-6, "{v}: {g}");
@@ -806,7 +818,7 @@ mod tests {
             layers: vec![("/kit/a.wav".to_string(), layer)],
         };
         let text = sfz::write(&kit_instrument(&[pad]));
-        let back = kit_pads(&sfz::parse(&text).unwrap(), Path::new("/kit")).pads;
+        let back = import(&text).pads;
         let got = &back[0].layers[0].1;
         for (a, b) in got.envelope.iter().zip(layer.envelope) {
             assert!(

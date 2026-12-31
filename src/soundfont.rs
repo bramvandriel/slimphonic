@@ -494,8 +494,9 @@ impl SlimphonicApp {
         }
     }
 
-    /// Whether a player is still loading: a render waits.
-    pub(crate) fn soundfonts_loading(&self) -> bool {
+    /// Whether a player or a Drum Kit is still loading: a render waits. A kit loads before its
+    /// call returns, so it never is.
+    pub(crate) fn sounds_loading(&self) -> bool {
         self.tracks
             .iter()
             .any(|track| info(&track.track).is_some_and(|i| i.loading.is_some()))

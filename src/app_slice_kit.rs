@@ -2,9 +2,9 @@
 //! (`slice_export.rs`), then, in one undo step, a new Instrument track right under the
 //! Sampler's with a Drum Kit holding one pad per slice and the slice clip on the pads' keys.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use clap_abi::{ClapDrumkitLayer, CLAP_DRUMKIT_MAX_PADS};
+use clap_abi::CLAP_DRUMKIT_MAX_PADS;
 
 use crate::app_midi::{slice_clip_notes, SliceClipSource};
 use crate::one_shot::{JobPoll, OneShot};
@@ -103,9 +103,9 @@ impl SlimphonicApp {
     }
 
     /// The new Drum Kit track for `files`, one undo step: right under the Sampler's track,
-    /// named "<sample stem> kit", pad by pad in slice order (each slice's gain and pitch in its
-    /// layer, named "Slice NN" by its number in the Sampler, keyed by the plugin), and the slice clip on the pads' keys at
-    /// the bar under the playhead, selected. The Sampler and its window are left alone.
+    /// named "<sample stem> kit", opening the kit written beside the slice files
+    /// (`write_slice_kit`), and the slice clip on the pads' keys at the bar under the playhead,
+    /// selected. The Sampler and its window are left alone.
     fn make_slice_kit(&mut self, sampler_id: u64, send: &KitSend, files: &SliceFiles) {
         if !self.tracks.iter().any(|t| t.id == sampler_id) {
             self.status
@@ -125,6 +125,14 @@ impl SlimphonicApp {
             &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
             crate::BUNDLED_DRUMKIT_ID,
         );
+        let (sfz, slices) = match write_slice_kit(&stem, send, files) {
+            Ok(written) => written,
+            Err(e) => {
+                self.status.error(format!("Send to Drum Kit failed: {e}"));
+                return;
+            }
+        };
+        let mut problems = Vec::new();
         let made = self.as_one_undo_step(|app| {
             let (idx, loaded) = app.add_plugin_track(&source, "Drum Kit");
             let id = app.tracks[idx].id;
@@ -135,25 +143,8 @@ impl SlimphonicApp {
             app.drop_tracks(id, slot_under(&app.tracks, sampler_id));
             let idx = app.tracks.iter().position(|t| t.id == id)?;
             let kit = app.tracks[idx].track.clone();
-            let mut slices = Vec::new();
-            for (pad, file) in files.files.iter().take(KIT_PADS).enumerate() {
-                let slice = send.clip.slices[file.index];
-                let layer = ClapDrumkitLayer {
-                    gain_db: slice.gain_db,
-                    tune_cents: slice.pitch * 100.0,
-                    ..ClapDrumkitLayer::default()
-                };
-                let path = file.path.to_string_lossy().into_owned();
-                if !drumkit_ui::load_pad_layers(&kit, pad, &[(path, layer)]) {
-                    continue;
-                }
-                let number = send.spans[file.index].number;
-                drumkit_ui::set_pad_name(&kit, pad, &format!("Slice {number:02}"));
-                slices.push(sample_asset::Slice {
-                    key: drumkit_ui::pad_key(&kit, pad),
-                    ..slice
-                });
-            }
+            let outcome = drumkit_ui::import_kit_outcome(&kit, &sfz).unwrap_or_else(|e| e);
+            problems = outcome.problems;
             let kit_clip = SliceClipSource {
                 slices,
                 ..send.clip.clone()
@@ -196,7 +187,10 @@ impl SlimphonicApp {
                         files.skipped
                     );
                 }
-                if over > 0 || files.skipped > 0 {
+                for problem in &problems {
+                    line += &format!(" {problem}");
+                }
+                if over > 0 || files.skipped > 0 || !problems.is_empty() {
                     self.status.warn(line);
                 } else {
                     self.status.info(line);
@@ -207,6 +201,50 @@ impl SlimphonicApp {
                 .error("Send to Drum Kit failed: the Drum Kit did not load"),
         }
     }
+}
+
+/// The kit of `files` as one `.sfz` beside them: a region per slice with its gain, pitch and
+/// name, in slice order on keys from 36 (lower only when they would pass key 127, so the pads
+/// keep that order). Returns the file and the slices on their keys.
+fn write_slice_kit(
+    stem: &str,
+    send: &KitSend,
+    files: &SliceFiles,
+) -> std::io::Result<(PathBuf, Vec<sample_asset::Slice>)> {
+    let count = files.files.len().min(KIT_PADS);
+    let first = usize::from(drumkit_ui::FIRST_PAD_NOTE).min(KIT_PADS - count);
+    let mut slices = Vec::new();
+    let mut regions = Vec::new();
+    for (pad, file) in files.files.iter().take(count).enumerate() {
+        let slice = send.clip.slices[file.index];
+        // At most 127: `KIT_PADS` is the number of keys.
+        let key = (first + pad) as u8;
+        let number = send.spans[file.index].number;
+        let name = file.path.file_name().unwrap_or_default();
+        regions.push(sfz::SfzRegion {
+            sample: name.to_string_lossy().into_owned(),
+            lokey: Some(key.into()),
+            hikey: Some(key.into()),
+            pitch_keycenter: Some(key.into()),
+            volume_db: slice.gain_db,
+            tune: slice.pitch * 100.0,
+            // Linear, as a single file on a pad.
+            amp_velcurve: vec![(0, 0.0), (127, 1.0)],
+            group_label: Some(format!("Slice {number:02}")),
+            ..sfz::SfzRegion::default()
+        });
+        slices.push(sample_asset::Slice {
+            key: Some(key),
+            ..slice
+        });
+    }
+    let samples = files.files[0].path.parent().unwrap_or(Path::new("."));
+    let kit = sfz::SfzInstrument {
+        regions,
+        ..sfz::SfzInstrument::default()
+    };
+    let path = crate::slice_export::store_slice_kit(samples, stem, &sfz::write(&kit))?;
+    Ok((path, slices))
 }
 
 /// Where a track goes to sit right under track `id` and everything nested in it, beside it in

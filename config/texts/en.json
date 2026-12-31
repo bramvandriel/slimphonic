@@ -709,6 +709,7 @@
   },
   "drumkit": {
     "no_pads": "No pads loaded",
+    "unreadable": "{kit}: {n} sounds could not be read",
     "choke": {
       "none": "None",
       "new": "New: {group}",

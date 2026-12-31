@@ -301,14 +301,15 @@ fn the_picked_one_of_five_kits_in_a_folder_is_the_one_imported() {
         assert!(host.replaced.borrow().is_none());
         assert!(host.bar_replaced.borrow().is_none());
 
-        // One without samples empties the pads, so it is an undo step. The arrow steps from
-        // the file last tried.
+        // One with none of its sounds is refused alike. The arrow steps from the file last
+        // tried.
         w.click("\u{25B8}");
-        assert_eq!(w.loaded(), "empty");
-        assert!(host.replaced.take().is_some());
+        assert_eq!(w.loaded(), "three");
+        assert_eq!(first_pad(), "three_pad");
+        assert!(host.replaced.borrow().is_none());
 
         // A dropped kit is named too, and the state it replaced brings the pads back.
-        w.click("empty"); // the name box
+        w.click("three"); // the name box
         w.click(&format!("{} three", icons::DRUM_KIT));
         host.replaced.take();
         let drop = crate::ui::drumkit_ui::KitWork::Drop {

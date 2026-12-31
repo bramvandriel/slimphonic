@@ -212,8 +212,14 @@ fn a_kit_with_pads_past_16_round_trips_through_save_and_reopen() {
         let kick = rig.wav("kick.wav");
         let snare = rig.wav("snare.wav");
         let track = rig.track();
-        assert!(load_pad(&track, 20, &kick.display().to_string()));
-        assert!(load_pad(&track, 40, &snare.display().to_string()));
+        assert_eq!(
+            load_pad(&track, 20, &kick.display().to_string()),
+            Some(true)
+        );
+        assert_eq!(
+            load_pad(&track, 40, &snare.display().to_string()),
+            Some(true)
+        );
         set_pad_key(&track, 40, None);
         let project = rig.dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -332,8 +338,9 @@ fn a_kit_dropped_with_audio_files_wins() {
 fn kit_of(rig: &mut Rig, pads: usize) {
     for pad in 0..pads {
         let wav = rig.wav(&format!("p{}.wav", pad + 1));
-        assert!(
+        assert_eq!(
             load_pad(&rig.track(), pad, &wav.display().to_string()),
+            Some(true),
             "pad {pad}"
         );
     }
@@ -488,7 +495,8 @@ fn the_running_kit_reads_back_as_the_pads_the_import_loaded() {
          <region> sample=a.wav key=40 fil_type=lpf_2p cutoff=900 eq1_gain=2\n",
     )
     .unwrap();
-    let wanted = sfz_import::kit_pads(&sfz::parse_file(&path).unwrap(), &rig.dir).pads;
+    let parsed = sfz::parse_file(&path).unwrap();
+    let wanted = sfz_import::kit_pads(&parsed, &rig.dir, &Default::default()).pads;
     rig.drop_files(&[path]);
     let got = running_kit_pads(&rig.track());
     assert_eq!(got.len(), wanted.len());
@@ -575,6 +583,46 @@ fn a_dropped_sample_that_fails_shows_the_mark_and_one_that_loads_does_not() {
     rig.drop_files(&[bad]);
     assert!(rig.mark().is_some(), "the failed load is a problem");
     assert!(!rig.has("Could not load bad.wav."));
+}
+
+/// A file whose header reads takes the pad at once; that its sound cannot be decoded is said
+/// in one line after the load, for a dropped file and for a kit alike.
+#[test]
+fn a_sound_only_decoding_finds_bad_is_said_in_one_line() {
+    let mut rig = Rig::new("unreadable");
+    let empty = rig.dir.join("empty.wav");
+    wav_writer::write_wav_f32(&empty, 1, 48_000, &[]).unwrap();
+    let sfz = rig.dir.join("kit.sfz");
+    std::fs::write(&sfz, "<region> sample=empty.wav key=36\n").unwrap();
+    for (file, loaded, kit) in [
+        (empty, "Loaded empty.wav onto pad 1.", "Kit"),
+        (sfz, "Loaded 1 pad(s)", "kit"),
+    ] {
+        rig.drop_files(&[file]);
+        let (_, line) = rig.status().expect("the outcome");
+        assert!(line.starts_with(loaded), "{line}");
+        let problems = kit_window(&rig.handle()).problems(&rig.ctx);
+        let said = format!("{kit}: 1 sounds could not be read");
+        assert_eq!(problems, [said]);
+    }
+}
+
+/// A kit with none of its sounds on disk is refused before any pad is touched.
+#[test]
+fn a_refused_kit_leaves_the_pads_as_they_were() {
+    let mut rig = Rig::new("refused_kit");
+    let good = rig.wav("good.wav");
+    rig.drop_files(&[good]);
+    let sfz = rig.dir.join("gone.sfz");
+    std::fs::write(&sfz, "<region> sample=gone.wav key=40\n").unwrap();
+    rig.drop_files(&[sfz]);
+    assert!(rig.mark().is_some());
+    assert_eq!(pad_key(&rig.track(), 0), Some(36));
+    let path = rig
+        .track()
+        .with_clap_main_thread(|m| m.drum_pad_path(0))
+        .flatten();
+    assert!(path.is_some_and(|p| p.ends_with("good.wav")));
 }
 
 /// The mark sits right after "Export kit…", inside the panel's measured width, and the panel's
@@ -740,7 +788,7 @@ fn render_hit(track: &Arc<crate::audio::TrackHandle>, key: u8) -> Vec<f32> {
 /// An exported kit read back through the SFZ import.
 fn reimported(folder: &Path, name: &str) -> Vec<sfz_import::KitPad> {
     let sfz = sfz::parse_file(&folder.join(name).join(format!("{name}.sfz"))).unwrap();
-    sfz_import::kit_pads(&sfz, &folder.join(name)).pads
+    sfz_import::kit_pads(&sfz, &folder.join(name), &Default::default()).pads
 }
 
 /// The pill opens the dialog, Export writes the folder, and importing that folder gives the

@@ -57,10 +57,30 @@ pub(crate) fn slice_file_stem(sample_stem: &str, number: usize, highest: usize) 
 
 /// A hidden file in `samples` for one slice to be written to before it is named by its content;
 /// no two calls, in this process or another, give the same one.
-fn temporary_slice_file(samples: &Path) -> PathBuf {
+fn temporary_slice_file(samples: &Path, extension: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    samples.join(format!(".slice-{}-{n}.wav", std::process::id()))
+    samples.join(format!(".slice-{}-{n}.{extension}", std::process::id()))
+}
+
+/// Writes the kit of the slice files, `text`, into `samples` under its content name, so an
+/// earlier send's kit is never overwritten.
+pub(crate) fn store_slice_kit(samples: &Path, stem: &str, text: &str) -> io::Result<PathBuf> {
+    let part = temporary_slice_file(samples, "sfz");
+    let stored = write_atomic_with(&part, Durability::Synced, |tmp| std::fs::write(tmp, text))
+        .and_then(|()| {
+            crate::project::store_sample(
+                samples,
+                &format!("{stem} slices"),
+                &part,
+                crate::project::Place::Move,
+                Durability::Synced,
+            )
+        });
+    if stored.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    stored.map(|done| done.path)
 }
 
 /// Decodes `export.source`, writes one WAV per slice of at least one frame and returns them,
@@ -104,7 +124,7 @@ fn export_slices_with(
         }
         let stem = slice_file_stem(&sample_stem, span.number, highest);
         // Written beside its place first: its name comes from what it holds.
-        let part = temporary_slice_file(&export.samples);
+        let part = temporary_slice_file(&export.samples, "wav");
         let stored = write_atomic_with(&part, Durability::Synced, |tmp| {
             write(tmp, asset.channels, asset.sample_rate, &frames)
         })

@@ -67,12 +67,18 @@ impl KitOutcome {
     }
 }
 
+/// The one line a load has for the sounds that only decoding found bad: `n` of them in `kit`,
+/// none for none.
+pub(crate) fn unreadable_sounds(kit: &str, n: usize) -> Option<String> {
+    (n > 0).then(|| texts::fill("drumkit.unreadable", &[("kit", &kit), ("n", &n)]))
+}
+
 /// One window's report store, found from its instrument handle: the panel, the file drop and
 /// the deferred kit job all reach it.
 #[derive(Clone)]
 pub(crate) struct KitWindow {
     id: egui::Id,
-    name: String,
+    pub(super) name: String,
 }
 
 pub(crate) fn kit_window(handle: &Arc<InstrumentHandle>) -> KitWindow {
@@ -129,7 +135,7 @@ impl KitWindow {
         });
     }
 
-    fn problems(&self, ctx: &egui::Context) -> Vec<String> {
+    pub(super) fn problems(&self, ctx: &egui::Context) -> Vec<String> {
         ctx.memory(|m| m.data.get_temp(self.id.with("problems")))
             .unwrap_or_default()
     }

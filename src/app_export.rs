@@ -238,7 +238,7 @@ impl SlimphonicApp {
         (start_beats, end_beats): (f64, f64),
         pass: Option<ExportPass>,
     ) -> Stage {
-        if self.soundfonts_loading() {
+        if self.sounds_loading() {
             return Stage::Loading(LoadRun {
                 request,
                 range: (start_beats, end_beats),
@@ -369,7 +369,7 @@ impl SlimphonicApp {
             dlg.notice = Some("Export cancelled.".to_string());
             return Stage::Setup;
         }
-        if self.soundfonts_loading() {
+        if self.sounds_loading() {
             return Stage::Loading(run);
         }
         self.start_render(dlg, run.request, run.range, run.pass)

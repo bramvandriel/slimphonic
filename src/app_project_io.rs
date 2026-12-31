@@ -3158,7 +3158,8 @@ impl SlimphonicApp {
 impl SlimphonicApp {
     /// A Drum Kit's pad samples live only in its `clap.state`, so a pad
     /// whose file is gone loads empty with nothing in the song to
-    /// check; the plugin reports which state paths it couldn't load.
+    /// check; the plugin reports which state paths it couldn't load. A file that is gone is
+    /// named; those on disk that do not decode are counted in one line.
     fn warn_unloaded_drum_pads(&self, track_id: u64, warnings: &mut LoadWarnings) {
         let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
@@ -3166,17 +3167,18 @@ impl SlimphonicApp {
         let unloaded = (self.tracks[idx].track)
             .with_clap_main_thread(|main| main.unloaded_drum_pads())
             .unwrap_or_default();
-        for (pad, path) in unloaded {
-            let why = if Path::new(&path).exists() {
-                "couldn't be loaded"
-            } else {
-                "not found"
-            };
+        let (there, gone): (Vec<_>, Vec<_>) =
+            (unloaded.into_iter()).partition(|(_, path)| Path::new(path).exists());
+        for (pad, path) in gone {
             warnings.push(format!(
-                "track {}: Drum Kit pad {} sample {why}, pad left empty: {path}",
+                "track {}: Drum Kit pad {} sample not found, pad left empty: {path}",
                 idx + 1,
                 pad + 1
             ));
+        }
+        let kit = &self.tracks[idx].name;
+        if let Some(line) = crate::ui::drumkit_ui::unreadable_sounds(kit, there.len()) {
+            warnings.push(line);
         }
     }
 }

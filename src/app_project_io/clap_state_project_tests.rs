@@ -224,7 +224,8 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let kept = temp_wav("drum_pad_kept", 48_000, 4800);
         let gone = temp_wav("drum_pad_gone", 48_000, 4800);
-        for (pad, wav) in [(0, &kept), (2, &gone)] {
+        let spoiled = temp_wav("drum_pad_spoiled", 48_000, 4800);
+        for (pad, wav) in [(0, &kept), (2, &gone), (4, &spoiled)] {
             let loaded = app.tracks[idx]
                 .track
                 .with_clap_main_thread(|main| main.load_drum_pad(pad, &wav.display().to_string()));
@@ -233,6 +234,8 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
 
         let dir = empty_dir("drumkit_missing");
         std::fs::remove_file(&gone).unwrap();
+        // Still a sound file by its header, with nothing to decode.
+        wav_writer::write_wav_f32(&spoiled, 1, 48_000, &[]).unwrap();
         let issues = app
             .save_project_as(dir.to_path_buf())
             .expect("a missing pad file must not fail the save");
@@ -262,6 +265,10 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
             "expected the missing pad file to be reported, got: {msg:?}"
         );
         assert!(!msg.contains("pad 1 "), "only the missing pad: {msg:?}");
+        assert!(
+            msg.contains("Drum Kit: 1 sounds could not be read"),
+            "{msg:?}"
+        );
 
         // Saving before the file is back keeps the reference.
         let again = save_and_reopen(&mut reopened, &dir);
@@ -271,6 +278,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
             "the missing path must survive a save: {msg:?}"
         );
         std::fs::remove_file(&kept).ok();
+        std::fs::remove_file(&spoiled).ok();
     });
 }
 

@@ -2179,7 +2179,7 @@ fn send_to_drum_kit_lights_while_it_writes_and_makes_a_kit_under_the_sampler() {
         let files = std::fs::read_dir(project.0.join("samples"))
             .unwrap()
             .count();
-        assert_eq!(files, 4);
+        assert_eq!(files, 5, "four slices and their kit");
     });
 }
 
@@ -2409,14 +2409,11 @@ fn send_to_drum_kit_makes_pads_for_the_active_slices_only() {
         assert_eq!(named, ["Slice 01", "Slice 03", "Slice 04"]);
         let mut files: Vec<String> = std::fs::read_dir(project.0.join("samples"))
             .unwrap()
-            .map(|e| {
-                let stem = e
-                    .unwrap()
-                    .path()
-                    .file_stem()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
+            .map(|e| e.unwrap().path())
+            // The kit beside them aside.
+            .filter(|path| path.extension().is_some_and(|e| e == "wav"))
+            .map(|path| {
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
                 format!("{}.wav", sample_asset::sample_stem_without_hash(&stem))
             })
             .collect();
