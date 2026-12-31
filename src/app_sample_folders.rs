@@ -41,8 +41,8 @@ fn real_files_under(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Refuses a move that would part an instrument from its sounds: an `.sfz` alone, a folder
-/// with one that needs a file outside it, or a folder of sounds of one outside it (as far as
-/// the Browser has read them).
+/// with one that needs a file outside it, or a sound or folder of sounds of one outside it (as
+/// far as the Browser has read them).
 fn refuse_parting_sounds(source: &Path) -> Result<(), String> {
     let is_sfz = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"));
     let top_of = |sfz: &Path| crate::ui::read_sound_font(sfz).map(|font| font.top.clone());
@@ -51,9 +51,6 @@ fn refuse_parting_sounds(source: &Path) -> Result<(), String> {
         let top = top.as_deref().or(source.parent());
         let top = top.map(name_of).unwrap_or_default();
         return Err(format!("Move the folder {top}: its sounds lie there"));
-    }
-    if !source.is_dir() {
-        return Ok(());
     }
     let outside = (files_under(source).iter())
         .filter(|file| is_sfz(file))

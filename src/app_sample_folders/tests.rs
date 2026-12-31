@@ -29,7 +29,8 @@ fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
     const PARTS: &str = "Move the folder inst: the instrument's sounds lie there";
     // (what moves, what the song does with it or what stands in the way, the refusal).
     let cases = [
-        ("file", "free", None),
+        // The Browser has read the instrument: a single sound of it stays too.
+        ("file", "read", Some(PARTS)),
         ("file", "taken", Some("a.wav already exists.")),
         ("file", "clip", None),
         ("file", "kit", Some(USED)),
@@ -68,18 +69,14 @@ fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
                     let track = app.add_track(crate::InstrumentKind::Sample);
                     app.create_sample_instance(track, &wav, 0.0);
                 }
-                "kit" => assert!(
-                    app.add_drum_kit_track_with_kit(&sfz.with_file_name("kit.sfz"), None),
-                    "{:?}",
-                    app.status.text()
-                ),
+                "kit" => app.add_sound_font_track(&sfz.with_file_name("kit.sfz"), true, None),
                 "player" => drop(add_player(&mut app, &sfz)),
                 "read" => drop(crate::ui::read_sound_font(&sfz)),
                 "namesake" => {
                     let other = instrument(&dir.join("other"), 0.5);
                     let kit = other.with_file_name("kit.sfz");
                     std::fs::copy(sfz.with_file_name("kit.sfz"), &kit).unwrap();
-                    assert!(app.add_drum_kit_track_with_kit(&kit, None));
+                    app.add_sound_font_track(&kit, true, None);
                 }
                 _ => {}
             }
@@ -119,7 +116,7 @@ fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
 fn a_rename_is_refused_as_a_move_is_while_a_kit_names_a_file_inside() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, dir, sfz) = library("rename_used");
-        assert!(app.add_drum_kit_track_with_kit(&sfz.with_file_name("kit.sfz"), None));
+        app.add_sound_font_track(&sfz.with_file_name("kit.sfz"), true, None);
         let inst = dir.join("lib/inst");
         let refused = app.rename_sample_folder(&inst, "other").unwrap_err();
         assert_eq!(refused, "inst is used in this song: not renamed");
@@ -127,6 +124,18 @@ fn a_rename_is_refused_as_a_move_is_while_a_kit_names_a_file_inside() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.join("lib"));
         let refused = app.move_sample(&inst, &dir.join("lib/dest")).unwrap_err();
         assert_eq!(refused, "inst is part of this song's folder: not moved");
+        // As is the same folder reached through a link added as a library.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(dir.join("lib"), &link).unwrap();
+            app.sample_libraries = vec![SampleLibrary::new("Link".into(), link.clone())];
+            let refused = app.move_sample(&link.join("inst"), &link.join("dest"));
+            assert_eq!(
+                refused.unwrap_err(),
+                "inst is part of this song's folder: not moved"
+            );
+        }
         assert!(inst.exists());
     });
 }
@@ -182,7 +191,7 @@ fn undoing_a_move_is_refused_once_a_kit_has_loaded_from_the_new_place() {
         let (mut app, dir, _) = library("undo_used");
         let inst = dir.join("lib/inst");
         let moved = app.move_sample(&inst, &dir.join("lib/dest")).unwrap();
-        assert!(app.add_drum_kit_track_with_kit(&moved.join("Programs/kit.sfz"), None));
+        app.add_sound_font_track(&moved.join("Programs/kit.sfz"), true, None);
         // As a pad load is in the song: with no step of its own.
         app.undo.undo_stack.pop();
         app.undo();

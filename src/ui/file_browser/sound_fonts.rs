@@ -20,19 +20,19 @@ pub(crate) struct SoundFont {
     preview: Option<PathBuf>,
     /// The deepest folder that holds all it needs (`sfz::Needs::top`).
     pub(crate) top: PathBuf,
-    /// The folders its texts and sounds lie in.
-    folders: BTreeSet<PathBuf>,
+    /// Its texts and sounds; none for an `.sf2`, which holds everything itself.
+    files: BTreeSet<PathBuf>,
 }
 
-/// The `top` of an instrument read before whose `.sfz` lies outside `folder` while a file it
-/// needs lies under it: moving `folder` would part them. Reads no file.
-pub(crate) fn top_reaching(folder: &Path) -> Option<PathBuf> {
+/// The `top` of an instrument read before whose `.sfz` lies outside `path` while a file it
+/// needs is `path` or lies under it: moving `path` would part them. Reads no file. Only a
+/// complete instrument is remembered, so one with a sound missing stays unprotected.
+pub(crate) fn top_reaching(path: &Path) -> Option<PathBuf> {
     let facts = FACTS.lock_ignore_poison();
     facts.iter().find_map(|(sfz, (_, read))| {
-        let font = read.as_ref().ok().filter(|_| !sfz.starts_with(folder))?;
-        (font.folders.iter())
-            .any(|f| f.starts_with(folder))
-            .then(|| font.top.clone())
+        let font = read.as_ref().ok().filter(|_| !sfz.starts_with(path))?;
+        // One whose `.sfz` is gone needs nothing any more.
+        (font.files.iter().any(|f| f.starts_with(path)) && sfz.exists()).then(|| font.top.clone())
     })
 }
 
@@ -167,6 +167,8 @@ fn read_sf2(file: &Path, preset: u32) -> Result<SoundFont, String> {
         sounds: sf2.samples().len(),
         fingerprint: sf2.fingerprint()?,
         preview: Some(preview),
+        top: file.parent().map(Path::to_path_buf).unwrap_or_default(),
+        files: BTreeSet::new(),
     })
 }
 
@@ -185,16 +187,13 @@ pub(crate) fn read_sound_font(path: &Path) -> Result<Arc<SoundFont>, String> {
         let complete = needs.as_ref().is_ok_and(|needs| needs.missing.is_empty());
         let facts = needs.map(|needs| {
             let files = needs.texts.iter().chain(&needs.sounds);
-            let folders = (files.clone())
-                .filter_map(|file| file.path.parent().map(Path::to_path_buf))
-                .collect();
             Arc::new(SoundFont {
+                files: files.clone().map(|file| file.path.clone()).collect(),
                 size: files.map(|file| file.size).sum(),
                 sounds: needs.sounds.len(),
                 fingerprint: needs.fingerprint,
                 preview: needs.preview,
                 top: needs.top,
-                folders,
             })
         });
         (facts, complete)
