@@ -14,7 +14,8 @@ use crate::filter::{moved, moved_band, VoiceFilter};
 use crate::lfo::{LfoState, MAX_LFOS};
 use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
 use crate::SFZ_OFF_SHAPE;
-use crate::{Eg, Filter, LoopMode, OffMode, Playback, Playhead, Region, SoundData, Start, Target};
+use crate::{Eg, Filter, LoopMode, OffMode, Part, Playback, Playhead, Region, SoundData};
+use crate::{Start, Target};
 
 /// Frames per envelope step.
 pub(crate) const CELL: usize = 16;
@@ -64,28 +65,10 @@ pub(crate) struct Birth<'a> {
     pub expressions: (NoteExpressions, Tilt),
     pub live: Live<'a>,
     pub note: [f32; NOTE_SOURCES],
-    pub knobs: &'a Knobs,
+    /// The region's part.
+    pub part: &'a Part,
     /// For a region that needs one.
     pub extra: Option<Box<Extra>>,
-}
-
-/// The player's knobs a voice takes: factors on the file's attack and release
-/// times, and cents.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Knobs {
-    pub attack: f32,
-    pub release: f32,
-    pub tune: f32,
-}
-
-impl Default for Knobs {
-    fn default() -> Self {
-        Knobs {
-            attack: 1.0,
-            release: 1.0,
-            tune: 0.0,
-        }
-    }
 }
 
 /// What a voice needs only for a region with LFOs, modulation envelopes or
@@ -142,10 +125,13 @@ pub(crate) struct Voice {
     /// What a sample and hold draws from.
     seed: u64,
     filters: [Option<VoiceFilter>; 2],
-    /// The file's release time; `params` has it by the knob.
+    /// The envelope's release time; `params` has it by the part's factor.
     release_secs: f32,
-    /// The knob's cents that `ratio_to` was made with.
+    /// The envelope is the part's: the region's controllers leave it alone.
+    own_eg: bool,
+    /// The part's cents that `ratio_to` was made with, and the gains of `matrix_to`.
     tuned: f32,
+    gains: [f32; 2],
     /// The sums that `matrix_to` and `ratio_to` were made of.
     placed: [f32; 6],
     /// Where `matrix` and `ratio` are going, by how much per frame, and the
@@ -213,6 +199,11 @@ fn summed_gain(gain_db: f32, loudness: f32, sums: &Sums, max: f32) -> f32 {
     } else {
         gain
     }
+}
+
+/// The part's gains on what goes out left and right.
+fn on_outputs([ll, lr, rl, rr]: [f32; 4], [left, right]: [f32; 2]) -> [f32; 4] {
+    [ll * left, lr * left, rl * right, rr * right]
 }
 
 /// sfizz's pan, width and position as one matrix, `sums` on the region's.
@@ -349,11 +340,11 @@ impl Voice {
         }
         sources.read(&region.routes, birth.live, Some(CELL as f32 / rate));
         let sums = sources.with_moving(&region.routes, birth.live);
-        let knobs = birth.knobs;
+        let part = birth.part;
         if region.pitch_random != 0.0 {
             base_ratio = pitched(base_ratio, random.next_f32() * region.pitch_random);
         }
-        let ratio = pitched(base_ratio, sums.get(Target::Pitch) + knobs.tune);
+        let ratio = pitched(base_ratio, sums.get(Target::Pitch) + part.tune);
         let filters = std::array::from_fn(|i| {
             let filter = region.filters[i].as_ref()?;
             let filter = filter_at(filter, i, key, start.velocity, &sums);
@@ -380,22 +371,30 @@ impl Voice {
             gain_db += random.next_f32() * region.amp_random;
         }
         let gain = summed_gain(gain_db, loudness, &sums, region.amp.max_gain);
-        let mut head = birth.playback.playhead();
+        let mut playback = if part.run {
+            birth.playback.once()
+        } else {
+            birth.playback
+        };
+        let mut head = playback.playhead();
         if region.offset_random > 0 {
             let range = region.offset_random.saturating_add(1) as f64;
             head.position += (f64::from(random.next_f32()) * range).floor();
         }
         head.position = (head.position + f64::from(sums.get(Target::Offset)).floor()).max(0.0);
-        let mut playback = birth.playback;
         playback.reach_back(&head);
         let mut delay = region.delay + sums.get(Target::Delay);
         if region.delay_random > 0.0 {
             delay += random.next_f32() * region.delay_random;
         }
-        let (mut params, eg_delay) = envelope_params(&region.eg, start.velocity, &sums.eg());
+        // A part's own envelope counts its delay itself.
+        let (mut params, eg_delay) = match part.envelope {
+            Some(own) => (own, 0.0),
+            None => envelope_params(&region.eg, start.velocity, &sums.eg()),
+        };
         let release_secs = params.release_secs;
-        params.attack_secs *= knobs.attack;
-        params.release_secs *= knobs.release;
+        params.attack_secs *= part.attack;
+        params.release_secs *= part.release;
         let mut env = Envelope::triggered();
         // No attack is full level on the first frame, not a short ramp.
         let level = if params.attack_secs <= 0.0 {
@@ -404,7 +403,8 @@ impl Voice {
             0.0
         };
         let stereo = birth.data.channels() == 2;
-        let matrix = matrix(region, stereo, gain, &sums);
+        let gains = part.gains();
+        let matrix = on_outputs(matrix(region, stereo, gain, &sums), gains);
         let mut voice = Voice {
             extra,
             region: start.region,
@@ -415,7 +415,8 @@ impl Voice {
             age: birth.age,
             origin,
             key_down: origin == Origin::Note,
-            one_shot: region.sound.loop_mode == LoopMode::OneShot,
+            one_shot: part.run
+                || (part.envelope.is_none() && region.sound.loop_mode == LoopMode::OneShot),
             sound: region.sound.index,
             playback,
             head,
@@ -428,7 +429,9 @@ impl Voice {
             seed,
             filters,
             release_secs,
-            tuned: knobs.tune,
+            own_eg: part.envelope.is_some(),
+            tuned: part.tune,
+            gains,
             placed: sums.place(),
             matrix_to: matrix,
             matrix_step: [0.0; 4],
@@ -482,7 +485,7 @@ impl Voice {
 
     /// Enters the envelope's release on the frame it is at. A voice still in a
     /// delay has made no sound and goes.
-    pub fn release(&mut self, region: &Region, knobs: &Knobs) {
+    pub fn release(&mut self, region: &Region, part: &Part) {
         if self.wait > 0 || self.silent > 0 {
             self.done = true;
         } else if !self.released() {
@@ -500,7 +503,7 @@ impl Voice {
                 }
                 self.phase = 0;
             }
-            self.params.release_secs = self.release_secs * knobs.release;
+            self.params.release_secs = self.release_secs * part.release;
             self.env.release();
             if let Some(x) = &mut self.extra {
                 x.egs.iter_mut().flatten().for_each(|eg| eg.env.release());
@@ -535,7 +538,7 @@ impl Voice {
     }
 
     /// Silenced or stolen: ends the way `mode` says, at once if not yet heard.
-    pub fn end(&mut self, region: &Region, knobs: &Knobs, mode: OffMode) {
+    pub fn end(&mut self, region: &Region, part: &Part, mode: OffMode) {
         if self.off.is_some() {
             return;
         }
@@ -546,7 +549,7 @@ impl Voice {
         let secs = match mode {
             OffMode::Fast => self.fade_over(OFF_SECS, region.off_shape),
             OffMode::Normal => {
-                self.release(region, knobs);
+                self.release(region, part);
                 self.params.release_secs
             }
             OffMode::Time(t) => self.fade_over(t.max(OFF_SECS), region.off_shape),
@@ -598,14 +601,16 @@ impl Voice {
         self.expressions.set(kind, value);
     }
 
-    /// At a cell's start: if the tune knob or a source of a route has moved,
-    /// or an LFO or envelope runs, ramps to what they say now: over sfizz's
-    /// 128 frames at 48 kHz for a step, over a cell while a glide or one of
-    /// those makes the steps small.
-    fn follow(&mut self, region: &Region, live: Live, knobs: &Knobs) {
+    /// At a cell's start: if the part's tune, gain or pan or a source of a route
+    /// has moved, or an LFO or envelope runs, ramps to what they say now: over
+    /// sfizz's 128 frames at 48 kHz for a step, over a cell while a glide or one
+    /// of those makes the steps small.
+    fn follow(&mut self, region: &Region, live: Live, part: &Part) {
         let seen = self.sources.seen;
         let routed = live.stamp != seen && region.routes.iter().any(|r| live.moved_since(r, seen));
-        let stepped = routed || self.tuned != knobs.tune;
+        let tune = if part.glide { part.tune } else { self.tuned };
+        let gains = part.gains();
+        let stepped = routed || self.tuned != tune || self.gains != gains;
         let gliding = !self.sources.settled;
         if !stepped && !gliding && !region.moves_itself() {
             self.sources.seen = live.stamp;
@@ -616,7 +621,7 @@ impl Voice {
             self.sources.read(&region.routes, live, None);
         }
         self.sources.seen = live.stamp;
-        self.tuned = knobs.tune;
+        (self.tuned, self.gains) = (tune, gains);
         let sums = self.sources.with_moving(&region.routes, live);
         let frames = if !self.sources.settled {
             CELL as u32
@@ -646,7 +651,7 @@ impl Voice {
             self.placed = placed;
             let max = region.amp.max_gain;
             let gain = summed_gain(self.gain_db, self.loudness_factor, &sums, max);
-            let to = matrix(region, self.stereo, gain, &sums);
+            let to = on_outputs(matrix(region, self.stereo, gain, &sums), self.gains);
             if to.iter().all(|m| m.is_finite()) {
                 self.matrix_to = to;
             }
@@ -657,11 +662,11 @@ impl Voice {
         }
         self.ratio_step = (self.ratio_to - self.ratio) / f64::from(frames);
         self.ramp = frames;
-        if region.eg.dynamic && (routed || gliding) {
+        if region.eg.dynamic && !self.own_eg && (routed || gliding) {
             let mut params = envelope_params(&region.eg, self.velocity, &sums.eg()).0;
             self.release_secs = params.release_secs;
-            params.attack_secs *= knobs.attack;
-            params.release_secs *= knobs.release;
+            params.attack_secs *= part.attack;
+            params.release_secs *= part.release;
             // Elsewise the time run would be another share of the stage.
             self.env.retime(&self.params, &params);
             self.params = params;
@@ -672,7 +677,7 @@ impl Voice {
     pub fn render(
         &mut self,
         region: &Region,
-        (live, knobs): (Live, &Knobs),
+        (live, part): (Live, &Part),
         data: &SoundData,
         tables: &SincBank,
         left: &mut [f32],
@@ -715,7 +720,7 @@ impl Voice {
             if self.phase == 0 {
                 let released = self.released();
                 self.playback.wrap(&mut self.head, released);
-                self.follow(region, live, knobs);
+                self.follow(region, live, part);
                 self.cell_ratio = if self.ramp > 0 {
                     self.ratio.max(self.ratio_to)
                 } else {

@@ -7,8 +7,9 @@ use xorshift::XorShift64Star;
 use crate::lfo::LfoState;
 use crate::voice::Voice;
 use crate::{
-    builtin_curve, Bank, Curve, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode,
-    OffMode, Region, Route, Sound, SoundData, Source, Stages, Target, Trigger, Wave, MAX_VOICES,
+    builtin_curve, AdsrParams, Bank, Curve, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo,
+    LoopMode, OffMode, Part, Region, Route, Sound, SoundData, Source, Stages, Target, Trigger,
+    Wave, MAX_VOICES, NO_LIMIT,
 };
 
 const RATE: f32 = 48_000.0;
@@ -570,9 +571,29 @@ fn wild(rng: &mut XorShift64Star) -> Vec<Region> {
                     r.eg.shapes = Some([20.0 * rng.next_f32() - 10.0; 3]);
                     r.off_shape = 20.0 * rng.next_f32() - 10.0;
                 }
+                r.part = rng.next_below(4) as u8;
             })
         })
         .collect()
+}
+
+fn wild_part(rng: &mut XorShift64Star) -> Part {
+    let envelope = AdsrParams {
+        release_secs: 0.02 * rng.next_f32(),
+        ..AdsrParams::DEFAULT
+    };
+    Part {
+        gain: 2.0 * rng.next_f32(),
+        pan: rng.next_bipolar() as f32,
+        tune: 200.0 * rng.next_f32() - 100.0,
+        glide: rng.next_below(2) == 0,
+        attack: 2.0 * rng.next_f32(),
+        release: 2.0 * rng.next_f32(),
+        envelope: (rng.next_below(3) == 0).then_some(envelope),
+        run: rng.next_below(3) == 0,
+        choke: rng.next_below(3) as u8,
+        hit_limit: [1, 3, NO_LIMIT][rng.next_below(3) as usize],
+    }
 }
 
 #[test]
@@ -619,9 +640,11 @@ fn a_long_storm_of_events_neither_allocates_nor_panics_and_ends_in_silence() {
             e.event(at, event);
         }
         if rng.next_below(20) == 0 {
-            e.set_attack(2.0 * rng.next_f32());
-            e.set_release(2.0 * rng.next_f32());
-            e.set_tune(200.0 * rng.next_f32() - 100.0);
+            let part = rng.next_below(4) as u8;
+            e.set_part(part, wild_part(&mut rng));
+            if rng.next_below(10) == 0 {
+                e.cut_part(part);
+            }
             e.set_tone(40_000.0 * rng.next_f32());
             e.set_level(2.0 * rng.next_f32());
         }
@@ -1357,9 +1380,7 @@ fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
     };
     let plain = run(|_| {});
     let neutral = run(|e| {
-        e.set_attack(1.0);
-        e.set_release(1.0);
-        e.set_tune(0.0);
+        e.set_part(0, Part::default());
         e.set_tone(20_000.0);
         e.set_level(1.0);
     });
@@ -1369,14 +1390,19 @@ fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
     // 90 dB over its time.
     for factor in [0.5, 2.0] {
         let mut e = engine(vec![region()], flat(1.0));
-        e.set_attack(factor);
+        let knobs = |attack, release| Part {
+            attack,
+            release,
+            ..Part::default()
+        };
+        e.set_part(0, knobs(factor, 1.0));
         on(&mut e, 0, 60, 1);
         let out = render(&mut e, 12_000).0;
         let full = std::f32::consts::FRAC_PI_4.cos();
         let part = (0.05 / (0.1 * factor)).min(1.0);
         assert!((out[2_399] / full - part).abs() < 0.02, "{factor}");
         // Release is read at the note-off too.
-        e.set_release(factor);
+        e.set_part(0, knobs(factor, factor));
         off(&mut e, 0, 60, 1);
         let out = render(&mut e, 2_400).0;
         let fallen = decibel::gain_to_db(out[2_399] / full);
@@ -1398,7 +1424,11 @@ fn the_players_knobs_left_alone_change_no_bit_and_turned_do_what_they_say() {
     let mut e = engine(vec![looped(100_000, |_| {})], data);
     on(&mut e, 0, 60, 1);
     render(&mut e, 1_000);
-    e.set_tune(1_200.0);
+    let tuned = Part {
+        tune: 1_200.0,
+        ..Part::default()
+    };
+    e.set_part(0, tuned);
     let out = render(&mut e, 2_000).0;
     let per_frame =
         |at: usize| (out[at + 1] - out[at]) / (step * std::f32::consts::FRAC_PI_4.cos());
@@ -1532,4 +1562,286 @@ fn a_swapped_out_instrument_releases_everything() {
     e.release_all();
     render(&mut e, 4_900);
     assert!(e.silent());
+}
+
+/// One looped region per part, the part's own key from 60 on.
+fn parts(count: u8, sound: SoundData, set: impl Fn(&mut Region)) -> Rig {
+    let regions = (0..count).map(|part| {
+        looped(sound.len() as u64, |r| {
+            r.part = part;
+            r.keys = 60 + part..=60 + part;
+            set(r);
+        })
+    });
+    let regions = regions.collect();
+    engine(regions, sound)
+}
+
+#[test]
+fn a_parts_values_change_what_its_own_regions_play_and_nothing_else() {
+    let play = |part: u8, values: Part, key: u8| {
+        let data = mono((0..48_000).map(|i| 0.1 + i as f32 * 1e-5).collect());
+        let mut e = parts(2, data, |r| {
+            r.eg.stages.attack = 0.1;
+            r.eg.stages.release = 0.2;
+        });
+        e.set_part(part, values);
+        on(&mut e, 0, key, 1);
+        off(&mut e, 4_800, key, 1);
+        render(&mut e, 9_600)
+    };
+    let plain = play(1, Part::default(), 61);
+    let set = |set: fn(&mut Part)| {
+        let mut part = Part::default();
+        set(&mut part);
+        part
+    };
+    // Against the neutral part: left and right in the attack, left in the release.
+    let cases = [
+        ("gain", set(|p| p.gain = 0.5), [0.5, 0.5, 0.5]),
+        ("pan right", set(|p| p.pan = 1.0), [0.0, 1.0, 0.0]),
+        ("pan left", set(|p| p.pan = -0.5), [1.0, 0.5, 1.0]),
+        (
+            "tune",
+            set(|p| (p.tune, p.glide) = (1_200.0, false)),
+            [1.193, 1.193, 1.375],
+        ),
+        ("attack", set(|p| p.attack = 2.0), [0.5, 0.5, 0.5]),
+        ("release", set(|p| p.release = 0.5), [1.0, 1.0, 0.274]),
+        (
+            "no numbers",
+            set(|p| (p.gain, p.pan, p.tune, p.attack) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN)),
+            [1.0, 1.0, 1.0],
+        ),
+    ];
+    for (name, values, want) in cases {
+        let got = play(1, values, 61);
+        let ratios = [
+            got.0[2_399] / plain.0[2_399],
+            got.1[2_399] / plain.1[2_399],
+            got.0[6_000] / plain.0[6_000],
+        ];
+        for (ratio, want) in ratios.into_iter().zip(want) {
+            assert!((ratio - want).abs() < 0.01, "{name}: {ratios:?}");
+        }
+        assert!(
+            play(1, values, 60) == play(1, Part::default(), 60),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_sounding_voice_ramps_to_new_gains_and_glides_to_a_new_tune_only_where_the_part_says() {
+    let step = 1e-5;
+    // What a frame of the sound adds to the output, centred.
+    let unit = step * std::f32::consts::FRAC_PI_4.cos();
+    for (glide, ratio) in [(true, 2.0), (false, 1.0)] {
+        let data = mono((0..48_000).map(|i| 0.1 + i as f32 * step).collect());
+        let mut e = parts(1, data, |_| {});
+        on(&mut e, 0, 60, 1);
+        let before = render(&mut e, 1_000).0[999];
+        let values = Part {
+            gain: 0.5,
+            tune: 1_200.0,
+            glide,
+            ..Part::default()
+        };
+        e.set_part(0, values);
+        let out = render(&mut e, 2_000).0;
+        assert!(out[0] > 0.98 * before, "{} after {before}", out[0]);
+        let slope = (out[1_501] - out[1_500]) / unit;
+        assert!((slope - 0.5 * ratio).abs() < 0.03, "{glide}: {slope}");
+    }
+}
+
+#[test]
+fn a_parts_run_and_envelope_say_what_a_note_off_and_a_loop_do() {
+    let own = Part {
+        envelope: Some(AdsrParams {
+            attack_secs: 0.0,
+            release_secs: 0.01,
+            ..AdsrParams::DEFAULT
+        }),
+        ..Part::default()
+    };
+    let run = Part {
+        run: true,
+        ..Part::default()
+    };
+    let plain = Part::default();
+    // Sounding after a note-off; held, after the sound's length; full at once.
+    let (looping, one_shot) = (LoopMode::Continuous, LoopMode::OneShot);
+    let cases = [
+        (looping, plain, [false, true, false]),
+        (one_shot, plain, [true, false, false]),
+        (looping, own, [false, true, true]),
+        (one_shot, own, [false, false, true]),
+        (looping, run, [true, false, false]),
+        (one_shot, run, [true, false, false]),
+    ];
+    for (case, (mode, values, want)) in cases.into_iter().enumerate() {
+        let make = || {
+            let mut e = parts(1, mono(vec![0.5; 4_800]), |r| {
+                r.sound.loop_mode = mode;
+                r.eg.stages.attack = 0.1;
+            });
+            e.set_part(0, values);
+            on(&mut e, 0, 60, 1);
+            e
+        };
+        let mut released = make();
+        off(&mut released, 1_000, 60, 1);
+        render(&mut released, 3_000);
+        let mut held = make();
+        let early = render(&mut held, 100).0[99];
+        render(&mut held, 20_000);
+        let got = [!released.silent(), !held.silent(), early > 0.3];
+        assert_eq!(got, want, "case {case}");
+    }
+    // Release regions start under Run too.
+    let attack = looped(4_800, |_| {});
+    let release = looped(4_800, |r| r.trigger = Trigger::Release);
+    let mut e = engine(vec![attack, release], flat(0.5));
+    e.set_part(0, run);
+    on(&mut e, 0, 60, 1);
+    off(&mut e, 100, 60, 1);
+    render(&mut e, 200);
+    assert_eq!(live(&e).len(), 2);
+}
+
+#[test]
+fn a_hit_in_a_choke_group_fades_its_other_parts_and_cut_part_one_part() {
+    let mut e = parts(4, flat(0.5), |_| {});
+    for (part, choke) in [(0, 1), (1, 1), (2, 0), (3, 2)] {
+        let values = Part {
+            choke,
+            ..Part::default()
+        };
+        e.set_part(part, values);
+    }
+    for key in [60, 62, 63, 61] {
+        on(&mut e, 0, key, i64::from(key));
+        render(&mut e, 100);
+    }
+    // Part 1's second hit leaves its first.
+    on(&mut e, 0, 61, 1);
+    render(&mut e, 100);
+    let sounding = |e: &Engine| live(e).iter().map(|v| v.key).collect::<Vec<_>>();
+    assert_eq!(sounding(&e).len(), 4, "{:?}", sounding(&e));
+    assert!(!sounding(&e).contains(&60));
+    // Still on its way out, then gone.
+    assert_eq!(e.voices.len(), 5);
+    render(&mut e, 200);
+    assert_eq!(e.voices.len(), 4);
+    assert!(e.cut_part(1));
+    render(&mut e, 400);
+    assert_eq!(e.voices.len(), 2);
+    assert!(!e.cut_part(1));
+}
+
+#[test]
+fn a_hit_limit_fades_the_oldest_note_on_of_its_part_alone() {
+    let limited = Part {
+        hit_limit: 2,
+        ..Part::default()
+    };
+    // Two layers of part 0 and one region of part 1; three hits of part 0 after one of part 1.
+    type Case = (&'static str, fn(&mut Region), usize);
+    let cases: [Case; 4] = [
+        ("two hits of two layers", |_| {}, 5),
+        (
+            "a slow off_mode",
+            |r| {
+                r.off_mode = OffMode::Normal;
+                r.eg.stages.release = 5.0;
+            },
+            5,
+        ),
+        ("a polyphony of its own", |r| r.polyphony = 32, 7),
+        // A fourth note-on that starts nothing fades nothing.
+        ("no sound for the velocity", |r| r.velocity = 0.9..=1.0, 5),
+    ];
+    for (name, set, want) in cases {
+        let layer = looped(1_000, |r| {
+            r.keys = 60..=60;
+            set(r);
+        });
+        let other = looped(1_000, |r| {
+            r.part = 1;
+            r.keys = 62..=62;
+        });
+        let mut e = engine(vec![layer.clone(), layer, other], flat(0.1));
+        e.set_part(0, limited);
+        e.set_part(1, limited);
+        on(&mut e, 0, 62, 1);
+        for id in 0..3 {
+            on(&mut e, 0, 60, id);
+            render(&mut e, 100);
+        }
+        if name == "no sound for the velocity" {
+            let (key, velocity, id) = (60, 0.5, 9);
+            e.event(0, Event::NoteOn { key, velocity, id });
+        }
+        render(&mut e, 400);
+        assert_eq!(e.voices.len(), want, "{name}");
+    }
+    // A release voice is no hit.
+    let attack = looped(48_000, |_| {});
+    let release = looped(48_000, |r| r.trigger = Trigger::Release);
+    let mut e = engine(vec![attack, release], flat(0.1));
+    e.set_part(0, limited);
+    on(&mut e, 0, 60, 1);
+    off(&mut e, 100, 60, 1);
+    render(&mut e, 500);
+    on(&mut e, 0, 62, 2);
+    on(&mut e, 0, 64, 3);
+    render(&mut e, 400);
+    assert_eq!(e.voices.len(), 3);
+}
+
+#[test]
+fn parts_moved_under_sounding_notes_render_the_same_however_the_blocks_are_cut() {
+    const FRAMES: usize = 4_000;
+    let moved = |gain, pan, tune| Part {
+        gain,
+        pan,
+        tune,
+        choke: 1,
+        hit_limit: 2,
+        ..Part::default()
+    };
+    let moves = [
+        (500, 0, Some(moved(0.3, 0.6, 700.0))),
+        (1_234, 1, Some(moved(1.5, -1.0, -300.0))),
+        (2_000, 0, None),
+    ];
+    let cut = |mut block: Box<dyn FnMut() -> usize>| {
+        let mut e = parts(2, noise(997), |_| {});
+        for (at, key) in [(10, 60), (700, 61), (1_500, 60), (1_600, 60), (3_000, 61)] {
+            on(&mut e, at, key, at as i64);
+        }
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        while l.len() < FRAMES {
+            for (at, part, values) in moves {
+                if at == l.len() {
+                    match values {
+                        Some(values) => e.set_part(part, values),
+                        None => assert!(e.cut_part(part)),
+                    }
+                }
+            }
+            let next = moves.iter().map(|m| m.0).find(|&at| at > l.len());
+            let n = block().min(next.unwrap_or(FRAMES) - l.len());
+            let (a, b) = render(&mut e, n);
+            l.extend(a);
+            r.extend(b);
+        }
+        (l, r)
+    };
+    let whole = cut(Box::new(|| FRAMES));
+    for seed in 1..20 {
+        let mut rng = XorShift64Star::new(seed);
+        assert!(cut(Box::new(move || 1 + rng.next_below(90) as usize)) == whole);
+    }
 }

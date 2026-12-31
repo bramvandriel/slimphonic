@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use crate::{
-    Bank, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode, Region, Route, Sound,
+    Bank, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo, LoopMode, Part, Region, Route, Sound,
     SoundData, Source, Stages, Target,
 };
 
@@ -13,8 +13,13 @@ const BLOCKS: usize = 2_000;
 const FRAMES: u64 = 48_000;
 
 fn sound() -> SoundData {
+    noise_of(FRAMES)
+}
+
+/// `frames` of stereo 16-bit noise.
+fn noise_of(frames: u64) -> SoundData {
     let mut seed = 3u32;
-    let samples: Vec<i16> = (0..2 * FRAMES)
+    let samples: Vec<i16> = (0..2 * frames)
         .map(|_| {
             seed ^= seed << 13;
             seed ^= seed >> 17;
@@ -181,16 +186,60 @@ fn time(name: &str, engine: &mut Engine, mut each: impl FnMut(&mut Engine, usize
         std::hint::black_box(&left);
     }
     let mean = times.iter().sum::<f64>() / times.len() as f64;
-    let worst = times.iter().copied().fold(0.0, f64::max);
+    times.sort_by(f64::total_cmp);
+    let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
     println!(
-        "[bench] {name}: mean {mean:.0} us, worst {worst:.0} us, {} voices at the end",
+        "[bench] {name}: mean {mean:.0} us, median {median:.0} us, worst {worst:.0} us, \
+         {} voices at the end",
         engine.voices.len()
+    );
+}
+
+/// A Drum Kit's work: 16 pads of one long stereo sound each, run once, `voices` of them
+/// sounding, and every eighth block all 16 pads hit on one frame.
+fn kit(voices: u32) {
+    const PADS: u8 = 16;
+    let regions = (0..PADS).map(|part| Region {
+        sound: Sound {
+            frames: 0..12 * FRAMES,
+            ..Sound::default()
+        },
+        part,
+        keys: 36 + part..=36 + part,
+        ..Region::default()
+    });
+    let bank = Bank::new(regions.collect(), &[]).unwrap();
+    let mut engine = Engine::new(bank, vec![noise_of(12 * FRAMES)], 48_000.0, 1);
+    for part in 0..PADS {
+        let values = Part {
+            run: true,
+            hit_limit: voices / u32::from(PADS),
+            ..Part::default()
+        };
+        engine.set_part(part, values);
+    }
+    let chord = |e: &mut Engine| {
+        for key in 36..36 + PADS {
+            let (velocity, id) = (0.8, -1);
+            e.event(Event::NoteOn { key, velocity, id });
+        }
+    };
+    (0..voices / u32::from(PADS)).for_each(|_| chord(&mut engine));
+    time(
+        &format!("kit, {voices} voices, 16-pad chords"),
+        &mut engine,
+        |e, block| {
+            if block % 8 == 0 {
+                chord(e);
+            }
+        },
     );
 }
 
 #[test]
 #[ignore = "benchmark: run in release"]
 fn bench_region_engine() {
+    [16, 32, 64].into_iter().for_each(kit);
     for (count, fade) in [(64, false), (256, false), (64, true), (256, true)] {
         let mut e = engine(1, fade);
         notes(&mut e, count);

@@ -18,6 +18,7 @@ mod engine;
 mod filter;
 mod lfo;
 mod output;
+mod part;
 mod region;
 mod routes;
 mod sound;
@@ -30,6 +31,8 @@ pub use lfo::{Lfo, Wave, MAX_LFOS};
 pub use bank::{Bank, BankError, MAX_REGIONS, MAX_REGIONS_PER_KEY};
 pub use chooser::{Chooser, Start, Starts, MAX_OWED_RELEASES};
 pub use engine::{Engine, Event, MAX_VOICES};
+pub use envelope::{AdsrParams, Fall};
+pub use part::Part;
 pub use region::{
     upper_edge, velocity_law, Amp, ControllerRange, Eg, OffMode, Pitch, Region, Sound, Stages,
     Switches, Trigger, BEND, CONTROLLERS, KEY_CC, NO_LIMIT, PEDAL_DOWN, PRESSURE, SFZ_EG_DEPTH,

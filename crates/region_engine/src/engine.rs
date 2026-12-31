@@ -8,10 +8,12 @@ use resampling::SincBank;
 use xorshift::XorShift64Star;
 
 use crate::output::Output;
+use crate::part::PARTS;
 use crate::routes::NOTE_SOURCES;
-use crate::voice::{Birth, Extra, Knobs, Origin, Voice, HALF_WIDTH};
+use crate::voice::{Birth, Extra, Origin, Voice, HALF_WIDTH};
 use crate::{
-    Bank, Chooser, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES, NO_LIMIT,
+    Bank, Chooser, Part, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
+    NO_LIMIT,
 };
 
 /// Voices that sound at once. As many again may be fading out.
@@ -86,17 +88,10 @@ pub struct Engine {
     note_random: XorShift64Star,
     last_key: Option<u8>,
     alternate: bool,
-    knobs: Knobs,
+    parts: [Part; PARTS],
+    /// Per part, its regions set a polyphony: the hit limit is not read.
+    own_polyphony: [bool; PARTS],
     output: Output,
-}
-
-/// `factor` on a time; no number leaves it.
-fn factor_of(factor: f32) -> f32 {
-    if factor.is_finite() {
-        factor.clamp(0.0, 100.0)
-    } else {
-        1.0
-    }
 }
 
 /// Sounding and not on its way out.
@@ -127,6 +122,11 @@ impl Engine {
         let spare = (0..if needed { 2 * MAX_VOICES } else { 0 })
             .map(|_| Box::default())
             .collect();
+        let mut own_polyphony = [false; PARTS];
+        for r in bank.regions() {
+            let limits = [r.polyphony, r.group_polyphony, r.note_polyphony];
+            own_polyphony[usize::from(r.part)] |= limits != [NO_LIMIT; 3];
+        }
         Engine {
             spare,
             chooser: Chooser::new(bank, seed),
@@ -148,31 +148,92 @@ impl Engine {
             last_key: None,
             // sfizz's first note hears 1.
             alternate: true,
-            knobs: Knobs::default(),
+            parts: [Part::default(); PARTS],
+            own_polyphony,
             output: Output::new(sample_rate),
         }
     }
 
-    /// The player's Attack: a factor on the file's attack times, for the notes
-    /// from here on.
-    pub fn set_attack(&mut self, factor: f32) {
-        self.knobs.attack = factor_of(factor);
+    /// What `part`'s regions play with from the next frame on.
+    pub fn set_part(&mut self, part: u8, values: Part) {
+        self.parts[usize::from(part)] = values.sanitized();
     }
 
-    /// Release, a factor too: for the notes that are released from here on.
-    /// Where a controller moves an `ampeg_dynamic` envelope, that voice takes
-    /// both factors as they are then, release running or not.
-    pub fn set_release(&mut self, factor: f32) {
-        self.knobs.release = factor_of(factor);
+    /// Fades every voice of `part` over 6 ms: a host's choke. Whether one was sounding.
+    pub fn cut_part(&mut self, part: u8) -> bool {
+        let regions = self.chooser.bank().regions();
+        let mut sounding = false;
+        for voice in &mut self.voices {
+            if !voice.done && regions[voice.region as usize].part == part {
+                sounding = true;
+                voice.cut();
+            }
+        }
+        sounding
     }
 
-    /// Tune in cents, over a few milliseconds.
-    pub fn set_tune(&mut self, cents: f32) {
-        self.knobs.tune = if cents.is_finite() {
-            cents.clamp(-12_000.0, 12_000.0)
-        } else {
-            0.0
+    /// Before a note's starts: what its parts choke, and what gives way to their hit
+    /// limit. A start whose sound is not there counts for neither.
+    fn hit(&mut self) {
+        let mut done = [false; PARTS];
+        for i in 0..self.starts.list().len() {
+            let region = self.starts.list()[i].region as usize;
+            let part = self.chooser.bank().regions()[region].part;
+            if self.playbacks[region].is_none()
+                || std::mem::replace(&mut done[usize::from(part)], true)
+            {
+                continue;
+            }
+            self.choke(part);
+            self.limit_hits(part);
+        }
+    }
+
+    fn choke(&mut self, part: u8) {
+        let group = self.parts[usize::from(part)].choke;
+        if group == 0 {
+            return;
+        }
+        let regions = self.chooser.bank().regions();
+        for voice in &mut self.voices {
+            let other = regions[voice.region as usize].part;
+            if !voice.done && other != part && self.parts[usize::from(other)].choke == group {
+                voice.cut();
+            }
+        }
+    }
+
+    /// Makes room for one hit more: the oldest note-ons among `part`'s note voices fade.
+    fn limit_hits(&mut self, part: u8) {
+        let limit = self.parts[usize::from(part)].hit_limit;
+        if limit == NO_LIMIT || self.own_polyphony[usize::from(part)] {
+            return;
+        }
+        let regions = self.chooser.bank().regions();
+        let hit = |v: &Voice| {
+            live(v) && v.origin == Origin::Note && regions[v.region as usize].part == part
         };
+        loop {
+            // The oldest event, and how many there are, up to the limit.
+            let (mut oldest, mut newest, mut count) = (None, None, 0);
+            while count < limit.max(1) {
+                let next = self
+                    .voices
+                    .iter()
+                    .filter(|v| hit(v) && newest.is_none_or(|n| v.event > n))
+                    .map(|v| v.event)
+                    .min();
+                let Some(next) = next else { return };
+                oldest.get_or_insert(next);
+                newest = Some(next);
+                count += 1;
+            }
+            for voice in &mut self.voices {
+                if hit(voice) && Some(voice.event) == oldest {
+                    voice.cut();
+                }
+            }
+        }
     }
 
     /// Tone: a low pass at `cutoff` Hz over all voices; 20 kHz and up is open.
@@ -212,6 +273,7 @@ impl Engine {
                 }
                 self.note_values(key, velocity);
                 self.chooser.note_on(key, velocity, now, &mut self.starts);
+                self.hit();
                 self.play_starts();
             }
             Event::NoteOff { key, id } => {
@@ -293,9 +355,10 @@ impl Engine {
         let (live, regions) = (self.chooser.live(), self.chooser.bank().regions());
         for voice in &mut self.voices {
             let data = &self.sounds[voice.sound()];
+            let region = &regions[voice.region as usize];
             voice.render(
-                &regions[voice.region as usize],
-                (live, &self.knobs),
+                region,
+                (live, &self.parts[usize::from(region.part)]),
                 data,
                 &self.tables,
                 &mut left[..frames],
@@ -341,7 +404,8 @@ impl Engine {
         for voice in &mut self.voices {
             voice.key_down = false;
             if one_shots || !voice.one_shot {
-                voice.release(&regions[voice.region as usize], &self.knobs);
+                let region = &regions[voice.region as usize];
+                voice.release(region, &self.parts[usize::from(region.part)]);
             }
         }
     }
@@ -357,7 +421,8 @@ impl Engine {
                     .chooser
                     .pedal_holds(voice.region, usize::from(voice.key))
             {
-                voice.release(&regions[voice.region as usize], &self.knobs);
+                let region = &regions[voice.region as usize];
+                voice.release(region, &self.parts[usize::from(region.part)]);
             }
         }
     }
@@ -411,7 +476,7 @@ impl Engine {
                         *note = Some((voice.age, voice.velocity));
                     }
                 }
-                voice.end(other, &self.knobs, other.off_mode);
+                voice.end(other, &self.parts[usize::from(other.part)], other.off_mode);
             }
         }
         for (k, note) in silenced.into_iter().enumerate() {
@@ -450,7 +515,7 @@ impl Engine {
             expressions: self.neutral,
             live: self.chooser.live(),
             note: self.note,
-            knobs: &self.knobs,
+            part: &self.parts[usize::from(region.part)],
             extra: region.needs_extra().then(|| self.spare.pop()).flatten(),
         };
         self.age += 1;
@@ -485,7 +550,11 @@ impl Engine {
             for voice in &mut self.voices {
                 if live(voice) && voice.event == event {
                     let region = &regions[voice.region as usize];
-                    voice.end(region, &self.knobs, region.off_mode);
+                    voice.end(
+                        region,
+                        &self.parts[usize::from(region.part)],
+                        region.off_mode,
+                    );
                 }
             }
         }

@@ -16,7 +16,7 @@ use clap_plugin_support::{
     PluginParams, Step,
 };
 use decibel::db_to_gain_f64;
-use region_engine::{Engine, Event, BEND, PRESSURE};
+use region_engine::{Engine, Event, Part, BEND, PRESSURE};
 use std::sync::atomic::Ordering;
 
 const CC_SOUND_OFF: u8 = 120;
@@ -150,10 +150,17 @@ impl AudioState {
         self.knobs = knobs;
         let at = |id: u32| knobs[id as usize];
         if let Some(engine) = &mut self.engine {
-            engine.set_attack(10f64.powf(at(params::ATTACK)) as f32);
-            engine.set_release(10f64.powf(at(params::RELEASE)) as f32);
+            // The player's regions are all part 0's.
+            engine.set_part(
+                0,
+                Part {
+                    attack: 10f64.powf(at(params::ATTACK)) as f32,
+                    release: 10f64.powf(at(params::RELEASE)) as f32,
+                    tune: at(params::TUNE) as f32,
+                    ..Part::default()
+                },
+            );
             engine.set_tone(params::tone_hz(at(params::TONE)) as f32);
-            engine.set_tune(at(params::TUNE) as f32);
             engine.set_level(db_to_gain_f64(at(params::LEVEL)) as f32);
         }
     }

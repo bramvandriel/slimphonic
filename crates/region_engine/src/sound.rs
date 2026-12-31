@@ -150,6 +150,12 @@ impl Playback {
         }
     }
 
+    /// Without its loop: the frames once through.
+    pub(crate) fn once(mut self) -> Self {
+        self.looped = None;
+        self
+    }
+
     /// A `head` put before the region's start plays from there, not silence.
     pub(crate) fn reach_back(&mut self, head: &Playhead) {
         self.start = self.start.min(head.position as i64);

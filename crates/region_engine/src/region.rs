@@ -236,6 +236,8 @@ pub struct Switches {
 #[derive(Clone, Debug)]
 pub struct Region {
     pub sound: Sound,
+    /// Whose [`Part`](crate::Part) plays it: a Drum Kit pad, the player's only one 0.
+    pub part: u8,
     /// `lokey`, `hikey`. Empty (`key=-1`): no note starts it.
     pub keys: RangeInclusive<u8>,
     /// `lovel`, `hivel`, 0 to 1.
@@ -326,6 +328,7 @@ impl Default for Region {
     fn default() -> Self {
         Region {
             sound: Sound::default(),
+            part: 0,
             keys: 0..=127,
             velocity: 0.0..=1.0,
             conditions: Vec::new(),
