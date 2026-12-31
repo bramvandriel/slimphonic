@@ -105,11 +105,26 @@ fn open(path: PathBuf) -> SlimphonicApp {
     app
 }
 
-/// What a frame does for a plugin: the restart that loads a new file, and the values the
-/// file then gives the knobs.
+/// Blocks and frames until every player has its sounds, names and knob values: the file is
+/// read in the background, a block takes the sounds and the frame after it the rest.
 fn serve(app: &mut SlimphonicApp) {
-    app.service_plugin_callbacks();
-    app.poll_plugin_params();
+    let started = std::time::Instant::now();
+    let mut block = vec![0.0f32; 512 * 2];
+    let mut frame = |app: &mut SlimphonicApp| {
+        for track in &app.tracks {
+            track.track.render_for_test(&mut block, 2, 48_000, 1.0, 1.0);
+        }
+        app.service_plugin_callbacks();
+        app.poll_plugin_params();
+        app.tracks
+            .iter()
+            .any(|t| crate::soundfont::info(&t.track).is_some_and(|i| i.loading.is_some()))
+    };
+    while frame(app) {
+        assert!(started.elapsed().as_secs() < 20, "still loading");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    frame(app);
 }
 
 #[test]

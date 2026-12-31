@@ -313,18 +313,22 @@ fn a_pick_is_one_undo_step_that_brings_the_name_and_the_knobs_back() {
         };
         undo.absorb(scope.finish(), controls, input(now));
         undo.absorb(EditScope::enter().finish(), controls, input(now + 1.0));
-        settle(&mut app, &mut driver, idx, |i| i.path == *path);
+        // The path is the pick's at once; the knob is named once the sounds are taken.
+        settle(&mut app, &mut driver, idx, |i| {
+            i.path == *path && knob(label)
+        });
         assert_eq!(
             host.bar_snapshot().name(),
             path.file_stem().unwrap().to_string_lossy()
         );
-        assert!(knob(label), "{label}");
     }
 
     assert!(undo.undo(controls, Some(&host)));
-    settle(&mut app, &mut driver, idx, |i| i.path == first);
+    // The knob's name is back.
+    settle(&mut app, &mut driver, idx, |i| {
+        i.path == first && knob("Bow")
+    });
     assert_eq!(host.bar_snapshot().name(), "first");
-    assert!(knob("Bow"), "the knob's name is back");
     assert!(undo.undo(controls, Some(&host)));
     assert_eq!(host.bar_snapshot(), BarSnapshot::default());
 

@@ -516,6 +516,24 @@ fn an_instrument_built_for_another_rate_keeps_its_pitch() {
 }
 
 #[test]
+fn a_pick_is_never_known_by_the_old_files_name_and_by_its_own_once_read() {
+    let (dir, first) = instrument(A);
+    let plugin = playing(&first);
+    let known = || {
+        let main = unsafe { Plugin::shared_of(plugin.ptr()).main() };
+        (main.name.clone(), main.size > 0)
+    };
+    assert_eq!(known(), ("test".to_string(), true));
+    pick(&plugin, &dir.file("other.sfz", A));
+    assert_eq!(known(), (String::new(), false));
+    // Read, its sounds taken by no block yet.
+    wait(&plugin);
+    let saved = plugin.save().expect("save");
+    let named = b"\x05\0\0\0other";
+    assert!(saved.windows(named.len()).any(|w| w == named));
+}
+
+#[test]
 fn a_16_bit_file_is_held_as_it_is() {
     let dir = TestDir::new("soundfont-16");
     let samples = [0, 1, -1, 32_767, -32_768, 12_345, -23_456, 2];

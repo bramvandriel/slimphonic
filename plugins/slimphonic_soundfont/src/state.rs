@@ -14,6 +14,7 @@ use clap_plugin_support::{
     stream_write_all, write_str, write_u32, PluginParams,
 };
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 pub(crate) const MAGIC: u32 = 0x5446_5353; // "SSFT"
 pub(crate) const VERSION: u32 = 2;
@@ -21,7 +22,20 @@ pub(crate) const VERSION: u32 = 2;
 unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
-        let main = shared.main();
+        let mut main = shared.main();
+        // What the file is known by. A load the worker has finished is known, taken by a
+        // block or not; one still being read is noted, for `settle` to mark the song.
+        let loader = &shared.loader;
+        let found = loader.found_latest().filter(|_| main.path != main.loaded);
+        if found.is_none()
+            && loader.finished.load(Ordering::SeqCst) != loader.seq.load(Ordering::SeqCst)
+        {
+            main.saved_early |= main.name.is_empty();
+        }
+        let (fingerprint, name, size, source) = match &found {
+            Some(f) => (&f.fingerprint, &f.name, f.size, &f.source),
+            None => (&main.fingerprint, &main.name, main.size, &main.source),
+        };
         let path = if main.path.is_empty() {
             String::new()
         } else {
@@ -35,10 +49,10 @@ unsafe extern "C" fn save(plugin: *const ClapPlugin, stream: *const ClapOStream)
         if !(write_u32(stream, MAGIC)
             && write_u32(stream, VERSION)
             && write_str(stream, &path)
-            && write_str(stream, &main.fingerprint)
-            && write_str(stream, &main.name)
-            && stream_write_all(stream, &main.size.to_le_bytes())
-            && write_str(stream, &main.source)
+            && write_str(stream, fingerprint)
+            && write_str(stream, name)
+            && stream_write_all(stream, &size.to_le_bytes())
+            && write_str(stream, source)
             && write_u32(stream, ids.len() as u32))
         {
             return false;

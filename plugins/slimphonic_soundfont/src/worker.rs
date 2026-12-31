@@ -117,6 +117,15 @@ impl Loader {
             .map(|(_, result)| result)
     }
 
+    /// What the latest load found when it went well, its engine taken or not.
+    pub(crate) fn found_latest(&self) -> Option<Description> {
+        let seq = self.seq.load(Ordering::SeqCst);
+        match &*lock(&self.found) {
+            Some((of, Ok(found))) if *of == seq => Some(found.clone()),
+            _ => None,
+        }
+    }
+
     /// Frees the engine the audio thread handed back, off the main thread.
     pub(crate) fn free(self: &Arc<Self>) {
         let loader = self.clone();

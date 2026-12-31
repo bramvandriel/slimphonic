@@ -224,6 +224,29 @@ fn a_load_that_fails_after_a_save_leaves_the_song_changed() {
     assert!(app.differs_from_saved(), "the path went back");
 }
 
+/// A save during a load writes the path without the name, size and address.
+#[test]
+fn a_load_that_ends_after_a_save_leaves_the_song_changed() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let short = dir.file("one.sfz", "<region> sample=a.wav key=60");
+    load(&app.tracks[idx].track, &short).expect("asked");
+    settle(&mut app, &mut driver, idx, |i| i.keys[0] == 1 << 60);
+
+    // Large enough that a save right after the pick finds it still being read.
+    let sound = vec![0.1f32; 4_000_000];
+    wav_writer::write_wav_f32(&dir.join("long.wav"), 1, 48_000, &sound).expect("written");
+    let long = dir.file("long.sfz", "<region> sample=long.wav key=60");
+    load(&app.tracks[idx].track, &long).expect("asked");
+    let state = app.tracks[idx].track.save_instrument_state(None);
+    assert!(state.is_some(), "saved");
+    app.mark_saved();
+    assert!(!app.differs_from_saved(), "just saved");
+    settle(&mut app, &mut driver, idx, |i| i.memory == 16_000_000);
+    // Its sounds are taken by a block, its names by the callbacks after it.
+    settle(&mut app, &mut driver, idx, |_| true);
+    assert!(app.differs_from_saved(), "the state now says more");
+}
+
 #[test]
 fn the_status_bar_hears_of_a_load_once() {
     let info = |path: &str, loading: Option<f32>| SoundfontInfo {

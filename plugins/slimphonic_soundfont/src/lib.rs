@@ -49,6 +49,8 @@ pub(crate) struct Main {
     pub name: String,
     pub size: u64,
     pub source: String,
+    /// A state was written without them while the file was still being read.
+    pub saved_early: bool,
     /// The controllers the file names.
     pub names: BTreeMap<u8, String>,
     /// Their values at load.
@@ -204,6 +206,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
             name: String::new(),
             size: 0,
             source: String::new(),
+            saved_early: false,
             names: BTreeMap::new(),
             defaults: [0.0; 128],
             heard: load::Description::default(),
@@ -241,6 +244,7 @@ unsafe fn settle(plugin: *const ClapPlugin) {
     let asked = shared.main().path.clone();
     say(host, &asked, &report);
     let mut went_back = false;
+    let stale;
     {
         let mut main = shared.main();
         match &report {
@@ -265,10 +269,12 @@ unsafe fn settle(plugin: *const ClapPlugin) {
         if main.path == main.loaded {
             shared.apply(&mut main);
         }
+        stale = std::mem::take(&mut main.saved_early) || went_back;
     }
     rescan(host);
-    // A song saved during the load names the file that failed.
-    let state = host_extension::<ClapHostState>(host, CLAP_EXT_STATE).filter(|_| went_back);
+    // A song saved during the load names a file that failed, or lacks what this one is
+    // known by. Nothing else marks it: a freeze waiting for the load would be thrown away.
+    let state = host_extension::<ClapHostState>(host, CLAP_EXT_STATE).filter(|_| stale);
     if let Some(state) = state {
         (state.mark_dirty)(host);
     }
@@ -323,6 +329,12 @@ unsafe extern "C" fn soundfont_load(
         }
         {
             let mut main = shared.main();
+            // Another file is not known by this one's name, size and note.
+            if main.path != path {
+                main.name.clear();
+                main.size = 0;
+                main.source.clear();
+            }
             main.path = path.to_string();
             main.fingerprint.clear();
             main.report = None;
