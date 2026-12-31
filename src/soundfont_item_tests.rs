@@ -223,14 +223,50 @@ fn an_autosave_keeps_naming_the_collected_copy() {
 }
 
 #[test]
+fn a_damaged_original_never_replaces_the_complete_copy() {
+    use SaveTier::{Full, Manual};
+    // Tier, the original refused (else its sound is gone).
+    for (tier, refused) in [(Full, false), (Full, true), (Manual, false), (Manual, true)] {
+        let case = format!("{tier:?} refused {refused}");
+        crate::settings::with_temp_config_home(|| {
+            let rig = TestDir::new("sfz_damaged");
+            let sfz = instrument(&rig.join("original"), 0.5);
+            let mut app = SlimphonicApp::for_test();
+            app.save.samples = SamplesChoice::Collect;
+            add_player(&mut app, &sfz);
+            let project = rig.join("project");
+            app.save_project_as(project.clone()).unwrap();
+            let all = samples(&project);
+            if refused {
+                std::fs::write(&sfz, "<region> key=60 sample=a.wav\n".repeat(16_385)).unwrap();
+            } else {
+                std::fs::remove_file(rig.join("original/Samples/a.wav")).unwrap();
+            }
+            app.save_project(tier).unwrap();
+            app.remove_session_marker();
+            drop(app);
+
+            let mut reopened = open(project.clone());
+            assert!(energy(&reopened) > 1.0, "{case}");
+            std::fs::remove_dir_all(project.join("versions")).unwrap();
+            assert_eq!(reopened.cleanup_unused_samples(), Ok(0), "{case}");
+            assert_eq!(samples(&project), all, "{case}");
+            reopened.remove_session_marker();
+        });
+    }
+}
+
+#[test]
 fn a_refused_instrument_among_the_downloads_is_copied_alone_and_the_save_goes_on() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("sfz_refused");
         let sfz = instrument(&rig.join("original"), 0.5);
-        std::fs::write(&sfz, "<region> key=60 sample=a.wav\n".repeat(16_385)).unwrap();
         let mut app = SlimphonicApp::for_test();
         app.online().project_staging = rig.join("original");
         add_player(&mut app, &sfz);
+        // Broken only now: a player loading it would log into the app-wide plugin log,
+        // and a test running beside this one would show the line.
+        std::fs::write(&sfz, "<region> key=60 sample=a.wav\n".repeat(16_385)).unwrap();
         let project = rig.join("project");
         let issues = app.save_project_as(project.clone()).unwrap().unwrap();
         assert!(

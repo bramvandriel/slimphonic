@@ -322,12 +322,17 @@ impl ProjectFiles {
     fn copy_instrument(&self, path: &Path) -> Option<PathBuf> {
         let needs = match soundfont_item::needs(path) {
             Ok(needs) => needs,
-            // What it needs cannot be told: the file alone, as any other, and said.
+            // What it needs cannot be told, and said: the file alone where this save would
+            // lose it, else its path stays.
             Err(why) => {
                 self.warnings
                     .borrow_mut()
                     .push(format!("{}: {why}", path.display()));
-                return self.copy_file(path);
+                if self.gather.owns(path) {
+                    return self.copy_file(path);
+                }
+                self.named.borrow_mut().insert(path.to_path_buf());
+                return None;
             }
         };
         // A folder this save removes holds the only copy, whatever its size.
@@ -392,11 +397,17 @@ impl ProjectFiles {
 }
 
 /// Whether `copy` still stands for `path`: the same length, or for a SoundFont, whose `.sfz`
-/// alone says nothing of its sounds, the same fingerprint.
+/// alone says nothing of its sounds, the same fingerprint. A damaged original (refused, or the
+/// same text with more sounds gone) never replaces the copy.
 fn unchanged(path: &Path, copy: &Path) -> bool {
     if soundfont_item::is_sfz(path) {
-        let fingerprint = |p| soundfont_item::needs(p).ok().map(|n| n.fingerprint);
-        return fingerprint(path).is_some_and(|own| fingerprint(copy) == Some(own));
+        let Ok(kept) = soundfont_item::needs(copy) else {
+            return false;
+        };
+        return soundfont_item::needs(path).map_or(true, |own| {
+            own.fingerprint == kept.fingerprint
+                || (own.instrument == kept.instrument && own.missing.len() > kept.missing.len())
+        });
     }
     match (std::fs::metadata(path), std::fs::metadata(copy)) {
         (Ok(a), Ok(b)) => a.len() == b.len(),
