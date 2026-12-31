@@ -21,7 +21,7 @@ use super::file_browser::{
 /// The picker's folder browser id.
 const PICKER_BROWSER_ID: &str = "folder_picker_browser";
 use super::widgets::{
-    daw_toggle_button_painted, dialog_popup_with, dialog_viewport, held_scope,
+    daw_toggle_button_painted, dialog_popup_with, dialog_viewport, held_scope, option_row,
     scale_keyboard_picker_button, vu_light_ui, KnobSize,
 };
 use crate::midi::{DeviceId, Direction};
@@ -2186,23 +2186,6 @@ fn draw_samples_row(ui: &mut egui::Ui, choice: &mut crate::project::SamplesChoic
             }
         }
     });
-}
-
-/// One option row of Save As: the label left, the pills (added right to left) at the right edge.
-fn option_row(ui: &mut egui::Ui, label: &str, pills: impl FnOnce(&mut egui::Ui)) {
-    const LABEL_WIDTH: f32 = 80.0;
-    let right_w = ui.available_width() - LABEL_WIDTH - ui.spacing().item_spacing.x;
-    let row_h = ui.spacing().interact_size.y;
-    crate::ui::widgets::form_row(
-        ui,
-        LABEL_WIDTH,
-        right_w,
-        row_h,
-        |ui| {
-            ui.label(label);
-        },
-        pills,
-    );
 }
 
 /// What the user did to the Status bar's notice this frame.

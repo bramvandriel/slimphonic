@@ -1,7 +1,11 @@
 use super::*;
 use crate::audio_backend::fake::FakeInputBackend;
 use crate::audio_input::{InputChannels, InputSourceKind};
+use crate::one_shot::OneShot;
+use crate::platform::camera::test_source;
 use crate::ui::widgets::modal_tests::Screen;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,21 +23,24 @@ fn rig(cameras: Vec<CameraInfo>) -> (SlimphonicApp, Arc<FakeInputBackend>) {
     let mut app = SlimphonicApp::for_test();
     app.input_state.backend_override = Some(mic.clone());
     app.tutorial.system.list = Box::new(move || {
-        let (answer, listing) = mpsc::channel();
-        let _ = answer.send(Ok(cameras.clone()));
-        listing
+        let cameras = cameras.clone();
+        OneShot::spawn("test-cameras", move || Ok(cameras)).ok()
     });
-    open(&mut app);
-    (app, mic)
-}
-
-/// Opens the dialog and lands the microphone listing.
-fn open(app: &mut SlimphonicApp) {
     app.open_tutorial_dialog();
     let start = Instant::now();
     while app.input_sources.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(5), "no sources");
         app.poll_input_sources();
+    }
+    settle(&mut app);
+    (app, mic)
+}
+
+/// Waits until the dialog has the camera listing.
+fn settle(app: &mut SlimphonicApp) {
+    let start = Instant::now();
+    while view(app).camera_text == "Looking for webcams…" {
+        assert!(start.elapsed() < Duration::from_secs(5), "no listing");
     }
 }
 
@@ -63,6 +70,8 @@ fn the_voice_over_track_is_muted_on_the_chosen_mic_in_one_step_and_records() {
         assert_eq!(app.undo.undo_stack.len(), 1);
         assert_eq!(app.tracks.len(), before + 1);
         let idx = before;
+        // The engine is muted too, without waiting for the frame's end.
+        assert!(app.tracks[idx].track.is_muted());
         let track = &app.tracks[idx];
         assert_eq!((track.name.as_str(), track.muted), ("Voice-over", true));
         assert_eq!(track.kind, TrackKind::Recording);
@@ -134,22 +143,39 @@ fn the_webcam_box_says_how_the_listing_went() {
             (Some(Ok(Vec::new())), "Cam kept (not connected)", false),
             (Some(Ok(vec![kept.clone()])), "Cam kept", true),
         ] {
-            let (answered, listing) = mpsc::channel();
-            let listing = std::cell::RefCell::new(Some(listing));
+            let (answered, later) = mpsc::channel();
+            let later = std::cell::RefCell::new(Some(later));
             let (mut app, _mic) = rig(Vec::new());
-            app.tutorial.system.list = Box::new(move || listing.borrow_mut().take().unwrap());
-            open(&mut app);
+            app.tutorial.system.list = Box::new(move || {
+                let later: mpsc::Receiver<_> = later.borrow_mut().take().unwrap();
+                let job = move || later.recv().unwrap_or(Ok(Vec::new()));
+                OneShot::spawn("test-cameras", job).ok()
+            });
+            app.open_tutorial_dialog();
             if let Some(answer) = answer {
                 answered.send(answer).unwrap();
+                settle(&mut app);
             }
             let view = view(&mut app);
             assert_eq!((view.camera_text.as_str(), view.can_switch), (text, usable));
+            // A kept webcam that is gone is named by the box, not listed.
+            assert_eq!(view.cameras.len(), usize::from(usable));
         }
         // With nothing kept and nothing listed.
         crate::settings::save_tutorial_camera(&camera("x")).unwrap();
         let (mut app, _mic) = rig(Vec::new());
         app.dialogs.tutorial.as_mut().unwrap().camera = None;
         assert_eq!(view(&mut app).camera_text, "No webcam found");
+
+        // The microphone box with no input at all.
+        let mut app = SlimphonicApp::for_test();
+        app.input_state.backend_override = Some(FakeInputBackend::new(&[]));
+        app.open_tutorial_dialog();
+        assert_eq!(view(&mut app).mic_text, "Looking for microphones…");
+        while app.input_sources_rx.is_some() {
+            app.poll_input_sources();
+        }
+        assert_eq!(view(&mut app).mic_text, "No microphone found");
     });
 }
 
@@ -159,16 +185,22 @@ fn the_webcam_box_says_how_the_listing_went() {
 fn the_dialogs_pills_switch_the_mode_and_add_the_track() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, _mic) = rig(vec![camera("a"), camera("b")]);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let ids = opened.clone();
+        app.tutorial.system.open = Box::new(move |id| {
+            ids.borrow_mut().push(id.to_string());
+            test_source::bars(|| {})
+        });
         let screen = Screen::new();
         let mut draw = |ui: &mut egui::Ui| app.draw_tutorial_dialog(ui.ctx());
         screen.settle(&mut draw);
         // The title reads the same, higher up.
         screen.click_lowest_text("Tutorial mode", &mut draw);
         screen.click_lowest_text("Add voice-over track", &mut draw);
-        assert_eq!(app.tutorial.camera_id(), "a");
+        assert_eq!(*opened.borrow(), ["a"]);
         assert!(app.tracks.iter().any(|t| t.name == "Voice-over"));
         app.apply_tutorial_action(TutorialAction::PickCamera(camera("b")));
-        assert_eq!(app.tutorial.camera_id(), "b");
+        assert_eq!(*opened.borrow(), ["a", "b"]);
         let mut draw = |ui: &mut egui::Ui| app.draw_tutorial_dialog(ui.ctx());
         screen.click_lowest_text("Tutorial mode", &mut draw);
         assert!(!app.tutorial.is_on());

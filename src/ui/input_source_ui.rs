@@ -523,25 +523,17 @@ fn unique_labels(groups: &[Vec<&InputSource>]) -> Vec<String> {
 }
 
 /// One row under a device: what it reads as, which source and channels it binds.
-struct DevicePick<'a> {
-    label: String,
-    source: &'a InputSource,
-    /// The `channel_picks` label the new track's name is built from.
-    channel_label: String,
-    channels: InputChannels,
-}
-
-/// One input of an audio interface, as a flat list names it.
-pub(crate) struct MicPick {
-    /// "Device, pick", from the tree's own names.
+pub(crate) struct DevicePick<'a> {
     pub label: String,
-    pub source: InputSource,
+    pub source: &'a InputSource,
+    /// The `channel_picks` label the new track's name is built from.
     pub channel_label: String,
     pub channels: InputChannels,
 }
 
-/// The picks under the tree's "Audio interfaces", in its order.
-pub(crate) fn interface_picks(sources: &[InputSource]) -> Vec<MicPick> {
+/// The picks under the tree's "Audio interfaces", in its order, each labelled "Device, pick"
+/// for a flat list.
+pub(crate) fn interface_picks(sources: &[InputSource]) -> Vec<DevicePick<'_>> {
     let interfaces = sources
         .iter()
         .filter(|s| s.kind == InputSourceKind::Interface)
@@ -549,11 +541,9 @@ pub(crate) fn interface_picks(sources: &[InputSource]) -> Vec<MicPick> {
     let groups = device_groups(interfaces);
     let mut picks = Vec::new();
     for (group, device) in groups.iter().zip(unique_labels(&groups)) {
-        picks.extend(device_picks(group, None).into_iter().map(|pick| MicPick {
-            label: format!("{device}, {}", pick.label),
-            source: pick.source.clone(),
-            channel_label: pick.channel_label,
-            channels: pick.channels,
+        picks.extend(device_picks(group, None).into_iter().map(|mut pick| {
+            pick.label = format!("{device}, {}", pick.label);
+            pick
         }));
     }
     picks

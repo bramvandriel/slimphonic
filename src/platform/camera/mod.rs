@@ -17,9 +17,10 @@ pub(crate) mod test_source;
 mod tests;
 
 use crate::lock::LockIgnorePoison;
+use crate::one_shot::OneShot;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// The size asked for, at this many pictures a second; a camera without it gives its nearest.
@@ -108,18 +109,8 @@ pub(crate) struct Camera {
 }
 
 /// The cameras there are, listed on a thread of their own and received when done.
-pub(crate) fn cameras(
-    wake: impl Fn() + Send + 'static,
-) -> mpsc::Receiver<Result<Vec<CameraInfo>, Failure>> {
-    let (tx, rx) = mpsc::channel();
-    // no settings on this thread: lists cameras
-    let _ = std::thread::Builder::new()
-        .name("camera-list".to_string())
-        .spawn(move || {
-            let _ = tx.send(backend::list());
-            wake();
-        });
-    rx
+pub(crate) fn cameras() -> Option<OneShot<Result<Vec<CameraInfo>, Failure>>> {
+    OneShot::spawn("camera-list", backend::list).ok()
 }
 
 impl Camera {

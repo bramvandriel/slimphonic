@@ -3,19 +3,19 @@
 //! is `app_state::Tutorial`, the choices are kept in settings.json.
 
 use crate::app_state::{CameraListing, MicChoice};
+use crate::one_shot::JobPoll;
 use crate::platform::camera::{CameraInfo, Failure};
 use crate::texts;
-use crate::ui::input_source_ui::{interface_picks, MicPick};
+use crate::ui::input_source_ui::{interface_picks, DevicePick};
 use crate::ui::widgets::{
-    dropdown, form_row, level_bar, modal_window, pill, pill_button, pill_button_enabled, BarColour,
-    DropdownOpts,
+    dropdown, level_bar, modal_window, option_row, pill, pill_button, pill_button_enabled,
+    BarColour, DropdownOpts,
 };
 use crate::{InstrumentKind, SlimphonicApp, TrackKind};
 use eframe::egui;
 
 const VOICE_OVER: &str = "Voice-over";
-const LABEL_WIDTH: f32 = 90.0;
-const CONTROL_WIDTH: f32 = 300.0;
+const DIALOG_WIDTH: f32 = 390.0;
 const LEVEL_WIDTH: f32 = 6.0;
 
 /// The open dialog.
@@ -59,7 +59,7 @@ impl TutorialDialog {
     }
 
     /// The kept microphone among `picks`, or the first while none is kept.
-    fn chosen_mic(&self, picks: &[MicPick]) -> Option<usize> {
+    fn chosen_mic(&self, picks: &[DevicePick]) -> Option<usize> {
         match &self.mic {
             Some(mic) => picks
                 .iter()
@@ -95,9 +95,11 @@ pub(crate) enum TutorialAction {
 impl SlimphonicApp {
     pub(crate) fn open_tutorial_dialog(&mut self) {
         self.refresh_input_sources();
+        let listing = (self.tutorial.system.list)();
         self.dialogs.tutorial = Some(TutorialDialog {
-            listing: Some((self.tutorial.system.list)()),
-            cameras: None,
+            // No thread to list on: nothing to wait for.
+            cameras: listing.is_none().then(|| Ok(Vec::new())),
+            listing,
             camera: crate::settings::load_tutorial_camera(),
             mic: crate::settings::load_tutorial_mic(),
         });
@@ -107,32 +109,36 @@ impl SlimphonicApp {
     pub(crate) fn tutorial_view(&mut self) -> Option<TutorialView> {
         let dialog = self.dialogs.tutorial.as_mut()?;
         if let Some(listing) = &dialog.listing {
-            match listing.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                answer => {
-                    dialog.cameras = Some(answer.unwrap_or_else(|_| Ok(Vec::new())));
-                    dialog.listing = None;
-                }
+            let answer = match listing.poll() {
+                JobPoll::Pending => None,
+                JobPoll::Done(answer) => Some(answer),
+                JobPoll::Lost => Some(Ok(Vec::new())),
+            };
+            if answer.is_some() {
+                dialog.cameras = answer;
+                dialog.listing = None;
             }
         }
         let dialog = self.dialogs.tutorial.as_ref()?;
         let picks = interface_picks(&self.input_sources);
         let mic = dialog.chosen_mic(&picks);
+        let listed = !self.input_sources.is_empty();
         let mic_text = match (mic, &dialog.mic) {
             (Some(i), _) => picks[i].label.clone(),
-            (None, Some(gone)) => format!("{} (not connected)", gone.name),
-            (None, None) => String::new(),
+            (None, Some(gone)) if listed => format!("{} (not connected)", gone.name),
+            _ if !listed && self.input_sources_rx.is_some() => {
+                "Looking for microphones…".to_string()
+            }
+            _ => "No microphone found".to_string(),
         };
         let voice_over = mic.and_then(|i| self.voice_over_track(&picks[i]));
         let level = voice_over
             .and_then(|i| self.tracks[i].track.input_capture())
             .map(|capture| crate::metering::dbfs_peak(&[capture.peak()]));
-        let mut cameras = dialog.listed().to_vec();
         let chosen = dialog.chosen_camera();
-        cameras.extend(chosen.filter(|c| !dialog.connected(c)).cloned());
         let on = self.tutorial.is_on();
         Some(TutorialView {
-            cameras,
+            cameras: dialog.listed().to_vec(),
             camera_text: dialog.camera_text(),
             camera_id: chosen.map(|c| c.id.clone()),
             mics: picks.iter().map(|p| p.label.clone()).collect(),
@@ -152,45 +158,45 @@ impl SlimphonicApp {
         let saved = match action {
             TutorialAction::PickCamera(camera) => {
                 let saved = crate::settings::save_tutorial_camera(&camera);
-                if self.tutorial.is_on() && self.tutorial.camera_id() != camera.id {
+                // The same one again retries a camera that failed.
+                if self.tutorial.is_on() {
                     self.tutorial.switch_on(&camera.id);
                 }
                 dialog.camera = Some(camera);
                 saved
             }
-            TutorialAction::PickMic(i) => match interface_picks(&self.input_sources).get(i) {
-                Some(pick) => {
-                    let mic = MicChoice {
-                        source: pick.source.id.clone(),
-                        name: pick.label.clone(),
-                        channels: pick.channels,
-                    };
-                    let saved = crate::settings::save_tutorial_mic(&mic);
-                    dialog.mic = Some(mic);
-                    saved
-                }
-                None => Ok(()),
-            },
-            TutorialAction::AddVoiceOver => {
+            TutorialAction::PickMic(i) => {
                 let picks = interface_picks(&self.input_sources);
+                let Some(pick) = picks.get(i) else {
+                    return;
+                };
+                let mic = MicChoice {
+                    source: pick.source.id.clone(),
+                    name: pick.label.clone(),
+                    channels: pick.channels,
+                };
+                let saved = crate::settings::save_tutorial_mic(&mic);
+                dialog.mic = Some(mic);
+                saved
+            }
+            TutorialAction::AddVoiceOver => {
+                let sources = self.input_sources.clone();
+                let picks = interface_picks(&sources);
                 if let Some(i) = dialog.chosen_mic(&picks) {
                     self.add_voice_over_track(&picks[i]);
                 }
-                Ok(())
+                return;
             }
-            TutorialAction::SetOn(true) => {
-                if let Some(camera) = dialog.chosen_camera() {
-                    self.tutorial.switch_on(&camera.id);
+            TutorialAction::SetOn(on) => {
+                match dialog.chosen_camera() {
+                    Some(camera) if on => self.tutorial.switch_on(&camera.id),
+                    _ => self.tutorial.switch_off(),
                 }
-                Ok(())
-            }
-            TutorialAction::SetOn(false) => {
-                self.tutorial.switch_off();
-                Ok(())
+                return;
             }
             TutorialAction::Close => {
                 self.dialogs.tutorial = None;
-                Ok(())
+                return;
             }
         };
         if let Err(e) = saved {
@@ -200,7 +206,7 @@ impl SlimphonicApp {
     }
 
     /// The Recording track named for the voice-over that records `pick`.
-    fn voice_over_track(&self, pick: &MicPick) -> Option<usize> {
+    fn voice_over_track(&self, pick: &DevicePick) -> Option<usize> {
         self.tracks.iter().position(|t| {
             let named = t.name.strip_prefix(VOICE_OVER);
             t.kind == TrackKind::Recording
@@ -213,12 +219,15 @@ impl SlimphonicApp {
 
     /// A muted Recording track on `pick` at the end, as one undo step: muted so the speakers
     /// do not feed the microphone, and it records all the same.
-    fn add_voice_over_track(&mut self, pick: &MicPick) {
+    fn add_voice_over_track(&mut self, pick: &DevicePick) {
         self.as_one_undo_step(|app| {
             let idx = app.add_track(InstrumentKind::Recording);
-            app.bind_track_device(idx, &pick.source, &pick.channel_label, pick.channels);
-            app.tracks[idx].name = app.unique_name_excluding(VOICE_OVER, Some(idx));
+            // The engine too, at once: a microphone another track holds open sounds before
+            // the frame's end would mute it.
             app.tracks[idx].muted = true;
+            app.tracks[idx].track.set_muted(true);
+            app.bind_track_device(idx, pick.source, &pick.channel_label, pick.channels);
+            app.tracks[idx].name = app.unique_name_excluding(VOICE_OVER, Some(idx));
         });
     }
 
@@ -244,72 +253,53 @@ impl SlimphonicApp {
 
 fn draw_tutorial(ui: &mut egui::Ui, view: &TutorialView) -> Option<TutorialAction> {
     let mut action = None;
-    let row_h = ui.spacing().interact_size.y;
-    let gap = ui.spacing().item_spacing.x;
-    ui.set_max_width(LABEL_WIDTH + gap + CONTROL_WIDTH);
-    let boxed = |width: f32, selected_text: &str| DropdownOpts {
-        width: Some(width),
-        truncate: true,
-        selected_text: selected_text.to_string(),
-        lit: false,
-        color: None,
-        id: None,
+    ui.set_max_width(DIALOG_WIDTH);
+    let boxed = |ui: &egui::Ui, text: &str| {
+        DropdownOpts::new(text)
+            .width(ui.available_width())
+            .truncate()
     };
-    form_row(
-        ui,
-        LABEL_WIDTH,
-        CONTROL_WIDTH,
-        row_h,
-        |ui| {
-            ui.label("Webcam");
-        },
-        |ui| {
-            let opts = boxed(CONTROL_WIDTH, &view.camera_text);
-            dropdown(ui, "tutorial_webcam", opts, |ui| {
-                for camera in &view.cameras {
-                    let lit = view.camera_id.as_ref() == Some(&camera.id);
-                    if ui.selectable_label(lit, &camera.name).clicked() {
-                        action = Some(TutorialAction::PickCamera(camera.clone()));
-                    }
+    option_row(ui, "Webcam", |ui| {
+        let opts = boxed(ui, &view.camera_text);
+        dropdown(ui, "tutorial_webcam", opts, |ui| {
+            for camera in &view.cameras {
+                let lit = view.camera_id.as_ref() == Some(&camera.id);
+                if ui.selectable_label(lit, &camera.name).clicked() {
+                    action = Some(TutorialAction::PickCamera(camera.clone()));
                 }
-            });
-        },
-    );
-    form_row(
-        ui,
-        LABEL_WIDTH,
-        CONTROL_WIDTH,
-        row_h,
-        |ui| {
-            ui.label("Microphone");
-        },
-        |ui| {
-            let size = egui::vec2(LEVEL_WIDTH, row_h);
-            let colour = BarColour::Solid(crate::theme::palette().daw_accent);
-            level_bar(ui, size, (-60.0, 0.0), view.level, None, colour);
-            let opts = boxed(CONTROL_WIDTH - LEVEL_WIDTH - gap, &view.mic_text);
-            dropdown(ui, "tutorial_mic", opts, |ui| {
-                for (i, label) in view.mics.iter().enumerate() {
-                    if ui.selectable_label(view.mic == Some(i), label).clicked() {
-                        action = Some(TutorialAction::PickMic(i));
-                    }
+            }
+        });
+    });
+    option_row(ui, "Microphone", |ui| {
+        let size = egui::vec2(LEVEL_WIDTH, ui.spacing().interact_size.y);
+        let colour = BarColour::Solid(crate::theme::palette().daw_accent);
+        level_bar(ui, size, (-60.0, 0.0), view.level, None, colour);
+        let opts = boxed(ui, &view.mic_text);
+        dropdown(ui, "tutorial_mic", opts, |ui| {
+            for (i, label) in view.mics.iter().enumerate() {
+                if ui.selectable_label(view.mic == Some(i), label).clicked() {
+                    action = Some(TutorialAction::PickMic(i));
                 }
-            });
-        },
-    );
+            }
+        });
+    });
     ui.horizontal(|ui| {
         let can_add = view.mic.is_some() && !view.has_voice_over;
-        let mut add = pill_button_enabled(ui, "Add voice-over track", can_add);
-        if view.has_voice_over {
-            add = add.on_disabled_hover_text(texts::text("tutorial.has_voice_over"));
-        }
-        if add.clicked() {
+        let reason = if view.has_voice_over {
+            "tutorial.has_voice_over"
+        } else {
+            "tutorial.no_mic"
+        };
+        let add = pill_button_enabled(ui, "Add voice-over track", can_add);
+        if add.on_disabled_hover_text(texts::text(reason)).clicked() {
             action = Some(TutorialAction::AddVoiceOver);
         }
         let accent = crate::theme::palette().daw_accent;
-        if pill(ui, "Tutorial mode", None, view.on, accent, view.can_switch).clicked()
-            && view.can_switch
-        {
+        let mut switch = pill(ui, "Tutorial mode", None, view.on, accent, view.can_switch);
+        if !view.can_switch {
+            switch = switch.on_hover_text(texts::text("tutorial.no_webcam"));
+        }
+        if switch.clicked() {
             action = Some(TutorialAction::SetOn(!view.on));
         }
     });

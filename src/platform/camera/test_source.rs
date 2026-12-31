@@ -1,7 +1,16 @@
 //! Cameras for tests: moving colour bars, one that never delivers, one that fails.
 
 use super::{Camera, Failure, Picture, Source};
+use crate::app_state::CameraSystem;
+use crate::one_shot::OneShot;
 use std::time::Duration;
+
+/// The app's cameras in a test: none listed, and one opened shows the bars.
+pub(crate) fn fake_system(mut system: CameraSystem) -> CameraSystem {
+    system.list = Box::new(|| OneShot::spawn("test-cameras", || Ok(Vec::new())).ok());
+    system.open = Box::new(|_| bars(|| {}));
+    system
+}
 
 /// The bars' colours, left to right in the first picture; each is a quarter wide and they
 /// move one quarter left per picture.

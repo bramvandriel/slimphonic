@@ -45,6 +45,18 @@ pub(crate) fn form_row(
     .inner
 }
 
+/// A small dialog's option row: the label left in a narrow column, the controls (added right
+/// to left) in all the rest.
+pub(crate) fn option_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    const LABEL_WIDTH: f32 = 80.0;
+    let right_w = ui.available_width() - LABEL_WIDTH - ui.spacing().item_spacing.x;
+    let row_h = ui.spacing().interact_size.y;
+    let label = |ui: &mut egui::Ui| {
+        ui.label(label);
+    };
+    form_row(ui, LABEL_WIDTH, right_w, row_h, label, add);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
