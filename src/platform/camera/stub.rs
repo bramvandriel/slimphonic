@@ -2,8 +2,8 @@
 
 use super::{CameraInfo, Failure, Picture, Source};
 
-pub(super) fn list() -> Vec<CameraInfo> {
-    Vec::new()
+pub(super) fn list() -> Result<Vec<CameraInfo>, Failure> {
+    Ok(Vec::new())
 }
 
 pub(super) enum NoCamera {}

@@ -23,19 +23,24 @@ pub(super) fn mjpeg(data: &[u8]) -> Option<Picture> {
         limits.max_alloc = Some(u64::from(MAX_SIDE * MAX_SIDE) * 4);
         reader.limits(limits);
         let image = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
-        Ok(Picture {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.into_raw(),
-            number: 0,
-        })
+        Ok(Picture::new(
+            image.width(),
+            image.height(),
+            image.into_raw(),
+        ))
     })
     .ok()
 }
 
 /// Packed 4:2:2: Y0 U Y1 V for each pair of pixels, rows `stride` bytes apart.
 pub(super) fn yuyv(width: u32, height: u32, stride: u32, data: &[u8]) -> Option<Picture> {
-    let (w, h, stride) = sizes(width, height, stride, width.checked_mul(2)?)?;
+    // Absurd sizes first: below them nothing overflows.
+    let sides = 1..=MAX_SIDE;
+    if !sides.contains(&width) || !sides.contains(&height) || stride > MAX_SIDE * 4 {
+        return None;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let stride = (stride as usize).max(w * 2);
     if w % 2 != 0 || data.len() < stride * (h - 1) + w * 2 {
         return None;
     }
@@ -46,43 +51,7 @@ pub(super) fn yuyv(width: u32, height: u32, stride: u32, data: &[u8]) -> Option<
             rgba.extend_from_slice(&yuv_to_rgba(pair[2], pair[1], pair[3]));
         }
     }
-    Some(Picture {
-        width,
-        height,
-        rgba,
-        number: 0,
-    })
-}
-
-/// A Y plane, then one U V pair per 2x2 pixels; both with rows `stride` bytes apart.
-pub(super) fn nv12(width: u32, height: u32, stride: u32, data: &[u8]) -> Option<Picture> {
-    let (w, h, stride) = sizes(width, height, stride, width)?;
-    if w % 2 != 0 || data.len() < stride * (h + h.div_ceil(2) - 1) + w {
-        return None;
-    }
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        let luma = &data[y * stride..][..w];
-        let chroma = &data[(h + y / 2) * stride..][..w];
-        for x in 0..w {
-            rgba.extend_from_slice(&yuv_to_rgba(luma[x], chroma[x & !1], chroma[x | 1]));
-        }
-    }
-    Some(Picture {
-        width,
-        height,
-        rgba,
-        number: 0,
-    })
-}
-
-/// The sizes as indices, `stride` at least a row's bytes; `None` for absurd ones.
-fn sizes(width: u32, height: u32, stride: u32, row: u32) -> Option<(usize, usize, usize)> {
-    let stride = stride.max(row);
-    let fits = (1..=MAX_SIDE).contains(&width)
-        && (1..=MAX_SIDE).contains(&height)
-        && stride <= MAX_SIDE * 4;
-    fits.then_some((width as usize, height as usize, stride as usize))
+    Some(Picture::new(width, height, rgba))
 }
 
 /// BT.601, studio range: what webcams send.

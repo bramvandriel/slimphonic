@@ -1,5 +1,6 @@
 use super::test_source::{self, BARS};
 use super::{decode, Camera, Failure, Picture, State};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -81,7 +82,7 @@ fn a_camera_that_fails_says_why_and_shows_no_picture() {
 fn a_panic_in_a_backend_is_a_failure() {
     let (wake, woken) = waker();
     let camera = Camera::start(
-        || -> Result<NoSource, Failure> { panic!("a driver bug") },
+        |_| -> Result<NoSource, Failure> { panic!("a driver bug") },
         wake,
     );
     woken.recv_timeout(PATIENCE).unwrap();
@@ -96,9 +97,43 @@ impl super::Source for NoSource {
     }
 }
 
-/// Red, black and white in studio-range BT.601, in both raw layouts.
+/// A device that can be opened once at a time.
+struct OneAtATime;
+
+static DEVICE_OPEN: AtomicBool = AtomicBool::new(false);
+
+impl super::Source for OneAtATime {
+    fn read(&mut self) -> Result<Option<Picture>, Failure> {
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(Some(Picture::new(1, 1, vec![0; 4])))
+    }
+}
+
+impl Drop for OneAtATime {
+    fn drop(&mut self) {
+        DEVICE_OPEN.store(false, Ordering::SeqCst);
+    }
+}
+
 #[test]
-fn yuyv_and_nv12_convert_to_the_known_colours() {
+fn a_camera_reopened_at_once_waits_for_the_first_to_close() {
+    let open = || match DEVICE_OPEN.swap(true, Ordering::SeqCst) {
+        true => Err(Failure::Busy),
+        false => Ok(OneAtATime),
+    };
+    let (wake, woken) = waker();
+    let first = Camera::exclusive(open, wake);
+    woken.recv_timeout(PATIENCE).unwrap();
+    drop(first);
+    let (wake, woken) = waker();
+    let second = Camera::exclusive(open, wake);
+    woken.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(second.state(), State::Running);
+}
+
+/// Red, black and white in studio-range BT.601.
+#[test]
+fn yuyv_converts_to_the_known_colours() {
     let red = [255, 0, 0, 255];
     let black = [0, 0, 0, 255];
     let white = [255, 255, 255, 255];
@@ -106,10 +141,6 @@ fn yuyv_and_nv12_convert_to_the_known_colours() {
     let data = [81, 90, 81, 240, 9, 9, 16, 128, 235, 128];
     let picture = decode::yuyv(2, 2, 6, &data).unwrap();
     assert_eq!(picture.rgba, [red, red, black, white].concat());
-    // Luma rows of 2 with two bytes of padding, then one chroma pair.
-    let data = [81, 81, 9, 9, 81, 81, 9, 9, 90, 240];
-    let picture = decode::nv12(2, 2, 4, &data).unwrap();
-    assert_eq!(picture.rgba, [red; 4].concat());
 }
 
 /// A JPEG of one colour, with or without its Huffman tables (as cameras send it).
@@ -161,14 +192,13 @@ fn broken_data_and_lying_sizes_give_no_picture() {
         (2, 2, u32::MAX),
     ] {
         assert!(decode::yuyv(width, height, stride, &data).is_none());
-        assert!(decode::nv12(width, height, stride, &data).is_none());
     }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_webcam_with_several_nodes_is_listed_once() {
-    use super::linux::{one_per_camera, Node};
+    use super::backend::{one_per_camera, Node};
     use super::CameraInfo;
     let node = |number, id: &str| Node {
         number,
@@ -186,7 +216,7 @@ fn a_webcam_with_several_nodes_is_listed_once() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_systems_errors_are_told_apart() {
-    use super::linux::failure;
+    use super::backend::failure;
     for (code, why) in [
         (libc::EBUSY, Failure::Busy),
         (libc::EACCES, Failure::Refused),

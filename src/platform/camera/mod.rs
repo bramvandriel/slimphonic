@@ -1,23 +1,15 @@
 //! A webcam's latest picture, the same on every system. One thread of its own lists, opens,
 //! reads, decodes and closes; the caller only leaves requests and takes what is there, and
 //! never joins that thread (a driver may hang), so no camera can hold up a frame or the exit.
-//!
-//! One backend per system: `linux` (V4L2), `native` (Windows and Mac), `stub` elsewhere.
 
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(any(windows, target_os = "macos"), path = "native.rs")]
+#[cfg_attr(
+    not(any(target_os = "linux", windows, target_os = "macos")),
+    path = "stub.rs"
+)]
+mod backend;
 mod decode;
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-use linux as backend;
-#[cfg(any(windows, target_os = "macos"))]
-mod native;
-#[cfg(any(windows, target_os = "macos"))]
-use native as backend;
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-mod stub;
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-use stub as backend;
-
 #[cfg(test)]
 pub(crate) mod test_source;
 #[cfg(test)]
@@ -26,7 +18,7 @@ mod tests;
 use crate::lock::LockIgnorePoison;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// The size asked for, at this many pictures a second; a camera without it gives its nearest.
@@ -50,6 +42,17 @@ pub(crate) struct Picture {
     pub(crate) rgba: Vec<u8>,
     /// 1 for the camera's first picture, rising: a new number is a new picture.
     pub(crate) number: u64,
+}
+
+impl Picture {
+    fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            rgba,
+            number: 0,
+        }
+    }
 }
 
 /// Why a camera stopped. None of these is retried.
@@ -85,15 +88,27 @@ struct Shared {
     stop: AtomicBool,
 }
 
+/// Held while a device is open: a camera reopened at once would otherwise find itself busy,
+/// as the dropped one's thread needs up to `READ_WAIT` to let go.
+static IN_USE: Mutex<()> = Mutex::new(());
+
+/// A source with its hold on `IN_USE`, let go of after it.
+impl<S: Source> Source for (S, MutexGuard<'static, ()>) {
+    fn read(&mut self) -> Result<Option<Picture>, Failure> {
+        self.0.read()
+    }
+}
+
 /// An open camera. Dropping it closes the device soon.
 pub(crate) struct Camera {
     shared: Arc<Shared>,
 }
 
 /// The cameras there are, listed on a thread of their own and received when done.
-pub(crate) fn cameras(wake: impl Fn() + Send + 'static) -> mpsc::Receiver<Vec<CameraInfo>> {
+pub(crate) fn cameras(
+    wake: impl Fn() + Send + 'static,
+) -> mpsc::Receiver<Result<Vec<CameraInfo>, Failure>> {
     let (tx, rx) = mpsc::channel();
-    // A failed spawn drops `tx`: the receiver is disconnected.
     // no settings on this thread: lists cameras
     let _ = std::thread::Builder::new()
         .name("camera-list".to_string())
@@ -109,11 +124,29 @@ impl Camera {
     /// when the camera fails.
     pub(crate) fn open(id: &str, wake: impl Fn() + Send + 'static) -> Self {
         let id = id.to_string();
-        Self::start(move || backend::open(&id), wake)
+        Self::exclusive(move || backend::open(&id), wake)
+    }
+
+    /// `start`, once no other camera holds a device.
+    fn exclusive<S: Source>(
+        open: impl FnOnce() -> Result<S, Failure> + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let waiting = move |stop: &AtomicBool| {
+            while !stop.load(Ordering::Relaxed) {
+                if let Ok(hold) = IN_USE.try_lock_ignore_poison() {
+                    return Ok((open()?, hold));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Dropped while waiting: nobody is left to read this.
+            Err(Failure::Busy)
+        };
+        Self::start(waiting, wake)
     }
 
     fn start<S: Source>(
-        open: impl FnOnce() -> Result<S, Failure> + Send + 'static,
+        open: impl FnOnce(&AtomicBool) -> Result<S, Failure> + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -158,17 +191,16 @@ impl Drop for Camera {
 }
 
 fn run<S: Source>(
-    open: impl FnOnce() -> Result<S, Failure>,
+    open: impl FnOnce(&AtomicBool) -> Result<S, Failure>,
     shared: &Shared,
     wake: &impl Fn(),
 ) -> Result<(), Failure> {
-    let mut source = open()?;
+    let mut source = open(&shared.stop)?;
     let mut number = 0;
     while !shared.stop.load(Ordering::Relaxed) {
         if let Some(mut picture) = source.read()? {
             number += 1;
             picture.number = number;
-            // Replaces one nobody took.
             *shared.latest.lock_ignore_poison() = Some(Arc::new(picture));
             *shared.state.lock_ignore_poison() = State::Running;
             wake();

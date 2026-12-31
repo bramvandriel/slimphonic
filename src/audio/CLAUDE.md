@@ -153,7 +153,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `platform/suspend.rs` | `SuspendInhibitor` (`set(wanted, reason)`, released on drop): keeps the system from suspending while the app plays, records or exports; the bus calls run on its own worker thread, never a frame. Linux asks `org.gnome.SessionManager.Inhibit` (suspend only), logind's `sleep` lock when that fails; `SLIMPHONIC_INHIBIT=0` and test builds ask nothing. |
 | `platform/suspend/tests.rs` | Test-only: the inhibitor with a recording fake lock (`FakeLock`), the fallback order, and one ignored live test on the session bus. |
 | `platform/camera/mod.rs` | A webcam's latest picture (`cameras`, `Camera::open`, `latest`, `state`): one thread of its own lists, opens, reads and closes, and nothing joins it. |
-| `platform/camera/decode.rs` | A camera's MJPEG, YUYV or NV12 bytes to RGBA; they are untrusted, so sizes are checked and the JPEG decoder limited and guarded. |
+| `platform/camera/decode.rs` | A camera's MJPEG or YUYV bytes to RGBA; they are untrusted, so sizes are checked and the JPEG decoder limited and guarded. |
 | `platform/camera/linux.rs` | The V4L2 backend: one entry per camera from `/dev/video*`, the format choice, the 200 ms read. |
 | `platform/camera/native.rs` | The Windows and Mac backend over the `cameras` crate. |
 | `platform/camera/stub.rs` | Other systems: no cameras. |

@@ -24,17 +24,16 @@ impl Source for Bars {
             .flat_map(|x| BARS[((x * 4 / width) as usize + self.count) % 4])
             .collect();
         self.count += 1;
-        Ok(Some(Picture {
+        Ok(Some(Picture::new(
             width,
             height,
-            rgba: row.repeat(height as usize),
-            number: 0,
-        }))
+            row.repeat(height as usize),
+        )))
     }
 }
 
 pub(crate) fn bars(wake: impl Fn() + Send + 'static) -> Camera {
-    Camera::start(|| Ok(Bars { count: 0 }), wake)
+    Camera::start(|_| Ok(Bars { count: 0 }), wake)
 }
 
 /// A hung driver: its read never returns.
@@ -49,7 +48,7 @@ impl Source for Hung {
 }
 
 pub(crate) fn never(wake: impl Fn() + Send + 'static) -> Camera {
-    Camera::start(|| Ok(Hung), wake)
+    Camera::start(|_| Ok(Hung), wake)
 }
 
 /// Bars until `after` pictures, then `why`; `after` 0 fails at opening. `closed` hears
@@ -83,7 +82,7 @@ pub(crate) fn failing(
 ) -> (Camera, std::sync::mpsc::Receiver<()>) {
     let (closed, heard) = std::sync::mpsc::channel();
     let camera = Camera::start(
-        move || {
+        move |_| {
             if after == 0 {
                 return Err(why);
             }

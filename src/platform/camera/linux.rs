@@ -9,15 +9,8 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
-const NV12: PixelFormat = PixelFormat::from_fourcc(*b"NV12");
-
 /// The formats read, best first: MJPEG reaches the frame rate on any USB port.
-const FORMATS: [PixelFormat; 4] = [
-    PixelFormat::MJPG,
-    PixelFormat::JPEG,
-    PixelFormat::YUYV,
-    NV12,
-];
+const FORMATS: [PixelFormat; 3] = [PixelFormat::MJPG, PixelFormat::JPEG, PixelFormat::YUYV];
 
 pub(super) struct Node {
     pub(super) number: u32,
@@ -28,14 +21,9 @@ pub(super) struct Node {
 
 /// One entry per camera: its lowest node that has a format we read.
 pub(super) fn one_per_camera(mut nodes: Vec<Node>) -> Vec<Node> {
-    nodes.sort_by_key(|n| n.number);
-    let mut kept: Vec<Node> = Vec::new();
-    for node in nodes {
-        if !kept.iter().any(|k| k.info.id == node.info.id) {
-            kept.push(node);
-        }
-    }
-    kept
+    nodes.sort_by(|a, b| (&a.info.id, a.number).cmp(&(&b.info.id, b.number)));
+    nodes.dedup_by(|a, b| a.info.id == b.info.id);
+    nodes
 }
 
 fn path(number: u32) -> PathBuf {
@@ -81,14 +69,26 @@ fn probe(number: u32) -> io::Result<Option<Node>> {
         number,
         info: CameraInfo {
             id: caps.bus_info().to_string(),
-            name: caps.card().to_string(),
+            name: card_name(number),
         },
         format,
     }))
 }
 
-pub(super) fn list() -> Vec<CameraInfo> {
-    scan().0.into_iter().map(|n| n.info).collect()
+/// Not the capabilities' `card`: it panics on a long name cut inside a character.
+fn card_name(number: u32) -> String {
+    let name = std::fs::read(format!("/sys/class/video4linux/video{number}/name"));
+    String::from_utf8_lossy(&name.unwrap_or_default())
+        .trim_end()
+        .to_string()
+}
+
+pub(super) fn list() -> Result<Vec<CameraInfo>, Failure> {
+    let (nodes, refused) = scan();
+    if nodes.is_empty() && refused {
+        return Err(Failure::Refused);
+    }
+    Ok(nodes.into_iter().map(|n| n.info).collect())
 }
 
 pub(super) fn failure(e: &io::Error) -> Failure {
@@ -162,7 +162,6 @@ impl Source for Stream {
                     _ if data.is_error() => None,
                     PixelFormat::MJPG | PixelFormat::JPEG => decode::mjpeg(&data),
                     PixelFormat::YUYV => decode::yuyv(width, height, stride, &data),
-                    NV12 => decode::nv12(width, height, stride, &data),
                     _ => None,
                 })
             })
