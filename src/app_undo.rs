@@ -1613,7 +1613,21 @@ impl SlimphonicApp {
         self.selection.retain(|id| ids.contains(&id));
         self.renames.track_rename.finish();
 
-        for id in rest.input_reconnects {
+        // A take track records its Bus's device: a Bus opened anew takes it along.
+        let mut reconnects = rest.input_reconnects;
+        let takes: Vec<u64> = (self.tracks.iter())
+            .filter(|t| t.is_take_track())
+            .filter(|t| t.linked_to.is_some_and(|bus| reconnects.contains(&bus)))
+            .map(|t| t.id)
+            .collect();
+        for id in takes {
+            self.release_track_input(id);
+            if !reconnects.contains(&id) {
+                reconnects.push(id);
+            }
+        }
+
+        for id in reconnects {
             if let Some(idx) = self.tracks.iter().position(|t| t.id == id) {
                 self.reconnect_track_input(idx);
             }

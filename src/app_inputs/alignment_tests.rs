@@ -2730,6 +2730,38 @@ fn a_connect_overtaken_by_another_pick_or_a_disconnect_does_not_land() {
 }
 
 #[test]
+fn undo_and_redo_of_a_bus_port_take_its_take_track_to_that_device() {
+    use crate::app_bus_hardware::PortPick;
+    use crate::ui::bus_window::BusAction;
+
+    let mut rig = Rig::new("take follows", vec![m4(), mic()]);
+    let bus = rig.add_input_bus("m4", 0);
+    rig.app.ensure_child_track(bus).unwrap();
+    frames_until_listing_settles(&mut rig);
+    rig.app.input_sources.push(rig.inputs.source("mic"));
+    let mic = PortPick::Audio {
+        device: "mic".into(),
+        ports: vec!["Input 1".into()],
+    };
+    rig.app.apply_bus_action(bus, BusAction::SetPort(Some(mic)));
+    frames_until_listing_settles(&mut rig);
+
+    for (redo, device) in [(false, "m4"), (true, "mic")] {
+        if redo {
+            rig.app.redo();
+        } else {
+            rig.app.undo();
+        }
+        frames_until_listing_settles(&mut rig);
+        let take = rig.app.take_track_idx(bus).unwrap();
+        assert!(wait_for_capture(&mut rig, take));
+        let capture = rig.app.tracks[take].track.input_capture().unwrap();
+        assert!(rig.inputs.kill(device));
+        assert!(!capture.is_alive(), "the take track records {device}");
+    }
+}
+
+#[test]
 fn a_bound_input_that_never_opened_connects_once_its_device_takes_it_and_says_so_once() {
     let mut rig = Rig::new("never opened", vec![m4()]);
     let track = rig.add_track("m4", 0);
