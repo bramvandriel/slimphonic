@@ -1690,7 +1690,7 @@ active in every state, then "bend in" and "bend out"; under it LFO -> Osc: four 
 width, then the clock block, Free / Sync / Retrig stacked at one width beside rate / phase / jitter
 rows (label centred between the button and the knob, knob flush right, each on its button's line), then a plain "Targets" label and
 the target rows): the Amp Envelope section is gone, each oscillator has its own envelope
-(no Hold), the second of two lines of four large knobs in its Osc row (level, pan, step, fine over
+(no Hold), the second of two lines of large knobs in its Osc row (level, step, fine over
 atk, dec, sus, rel, one column width, `tuning_row`, `envelope_row`); the Filter's fades read "cutoff fade-in"
 and "cutoff fade-out"),
 `wummsgeber_ui.rs` — each dispatched by plugin

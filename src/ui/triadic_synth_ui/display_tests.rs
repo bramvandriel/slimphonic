@@ -250,7 +250,7 @@ fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
                     && k.bottom() <= wf.bottom() + 2.0
             })
             .collect();
-        assert_eq!(column.len(), 8, "row {row}: level .. fine over atk .. rel");
+        assert_eq!(column.len(), 7, "row {row}: level .. fine over atk .. rel");
         let floor = column.iter().map(|k| k.bottom()).fold(f32::MIN, f32::max);
         assert!(
             (floor - wf.bottom()).abs() <= 1.0,
@@ -1337,7 +1337,7 @@ fn a_target_row_lights_only_when_something_can_move() {
         f32,
         bool,
     );
-    let table: [Case; 21] = [
+    let table: [Case; 19] = [
         (0, "Level", &[("Osc 1 Level", 1.0)], 50.0, false),
         (0, "Level", &[("Osc 1 Level", 1.0)], -50.0, true),
         (0, "Level", &[("Osc 1 Level", 0.5)], 50.0, true),
@@ -1358,10 +1358,8 @@ fn a_target_row_lights_only_when_something_can_move() {
             50.0,
             true,
         ),
-        (0, "Pan", &[("Osc 1 Pan", -1.0)], -50.0, false),
-        (0, "Pan", &[("Osc 1 Pan", -1.0)], 50.0, true),
-        (2, "Pan", &[("Osc 3 Unison Voices", 3.0)], 50.0, true),
-        (2, "Pan", &[("Osc 3 Unison Voices", 1.0)], 50.0, true),
+        (0, "Pan", &[], -50.0, true),
+        (2, "Pan", &[], 50.0, true),
         (
             0,
             "Mod amt",
@@ -1526,19 +1524,18 @@ fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
     found
 }
 
-/// Each oscillator row's knobs are two lines of four (level, pan, step, fine over atk, dec, sus,
-/// rel), the pairs on one column centre, all large, at the same columns in every row at one row
-/// pitch; each knob edits its own oscillator's parameter alone (no tension is on it), as one
-/// undo step.
+/// Each oscillator row's knobs are two lines (level, step, fine over atk, dec, sus, rel), in one
+/// set of columns, all large, at the same columns in every row at one row pitch; each knob edits
+/// its own oscillator's parameter alone (no tension is on it), as one undo step.
 #[test]
-fn each_osc_row_has_two_lines_of_four_large_knobs() {
+fn each_osc_row_has_two_lines_of_large_knobs_in_one_set_of_columns() {
     let mut h = Harness::new();
     let out = {
         h.frame(vec![]);
         h.frame(vec![])
     };
     let [atk, dec, sus, rel] = ["atk", "dec", "sus", "rel"].map(|l| text_rects(&out, l));
-    let tops = ["level", "pan", "step", "fine"].map(|l| text_rects(&out, l));
+    let tops = ["level", "step", "fine"].map(|l| text_rects(&out, l));
     for labels in tops.iter().chain([&atk, &dec, &sus, &rel]) {
         assert_eq!(labels.len(), 3, "one label per oscillator row");
     }
@@ -1587,7 +1584,10 @@ fn each_osc_row_has_two_lines_of_four_large_knobs() {
                 );
             }
         }
-        for line in [tops.each_ref().map(|t| t[row]), envelope.map(|e| e[row])] {
+        for line in [
+            tops.each_ref().map(|t| t[row]).to_vec(),
+            envelope.map(|e| e[row]).to_vec(),
+        ] {
             assert!(
                 line.iter().all(|l| near(l.center().y, line[0].center().y)),
                 "one line"

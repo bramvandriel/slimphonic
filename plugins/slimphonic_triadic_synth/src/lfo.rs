@@ -235,7 +235,7 @@ impl OscTarget {
     /// How far depth 100 % moves the target (`span`) and the range it is
     /// kept in. A knob's target spans the knob's whole range, so 100 %
     /// from the bottom reaches the top. Pan is the balance offset from the
-    /// oscillator's own placement (0), one side fully at 100 %; Fine a
+    /// centre (0), one side fully at 100 %; Fine a
     /// bend in cents from the pitch, which its Fine knob already holds.
     fn reach(self) -> (f64, f64, f64) {
         if let Some(knob) = self.knob(0) {
@@ -764,7 +764,7 @@ mod tests {
             Some(_) => [0.0, 0.1, 0.5, 0.9, 1.0]
                 .map(|t| lo + (hi - lo) * t)
                 .to_vec(),
-            // Pan and Fine move from the oscillator's own placement.
+            // Pan and Fine have no knob: they move from 0.
             None => vec![0.0],
         }
     }

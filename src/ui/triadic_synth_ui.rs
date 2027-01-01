@@ -647,15 +647,14 @@ fn osc_row_contents(
     });
 }
 
-/// Level, pan, step and fine.
+/// Level, step and fine, in the first three of the envelope row's columns.
 fn tuning_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     let knobs = [
         ("level", "Level", None, false),
-        ("pan", "Pan", Some(crate::ui::BIPOLAR_PAN_FORMAT), true),
         ("step", "Coarse", Some(STEP_FORMAT), true),
         ("fine", "Fine", Some(FINE_FORMAT), true),
     ];
-    large_knob_row(ui, c, osc_num, salt, knobs);
+    large_knob_row(ui, c, osc_num, salt, &knobs);
 }
 
 /// The oscillator's own envelope (no Hold); its tensions are on the Generic tab only.
@@ -667,22 +666,22 @@ fn envelope_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize,
         ("sus", "Sustain", None, false),
         ("rel", "Release", time, false),
     ];
-    large_knob_row(ui, c, osc_num, salt, knobs);
+    large_knob_row(ui, c, osc_num, salt, &knobs);
 }
 
-/// One oscillator's row of four large knobs, so both rows share their columns: each (label,
-/// parameter, format or percent, drawn from the centre).
+/// One oscillator's row of large knobs, in columns both rows share: each (label, parameter,
+/// format or percent, drawn from the centre).
 fn large_knob_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     osc_num: usize,
     salt: usize,
-    knobs: [(&str, &str, Option<KnobFormat>, bool); 4],
+    knobs: &[(&str, &str, Option<KnobFormat>, bool)],
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
         let width = labeled_knob_width(KnobSize::L);
-        for (label, name, format, centered) in knobs {
+        for &(label, name, format, centered) in knobs {
             let Some(ctrl) = find(c, &format!("Osc {osc_num} {name}")) else {
                 continue;
             };
@@ -1167,7 +1166,6 @@ mod osc_row_width_regression_probe {
             ("Osc 1 Coarse", -24.0, 24.0, 0.0),
             ("Osc 1 Fine", -100.0, 100.0, 0.0),
             ("Osc 1 Level", 0.0, 1.0, 1.0),
-            ("Osc 1 Pan", -1.0, 1.0, 0.0),
         ]
         .into_iter()
         .map(|(name, min, max, default)| {

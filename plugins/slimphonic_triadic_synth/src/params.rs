@@ -64,70 +64,70 @@ pub(crate) const ENV_SUSTAIN: usize = 4;
 pub(crate) const ENV_RELEASE: usize = 5;
 pub(crate) const ENV_RELEASE_TENSION: usize = 6;
 pub(crate) const ENV_PARAMS: usize = 7;
-/// Coarse, Fine, Pan per oscillator.
+/// Coarse, Fine per oscillator.
 pub(crate) const PARAM_OSC1_COARSE: usize = 27;
 /// Osc 3's Unison Voices, Detune, Width.
-pub(crate) const PARAM_UNISON_VOICES: usize = 36;
-pub(crate) const PARAM_UNISON_DETUNE: usize = 37;
-pub(crate) const PARAM_UNISON_WIDTH: usize = 38;
+pub(crate) const PARAM_UNISON_VOICES: usize = 33;
+pub(crate) const PARAM_UNISON_DETUNE: usize = 34;
+pub(crate) const PARAM_UNISON_WIDTH: usize = 35;
 /// Type, Amount per slot (1 -> 2, then 2 -> 3).
-pub(crate) const PARAM_MOD1_TYPE: usize = 39;
-pub(crate) const PARAM_FILTER_TYPE: usize = 43;
-pub(crate) const PARAM_FILTER_CUTOFF: usize = 44;
-pub(crate) const PARAM_FILTER_RESONANCE: usize = 45;
-pub(crate) const PARAM_FILTER_KEYTRACK: usize = 46;
-pub(crate) const PARAM_FILTER_FADE_IN_TIME: usize = 47;
-pub(crate) const PARAM_FILTER_FADE_IN_SEMITONES: usize = 48;
-pub(crate) const PARAM_FILTER_FADE_OUT_TIME: usize = 49;
-pub(crate) const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 50;
-pub(crate) const PARAM_LFO_RATE: usize = 51;
-pub(crate) const PARAM_LFO_PITCH_DEPTH: usize = 52;
-pub(crate) const PARAM_LFO_FILTER_DEPTH: usize = 53;
-pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 54;
+pub(crate) const PARAM_MOD1_TYPE: usize = 36;
+pub(crate) const PARAM_FILTER_TYPE: usize = 40;
+pub(crate) const PARAM_FILTER_CUTOFF: usize = 41;
+pub(crate) const PARAM_FILTER_RESONANCE: usize = 42;
+pub(crate) const PARAM_FILTER_KEYTRACK: usize = 43;
+pub(crate) const PARAM_FILTER_FADE_IN_TIME: usize = 44;
+pub(crate) const PARAM_FILTER_FADE_IN_SEMITONES: usize = 45;
+pub(crate) const PARAM_FILTER_FADE_OUT_TIME: usize = 46;
+pub(crate) const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 47;
+pub(crate) const PARAM_LFO_RATE: usize = 48;
+pub(crate) const PARAM_LFO_PITCH_DEPTH: usize = 49;
+pub(crate) const PARAM_LFO_FILTER_DEPTH: usize = 50;
+pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 51;
 /// Freedom per oscillator: the chaos generators' tuning, the basic five's
 /// analog character (Chaos), Noise's spectral slope (white, pink at 0.5, brown at 1).
-pub(crate) const PARAM_OSC1_FREEDOM: usize = 55;
+pub(crate) const PARAM_OSC1_FREEDOM: usize = 52;
 /// How many voices may sound at once (see the top of `lib.rs`).
-pub(crate) const PARAM_VOICES: usize = 58;
+pub(crate) const PARAM_VOICES: usize = 55;
 /// Dry (0) to filtered (100 %), for every filter type.
-pub(crate) const PARAM_FILTER_MIX: usize = 59;
+pub(crate) const PARAM_FILTER_MIX: usize = 56;
 /// The glide (portamento) time in ms: how long a voice takes to slide to
 /// its note, whatever the distance (see `voice.rs`).
-pub(crate) const PARAM_GLIDE: usize = 60;
+pub(crate) const PARAM_GLIDE: usize = 57;
 /// Poly, Mono or Legato (`VoiceMode`).
-pub(crate) const PARAM_VOICE_MODE: usize = 61;
+pub(crate) const PARAM_VOICE_MODE: usize = 58;
 /// The finished mix's gain in dB (`balance::DEFAULT_OUTPUT_GAIN_DB`): no
 /// panel control, the Generic tab and automation reach it.
-pub(crate) const PARAM_OUTPUT_GAIN: usize = 62;
+pub(crate) const PARAM_OUTPUT_GAIN: usize = 59;
 /// The LFO -> Osc: its shape (`lfo::LfoShape::OSC_ROW`), rate in Hz, Retrig (1) or
 /// Free (0) (`lfo.rs`).
-pub(crate) const PARAM_OSC_LFO_SHAPE: usize = 63;
-pub(crate) const PARAM_OSC_LFO_RATE: usize = 64;
-pub(crate) const PARAM_OSC_LFO_RETRIG: usize = 65;
+pub(crate) const PARAM_OSC_LFO_SHAPE: usize = 60;
+pub(crate) const PARAM_OSC_LFO_RATE: usize = 61;
+pub(crate) const PARAM_OSC_LFO_RETRIG: usize = 62;
 /// Per oscillator, the row's destination (`lfo::OscTarget`), then its
 /// depth (-100..100 %).
-pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 66;
-pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 69;
+pub(crate) const PARAM_OSC1_LFO_TARGET: usize = 63;
+pub(crate) const PARAM_OSC1_LFO_DEPTH: usize = 66;
 /// How far each voice's and row's LFO runs apart (0..1, `lfo::VoiceLfo`).
-pub(crate) const PARAM_OSC_LFO_JITTER: usize = 72;
+pub(crate) const PARAM_OSC_LFO_JITTER: usize = 69;
 /// Sync (1) runs the LFO -> Osc at a note division of the song tempo
 /// (`LFO_DIVISIONS`), Free (0) at its Rate in Hz.
-pub(crate) const PARAM_OSC_LFO_SYNC: usize = 73;
-pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 74;
+pub(crate) const PARAM_OSC_LFO_SYNC: usize = 70;
+pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 71;
 /// Filter Chaos (0..1): the filter's analog imperfections
 /// (`filter_chaos.rs`), 0 the clean filter.
-pub(crate) const PARAM_FILTER_CHAOS: usize = 75;
+pub(crate) const PARAM_FILTER_CHAOS: usize = 72;
 /// The LFO -> Osc's phase offset, -50..50 % of a cycle.
-pub(crate) const PARAM_OSC_LFO_PHASE: usize = 76;
+pub(crate) const PARAM_OSC_LFO_PHASE: usize = 73;
 /// The Pitch module: a note's pitch starts `Start Semitones` off the note and lands on it
 /// over `Start Time`; from the note-off it moves `End Semitones` away over `End Time`.
-pub(crate) const PARAM_PITCH_START_TIME: usize = 77;
-pub(crate) const PARAM_PITCH_START_SEMITONES: usize = 78;
-pub(crate) const PARAM_PITCH_END_TIME: usize = 79;
-pub(crate) const PARAM_PITCH_END_SEMITONES: usize = 80;
+pub(crate) const PARAM_PITCH_START_TIME: usize = 74;
+pub(crate) const PARAM_PITCH_START_SEMITONES: usize = 75;
+pub(crate) const PARAM_PITCH_END_TIME: usize = 76;
+pub(crate) const PARAM_PITCH_END_SEMITONES: usize = 77;
 /// Drive, 0..100 %: a per-voice soft clip between the oscillators and the filter.
-pub(crate) const PARAM_DRIVE: usize = 81;
-pub(crate) const PARAM_COUNT: usize = 82;
+pub(crate) const PARAM_DRIVE: usize = 78;
+pub(crate) const PARAM_COUNT: usize = 79;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -285,13 +285,10 @@ pub(crate) const fn osc_level(o: usize) -> usize {
     PARAM_OSC1_LEVEL + 2 * o
 }
 pub(crate) const fn osc_coarse(o: usize) -> usize {
-    PARAM_OSC1_COARSE + 3 * o
+    PARAM_OSC1_COARSE + 2 * o
 }
 pub(crate) const fn osc_fine(o: usize) -> usize {
-    PARAM_OSC1_COARSE + 3 * o + 1
-}
-pub(crate) const fn osc_pan(o: usize) -> usize {
-    PARAM_OSC1_COARSE + 3 * o + 2
+    PARAM_OSC1_COARSE + 2 * o + 1
 }
 /// Oscillator `o`'s envelope param `field` (`ENV_*`).
 pub(crate) const fn osc_env(o: usize, field: usize) -> usize {
@@ -391,13 +388,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("Osc 3", "Osc 3 Release Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 1", "Osc 1 Coarse", -24.0, 24.0, 0.0).stepped(),
     ParamSpec::in_module("Osc 1", "Osc 1 Fine", -100.0, 100.0, 0.0),
-    ParamSpec::in_module("Osc 1", "Osc 1 Pan", -1.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 2", "Osc 2 Coarse", -24.0, 24.0, 0.0).stepped(),
     ParamSpec::in_module("Osc 2", "Osc 2 Fine", -100.0, 100.0, 0.0),
-    ParamSpec::in_module("Osc 2", "Osc 2 Pan", -1.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 3", "Osc 3 Coarse", -24.0, 24.0, 0.0).stepped(),
     ParamSpec::in_module("Osc 3", "Osc 3 Fine", -100.0, 100.0, 0.0),
-    ParamSpec::in_module("Osc 3", "Osc 3 Pan", -1.0, 1.0, 0.0),
     // Unison defaults to one voice (off), with a detune and width ready
     // so turning voices up sounds right at once.
     ParamSpec::in_module("Osc 3", "Osc 3 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),

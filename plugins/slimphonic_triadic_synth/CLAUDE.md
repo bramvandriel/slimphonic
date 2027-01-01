@@ -21,8 +21,8 @@ Preset management"). The design, from its record (plan A and later):
   2026-10-11 after an A/B with Vital: up to 7 voices, random start
   phases per note (seeded, reset by `reset`), a detune that bunches
   toward the centre (`dsp::unison_voice`, Vital's curve, close to the
-  JP-8000's), detuned voices on alternating sides spread evenly over Osc 3's Pan +/- Width
-  (kept inside the field: Pan -100 % and Width 100 % sit between hard left and the centre), defaults
+  JP-8000's), detuned voices on alternating sides spread evenly over the centre +/- Width (every
+  oscillator sits in the centre), defaults
   40 cents and Width 100 (Vital's); a modulated stack gives every voice
   its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
   source modulates as its one-voice self. One voice is bit-identical to
@@ -34,8 +34,8 @@ Preset management"). The design, from its record (plan A and later):
   default), Saw-Block on all three, then on Osc 1 and 2 Rössler, Duffing,
   Hénon and Noise last (Lorenz and Logistic followed Chua and the Standard map out in the Wilco feedback round, 2026-10-23: the list
   renumbered, saved songs shift). A chaos generator is one per voice, X left and Y right (levelled
-  to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan equal-power
-  (`dsp::pan_gains`; only the LFO's Pan row is a balance), feeding cross-mod with its mid; Freedom is its tuned-to-free
+  to the middle, Duffing's turned 45°: `crates/chaos_osc`), centred at
+  equal power (`dsp::pan_gains`; the LFO's Pan row is a balance on top), feeding cross-mod with its mid; Freedom is its tuned-to-free
   blend, and a basic waveform's Chaos, its analog character (since
   2026-11-02, replacing the skew; `chaos_osc::analog`; 0 bit-identical):
   `Voice::analog` holds one state per oscillator and unison voice, drawn
@@ -175,7 +175,7 @@ Preset management"). The design, from its record (plan A and later):
   adds up to 25 points to both routes, `render::WHEEL_AMOUNT`), so a row that
   may raise a Level or an Amount at 0 makes that oscillator or route run
   (`OscLfoSettings::may_raise`). Pan is the balance law on top of where
-  the oscillator sits (its pan, or a unison stack's spread), one side
+  the oscillator sits (the centre, or a unison stack's spread), one side
   fully at 100 %; Fine a bend of up to 100 cents from the pitch, as a
   ratio so no `pow2` runs per sample. Chaos on Noise moves its slope, a
   `NoiseSlope` remade per grid step and voice; the unison voices, `render::UnisonSpread`, are
@@ -253,8 +253,8 @@ Preset management"). The design, from its record (plan A and later):
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
-  since presets store them by name. Each Osc row is two lines of four large knobs between the
-  display block and the Mod/Unison section: level, pan, step, fine over its own envelope (no
+  since presets store them by name. Each Osc row is two lines of large knobs between the
+  display block and the Mod/Unison section: level, step, fine over its own envelope (no
   Hold: atk, dec, sus, rel; the tensions are on the Generic tab only; `tuning_row`,
   `envelope_row`).
   Per-frame work is done per frame, not per voice-frame: the vibrato and

@@ -115,16 +115,16 @@ pub(crate) struct BlockSettings {
     shape: [Shape; NUM_OSC],
     pub(crate) freedom: [f64; NUM_OSC],
     pub(crate) chaos: [Option<Kind>; NUM_OSC],
-    chaos_pan: [(f64, f64); NUM_OSC],
+    /// The (L, R) gains of the centre, where a chaos generator sits.
+    centre_gains: (f64, f64),
     osc_ratio: [f64; NUM_OSC],
     unison_n: [usize; NUM_OSC],
     unison_gain_scale: [f64; NUM_OSC],
     unison: [UnisonSpread; NUM_OSC],
-    /// Osc 3's Unison Detune (cents), Width (%) and Pan, which an LFO ->
-    /// Osc Detune or Width row moves the voices from.
+    /// Osc 3's Unison Detune (cents) and Width (%), which an LFO -> Osc
+    /// Detune or Width row moves the voices from.
     unison_detune: f64,
     unison_width: f64,
-    unison_pan: f64,
     /// Cross-mod into each oscillator: Osc 1 is never a target, Osc 3
     /// never a source.
     mod_type_into: [i32; NUM_OSC],
@@ -492,9 +492,8 @@ impl AudioState {
         });
         let unison_n: [usize; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o));
         let (unison_detune, unison_width) = (p[PARAM_UNISON_DETUNE], p[PARAM_UNISON_WIDTH]);
-        let unison = std::array::from_fn(|o| {
-            UnisonSpread::new(unison_n[o], unison_detune, unison_width, p[osc_pan(o)])
-        });
+        let unison =
+            std::array::from_fn(|o| UnisonSpread::new(unison_n[o], unison_detune, unison_width));
 
         let mod_type_into = [0, p[mod_type(0)] as i32, p[mod_type(1)] as i32];
         let mod_amount_into = [0.0, self.wheeled_mod_amount(0), self.wheeled_mod_amount(1)];
@@ -628,14 +627,13 @@ impl AudioState {
             shape,
             freedom,
             chaos,
-            chaos_pan: std::array::from_fn(|o| pan_gains(p[osc_pan(o)])),
+            centre_gains: pan_gains(0.0),
             osc_ratio: std::array::from_fn(|o| self.osc_ratio(o)),
             unison_n,
             unison_gain_scale: std::array::from_fn(|o| 1.0 / (unison_n[o] as f64).sqrt()),
             unison,
             unison_detune,
             unison_width,
-            unison_pan: p[osc_pan(UNISON_OSC)],
             mod_type_into,
             mod_amount_into,
             osc_levels,
@@ -1299,8 +1297,8 @@ impl Voice {
         let lvl = (block.osc_levels[o] + chain.mods.level_offset[o]) * chain.env[o] as f64;
         if lvl > 0.0 {
             let (bl, br) = chain.mods.balance[o];
-            out.0 += (x * lvl * block.chaos_pan[o].0 * bl) as f32;
-            out.1 += (y * lvl * block.chaos_pan[o].1 * br) as f32;
+            out.0 += (x * lvl * block.centre_gains.0 * bl) as f32;
+            out.1 += (y * lvl * block.centre_gains.1 * br) as f32;
         }
         (0.5 * (x + y)) as f32
     }
@@ -1491,24 +1489,14 @@ pub(crate) struct UnisonSpread {
 }
 
 impl UnisonSpread {
-    /// `n` voices at Detune `detune` cents and Width `width` %; one voice
-    /// alone sits at the oscillator's `pan`.
-    fn new(n: usize, detune: f64, width: f64, pan: f64) -> Self {
+    /// `n` voices at Detune `detune` cents and Width `width` %, spread
+    /// evenly over the centre +/- Width (one voice sits in the centre).
+    fn new(n: usize, detune: f64, width: f64) -> Self {
         let mut s = Self::default();
         for k in 0..n {
             let (position, side) = dsp::unison_voice(n, k);
-            let voice_pan = if n > 1 {
-                // The voices spread evenly over pan +/- Width, kept in the field.
-                let (lo, hi) = (
-                    (pan - width / 100.0).max(-1.0),
-                    (pan + width / 100.0).min(1.0),
-                );
-                (lo + hi) / 2.0 + side * (hi - lo) / 2.0
-            } else {
-                pan
-            };
             s.ratio[k] = pow2(detune * position / 1200.0);
-            (s.gain_l[k], s.gain_r[k]) = pan_gains(voice_pan);
+            (s.gain_l[k], s.gain_r[k]) = pan_gains(side * (width / 100.0).min(1.0));
         }
         s
     }
@@ -1537,7 +1525,7 @@ impl BlockSettings {
             OscTarget::Width => width = (width + offset).clamp(0.0, 100.0),
             _ => {}
         }
-        UnisonSpread::new(self.unison_n[UNISON_OSC], detune, width, self.unison_pan)
+        UnisonSpread::new(self.unison_n[UNISON_OSC], detune, width)
     }
 }
 
