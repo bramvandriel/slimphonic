@@ -187,9 +187,7 @@ impl Vst3Instrument {
         core.restart.audio_gate(
             || core.stop_processing_here(),
             |handoff| {
-                if let Some(new) = handoff.buses.as_mut() {
-                    std::mem::swap(buses, new);
-                }
+                std::mem::swap(buses, &mut handoff.buses);
                 *has_event_in = handoff.has_input;
                 // The restart read the tail again; the count starts over.
                 sleep.clear(core.processor_out.readouts());

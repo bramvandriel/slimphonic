@@ -219,6 +219,28 @@ fn an_io_change_rewires_the_buses_and_the_sidechain_follows() {
     assert!(block.inputs[1].samples[1].iter().all(|&s| s == -0.5));
 }
 
+/// With no stream the first handoff is never taken; the second restart's must still carry
+/// the renegotiated buses.
+#[test]
+fn a_second_restart_before_a_block_keeps_the_new_buses() {
+    let state = fake(true);
+    state.record_buses.store(true, Ordering::Relaxed);
+    let slot = slot_for(&state);
+    state
+        .layout
+        .lock()
+        .unwrap()
+        .audio_in
+        .push((2, BUS_TYPE_AUX));
+    for flag in [RESTART_IO_CHANGED, RESTART_LATENCY_CHANGED] {
+        state.request_restart(flag);
+        assert!(serve(&slot).is_some());
+    }
+    process(&slot, &mut [0.1; 2 * 64], None);
+    let blocks = state.bus_blocks.lock().unwrap();
+    assert_eq!(blocks.last().unwrap().inputs.len(), 2);
+}
+
 /// `kReloadComponent` is the same cycle with a state round trip while
 /// inactive (the component's own state back into it and into the
 /// controller) and the values read again: the plugin keeps its state, the

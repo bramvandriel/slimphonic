@@ -44,11 +44,11 @@
 use super::*;
 use crate::plugin_gui::{RestartContext, RestartReport};
 
-/// What a restart hands the audio half: new bus buffers after a
-/// renegotiation (`None`: keep its own), and whether its input bus
-/// (audio, or an instrument's events) is on.
+/// What a restart hands the audio half: its bus buffers, always new (the mailbox keeps
+/// only the latest handoff, which may follow an untaken renegotiation), and whether its
+/// input bus (audio, or an instrument's events) is on.
 pub(super) struct Vst3RestartHandoff {
-    pub(super) buses: Option<BusBuffers>,
+    pub(super) buses: BusBuffers,
     pub(super) has_input: bool,
 }
 
@@ -170,7 +170,7 @@ impl Vst3Core {
             );
         let has_input = plan.has_input(self.input);
         let has_sidechain = plan.sidechain > 0;
-        let buses = io_changed.then(|| BusBuffers::new(&plan, max_block));
+        let buses = BusBuffers::new(&plan, max_block);
         *self.plan.lock_ignore_poison() = plan;
         if started {
             self.warm_up(sample_rate, max_block);
