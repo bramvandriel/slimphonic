@@ -6,37 +6,28 @@ use super::fade_handles::{
     HandlePlace,
 };
 use super::row::{selection_click, RowCtx};
-use super::stretch_grips::{self, StretchDrag};
+use super::stretch_grips::{self, GripSide, StretchDrag};
 use super::*;
 use crate::app_clips::{ClipTrim, LoadedClip, TrimPointer};
 use crate::edit_history::GestureEdge;
 use crate::lane_owner::LaneOwner;
 
-/// The `ui.memory()` keys a lane's gestures remember a press under, so a
-/// drag keeps acting on what the press grabbed.
-pub(super) struct LaneIds {
-    /// An edge press: the instance being trimmed/extended.
-    resize: egui::Id,
-    /// A fade handle press: the `FadeDrag` in progress.
-    fade_drag: egui::Id,
-    /// A gain semicircle press: the clip whose gain is being dragged.
-    pub(super) gain_drag: egui::Id,
-    /// A stretch grip press: the `StretchDrag` in progress.
-    stretch_drag: egui::Id,
-    /// The gain or stretch handle the press hit (`Option<InstanceHit>`), for the light line.
-    handle_drag: egui::Id,
+/// What a primary press on a lane grabbed (a body drag is carried by `row.dragging`
+/// instead), remembered under the lane until the next press.
+#[derive(Clone, Copy)]
+enum LaneGrab {
+    None,
+    /// A gain semicircle, by clip.
+    Gain(u64),
+    Stretch(StretchDrag),
+    Fade(FadeDrag),
+    /// An edge being trimmed or extended.
+    Trim(InstanceDragState),
 }
 
-impl LaneIds {
-    pub(super) fn new(lane_response: &egui::Response) -> Self {
-        Self {
-            resize: lane_response.id.with("instance_resize"),
-            fade_drag: lane_response.id.with("clip_fade_drag"),
-            gain_drag: lane_response.id.with("clip_gain_drag"),
-            stretch_drag: lane_response.id.with("clip_stretch_drag"),
-            handle_drag: lane_response.id.with("clip_handle_drag"),
-        }
-    }
+fn lane_grab(ui: &egui::Ui, lane: &egui::Response) -> LaneGrab {
+    ui.memory(|m| m.data.get_temp(lane.id))
+        .unwrap_or(LaneGrab::None)
 }
 
 /// The placement of `track`'s lane drawn at `pos` (the topmost, and on a sample lane the one
@@ -289,20 +280,15 @@ pub(super) fn lane_hover_cursor(
     track: &Track,
     lane_rect: egui::Rect,
     lane_response: &egui::Response,
-    ids: &LaneIds,
     row: &mut RowCtx<'_>,
 ) -> Option<(u64, bool)> {
-    let resize_id = ids.resize;
     // Resize cursor near an instance's edge, hovering or mid-resize (an automation trim
     // is the shared gestures', not tracked here).
     let is_sample_track = track.kind.supports_sample_clips();
     let is_automation_track = track.kind == crate::TrackKind::Automation;
-    let resizing_now = !is_automation_track
-        && lane_response.dragged_by(egui::PointerButton::Primary)
-        && ui
-            .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))
-            .flatten()
-            .is_some();
+    let grab = lane_grab(ui, lane_response);
+    let dragged = lane_response.dragged_by(egui::PointerButton::Primary);
+    let resizing_now = !is_automation_track && dragged && matches!(grab, LaneGrab::Trim(_));
     let edge = lane_response
         .hover_pos()
         .and_then(|pos| edge_under(track, lane_rect, row, pos));
@@ -321,12 +307,7 @@ pub(super) fn lane_hover_cursor(
     if let Some(icon) = super::fade_handles::lane_cursor(near_edge, handle_hit.as_ref()) {
         ui.ctx().set_cursor_icon(icon);
     }
-    let stretching = ui
-        .memory(|m| m.data.get_temp::<Option<StretchDrag>>(ids.stretch_drag))
-        .flatten()
-        .is_some()
-        && lane_response.dragged_by(egui::PointerButton::Primary);
-    if stretching {
+    if dragged && matches!(grab, LaneGrab::Stretch(_)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
     } else if handle_hit.as_ref().and_then(hit_stretch).is_some() {
         lane_response
@@ -362,16 +343,18 @@ pub(super) fn lane_hover_cursor(
 }
 
 /// The gain or stretch handle the primary drag on this lane holds, if any.
-pub(super) fn dragged_handle(
-    ui: &egui::Ui,
-    ids: &LaneIds,
-    lane_response: &egui::Response,
-) -> Option<InstanceHit> {
+pub(super) fn dragged_handle(ui: &egui::Ui, lane_response: &egui::Response) -> Option<InstanceHit> {
     if !lane_response.dragged_by(egui::PointerButton::Primary) {
         return None;
     }
-    ui.memory(|m| m.data.get_temp::<Option<InstanceHit>>(ids.handle_drag))
-        .flatten()
+    match lane_grab(ui, lane_response) {
+        LaneGrab::Gain(id) => Some(InstanceHit::Gain(id)),
+        LaneGrab::Stretch(drag) => Some(match drag.side {
+            GripSide::Left => InstanceHit::StretchLeft(drag.instance_id),
+            GripSide::Right => InstanceHit::StretchRight(drag.instance_id),
+        }),
+        _ => None,
+    }
 }
 
 /// The edge of a clip a press at `pos` would grab on this lane: the one hit test the press,
@@ -963,10 +946,8 @@ pub(super) fn lane_drag_start(
     track: &Track,
     lane_rect: egui::Rect,
     lane_response: &egui::Response,
-    ids: &LaneIds,
     row: &mut RowCtx<'_>,
 ) {
-    let resize_id = ids.resize;
     let lane_kind = track.lane_clip_kind();
     // The shared automation gestures own an Automation lane (`automation_lane`).
     if lane_kind == ClipKind::Automation {
@@ -1012,19 +993,13 @@ pub(super) fn lane_drag_start(
             let lib = row.libs.sample.iter().find(|c| c.id == inst.sample_id)?;
             Some(StretchDrag::begin(inst, lib, &row.libs.map, side))
         });
-        let held_handle = handle_hit
-            .as_ref()
-            .map(|(hit, _)| *hit)
-            .filter(|_| gain_grab.is_some() || stretch_grab.is_some());
-        ui.memory_mut(|m| {
-            m.data.insert_temp(ids.handle_drag, held_handle);
-            m.data.insert_temp(ids.fade_drag, fade_grab);
-            m.data.insert_temp(ids.gain_drag, gain_grab);
-            m.data.insert_temp(ids.stretch_drag, stretch_grab);
-        });
-        if fade_grab.is_some() || gain_grab.is_some() || stretch_grab.is_some() {
+        let grab = gain_grab
+            .map(LaneGrab::Gain)
+            .or_else(|| stretch_grab.map(LaneGrab::Stretch))
+            .or_else(|| fade_grab.map(LaneGrab::Fade));
+        if let Some(grab) = grab {
             row.actions.clip_resize_begun = true;
-            ui.memory_mut(|m| m.data.insert_temp(resize_id, None::<InstanceDragState>));
+            ui.memory_mut(|m| m.data.insert_temp(lane_response.id, grab));
             return;
         }
         // One classifier for every kind (`classify_press`): a body press starts a
@@ -1082,8 +1057,9 @@ pub(super) fn lane_drag_start(
             }
         };
         // Always written, `None` included, so a body drag
-        // can't inherit stale resize state.
-        ui.memory_mut(|m| m.data.insert_temp(resize_id, resize_state));
+        // can't inherit a stale grab.
+        let grab = resize_state.map_or(LaneGrab::None, LaneGrab::Trim);
+        ui.memory_mut(|m| m.data.insert_temp(lane_response.id, grab));
     }
 }
 
@@ -1319,53 +1295,36 @@ pub(super) fn lane_drag_continue(
     track: &mut Track,
     lane_rect: egui::Rect,
     lane_response: &egui::Response,
-    ids: &LaneIds,
     row: &mut RowCtx<'_>,
 ) {
-    let resize_id = ids.resize;
     paint_drag_continue(ui, i, track, lane_rect, lane_response, row);
-    if lane_response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(Some(instance_id)) =
-            ui.memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
-        {
-            // The press opened the undo step; each later frame shifts the gain.
-            if !lane_response.drag_started_by(egui::PointerButton::Primary) {
-                let dy = ui.input(|inp| inp.pointer.delta().y);
-                let fine = ui.input(|inp| crate::controls::current().fine(&inp.modifiers));
-                row.actions.gain_edit = Some((
-                    track.id,
-                    GainEdit {
-                        instance_id,
-                        kind: GainEditKind::Shift(gain_delta_db(dy, fine)),
-                    },
-                ));
+    if !lane_response.dragged_by(egui::PointerButton::Primary) {
+        return;
+    }
+    // The press opened the undo step, so the press frame changes nothing.
+    let started = lane_response.drag_started_by(egui::PointerButton::Primary);
+    match lane_grab(ui, lane_response) {
+        LaneGrab::Gain(instance_id) if !started => {
+            let dy = ui.input(|inp| inp.pointer.delta().y);
+            let fine = ui.input(|inp| crate::controls::current().fine(&inp.modifiers));
+            let kind = GainEditKind::Shift(gain_delta_db(dy, fine));
+            row.actions.gain_edit = Some((track.id, GainEdit { instance_id, kind }));
+        }
+        // Each frame restretches from the press.
+        LaneGrab::Stretch(drag) if !started => {
+            stretch_drag_continue(ui, track, lane_rect, drag, row);
+        }
+        LaneGrab::Fade(drag) if !started => {
+            let mut clips = track.sample_instances.iter_mut();
+            if let Some(inst) = clips.find(|c| c.id == drag.instance_id) {
+                let fades = [&mut inst.fade_in, &mut inst.fade_out];
+                let drawn = (row.view, lane_rect);
+                row.actions.fade_status = drag.frame(ui, fades, &row.libs.map, drawn);
             }
-        } else if let Some(Some(drag)) =
-            ui.memory(|m| m.data.get_temp::<Option<StretchDrag>>(ids.stretch_drag))
-        {
-            // The press opened the undo step; each frame restretches from the press.
-            if !lane_response.drag_started_by(egui::PointerButton::Primary) {
-                stretch_drag_continue(ui, track, lane_rect, drag, row);
-            }
-        } else if let Some(Some(drag)) =
-            ui.memory(|m| m.data.get_temp::<Option<FadeDrag>>(ids.fade_drag))
-        {
-            // The press chose the gesture and opened its undo step; this frame's change.
-            if !lane_response.drag_started_by(egui::PointerButton::Primary) {
-                let mut clips = track.sample_instances.iter_mut();
-                if let Some(inst) = clips.find(|c| c.id == drag.instance_id) {
-                    let fades = [&mut inst.fade_in, &mut inst.fade_out];
-                    let drawn = (row.view, lane_rect);
-                    row.actions.fade_status = drag.frame(ui, fades, &row.libs.map, drawn);
-                }
-            }
-        } else if let Some(state) = ui
-            .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))
-            .flatten()
-        {
-            // The checkpoint is taken before the first change; the delta is measured from the
-            // press, so the press frame changes nothing.
-            let pointer = if lane_response.drag_started_by(egui::PointerButton::Primary) {
+        }
+        LaneGrab::Trim(state) => {
+            // The delta is measured from the press.
+            let pointer = if started {
                 None
             } else {
                 let (Some(press), Some(cur)) = (
@@ -1387,5 +1346,6 @@ pub(super) fn lane_drag_continue(
                 pointer,
             });
         }
+        _ => {}
     }
 }

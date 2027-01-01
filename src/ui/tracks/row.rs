@@ -613,12 +613,11 @@ pub(super) fn draw_track_lane(
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
-    let ids = LaneIds::new(&lane_response);
     // Under Listen only the secondary button acts: the primary gestures below are skipped, a
     // press is reported instead (`lane_listen`).
     let edits = row.tool.edits();
     let hovered_edge = edits
-        .then(|| lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row))
+        .then(|| lane_hover_cursor(ui, track, lane_rect, &lane_response, row))
         .flatten();
     let automation_click = (track.lane_clip_kind() == ClipKind::Automation)
         .then(|| automation_lane(ui, i, track, lane_rect, &lane_response, row));
@@ -633,10 +632,10 @@ pub(super) fn draw_track_lane(
     );
     lane_eraser(i, track, lane_rect, row);
     if edits {
-        lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
-        lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
+        lane_drag_start(ui, i, track, lane_rect, &lane_response, row);
+        lane_drag_continue(ui, i, track, lane_rect, &lane_response, row);
     }
-    let active = super::lane_gestures::dragged_handle(ui, &ids, &lane_response);
+    let active = super::lane_gestures::dragged_handle(ui, &lane_response);
     draw_lane_contents(ui, i, track, lane_rect, active, row);
     if edits {
         paint_lit_edge(ui, track, lane_rect, &lane_response, hovered_edge, row);
