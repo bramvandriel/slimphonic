@@ -21,10 +21,6 @@ pub(crate) struct AudioState {
     /// The compressor's mix, from the Glue knob.
     pub(crate) glue: OnePoleSmoother,
     transients: transient_core::DrumPunch,
-    /// This block's Transients changes, `(frame, value)` in time order, so the bus applies
-    /// each on its own frame; fixed capacity, cleared every block (one past it overwrites the
-    /// last, so the block still ends on the final value).
-    transients_changes: Vec<(u32, f32)>,
     warmth: warmth::Warmth,
     /// The frames the host let the kit sleep: after it, Glue's envelope stands where the
     /// silence would have taken it, not mid-release.
@@ -39,9 +35,6 @@ pub(crate) struct AudioState {
 
 /// `AudioState::choked`'s capacity: two chokes of every pad.
 const CHOKED_CAPACITY: usize = 2 * MAX_PADS;
-/// `AudioState::transients_changes`' capacity: far above what a host sends for one knob in
-/// one block.
-const TRANSIENTS_CHANGES_CAPACITY: usize = 64;
 
 /// What the pad's parameters make of its part.
 fn part_of(params: &PadParams) -> Part {
@@ -68,7 +61,6 @@ impl AudioState {
             compressor: compressor::Compressor::new(sample_rate),
             glue: OnePoleSmoother::new(0.0, GLUE_SMOOTH_MS, sample_rate),
             transients: transient_core::DrumPunch::new(sample_rate),
-            transients_changes: Vec::with_capacity(TRANSIENTS_CHANGES_CAPACITY),
             warmth: warmth::Warmth::new(sample_rate),
             sleep_gap: SleepGap::default(),
             choked: Vec::with_capacity(CHOKED_CAPACITY),
@@ -177,9 +169,10 @@ impl AudioState {
         out_l.fill(0.0);
         out_r.fill(0.0);
 
-        // The Transients knob as the block starts; its changes follow in `transients_changes`.
-        let transients_at_start = shared.transients_amount.get();
-        self.transients_changes.clear();
+        #[cfg(test)]
+        let bus = !self.voices_only;
+        #[cfg(not(test))]
+        let bus = true;
 
         // A parameter comes before a note of its frame, so the note plays with the new value.
         // `at` is where the walk has rendered to.
@@ -188,22 +181,16 @@ impl AudioState {
             match step {
                 Step::Render(range) => {
                     at = range.end as u32;
-                    self.side
-                        .render(&mut out_l[range.clone()], &mut out_r[range]);
+                    let (l, r) = (&mut out_l[range.clone()], &mut out_r[range]);
+                    self.side.render(l, r);
+                    if bus {
+                        self.bus(shared, l, r);
+                    }
                 }
                 Step::Param(id, value) => {
                     shared.apply_value(id, value);
                     if let Some((pad, engine)) = pad_of_param(id).zip(self.side.engine.as_mut()) {
                         engine.set_part(pad as u8, part_of(shared.params_of(pad)));
-                    }
-                    if id == TRANSIENTS_PARAM_ID {
-                        let value = shared.transients_amount.get();
-                        let changes = &mut self.transients_changes;
-                        if changes.len() < changes.capacity() {
-                            changes.push((at, value));
-                        } else if let Some(last) = changes.last_mut() {
-                            last.1 = value;
-                        }
                     }
                 }
                 Step::Note(event) => self.note(shared, at, event),
@@ -213,14 +200,6 @@ impl AudioState {
         for (time, key, note_id) in self.choked.drain(..) {
             send_note_end(proc.out_events, time, key, note_id);
         }
-        #[cfg(test)]
-        let bus = !self.voices_only;
-        #[cfg(not(test))]
-        let bus = true;
-        if bus {
-            self.bus(shared, transients_at_start, out_l, out_r);
-        }
-
         // Nothing sounding: the bus (Glue, the Transients lookahead, Warmth) rings out to
         // quiet, after which the host may stop calling until the next hit.
         let silent = self.side.engine.as_ref().is_none_or(Engine::silent);
@@ -231,15 +210,9 @@ impl AudioState {
         }
     }
 
-    /// The output bus over the whole block: Glue, then Transients (each change in
-    /// `transients_changes` on its own frame, from `transients_at_start`), then Warmth.
-    fn bus(
-        &mut self,
-        shared: &Shared,
-        transients_at_start: f32,
-        out_l: &mut [f32],
-        out_r: &mut [f32],
-    ) {
+    /// The output bus over one stretch between events, with the knobs as they stand there:
+    /// Glue, then Transients, then Warmth.
+    fn bus(&mut self, shared: &Shared, out_l: &mut [f32], out_r: &mut [f32]) {
         let glue = (shared.glue_amount.get() / 100.0).clamp(0.0, 1.0);
         self.glue.follow(glue);
         // Runs while Glue is up or still gliding down, so a Glue at rest at 0 costs nothing.
@@ -250,28 +223,18 @@ impl AudioState {
                 let mix = self.glue.tick();
                 self.compressor
                     .process_stereo(l, r, -18.0, 4.0, 25.0, 120.0, 3.0, mix);
+                // Per frame, so a block cut never moves it.
+                self.glue.cut_below(GLUE_SILENT);
             }
-            self.glue.cut_below(GLUE_SILENT);
         }
 
         // Always runs, 50 % included: its delay is the latency the host compensates, so it
         // can't come and go with the knob.
         self.transients
-            .set_amount(punch_amount(transients_at_start));
-        let mut start = 0usize;
-        for &(time, value) in &self.transients_changes {
-            let time = time as usize;
-            if time > start {
-                self.transients
-                    .process_stereo(&mut out_l[start..time], &mut out_r[start..time]);
-                start = time;
-            }
-            self.transients.set_amount(punch_amount(value));
-        }
-        self.transients
-            .process_stereo(&mut out_l[start..], &mut out_r[start..]);
+            .set_amount(punch_amount(shared.transients_amount.get()));
+        self.transients.process_stereo(out_l, out_r);
 
-        // Smoothed inside, so a block-granular param step doesn't click; 0 is an exact bypass.
+        // Smoothed inside, so a param step doesn't click; 0 is an exact bypass.
         let warmth = shared.warmth_amount.get() / 100.0;
         self.warmth.process_stereo(out_l, out_r, warmth);
     }
