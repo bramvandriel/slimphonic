@@ -191,10 +191,10 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
             .collect()
     };
     let seeded = tapers();
-    if !seeded.iter().any(|(_, taper)| *taper != Taper::Linear) {
-        eprintln!("skipping: no bundled effect with a tapered knob loaded");
-        return;
-    }
+    assert!(
+        seeded.iter().any(|(_, taper)| *taper != Taper::Linear),
+        "a bundled effect with a tapered knob"
+    );
     // The generic box is what seeds the tapers, also for the effects that have a face.
     GENERIC_SLOTS_ONLY.set(true);
     let _ = crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ui| {
@@ -224,13 +224,10 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
 /// jumped between two values.
 #[test]
 fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
-    else {
-        eprintln!("skipping: parametric_eq.clap not found");
-        return;
-    };
+        .expect("the bundled EQ");
     let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
     let idx = app.add_track(crate::InstrumentKind::Bus);
     let handle = app.tracks[idx].track.clone();

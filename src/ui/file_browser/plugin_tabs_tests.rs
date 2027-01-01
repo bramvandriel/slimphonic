@@ -2037,10 +2037,7 @@ mod plugin_tab {
     fn enter_on_a_selected_instrument_adds_a_track_and_clears_the_selection() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-        let Some(synth) = native(&app, "Slim Triadic Synth") else {
-            eprintln!("skipping: Slim Triadic Synth not scanned");
-            return;
-        };
+        let synth = native(&app, "Slim Triadic Synth").expect("the bundled synth");
         app.left_tab = LeftTab::Instruments;
         frame(&mut app, &ctx, Vec::new()); // the pointer makes the Browser active
         assert!(app.browser_active);

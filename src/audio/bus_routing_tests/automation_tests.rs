@@ -513,13 +513,10 @@ fn automation_sums_in_knob_travel_and_follows_a_log_taper() {
 /// lower (about one octave), not 2 kHz less.
 #[test]
 fn automating_the_real_parametric_eq_freq_turns_its_knob() {
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
-    else {
-        eprintln!("skipping: parametric_eq.clap not found");
-        return;
-    };
+        .expect("the bundled EQ");
     let mut app = crate::SlimphonicApp::for_test();
     let track_idx = app.add_track(crate::InstrumentKind::Bus);
     let track_id = app.tracks[track_idx].id;
@@ -591,10 +588,7 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
     let track_id = app.tracks[track_idx].id;
     let controls = match &app.tracks[track_idx].slot {
         crate::InstrumentSlot::Plugin(handle) => handle.controls.clone(),
-        _ => {
-            eprintln!("skipping: the Triadic Synth didn't load");
-            return;
-        }
+        _ => panic!("the bundled Triadic Synth didn't load"),
     };
     let index_of = |name: &str| {
         controls

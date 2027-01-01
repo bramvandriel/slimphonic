@@ -1514,26 +1514,22 @@ mod automation_persistence_tests {
             // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
             let eq_info = clap_host::scan_plugins()
                 .into_iter()
-                .find(|p| p.name == "Slim Parametric EQ");
+                .find(|p| p.name == "Slim Parametric EQ")
+                .expect("the bundled EQ");
             let synth_handle = app.tracks[synth_idx].track.clone();
-            let eq_available = eq_info.is_some();
-            if let Some(info) = eq_info {
-                app.add_effect_to_chain(
-                    &synth_handle.effects,
-                    &AnyPluginInfo::from_arc(Arc::new(info)),
-                );
-                let slots = synth_handle.effects.snapshot();
-                let slot = slots.first().expect("EQ should have loaded into a slot");
-                slot.controls
-                    .iter()
-                    .find(|c| c.has_name("Output Gain"))
-                    .expect("Output Gain param")
-                    .value
-                    .set(3.0);
-                slot.set_bypassed(true);
-            } else {
-                eprintln!("skipping EQ effect coverage: parametric_eq.clap not built");
-            }
+            app.add_effect_to_chain(
+                &synth_handle.effects,
+                &AnyPluginInfo::from_arc(Arc::new(eq_info)),
+            );
+            let slots = synth_handle.effects.snapshot();
+            let slot = slots.first().expect("EQ should have loaded into a slot");
+            slot.controls
+                .iter()
+                .find(|c| c.has_name("Output Gain"))
+                .expect("Output Gain param")
+                .value
+                .set(3.0);
+            slot.set_bypassed(true);
             // --- Effect chain: any installed LADSPA plugin on the Bus track ---
             let ladspa_info = ladspa::scan_plugins().into_iter().next();
             let bus_handle = app.tracks[bus_idx].track.clone();
@@ -1714,7 +1710,7 @@ mod automation_persistence_tests {
             );
 
             // Effect chains.
-            if eq_available {
+            {
                 let r_synth_slots = r_synth.track.effects.snapshot();
                 assert_eq!(
                     r_synth_slots.len(),

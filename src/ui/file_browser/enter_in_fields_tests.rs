@@ -277,10 +277,7 @@ fn with_no_field_focused_enter_on_a_clicked_row_still_adds_it() {
 fn enter_in_the_instruments_filter_box_never_adds_the_stale_selection() {
     settings::with_temp_config_home(|| {
         let mut rig = Rig::new("instrument");
-        let Some(synth) = native(&rig.app, "Slim Triadic Synth") else {
-            eprintln!("skipping: Slim Triadic Synth not scanned");
-            return;
-        };
+        let synth = native(&rig.app, "Slim Triadic Synth").expect("the bundled synth");
         rig.app.left_tab = LeftTab::Instruments;
         rig.frame(Vec::new());
         rig.click_filter_box();
@@ -321,10 +318,7 @@ fn enter_in_the_clips_filter_box_never_opens_the_stale_selection() {
 fn enter_in_the_manage_plugins_filter_adds_no_instrument_selected_in_the_browser() {
     settings::with_temp_config_home(|| {
         let mut rig = Rig::new("manager");
-        let Some(synth) = native(&rig.app, "Slim Triadic Synth") else {
-            eprintln!("skipping: Slim Triadic Synth not scanned");
-            return;
-        };
+        let synth = native(&rig.app, "Slim Triadic Synth").expect("the bundled synth");
         rig.app.left_tab = LeftTab::Instruments;
         let browser_box = center_of(&rig.frame(Vec::new()), "Filter…");
         rig.app.open_plugin_manager();
@@ -444,10 +438,6 @@ fn enter_on_a_sample_that_does_not_decode_leaves_no_track_and_no_step() {
 fn enter_on_an_instrument_row_is_one_undo_step() {
     settings::with_temp_config_home(|| {
         let mut rig = Rig::new("instrument_one_step");
-        if native(&rig.app, "Slim Triadic Synth").is_none() {
-            eprintln!("skipping: Slim Triadic Synth not scanned");
-            return;
-        }
         rig.app.left_tab = LeftTab::Instruments;
         rig.click("Triadic Synth");
         assert!(rig.app.browser_selection.instrument.selected.is_some());

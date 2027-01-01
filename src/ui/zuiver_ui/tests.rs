@@ -1145,13 +1145,10 @@ fn voice_is_a_centre_origin_knob_and_double_click_centres_it() {
 #[test]
 fn mode_change_asks_for_one_restart() {
     use crate::plugin_readouts::ATTENTION_RESTART;
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.name == "Slim Zuiver pitch-correct")
-    else {
-        eprintln!("skipping: Slim Zuiver pitch-correct not found by scan_plugins");
-        return;
-    };
+        .expect("the bundled Zuiver");
     let (mut effect, controls) =
         crate::clap_host::instantiate(&info, RATE, 256).expect("Zuiver loads");
     let readouts = effect

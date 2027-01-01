@@ -176,13 +176,10 @@ pub(crate) fn a_bundled_plugin_is_shown_without_slim_and_any_other_keeps_its_nam
 
 #[test]
 pub(crate) fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphonic_prefix() {
-    let Some(eq_info) = clap_host::scan_plugins()
+    let eq_info = clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.name == "Slim Parametric EQ")
-    else {
-        eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-        return;
-    };
+        .expect("the bundled EQ");
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::TriadicSynth);
@@ -198,14 +195,11 @@ pub(crate) fn adding_a_bundled_effect_names_its_chain_slot_without_the_slimphoni
     );
 }
 
-fn app_with_eq_on_a_synth_track() -> Option<(SlimphonicApp, usize, Arc<effects::EffectSlot>)> {
-    let Some(eq_info) = clap_host::scan_plugins()
+fn app_with_eq_on_a_synth_track() -> (SlimphonicApp, usize, Arc<effects::EffectSlot>) {
+    let eq_info = clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.name == "Slim Parametric EQ")
-    else {
-        eprintln!("skipping: Slim Parametric EQ not found by scan_plugins (build plugins/slimphonic_parametric_eq first)");
-        return None;
-    };
+        .expect("the bundled EQ");
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track(InstrumentKind::TriadicSynth);
@@ -214,14 +208,12 @@ fn app_with_eq_on_a_synth_track() -> Option<(SlimphonicApp, usize, Arc<effects::
     let slot = handle.effects.snapshot()[0].clone();
     // Drain the load's own touch so the poll's is the first one seen.
     let _ = parameters::take_pending_touch();
-    Some((app, idx, slot))
+    (app, idx, slot)
 }
 
 #[test]
 pub(crate) fn polling_adopts_a_parameter_the_plugin_changed_itself_and_records_a_touch() {
-    let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
-        return;
-    };
+    let (mut app, idx, slot) = app_with_eq_on_a_synth_track();
     let before = slot.controls[1].value.get();
     assert!(!slot.controls[1].is_automation_overridden());
     let target = if before > 1000.0 { 440.0 } else { 2000.0 };
@@ -312,9 +304,7 @@ pub(crate) fn polling_follows_an_instrument_parameter_too() {
 
 #[test]
 pub(crate) fn a_dirty_instance_is_polled_in_full_within_one_frame() {
-    let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
-        return;
-    };
+    let (mut app, _idx, slot) = app_with_eq_on_a_synth_track();
     let last = slot.controls.len() - 1;
     let before = slot.controls[last].value.get();
     let target = if before > 0.5 { 0.0 } else { 1.0 };
@@ -334,9 +324,7 @@ pub(crate) fn a_dirty_instance_is_polled_in_full_within_one_frame() {
 
 #[test]
 pub(crate) fn an_idle_poll_stays_within_its_budget_and_wraps() {
-    let Some((mut app, _idx, _slot)) = app_with_eq_on_a_synth_track() else {
-        return;
-    };
+    let (mut app, _idx, _slot) = app_with_eq_on_a_synth_track();
     app.playing = false;
     for _ in 0..20 {
         app.ui_time += PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS;
@@ -351,9 +339,7 @@ pub(crate) fn an_idle_poll_stays_within_its_budget_and_wraps() {
 /// that reported no change of its own, however many frames there are.
 #[test]
 pub(crate) fn the_round_robin_share_runs_on_a_clock_not_per_frame() {
-    let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
-        return;
-    };
+    let (mut app, idx, slot) = app_with_eq_on_a_synth_track();
     slot.readouts.take_params_dirty();
     app.tracks[idx]
         .track
@@ -375,9 +361,7 @@ pub(crate) fn the_round_robin_share_runs_on_a_clock_not_per_frame() {
 /// proxies) without spending its budget on them.
 #[test]
 pub(crate) fn the_round_robin_sweep_skips_hidden_controls() {
-    let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
-        return;
-    };
+    let (mut app, idx, slot) = app_with_eq_on_a_synth_track();
     slot.readouts.take_params_dirty();
     let track = &app.tracks[idx];
     track.track.instrument_readouts().take_params_dirty();
@@ -399,9 +383,7 @@ pub(crate) fn the_round_robin_sweep_skips_hidden_controls() {
 
 #[test]
 pub(crate) fn a_pending_host_write_is_not_clobbered_by_the_poll() {
-    let Some((mut app, _idx, slot)) = app_with_eq_on_a_synth_track() else {
-        return;
-    };
+    let (mut app, _idx, slot) = app_with_eq_on_a_synth_track();
     // A knob drag the audio thread hasn't processed yet.
     slot.controls[1].value.set(3000.0);
     slot.readouts.mark_params_dirty();
@@ -412,13 +394,10 @@ pub(crate) fn a_pending_host_write_is_not_clobbered_by_the_poll() {
 #[test]
 pub(crate) fn adding_a_bundled_instrument_track_by_discovery_names_it_without_the_slimphonic_prefix(
 ) {
-    let Some(info) = clap_host::scan_plugins()
+    let info = clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.kind() == crate::HostedKind::Instrument && p.name == "Slim Drum Kit")
-    else {
-        eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
-        return;
-    };
+        .expect("the bundled Drum Kit");
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
     let idx = app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);

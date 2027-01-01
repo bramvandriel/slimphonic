@@ -249,6 +249,7 @@ mod surge_xt_hosting_tests {
     }
 
     #[test]
+    #[ignore = "needs Surge XT"]
     fn discovers_and_hosts_a_real_surge_xt_effect() {
         let Some(info) = find_surge_effects() else {
             eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
@@ -302,6 +303,7 @@ mod surge_xt_hosting_tests {
     }
 
     #[test]
+    #[ignore = "needs Surge XT"]
     fn discovers_and_hosts_a_real_surge_xt_instrument() {
         let Some(info) = find_surge_instrument() else {
             eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
@@ -392,6 +394,7 @@ mod surge_xt_hosting_tests {
     ///   beneath it, is invisible by the X11 protocol itself. Skipped
     ///   without a real `DISPLAY` (a headless CI runner).
     #[test]
+    #[ignore = "needs Surge XT"]
     fn surge_xt_effect_gui_recreates_then_attaches_and_pumps_without_mapping_a_window() {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
@@ -490,6 +493,7 @@ mod surge_xt_hosting_tests {
     /// (`instantiate_instrument`, not `instantiate`), so this isn't
     /// redundant with the effect test above.
     #[test]
+    #[ignore = "needs Surge XT"]
     fn surge_xt_instrument_gui_creates_and_tears_down_twice_cleanly() {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
@@ -677,6 +681,7 @@ mod surge_xt_hosting_tests {
     /// setActive off, setupProcessing at the new rate, back on) succeeds on
     /// a real plugin, and it keeps processing at the new rate.
     #[test]
+    #[ignore = "needs Surge XT"]
     fn surge_xt_reactivates_at_a_new_sample_rate() {
         let Some(info) = find_surge_instrument() else {
             eprintln!("skipping: no Surge XT instrument VST3 class found");
@@ -963,6 +968,7 @@ mod surge_xt_hosting_tests {
     /// reads latency while another thread renders, with no lock between
     /// them; then either half can be the last one dropped.
     #[test]
+    #[ignore = "needs Surge XT"]
     fn surge_xt_instrument_state_reads_run_while_rendering_and_either_half_drops_last() {
         let Some(info) = find_surge_instrument() else {
             eprintln!("skipping: no Surge XT instrument VST3 class found");

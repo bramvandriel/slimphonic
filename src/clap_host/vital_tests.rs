@@ -31,6 +31,7 @@ fn play(plugin: &clap_test_host::TestPlugin, blocks: usize) -> f32 {
 /// destroy, 5 times in a row, and then with two instances alive at once:
 /// each instance must work, and a destroyed one must not break the next.
 #[test]
+#[ignore = "needs Vital"]
 fn vital_survives_repeated_create_activate_destroy() {
     let Some(vital) = installed_vital() else {
         eprintln!("skipping: Vital not installed in ~/.clap");
@@ -64,6 +65,7 @@ fn vital_survives_repeated_create_activate_destroy() {
 /// apart from the embedded sample data (`mask_vital_samples`), and every
 /// param comes back as it was.
 #[test]
+#[ignore = "needs Vital"]
 fn vital_state_round_trips_into_a_fresh_instance() {
     let Some(vital) = installed_vital() else {
         eprintln!("skipping: Vital not installed in ~/.clap");
@@ -498,6 +500,7 @@ mod thread_pool_hosting_tests {
     }
 
     #[test]
+    #[ignore = "needs Vital"]
     fn a_real_thread_pool_using_plugin_instantiates_and_renders_many_blocks_without_panicking() {
         let Some(info) = find_vital() else {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
@@ -537,6 +540,7 @@ mod thread_pool_hosting_tests {
     /// only after both: its shutdown may still call a GUI host callback
     /// (Vital did), which once was a use-after-free.
     #[test]
+    #[ignore = "needs Vital"]
     fn dropping_the_audio_half_before_the_main_thread_half_does_not_crash() {
         let Some(info) = find_vital() else {
             eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");

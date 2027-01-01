@@ -94,13 +94,10 @@ fn a_removed_eq_slot_frees_its_heatmap() {
 
 #[test]
 fn deleting_a_track_with_an_eq_frees_its_heatmap() {
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
-    else {
-        eprintln!("skipping: parametric_eq.clap not found");
-        return;
-    };
+        .expect("the bundled EQ");
     let ctx = crate::fonts::context();
     let before = live_textures(&ctx);
     let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);

@@ -167,11 +167,12 @@ mod zuiver_hosting_tests;
 mod plugin_param_drift_tests {
     use super::*;
 
-    fn eq_effect() -> Option<(Box<dyn Effect>, Vec<EffectControl>)> {
+    fn eq_effect() -> (Box<dyn Effect>, Vec<EffectControl>) {
         let info = scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Slim Parametric EQ")?;
-        Some(instantiate(&info, 48_000, 512).expect("hosting the bundled EQ"))
+            .find(|p| p.name == "Slim Parametric EQ")
+            .expect("the bundled EQ");
+        instantiate(&info, 48_000, 512).expect("hosting the bundled EQ")
     }
 
     fn as_clap(effect: &mut Box<dyn Effect>) -> &mut ClapEffect {
@@ -183,10 +184,7 @@ mod plugin_param_drift_tests {
 
     #[test]
     fn a_plugin_side_change_is_adopted_once_and_survives_the_next_block() {
-        let Some((mut effect, controls)) = eq_effect() else {
-            eprintln!("skipping: Slim Parametric EQ not found");
-            return;
-        };
+        let (mut effect, controls) = eq_effect();
         let clap = as_clap(&mut effect);
         let before = controls[1].value.get();
         let target = if before > 1000.0 { 440.0 } else { 2000.0 };
@@ -242,9 +240,7 @@ mod plugin_param_drift_tests {
 
     #[test]
     fn a_pending_host_write_blocks_adoption() {
-        let Some((mut effect, controls)) = eq_effect() else {
-            return;
-        };
+        let (mut effect, controls) = eq_effect();
         let clap = as_clap(&mut effect);
         clap.inject_param_value_for_test(1, 2000.0);
         controls[1].value.set(3000.0);
@@ -762,11 +758,8 @@ mod gui_host_callback_tests {
     #[test]
     fn voice_info_is_read_at_load_and_again_after_changed() {
         let find = |name: &str| scan_plugins().into_iter().find(|p| p.name == name);
-        let (Some(sampler), Some(synth)) = (find("Slim Sampler"), find("Slim Triadic Synth"))
-        else {
-            eprintln!("skipping: bundled Sampler/Triadic Synth not found");
-            return;
-        };
+        let sampler = find("Slim Sampler").expect("the bundled Sampler");
+        let synth = find("Slim Triadic Synth").expect("the bundled Triadic Synth");
         let (mut instrument, _) = instantiate_instrument(&sampler, 48_000, 256).expect("loads");
         let main = instrument
             .as_any_mut()

@@ -258,20 +258,16 @@ pub(crate) fn assert_pills_are_borderless(at_least: usize, draw: impl FnMut(&mut
 /// plugin `plugin_name` (instantiated for real through the CLAP host)
 /// with the same range and default: a panel's measured size and its
 /// tests are only as good as its probe's likeness to the plugin.
-/// Reports every mismatch at once. Skips, loudly, when the plugin isn't
-/// built.
+/// Reports every mismatch at once.
 #[cfg(test)]
 pub(crate) fn assert_probe_matches_bundled_plugin(
     plugin_name: &str,
     probe: &[effects::EffectControl],
 ) {
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.name == plugin_name)
-    else {
-        eprintln!("skipping: {plugin_name} not found by scan_plugins");
-        return;
-    };
+        .unwrap_or_else(|| panic!("the bundled {plugin_name}"));
     let (_effect, real) =
         crate::clap_host::instantiate(&info, 48_000, 512).expect("hosting the bundled plugin");
     let close = |a: f32, b: f32| (a - b).abs() <= 1e-4 * a.abs().max(b.abs()).max(1.0);

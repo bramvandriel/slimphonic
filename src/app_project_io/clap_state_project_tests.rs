@@ -47,6 +47,7 @@ fn control_value(app: &SlimphonicApp, idx: usize, name: &str) -> f32 {
 /// parameters to a fresh init patch produced a silent sound. The full
 /// `clap.state` must round-trip byte for byte.
 #[test]
+#[ignore = "needs Vital"]
 fn vital_is_audible_and_keeps_its_settings_after_save_and_reload() {
     let Some(vital) = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join(".clap/Vital.clap"))

@@ -1010,13 +1010,10 @@ mod tests {
 
     #[test]
     fn an_effect_sidechain_tap_counts_for_the_loop_check() {
-        let Some(info) = crate::clap_host::scan_plugins()
+        let info = crate::clap_host::scan_plugins()
             .into_iter()
             .find(|p| p.name == "Slim Compressor")
-        else {
-            eprintln!("skipping: Slim Compressor not found by scan_plugins");
-            return;
-        };
+            .expect("the bundled Compressor");
         let mut rig = rig();
         // B feeds nothing by route, only Y's compressor's detector.
         let i = idx(&rig.app, rig.b);
@@ -1298,13 +1295,10 @@ mod tests {
 
     #[test]
     fn the_compressors_hidden_sidechain_param_follows_the_source() {
-        let Some(info) = crate::clap_host::scan_plugins()
+        let info = crate::clap_host::scan_plugins()
             .into_iter()
             .find(|p| p.name == "Slim Compressor")
-        else {
-            eprintln!("skipping: Slim Compressor not found by scan_plugins");
-            return;
-        };
+            .expect("the bundled Compressor");
         let mut rig = rig();
         let handle = rig.app.tracks[idx(&rig.app, rig.y)].track.clone();
         rig.app.add_effect_to_chain(

@@ -143,6 +143,7 @@ fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
 /// The same run for Vital (`~/.clap/Vital.clap`, skipped if absent): the
 /// heaviest third-party plugin hosted here, with its own threads.
 #[test]
+#[ignore = "needs Vital"]
 fn vital_processes_safely_while_the_main_thread_calls_in() {
     let Some(vital) = installed_vital() else {
         eprintln!("skipping: Vital not installed in ~/.clap");

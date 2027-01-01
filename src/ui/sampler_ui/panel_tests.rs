@@ -1023,13 +1023,10 @@ fn with_envelope_off_delay_stays_live_and_active() {
 /// A fresh bundled Sampler's envelope falls linearly: its Envelope Curve reads Lin.
 #[test]
 fn a_fresh_bundled_sampler_falls_linearly() {
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.name == "Slim Sampler")
-    else {
-        eprintln!("skipping: Slim Sampler not found by scan_plugins");
-        return;
-    };
+        .expect("the bundled Sampler");
     let (_effect, controls) =
         crate::clap_host::instantiate(&info, 48_000, 512).expect("hosting the Sampler");
     let curve = find_control(&controls, "Envelope Curve").expect("the Envelope Curve");
