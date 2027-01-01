@@ -257,7 +257,9 @@ pub(crate) fn param_rate_control(
     sync: &effects::EffectControl,
     look: &ParamRateLook,
 ) -> egui::Response {
-    let synced = heard_shown(ui, sync) >= 0.5;
+    // A drag keeps the mode it began in, or its release would leave the other control latched.
+    let synced = !free_control.is_user_controlled()
+        && (division_control.is_user_controlled() || heard_shown(ui, sync) >= 0.5);
     let spec = RateSpec {
         labels: look.labels,
         division_default: division_control.default() as usize,

@@ -182,6 +182,30 @@ fn a_lanes_value_is_drawn_while_it_is_current_and_not_after() {
     }
 }
 
+#[test]
+fn a_rate_drag_keeps_its_mode_when_sync_flips_under_it() {
+    let c = pair(10.0);
+    let sync = &pair(1.0)[0];
+    let mut draw = |ui: &mut egui::Ui| {
+        param_rate_control(ui, id(), "Time", &c[0], &c[1], sync, &RATE_LOOK).rect
+    };
+    let ctx = crate::fonts::context();
+    let at = frame(&ctx, Vec::new(), &mut draw).1.center();
+    let primary = egui::PointerButton::Primary;
+    let button = |at, pressed| crate::ui::panel_probe::button_event(at, primary, pressed);
+    let to = |x: f32| at + egui::vec2(x, 0.0);
+    frame(&ctx, vec![egui::Event::PointerMoved(at)], &mut draw);
+    frame(&ctx, vec![button(at, true)], &mut draw);
+    frame(&ctx, vec![egui::Event::PointerMoved(to(20.0))], &mut draw);
+    assert!(c[0].is_user_controlled());
+    let (free, division) = (c[0].value.get(), c[1].value.get());
+    sync.value.set(1.0);
+    frame(&ctx, vec![egui::Event::PointerMoved(to(40.0))], &mut draw);
+    frame(&ctx, vec![button(to(40.0), false)], &mut draw);
+    assert!(c[0].value.get() > free && c[1].value.get() == division);
+    assert!(!c[0].is_user_controlled() && !c[1].is_user_controlled());
+}
+
 /// The pair of time and tension, `c[0]` outer when `outer`; its rect.
 fn nested(ui: &mut egui::Ui, c: &[EffectControl], outer: bool) -> egui::Rect {
     let (o, i) = if outer { (0, 1) } else { (1, 0) };
