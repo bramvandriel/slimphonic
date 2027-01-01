@@ -286,6 +286,21 @@ fn a_main_window_focus_change_keeps_a_piano_roll_open() {
 }
 
 #[test]
+fn a_stray_second_piano_roll_flag_closes_when_the_editor_is_drawn() {
+    let (mut app, ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let first = clip_with_a_note(&mut app, idx, 0.0);
+    clip_with_a_note(&mut app, idx, 8.0);
+    for clip in &mut app.midi_library {
+        clip.show_piano_roll = true;
+    }
+    let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+        app.draw_piano_roll_windows(&ui.ctx().clone())
+    });
+    assert_eq!(app.open_editor_windows(), [EditorWindow::PianoRoll(first)]);
+}
+
+#[test]
 fn escape_reported_by_the_piano_roll_closes_it() {
     let (mut app, ctx) = app_with_layout();
     let idx = app.add_track(InstrumentKind::TriadicSynth);

@@ -61,7 +61,7 @@ pub(crate) use perf_readouts::PerfReadouts;
 pub(crate) use performed_notes::PerformedNotes;
 #[cfg(test)]
 pub(crate) use performed_notes::{PLACEMENT_PERFORMS, PLAYED_VIEW_BUILDS};
-pub(crate) use piano_roll_windows::PianoRollWindows;
+pub(crate) use piano_roll_windows::PianoRollWindow;
 pub(crate) use play_helpers::PlayHelpers;
 pub(crate) use renames::Renames;
 #[cfg(test)]

@@ -87,7 +87,7 @@ fn keys_1234_switch_tracks_tool_not_while_typing() {
     assert_ne!(app.grid_division, grid, "Ctrl+3 still sets the grid");
     // The piano roll's own mode is a separate state: the main window's key leaves it alone.
     press(&mut app, &ctx, egui::Key::Num2, none, false);
-    assert!(app.piano_roll_windows.modes.is_empty());
+    assert!(app.piano_roll_window.is_none());
 }
 
 /// Every filled rect of one frame's shapes, with its fill and its clip rect.

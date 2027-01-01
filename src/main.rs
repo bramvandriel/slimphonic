@@ -1756,8 +1756,8 @@ struct SlimphonicApp {
     clip_play_parked: Option<u64>,
     /// A Groovebox window's pattern playing in a loop (`app_groovebox_play.rs`).
     groovebox_play: Option<app_groovebox_play::GrooveboxPlay>,
-    /// The open piano roll windows' own state: held key-column keys, modes.
-    piano_roll_windows: app_state::PianoRollWindows,
+    /// The open piano roll's own state: its held notes and mode.
+    piano_roll_window: Option<app_state::PianoRollWindow>,
     /// When any instrument GUI was last destroyed, for the recreate
     /// cooldown in `ui/effects_ui.rs`. Global, not per track: plugins
     /// share driver state (Vital's crash was inside the GPU driver).
@@ -2049,7 +2049,7 @@ impl SlimphonicApp {
             clip_play: None,
             clip_play_parked: None,
             groovebox_play: None,
-            piano_roll_windows: Default::default(),
+            piano_roll_window: None,
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
             sample_library: Vec::new(),

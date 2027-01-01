@@ -1101,7 +1101,7 @@ impl SlimphonicApp {
         self.clip_clipboard.clear();
         self.loaded_clip = None;
         // Ids are kept across an open, so whatever is keyed by one would meet the new song's.
-        self.piano_roll_windows = Default::default();
+        self.piano_roll_window = None;
         self.effects_pane_track_id = None;
         self.selected_effect_slot = None;
         self.takes.takes_held_off.clear();
