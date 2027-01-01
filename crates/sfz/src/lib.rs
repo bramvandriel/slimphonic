@@ -643,6 +643,11 @@ pub const MAX_SFZ_BYTES: usize = 16 * 1024 * 1024;
 /// regions may copy between them (the largest real file takes 5.2 MB).
 const MAX_INHERITED_BYTES: usize = 64 * 1024 * 1024;
 
+/// The most opcodes one header may have. A modulation or LFO opcode searches
+/// those before it, so an unbounded header takes time by the square of its
+/// length; and four headers' routes are what one voice walks.
+const MAX_HEADER_OPCODES: usize = 1024;
+
 /// What is left of [`MAX_SFZ_BYTES`] for one parse.
 struct Budget(usize);
 
@@ -894,8 +899,8 @@ struct Control {
 /// Parses `text` (after `#include`s are resolved), applying its
 /// `#define`s. A malformed file just yields fewer regions; `Err` only when
 /// the `#define` expansion passes [`MAX_SFZ_BYTES`], the headers repeat too
-/// much over the regions, or there are too many regions, in all or on one
-/// key.
+/// much over the regions, a header has too many opcodes, or there are too
+/// many regions, in all or on one key.
 pub fn parse(text: &str) -> Result<SfzInstrument, String> {
     let mut expansion = Expansion::default();
     for line in strip_comments(text).lines() {
@@ -923,6 +928,11 @@ impl Level {
         extra: usize,
         left: &mut usize,
     ) -> Result<Level, String> {
+        if opcodes.len() > MAX_HEADER_OPCODES {
+            return Err(format!(
+                "a header has more than {MAX_HEADER_OPCODES} opcodes"
+            ));
+        }
         *left = left.checked_sub(self.bytes + extra).ok_or_else(|| {
             let mb = MAX_INHERITED_BYTES / (1024 * 1024);
             format!("its headers repeat more than {mb} MB over its regions")

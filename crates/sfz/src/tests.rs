@@ -487,6 +487,16 @@ fn a_file_crafted_to_cost_time_or_memory_stops_at_a_budget() {
         ),
         // Many comments and not one block: quick, not refused.
         ("//x\n".repeat(150_000), None),
+        // One header of many controller routes, each searched for among the others.
+        (
+            format!(
+                "<region> sample=a.wav {}",
+                (0..40_000)
+                    .map(|i| format!("lfo{i}_freqcc1=0 "))
+                    .collect::<String>()
+            ),
+            Some("more than 1024 opcodes"),
+        ),
     ] {
         let dir = temp_dir("crafted");
         dir.file("empty.sfz", "");
@@ -1202,7 +1212,8 @@ fn a_loop_the_file_of_the_instrument_does_not_give_is_the_sound_files() {
          <region> sample=a.wav loop_start=10 loop_end=19 end=29 loop_crossfade=0.1
          <region> sample=a.wav loop_mode=no_loop
          <region> sample=a.wav trigger=release
-         <region> sample=a.wav loop_mode=loop_sustain loop_end=400",
+         <region> sample=a.wav loop_mode=loop_sustain loop_end=400
+         <region> sample=*silence on_locc4=0 on_hicc4=63",
     );
     let mut set = crate::regions(&i);
     let made = |set: &crate::RegionSet, i: usize| {
@@ -1215,12 +1226,15 @@ fn a_loop_the_file_of_the_instrument_does_not_give_is_the_sound_files() {
     assert_eq!(set.regions[1].sound.frames, 0..30);
     assert_eq!(set.regions[1].sound.loop_crossfade, 0.1);
     assert_eq!(made(&set, 3), (Mode::OneShot, 0..max));
-    (0..5).for_each(|i| set.sound_read(i, 100..200));
+    (0..6).for_each(|i| set.sound_read(i, 100..200));
     assert_eq!(made(&set, 0), (Mode::Continuous, 100..200));
     assert_eq!(made(&set, 1), (Mode::Continuous, 10..20));
     assert_eq!(made(&set, 2), (Mode::NoLoop, 100..200));
-    assert_eq!(made(&set, 3), (Mode::Continuous, 100..200));
+    // No note-off reaches a release or controller start, so its file's loop points must not
+    // loop it for ever.
+    assert_eq!(made(&set, 3), (Mode::OneShot, 100..200));
     assert_eq!(made(&set, 4), (Mode::Sustain, 100..401));
+    assert_eq!(made(&set, 5), (Mode::NoLoop, 100..200));
 }
 
 #[test]

@@ -54,7 +54,8 @@ impl RegionSet<'_> {
     /// Region `i`'s sound file has been read and has `file_loop` (end
     /// outside): the loader calls it for each region with loop points in its
     /// file, before `Bank::new`. What the SFZ says wins; loop points without
-    /// a `loop_mode` mean a continuous loop.
+    /// a `loop_mode` mean a continuous loop, but for a release or controller
+    /// start, which no note-off would ever end.
     pub fn sound_read(&mut self, i: usize, file_loop: Range<u64>) {
         let said = &self.instrument.regions[i];
         let sound = &mut self.regions[i].sound;
@@ -64,7 +65,8 @@ impl RegionSet<'_> {
         if said.loop_end.is_none() {
             sound.loop_frames.end = file_loop.end;
         }
-        if said.loop_mode.is_none() {
+        let released = matches!(said.trigger, Trigger::Release | Trigger::ReleaseKey);
+        if said.loop_mode.is_none() && !released && said.on_cc.is_empty() {
             sound.loop_mode = engine::LoopMode::Continuous;
         }
     }
