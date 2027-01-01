@@ -27,7 +27,7 @@ const DEFAULT_VELOCITY: u8 = 100;
 const SIXTEENTH_TICKS: u32 = TICKS_PER_BEAT / 4;
 
 /// One row of one slot.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct GrooveRow {
     /// In steps of the row's own duration, at least 1. A Run pad writes half a step instead.
     pub(crate) note_length: u8,
@@ -69,7 +69,7 @@ impl GrooveRow {
 }
 
 /// One slot: every row's step configuration.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Pattern {
     pub(crate) rows: Vec<GrooveRow>,
 }

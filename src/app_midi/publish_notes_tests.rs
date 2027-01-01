@@ -671,6 +671,51 @@ fn a_clip_that_skips_midi_effects_publishes_its_notes_as_bypassing_and_a_toggle_
 }
 
 #[test]
+fn a_song_pattern_without_clips_is_built_only_when_an_input_of_it_changes() {
+    use crate::app_groovebox_song_tests::app_with_groovebox;
+    use crate::midi_generator::groovebox::Groovebox;
+    use crate::ui::drumkit_ui::MODE_BASE_ID;
+    let (mut app, idx, id) = app_with_groovebox();
+    let edit = |app: &mut SlimphonicApp, change: fn(&mut Groovebox)| {
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        change(&mut g);
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+    };
+    edit(&mut app, |g| g.slots[0].rows[0].steps[0] = 100);
+    let notes = |app: &mut SlimphonicApp| {
+        app.publish_midi_notes(4.0);
+        app.tracks[idx].track.published_curved_notes()
+    };
+    let mut before = notes(&mut app);
+    let built = builds();
+    assert_eq!((notes(&mut app), builds()), (before.clone(), built));
+
+    type Change<'a> = &'a dyn Fn(&mut SlimphonicApp);
+    let changes: [(&str, Change); 3] = [
+        ("a step", &|app| {
+            edit(app, |g| g.slots[0].rows[0].steps[4] = 100)
+        }),
+        ("the song's end", &|app| {
+            let other = app.add_empty_instrument_track();
+            let clip = app.create_kept_midi_clip(Some(other));
+            app.create_midi_instance(other, clip, 0.0);
+            app.tracks[other].midi_instances[0].length = PlacementLength::Pinned(8.0);
+        }),
+        ("the pad's Run mode", &|app| {
+            let handle = app.tracks[idx].slot.handle().unwrap();
+            let mode = &handle.controls[MODE_BASE_ID].value;
+            mode.set(1.0 - mode.get().round());
+        }),
+    ];
+    for (what, change) in changes {
+        change(&mut app);
+        let after = notes(&mut app);
+        assert_ne!(after, before, "{what}");
+        before = after;
+    }
+}
+
+#[test]
 fn grid_assist_and_the_top_menus_grid_reach_the_engine_on_the_next_publish() {
     crate::settings::with_temp_config_home(|| {
         let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));

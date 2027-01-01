@@ -356,7 +356,7 @@ pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String
 // Tests: how many times this thread built the destinations' notes (the cost a key skips).
 #[cfg(test)]
 thread_local! {
-    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl SlimphonicApp {
@@ -366,10 +366,10 @@ impl SlimphonicApp {
     /// frame with nothing changed compares equal and publishes nothing. A
     /// track that is no sink (a Group's own handle, its chain off) gets none.
     ///
-    /// While only placed clips sound, each destination's `placed_notes_key` names everything
-    /// its notes are built from, and an unchanged key skips the expansion, the swing and the
-    /// comparison. Takes, a Groovebox Play and song patterns change without an edit, so a frame
-    /// with any of them builds and compares as before.
+    /// While only placed clips and song patterns sound, each destination's `placed_notes_key`
+    /// names everything its notes are built from, and an unchanged key skips the expansion, the
+    /// swing and the comparison. Takes and a Groovebox Play change without an edit, so a frame
+    /// with either builds and compares as before.
     pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
         // The swing the notes get below, for a bundled note effect that swings its own.
         crate::song_swing::publish_song_swing(*self.swing);
@@ -391,9 +391,7 @@ impl SlimphonicApp {
                 .set_group_notes_withheld(taken.contains(&track.id));
         }
         let mut play = self.groovebox_play_notes();
-        let live = !self.takes.midi_takes.is_empty()
-            || self.groovebox_play.is_some()
-            || self.tracks.iter().any(|t| self.plays_song_pattern(t));
+        let live = !self.takes.midi_takes.is_empty() || self.groovebox_play.is_some();
         let (meter, map) = (self.time_sig(), self.played_map());
         let keys = (!live).then(|| self.placed_notes_keys(beats_per_bar, meter, &map));
         let mut by_destination = None;
@@ -428,6 +426,16 @@ impl SlimphonicApp {
         (map.start_bpm.to_bits(), map.cache_key()).hash(&mut shared);
         (self.swing.amount.to_bits(), self.swing.feel_ms.to_bits()).hash(&mut shared);
         let mut hashers = vec![shared; self.tracks.len()];
+        // Whatever track `from` plays goes to its note sink (no pattern has taken an
+        // instrument here: that is a live source).
+        let mut feed = |from: u64, source: std::collections::hash_map::DefaultHasher| {
+            let source = (from, source.finish());
+            for id in note_sink(&self.tracks, from) {
+                if let Some(i) = self.tracks.iter().position(|t| t.id == id) {
+                    source.hash(&mut hashers[i]);
+                }
+            }
+        };
         for track in self.tracks.iter().filter(|t| !t.midi_instances.is_empty()) {
             let mut source = std::collections::hash_map::DefaultHasher::new();
             for inst in &track.midi_instances {
@@ -438,12 +446,17 @@ impl SlimphonicApp {
                     None => u8::MAX.hash(&mut source),
                 }
             }
-            let source = (track.id, source.finish());
-            // No pattern has taken an instrument here (that is a live source).
-            for id in note_sink(&self.tracks, track.id) {
-                if let Some(i) = self.tracks.iter().position(|t| t.id == id) {
-                    source.hash(&mut hashers[i]);
-                }
+            feed(track.id, source);
+        }
+        // Song patterns: what `song_pattern` renders, and where the song ends.
+        for track in self.tracks.iter().filter(|t| self.plays_song_pattern(t)) {
+            if let Some(groovebox) = &track.groovebox {
+                let mut source = std::collections::hash_map::DefaultHasher::new();
+                (groovebox.pattern(), groovebox.length, groovebox.rows).hash(&mut source);
+                let run = (track.slot.handle()).map(|h| crate::ui::groovebox_ui::run_rows(h));
+                (run, crate::ui::groovebox_ui::pad_keys(&track.track)).hash(&mut source);
+                self.content_bars().to_bits().hash(&mut source);
+                feed(track.id, source);
             }
         }
         hashers.into_iter().map(|h| h.finish() | 1).collect()

@@ -1082,7 +1082,8 @@ and none checks `TrackKind::Group` itself:
   an unchanged key skips the expansion: `MidiClip::notes` is a `Versioned` whose `&mut` access
   bumps a generation, `MidiClip::expansion_key` lists the clip's other inputs. A new input to
   `instance_curved_notes` joins the key, with a republish test in `app_midi/publish_notes_tests.rs`.
-  Takes, a Groovebox Play and song patterns skip the key (they change without an edit),
+  A song pattern's rows, Run modes, pad keys and the song's end are in the key. Takes and a
+  Groovebox Play skip the key (they change without an edit),
 - live input (the pool is the focus track's destination, so a Bus, Samples
   or Recording track gets no live notes; see "Live input" below),
 - the clip audition and the piano roll's keys (`ClipPreview::handles`,
