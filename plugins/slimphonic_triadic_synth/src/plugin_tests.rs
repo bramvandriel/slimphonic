@@ -228,7 +228,7 @@ fn a_note_sounds_then_releases_to_silence() {
         &mut r,
         &EventList::new(&[TimedEvent::Off(0, 60)]),
     );
-    // The default Release is 2 ms, under one block.
+    // The default Release is 5 ms, under one block.
     for _ in 0..2 {
         synth.process_events(None, &mut l, &mut r, &EventList::new(&[]));
     }
