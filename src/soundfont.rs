@@ -251,15 +251,20 @@ pub(crate) fn lands_here(track: &Track, drum: bool) -> bool {
     id == crate::BUNDLED_SOUNDFONT_ID || (id == crate::BUNDLED_DRUMKIT_ID && drum)
 }
 
-/// The SoundFont `track`'s player, Drum Kit or Groovebox holds, which "Open in" takes along:
-/// the file the player was asked for, or the kit's `.sfz`.
-pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
+/// Whether `track` plays a SoundFont Player, a Drum Kit or a Groovebox.
+fn holds_sound_files(track: &Track) -> bool {
     let ids = [
         crate::BUNDLED_SOUNDFONT_ID,
         crate::BUNDLED_DRUMKIT_ID,
         crate::BUNDLED_GROOVEBOX_ID,
     ];
-    if !ids.contains(&instrument_id(track)) {
+    ids.contains(&instrument_id(track))
+}
+
+/// The SoundFont `track`'s player, Drum Kit or Groovebox holds, which "Open in" takes along:
+/// the file the player was asked for, or the kit's `.sfz`.
+pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
+    if !holds_sound_files(track) {
         return None;
     }
     let path = info(&track.track)?.path.clone();
@@ -515,8 +520,10 @@ impl SlimphonicApp {
 
     /// After a Save As: the Drum Kits and SoundFont Players name the copies the song now
     /// holds, as the folder it left may go. What sounds stays. A window's undo keeps whole
-    /// states, which would bring the old names back, so it starts over, as the app's does.
-    pub(crate) fn follow_copies(&mut self) {
+    /// states, which would bring the old names back, so it starts over, as the app's does:
+    /// where a name moved, and for all of them when a folder goes (`folder_goes`), as an
+    /// older state may name a file in it that the current one does not.
+    pub(crate) fn follow_copies(&mut self, folder_goes: bool) {
         let dir = self.save.home.dir();
         let copies = &self.plugin_file_copies;
         for track in &mut self.tracks {
@@ -525,7 +532,7 @@ impl SlimphonicApp {
                 let here = copies.iter().filter(|(_, to)| to.starts_with(dir));
                 here.fold(false, |any, (from, to)| plugin.file_moved(from, to) | any)
             });
-            if moved == Some(true) {
+            if moved == Some(true) || folder_goes && holds_sound_files(track) {
                 track.view.param_undo = Default::default();
             }
         }

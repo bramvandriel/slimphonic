@@ -909,7 +909,7 @@ impl SlimphonicApp {
             // Another folder is another song: the next look is its baseline.
             if !is_current {
                 self.save.pieces = Default::default();
-                self.follow_copies();
+                self.follow_copies(hidden.is_some() || old_working.is_some());
             }
         }
         match (&result, hidden) {

@@ -235,21 +235,27 @@ fn a_freeze_asked_for_during_a_load_holds_the_sound_from_its_first_frame() {
 
 #[test]
 fn a_save_as_leaves_the_player_naming_the_songs_copy_without_a_load() {
-    let (mut app, mut driver, dir, idx) = app_with_player();
-    let path = dir.file("one.sfz", "<region> sample=a.wav key=60");
-    app.save.samples = crate::project::SamplesChoice::Collect;
-    load(&app.tracks[idx].track, &path).expect("asked");
-    settle(&mut app, &mut driver, idx, |i| i.memory > 0);
-    let song = dir.join("song");
-    app.save_project_as_into(song.clone(), None, Some("song"))
-        .expect("saved");
-    let heard = info(&app.tracks[idx].track).expect("a player");
-    assert!(
-        heard.path.starts_with(crate::project::samples_dir(&song)),
-        "{:?}",
-        heard.path
-    );
-    assert!(heard.loading.is_none(), "what sounds stays");
+    use crate::project::SamplesChoice;
+    // A referenced file keeps its name; the window's undo goes all the same, as the hidden
+    // folder does and an older state may name a file in it.
+    for choice in SamplesChoice::ALL {
+        let (mut app, mut driver, dir, idx) = app_with_player();
+        let path = dir.file("one.sfz", "<region> sample=a.wav key=60");
+        app.save.samples = choice;
+        load(&app.tracks[idx].track, &path).expect("asked");
+        settle(&mut app, &mut driver, idx, |i| i.memory > 0);
+        let handle = app.tracks[idx].slot.handle().expect("a player").clone();
+        let window = &mut app.tracks[idx].view.param_undo;
+        window.begin_burst(&handle.controls, 0, 0.0);
+        let song = dir.join("song");
+        app.save_project_as_into(song.clone(), None, Some("song"))
+            .expect("saved");
+        let heard = info(&app.tracks[idx].track).expect("a player");
+        let copied = heard.path.starts_with(crate::project::samples_dir(&song));
+        assert_eq!(copied, choice == SamplesChoice::Collect, "{:?}", heard.path);
+        assert!(heard.loading.is_none(), "what sounds stays");
+        assert!(!app.tracks[idx].view.param_undo.can_undo(), "{copied}");
+    }
 }
 
 #[test]

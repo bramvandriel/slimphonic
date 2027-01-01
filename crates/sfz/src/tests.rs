@@ -1164,6 +1164,13 @@ fn the_engines_region_plays_the_level_pitch_and_velocity_the_opcodes_say() {
             assert!((gain - said).abs() < 1e-6, "{text}, velocity {v}");
         }
     }
+    // Plain figures for a point: linear from 0 up to it, flat from there to 127.
+    let i = parsed("<region> sample=a.wav amp_velcurve_64=1");
+    let made = &crate::regions(&i).regions[0];
+    for (v, said) in [(32, 0.5), (64, 1.0), (100, 1.0)] {
+        let gain = made.amp.velocity_gain(v as f32 / 127.0);
+        assert!((gain - said).abs() < 1e-6, "velocity {v}: {gain}");
+    }
 }
 
 #[test]
