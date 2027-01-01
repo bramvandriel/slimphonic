@@ -524,8 +524,8 @@ fn subjects() -> Vec<Subject> {
 
 fn clone_custom(s: &CustomCurveWaveshaper) -> CustomCurveWaveshaper {
     CustomCurveWaveshaper {
-        eval_table: s.eval_table.clone(),
-        antideriv_table: s.antideriv_table.clone(),
+        eval_table: s.eval_table,
+        antideriv_table: s.antideriv_table,
     }
 }
 

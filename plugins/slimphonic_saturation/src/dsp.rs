@@ -130,7 +130,9 @@ impl CurveKind {
 
 /// Dispatches to the selected `Waveshaper`, each in its own [`Adaa`]: an
 /// enum of concrete types avoids a per-sample virtual call and gives
-/// each switch a fresh `Adaa`.
+/// each switch a fresh `Adaa`. Custom's tables are inline, so a switch
+/// allocates and frees nothing.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ActiveCurve {
     Tube(Adaa<AsymmetricTube>),
     Tape(Adaa<TanhSaturate>),
@@ -164,9 +166,7 @@ impl ActiveCurve {
     }
 
     /// Replaces this curve with a fresh `kind` if it differs, so a switch
-    /// starts from clean ADAA state. Switching into Custom allocates two
-    /// ~2KB `Vec`s on the audio thread: a known, accepted compromise for a
-    /// rare user-initiated change, inaudible in practice.
+    /// starts from clean ADAA state.
     pub(crate) fn switch_to(&mut self, kind: CurveKind) {
         if self.kind() != kind {
             *self = Self::new(kind);

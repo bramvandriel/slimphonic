@@ -8,9 +8,7 @@
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap saturation
 //!
-//! Every parameter is a plain atomic read fresh each block; the one
-//! allocation is switching Character (`dsp::ActiveCurve::switch_to`), a
-//! rare user-initiated event.
+//! Every parameter is a plain atomic read fresh each block.
 //!
 //! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
 //! only atomics; the DSP state is the audio thread's alone (see

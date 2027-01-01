@@ -1050,7 +1050,8 @@ pub fn whole_and_split(
 /// instrument also gets blocks of note-offs, a choke, a mod-wheel CC and a
 /// pitch bend. After a block of 70 % events every stepped parameter reads back
 /// a whole number in its range: the event loop stored it through `apply_value`,
-/// not the raw `set_value`.
+/// not the raw `set_value`. Then every stepped parameter visits each of its
+/// steps and returns, since a choice may build its state when it is picked.
 ///
 /// The calling test binary must install `alloc_counter::CountingAllocator`
 /// as its global allocator; this checks that it counts.
@@ -1104,6 +1105,25 @@ pub fn assert_process_never_allocates_with_tempo(
         .stepped_params()
         .into_iter()
         .filter_map(|id| params.iter().copied().find(|p| p.0 == id))
+        .collect();
+    let widest = stepped
+        .iter()
+        .map(|&(_, min, max)| (max - min) as usize)
+        .max()
+        .unwrap_or(0);
+    // Block `k` has every stepped parameter on its step `k`, wrapping.
+    let to_steps: Vec<Vec<ClapEventParamValue>> = (0..=widest + 1)
+        .map(|k| {
+            let step = |&(id, min, max): &(u32, f64, f64)| {
+                (id, min + (k % ((max - min) as usize + 1)) as f64)
+            };
+            stepped
+                .iter()
+                .map(step)
+                .enumerate()
+                .map(|(i, (id, value))| param_event(at(i), id, value))
+                .collect()
+        })
         .collect();
     let mut seed = 0x9e37_79b9u32;
     let input: Vec<f32> = (0..BLOCK)
@@ -1169,6 +1189,9 @@ pub fn assert_process_never_allocates_with_tempo(
     let frees = alloc_counter::thread_free_count();
     for n in 32..96 {
         block(n);
+    }
+    for events in &to_steps {
+        plugin.process_params(input, &mut l, &mut r, events);
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");

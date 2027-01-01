@@ -438,13 +438,12 @@ const CELL_WIDTH: f64 = 1.0 / CENTRE as f64;
 /// Samples `evaluate_curve` into `eval_table`, integrates it by the
 /// trapezoidal rule into `antideriv_table`, and interpolates the curve linearly and F
 /// quadratically between nodes (exactly the integral of that interpolation). The
-/// tables are sized once and reused on every [`Self::rebuild`], since
-/// this is rebuilt on the audio thread when the user edits the curve.
+/// tables are fixed arrays, since the audio thread makes, rebuilds and drops the shaper.
 pub struct CustomCurveWaveshaper {
-    eval_table: Vec<f32>,
+    eval_table: [f32; CUSTOM_CURVE_TABLE_LEN],
     /// f64 like the antiderivative itself: a table rounded to f32 would step the quotient
     /// by its own rounding noise.
-    antideriv_table: Vec<f64>,
+    antideriv_table: [f64; CUSTOM_CURVE_TABLE_LEN],
 }
 
 impl CustomCurveWaveshaper {
@@ -452,8 +451,8 @@ impl CustomCurveWaveshaper {
     /// starting point before the caller's first real `rebuild`.
     pub fn new() -> Self {
         let mut this = Self {
-            eval_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN),
-            antideriv_table: Vec::with_capacity(CUSTOM_CURVE_TABLE_LEN),
+            eval_table: [0.0; CUSTOM_CURVE_TABLE_LEN],
+            antideriv_table: [0.0; CUSTOM_CURVE_TABLE_LEN],
         };
         let identity = [
             curve::CurvePoint {
@@ -478,21 +477,18 @@ impl CustomCurveWaveshaper {
     /// Re-samples `points` (sorted by `time`) into the tables; an empty
     /// list is a flat `0.0` curve rather than a panic on the audio thread.
     pub fn rebuild(&mut self, points: &[curve::CurvePoint]) {
-        self.eval_table.clear();
-        for i in 0..CUSTOM_CURVE_TABLE_LEN {
+        for (i, y) in self.eval_table.iter_mut().enumerate() {
             let x = -1.0 + 2.0 * i as f32 / (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
-            let y = curve::evaluate_curve(points, x)
+            *y = curve::evaluate_curve(points, x)
                 .unwrap_or(0.0)
                 .clamp(-1.0, 1.0);
-            self.eval_table.push(y);
         }
         // Integrated outward from the centre node, so F(0) = 0 exactly and the values beside it
         // are accurate relative to their own size.
         let trapezoid = |t: &Self, i: usize| {
             0.5 * (f64::from(t.eval_table[i]) + f64::from(t.eval_table[i + 1])) * CELL_WIDTH
         };
-        self.antideriv_table.clear();
-        self.antideriv_table.resize(CUSTOM_CURVE_TABLE_LEN, 0.0);
+        self.antideriv_table[CENTRE] = 0.0;
         for i in CENTRE..CUSTOM_CURVE_TABLE_LEN - 1 {
             self.antideriv_table[i + 1] = self.antideriv_table[i] + trapezoid(self, i);
         }
