@@ -1,0 +1,229 @@
+//! Test-only: every widget over a parameter draws the moved value and edits the set one.
+
+use super::*;
+use crate::atomic_value::with_shown_block;
+use crate::effects::EffectControl;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Gesture {
+    /// A short drag up and right from the widget's middle.
+    Drag,
+}
+
+/// One frame of `draw` after `events`: everything painted, and the rect `draw` returns.
+fn frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Rect,
+) -> (String, egui::Rect) {
+    let mut rect = egui::Rect::NOTHING;
+    let input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| rect = draw(ui));
+    });
+    (format!("{:?}", out.shapes), rect)
+}
+
+/// `control` set a fifth up its range with the plugin's modulation at four fifths: `draw` paints
+/// the modulated place, `gesture` edits from the set value, and the modulation never reaches it.
+pub(crate) fn assert_widget(
+    name: &str,
+    control: &EffectControl,
+    gesture: Gesture,
+    draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Rect,
+) {
+    let at = |share: f32| control.min() + share * (control.max() - control.min());
+    let mut picture = || {
+        let ctx = crate::fonts::context();
+        frame(&ctx, Vec::new(), draw);
+        frame(&ctx, Vec::new(), draw).0
+    };
+    control.cell().stamp_motion(10, at(0.8));
+    control.value.set(at(0.2));
+    let rest = picture();
+    let moved = with_shown_block(10, &mut picture);
+    control.value.set(at(0.8));
+    assert_ne!(moved, rest, "{name}: moved by the modulation");
+    assert_eq!(moved, picture(), "{name}: to the modulated place");
+    control.value.set(at(0.2));
+
+    let ctx = crate::fonts::context();
+    with_shown_block(10, || {
+        frame(&ctx, Vec::new(), draw);
+        let from = frame(&ctx, Vec::new(), draw).1.center();
+        let to = match gesture {
+            Gesture::Drag => from + egui::vec2(8.0, -8.0),
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ] {
+            frame(&ctx, events, draw);
+        }
+    });
+    let value = control.value.get();
+    assert_ne!(value, at(0.2), "{name}: the gesture edits");
+    assert_ne!(value, at(0.8), "{name}: not the modulation");
+    if gesture == Gesture::Drag {
+        assert!(value < at(0.7), "{name}: from the set value, got {value}");
+    }
+}
+
+/// Two controls, `0..=max`.
+fn pair(max: f32) -> Vec<EffectControl> {
+    crate::ui::panel_probe::probe_controls_from([("A", 0.0, max, 0.0), ("B", 0.0, max, 0.0)])
+}
+
+const PLAIN: KnobFormat = KnobFormat::Raw {
+    decimals: 1,
+    suffix: "",
+};
+const LABELS: [&str; 11] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+const SIZE: KnobSize = KnobSize::L;
+
+fn id() -> egui::Id {
+    egui::Id::new("param_widget")
+}
+
+fn rate(ui: &mut egui::Ui, c: &[EffectControl], synced: bool) -> egui::Rect {
+    let look = ParamRateLook {
+        labels: &LABELS,
+        free_format: PLAIN,
+        free_readout: |v| format!("{v:.1}"),
+        size: SIZE,
+        column_width: SIZE.px(),
+        readout: true,
+    };
+    let (free, division) = if synced { (1, 0) } else { (0, 1) };
+    param_rate_control(ui, id(), "Time", &c[free], &c[division], synced, &look).rect
+}
+
+/// The pair of time and tension, `c[0]` outer when `outer`; its rect.
+fn nested(ui: &mut egui::Ui, c: &[EffectControl], outer: bool) -> egui::Rect {
+    let (o, i) = if outer { (0, 1) } else { (1, 0) };
+    let salts = [(0, "outer"), (0, "inner")];
+    nested_knob_control(
+        ui,
+        "Attack",
+        salts[0],
+        &c[o],
+        "Tension",
+        salts[1],
+        &c[i],
+        KnobSize::S,
+        false,
+        1.0,
+    );
+    let rect = ui
+        .ctx()
+        .read_response(egui::Id::new(salts[usize::from(!outer)]))
+        .map_or(egui::Rect::NOTHING, |r| r.rect);
+    if outer {
+        // The inner knob lies over the outer's middle: take hold of its rim.
+        let rim = rect.left_center() + egui::vec2(2.0, 0.0);
+        egui::Rect::from_center_size(rim, egui::Vec2::ZERO)
+    } else {
+        rect
+    }
+}
+
+type Row = (
+    &'static str,
+    f32,
+    Gesture,
+    fn(&mut egui::Ui, &[EffectControl]) -> egui::Rect,
+);
+
+#[test]
+fn every_widget_draws_the_modulated_value_and_edits_the_set_one() {
+    use Gesture::Drag;
+    let rows: [Row; 10] = [
+        ("knob", 10.0, Drag, |ui, c| {
+            knob_control_ui(ui, id(), &c[0], SIZE, PLAIN).rect
+        }),
+        ("stepped knob", 10.0, Drag, |ui, c| {
+            let format = KnobFormat::StepLabels(&LABELS);
+            knob_control_ui(ui, id(), &c[0], SIZE, format).rect
+        }),
+        ("pan knob", 10.0, Drag, |ui, c| {
+            pan_knob_control_ui(ui, id(), &c[0], SIZE, PLAIN).rect
+        }),
+        ("knob in a range", 10.0, Drag, |ui, c| {
+            knob_control_ui_in_range(ui, id(), &c[0], SIZE, PLAIN, 0.0, 10.0, 0.0).rect
+        }),
+        ("outer nested knob", 100.0, Drag, |ui, c| {
+            nested(ui, c, true)
+        }),
+        ("inner nested knob", 100.0, Drag, |ui, c| {
+            nested(ui, c, false)
+        }),
+        ("scrollbar", 10.0, Drag, |ui, c| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(100.0, 8.0), egui::Sense::hover());
+            let steps = ScrollSteps::Continuous;
+            let text = |v: f32| v.to_string();
+            control_pill_scrollbar(ui, id(), rect, &c[0], ScrollAxis::Horizontal, steps, text).rect
+        }),
+        ("free rate", 10.0, Drag, |ui, c| rate(ui, c, false)),
+        ("synced rate", 10.0, Drag, |ui, c| rate(ui, c, true)),
+        ("scrollbar, stepped", 10.0, Drag, |ui, c| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(110.0, 8.0), egui::Sense::hover());
+            let steps = ScrollSteps::Stepped(&LABELS);
+            let axis = ScrollAxis::Horizontal;
+            control_pill_scrollbar(ui, id(), rect, &c[0], axis, steps, |_| String::new()).rect
+        }),
+    ];
+    for (name, max, gesture, draw) in rows {
+        let c = pair(max);
+        assert_widget(name, &c[0], gesture, &mut |ui| draw(ui, &c));
+    }
+}
+
+#[test]
+fn a_strip_knob_draws_the_modulated_value_and_edits_the_set_one() {
+    let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
+    let i = app.add_track(crate::InstrumentKind::TriadicSynth);
+    let track = &app.tracks[i];
+    let control = &track.track.pan_control;
+    assert_widget("strip knob", control, Gesture::Drag, &mut |ui| {
+        let param = crate::parameters::track_pan(track);
+        crate::ui::mixer::strip_param_knob(ui, id(), &param, control, SIZE, None)
+            .response
+            .rect
+    });
+}
+
+#[test]
+fn a_middle_drag_across_a_knob_leaves_its_value_and_its_automation() {
+    let control = &pair(100.0)[0];
+    let ctx = crate::fonts::context();
+    let mut draw = |ui: &mut egui::Ui| knob_control_ui(ui, id(), control, SIZE, PLAIN).rect;
+    let center = frame(&ctx, Vec::new(), &mut draw).1.center();
+    let up = center - egui::vec2(0.0, 20.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: Default::default(),
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(center)],
+        vec![button(center, true)],
+        vec![egui::Event::PointerMoved(up)],
+        vec![button(up, false)],
+    ] {
+        frame(&ctx, events, &mut draw);
+        assert!(!control.is_automation_overridden());
+    }
+    assert_eq!(control.value.get(), 0.0);
+}

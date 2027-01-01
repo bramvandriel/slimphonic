@@ -5,7 +5,7 @@
 //! left or bottom). Either way a double-click resets to the default, like
 //! a knob.
 //!
-//! Every edit goes the way a knob's does (`commit_control_edit`): a drag
+//! Every edit goes the way a knob's does (`param_widget`): a drag
 //! marks the control user-controlled on both edges, each change goes
 //! through `parameters::apply_user_edit`, so automation is latched and the
 //! editor window's param undo sees one gesture from press to release.
@@ -14,7 +14,7 @@
 
 use eframe::egui;
 
-use super::{claim_wheel, commit_control_edit, heard_shown, value_scroll};
+use super::{claim_wheel, drawn, param_widget, value_scroll};
 use crate::effects::EffectControl;
 
 /// The gutter's thickness: the pill's too.
@@ -147,115 +147,114 @@ pub(crate) fn control_pill_scrollbar(
         ScrollSteps::Stepped(labels) => Some(labels.len()),
         ScrollSteps::Continuous => None,
     };
-    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
-    let track = track_length(axis, rect);
-    let before = ctrl.value.get();
-    let mut after = before;
-    let pill = pill_geometry(track, entries, t_of(ctrl, entries, before));
-    // Where the pill is drawn: it is what a press grabs, while the drag moves the set value.
-    let moved = heard_shown(ui, ctrl);
-    let seen = pill_geometry(track, entries, t_of(ctrl, entries, moved));
-    let grab_id = id.with("grab");
+    param_widget(ui, ctrl, |ui, set, moved| {
+        let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
+        let track = track_length(axis, rect);
+        let before = *set;
+        let mut after = before;
+        let pill = pill_geometry(track, entries, t_of(ctrl, entries, before));
+        // Where the pill is drawn: it is what a press grabs, while the drag moves the set value.
+        let seen = pill_geometry(track, entries, t_of(ctrl, entries, moved));
+        let grab_id = id.with("grab");
 
-    let pointer = response.interact_pointer_pos();
-    let pressed_here = response.is_pointer_button_down_on()
-        && ui.input(|i| i.pointer.primary_pressed())
-        && pointer.is_some_and(|p| rect.contains(p));
-    let presses_id = id.with("presses");
-    if let (true, Some(pos)) = (pressed_here, pointer) {
-        // A stepped bar picks the entry under the pointer (what its hover
-        // text names), wherever the press lands. A continuous one drags
-        // its pill from where it was grabbed, or jumps there, centred,
-        // from a press in the gutter.
-        let at = along(axis, rect, pos);
-        let on_pill = entries.is_none() && at >= seen.start && at <= seen.start + seen.length;
-        let grab = if on_pill {
-            at - pill.start
-        } else {
-            pill.length / 2.0
-        };
-        let last: Option<egui::Pos2> =
-            ui.memory(|m| m.data.get_temp::<[egui::Pos2; 2]>(presses_id).map(|p| p[1]));
-        ui.memory_mut(|m| {
-            m.data.insert_temp(grab_id, grab);
-            m.data.insert_temp(presses_id, [last.unwrap_or(pos), pos]);
-        });
-        if !on_pill {
-            after = value_at(ctrl, entries, t_at(track, pill.length, at - grab));
-        }
-    }
-    if response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(pos) = pointer {
-            let grab: f32 = ui
-                .memory(|m| m.data.get_temp(grab_id))
-                .unwrap_or(pill.length / 2.0);
+        let pointer = response.interact_pointer_pos();
+        let pressed_here = response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && pointer.is_some_and(|p| rect.contains(p));
+        let presses_id = id.with("presses");
+        if let (true, Some(pos)) = (pressed_here, pointer) {
+            // A stepped bar picks the entry under the pointer (what its hover
+            // text names), wherever the press lands. A continuous one drags
+            // its pill from where it was grabbed, or jumps there, centred,
+            // from a press in the gutter.
             let at = along(axis, rect, pos);
-            after = value_at(ctrl, entries, t_at(track, pill.length, at - grab));
-        }
-    }
-    if response.hovered() {
-        let scroll = ui.input(|i| {
-            let d = value_scroll(i);
-            d.y + d.x
-        });
-        if scroll != 0.0 {
-            after = match entries {
-                // One entry per wheel event, like the note selector.
-                Some(n) => {
-                    let index = (after - ctrl.min()).round() + scroll.signum();
-                    ctrl.min() + index.clamp(0.0, n.saturating_sub(1) as f32)
-                }
-                None => (after + scroll * WHEEL_SHARE_PER_POINT * (ctrl.max() - ctrl.min()))
-                    .clamp(ctrl.min(), ctrl.max()),
+            let on_pill = entries.is_none() && at >= seen.start && at <= seen.start + seen.length;
+            let grab = if on_pill {
+                at - pill.start
+            } else {
+                pill.length / 2.0
             };
-        }
-        claim_wheel(ui);
-    }
-    // A double-click on one spot resets, like a knob's (a stepped bar's
-    // first click picks the entry under it, the second puts the default
-    // back); two quick clicks at different places are two jumps.
-    if response.double_clicked() {
-        let presses: Option<[egui::Pos2; 2]> = ui.memory(|m| m.data.get_temp(presses_id));
-        if presses.is_some_and(|[a, b]| a.distance(b) <= DOUBLE_CLICK_SLOP) {
-            after = ctrl.default();
-        }
-    }
-    if after != before {
-        response.mark_changed();
-    }
-    commit_control_edit(ctrl, &response, before, after);
-
-    let accent = ui.visuals().selection.bg_fill;
-    let lit = response.hovered() || response.dragged() || response.is_pointer_button_down_on();
-    let pill_color = if lit {
-        accent
-    } else {
-        accent.gamma_multiply(PILL_REST_DIM)
-    };
-    // As a knob: the moved value, but the edited one in the frames of an edit.
-    let drawn = if response.changed() || response.dragged() {
-        ctrl.value.get()
-    } else {
-        moved
-    };
-    let shown = pill_geometry(track, entries, t_of(ctrl, entries, drawn));
-    let rounding = SCROLLBAR_THICKNESS / 2.0;
-    let painter = ui.painter();
-    painter.rect_filled(rect, rounding, GUTTER_FILL);
-    painter.rect_filled(pill_rect(axis, rect, shown), rounding, pill_color);
-
-    if response.hovered() || response.dragged() {
-        // A stepped bar names its current entry, a continuous one its value.
-        let text = match steps {
-            ScrollSteps::Stepped(labels) => {
-                let index = (ctrl.value.get() - ctrl.min()).round().max(0.0) as usize;
-                labels.get(index).copied().unwrap_or("?").to_string()
+            let last: Option<egui::Pos2> =
+                ui.memory(|m| m.data.get_temp::<[egui::Pos2; 2]>(presses_id).map(|p| p[1]));
+            ui.memory_mut(|m| {
+                m.data.insert_temp(grab_id, grab);
+                m.data.insert_temp(presses_id, [last.unwrap_or(pos), pos]);
+            });
+            if !on_pill {
+                after = value_at(ctrl, entries, t_at(track, pill.length, at - grab));
             }
-            ScrollSteps::Continuous => describe(ctrl.value.get()),
+        }
+        if response.dragged_by(egui::PointerButton::Primary) {
+            if let Some(pos) = pointer {
+                let grab: f32 = ui
+                    .memory(|m| m.data.get_temp(grab_id))
+                    .unwrap_or(pill.length / 2.0);
+                let at = along(axis, rect, pos);
+                after = value_at(ctrl, entries, t_at(track, pill.length, at - grab));
+            }
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| {
+                let d = value_scroll(i);
+                d.y + d.x
+            });
+            if scroll != 0.0 {
+                after = match entries {
+                    // One entry per wheel event, like the note selector.
+                    Some(n) => {
+                        let index = (after - ctrl.min()).round() + scroll.signum();
+                        ctrl.min() + index.clamp(0.0, n.saturating_sub(1) as f32)
+                    }
+                    None => (after + scroll * WHEEL_SHARE_PER_POINT * (ctrl.max() - ctrl.min()))
+                        .clamp(ctrl.min(), ctrl.max()),
+                };
+            }
+            claim_wheel(ui);
+        }
+        // A double-click on one spot resets, like a knob's (a stepped bar's
+        // first click picks the entry under it, the second puts the default
+        // back); two quick clicks at different places are two jumps.
+        if response.double_clicked() {
+            let presses: Option<[egui::Pos2; 2]> = ui.memory(|m| m.data.get_temp(presses_id));
+            if presses.is_some_and(|[a, b]| a.distance(b) <= DOUBLE_CLICK_SLOP) {
+                after = ctrl.default();
+            }
+        }
+        if after != before {
+            response.mark_changed();
+        }
+        *set = after;
+
+        let accent = ui.visuals().selection.bg_fill;
+        let lit = response.hovered() || response.dragged() || response.is_pointer_button_down_on();
+        let pill_color = if lit {
+            accent
+        } else {
+            accent.gamma_multiply(PILL_REST_DIM)
         };
-        response = response.on_hover_text(text);
-    }
-    response
+        let shown = pill_geometry(
+            track,
+            entries,
+            t_of(ctrl, entries, drawn(&response, after, moved)),
+        );
+        let rounding = SCROLLBAR_THICKNESS / 2.0;
+        let painter = ui.painter();
+        painter.rect_filled(rect, rounding, GUTTER_FILL);
+        painter.rect_filled(pill_rect(axis, rect, shown), rounding, pill_color);
+
+        if response.hovered() || response.dragged() {
+            // A stepped bar names its current entry, a continuous one its value.
+            let text = match steps {
+                ScrollSteps::Stepped(labels) => {
+                    let index = (after - ctrl.min()).round().max(0.0) as usize;
+                    labels.get(index).copied().unwrap_or("?").to_string()
+                }
+                ScrollSteps::Continuous => describe(after),
+            };
+            response = response.on_hover_text(text);
+        }
+        response
+    })
 }
 
 #[cfg(test)]

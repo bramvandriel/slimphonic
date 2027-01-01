@@ -280,64 +280,14 @@ pub(super) fn stepped_raw_for(value: f32) -> f32 {
 /// Tracks-pane input-gain knob) stays unfilled, `None`, unaffected.
 pub(super) const PLUGIN_KNOB_FILL: Option<egui::Color32> = Some(egui::Color32::BLACK);
 
-/// The stepped-knob dance `knob_control_ui`/`pan_knob_control_ui` both
-/// need for a `KnobFormat::is_stepped` control: the knob itself turns
-/// continuously over `[min, max + 1)` (its raw position kept per widget
-/// in `ui.memory`, never rounded, so a drag glides instead of
-/// restarting from a snapped value every frame -- see
-/// `StyleGuideAndTips.md` section 4), and the control receives that raw
-/// position rounded down, so every step is equally easy to reach. The
-/// raw position is re-seeded mid-step from the control whenever the two
-/// disagree (a project load, automation, the plugin's own GUI), which
-/// can't happen mid-drag since the control then holds this knob's own
-/// last write. Returns the response with the control's value before and
-/// its stepped value after the knob, for `commit_control_edit`. `draw`'s only job is to paint the knob and update `raw`
-/// (drag/scroll/double-click/typed entry) via whichever of `knob_ui`/
-/// `pan_knob_ui` the caller wants -- pulled out so every caller gets the
-/// floor-to-a-whole-step guarantee once, rather than needing its own
-/// copy. Missing it silently let a stepped control drift to a
-/// fractional value that still *displayed* as a whole number
-/// (`KnobFormat::Steps::display` floors for display) -- TriadicSynth's
-/// own Coarse knob, once it became centered/bipolar and so started
-/// calling `pan_knob_ui` directly with no such dance at all, reported
-/// live as slow beating between two "identically tuned" oscillators
-/// that, underneath, no longer actually agreed to the same fraction of
-/// a semitone.
-fn stepped_knob_control(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    control: &effects::EffectControl,
-    draw: impl FnOnce(&mut egui::Ui, &mut f32, f32, f32) -> egui::Response,
-) -> (egui::Response, f32, f32) {
-    let current = control.value.get();
-    let (resp, value) = stepped_knob_value(ui, id, current, control.min(), control.max(), draw);
-    (resp, current, value)
-}
-
-/// The value a parameter knob draws: the moved one while a lane or the plugin's own modulation
-/// moves the control (`EffectControl::shown_value`). The knob keeps repainting meanwhile, so every
-/// panel with one animates without asking. Edits start from the base `value`.
-pub(crate) fn heard_shown(ui: &egui::Ui, control: &effects::EffectControl) -> f32 {
-    if control.is_adjusted() || control.motion_value().is_some() {
-        crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
-    }
-    control.shown_value()
-}
-
-/// `face` with its shown value on the stepped knob's raw scale, which is what the knob draws.
-fn stepped_face(face: KnobFace, control: &effects::EffectControl) -> KnobFace {
-    KnobFace {
-        shown: face
-            .shown
-            .map(|v| stepped_raw_for(stepped_value(v, control.min(), control.max()))),
-        ..face
-    }
-}
-
-/// [`stepped_knob_control`] over a plain value: the knob's raw position
-/// lives in `ui.memory` under `id`, and the whole step it is on comes
-/// back with the response. For a stepped knob that is not bound to an
-/// `EffectControl` (`rate_control`).
+/// A stepped knob: it turns continuously over `[min, max + 1)`, its raw
+/// position kept per widget in `ui.memory` under `id` and never rounded, so a
+/// drag glides (`StyleGuideAndTips.md` section 4), and the whole step it is on
+/// (`current` rounded down) comes back with the response, so every step is
+/// equally easy to reach and a value never drifts to a fraction that still
+/// reads as a whole number. The raw position is re-seeded mid-step whenever it
+/// disagrees with `current` (a project load, automation, the plugin's GUI).
+/// `draw` paints the knob and updates `raw`.
 pub(super) fn stepped_knob_value(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -359,35 +309,6 @@ pub(super) fn stepped_knob_value(
     raw = raw.clamp(min, top);
     ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
     (resp, stepped_value(raw, min, max))
-}
-
-/// Lands a widget's edit of `control` (`before` is the value the widget
-/// read, `after` what it holds now): a drag's start marks it
-/// user-controlled, an edit goes through `parameters::apply_user_edit`
-/// (latch, then write, then touch), and a drag's end releases it. Without
-/// an edit, a differing `after` (a stepped knob flooring a fractional
-/// value) is written plainly, with no latch; an equal one isn't written,
-/// so an idle widget can't put back a value automation replaced since
-/// the widget read it.
-pub(crate) fn commit_control_edit(
-    control: &effects::EffectControl,
-    resp: &egui::Response,
-    before: f32,
-    after: f32,
-) {
-    // The primary button only: a middle drag pans what is under the widget.
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        control.set_user_controlled(true);
-    }
-    if resp.changed() {
-        parameters::apply_user_edit(control, after);
-    } else if after != before {
-        control.value.set(after);
-    }
-    // Any button's release ends egui's drag, so this asks the flag, not the button.
-    if resp.drag_stopped() && control.is_user_controlled() {
-        control.set_user_controlled(false);
-    }
 }
 
 /// Declares the travel a knob drawn with `format` gives `control`, so
@@ -541,48 +462,58 @@ fn control_knob(
     let ring_accent = Some(ui.visuals().selection.bg_fill);
     let face = KnobFace {
         value_in_centre,
-        shown: Some(heard_shown(ui, control)),
         ..KnobFace::parameter(ring_accent)
     };
+    let span = (control.min(), control.max(), control.default());
+    let resp = face_knob(ui, id, control, size, format, popups, face, span);
+    draw_link_marker(ui, &resp, control, ring_accent);
+    resp
+}
+
+/// The one parameter knob: `face` over `(min, max, default)`, the automation glow beneath it.
+#[allow(clippy::too_many_arguments)]
+fn face_knob(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    popups: KnobPopups,
+    face: KnobFace,
+    (min, max, default): (f32, f32, f32),
+) -> egui::Response {
     declare_knob_taper(control, format);
     let glow = GlowSlot::reserve(ui);
-    let (resp, before, after) = if format.is_stepped() {
-        let face = stepped_face(face, control);
-        stepped_knob_control(ui, id, control, |ui, raw, min, top| {
-            knob_ui_with_popups(
-                ui,
-                id,
-                raw,
-                min,
-                top,
-                size,
-                stepped_raw_for(control.default()),
-                format,
-                face,
-                popups,
-            )
-        })
-    } else {
-        let before = control.value.get();
-        let mut v = before;
+    let resp = param_widget(ui, control, |ui, set, shown| {
+        if format.is_stepped() {
+            let raw_shown = stepped_raw_for(stepped_value(shown, min, max));
+            let face = KnobFace {
+                shown: Some(raw_shown),
+                ..face
+            };
+            let (resp, value) = stepped_knob_value(ui, id, *set, min, max, |ui, raw, min, top| {
+                let default = stepped_raw_for(default);
+                knob_ui_with_popups(ui, id, raw, min, top, size, default, format, face, popups)
+            });
+            *set = value;
+            return resp;
+        }
+        let face = KnobFace {
+            shown: Some(shown.clamp(min, max)),
+            ..face
+        };
+        let start = set.clamp(min, max);
+        let mut v = start;
+        let default = default.clamp(min, max);
         let resp = knob_ui_with_popups(
-            ui,
-            id,
-            &mut v,
-            control.min(),
-            control.max(),
-            size,
-            control.default(),
-            format,
-            face,
-            popups,
+            ui, id, &mut v, min, max, size, default, format, face, popups,
         );
-        (resp, before, v)
-    };
-    // A manual edit wins over automation for the rest of the pass; both
-    // drag edges latch too, so a drag held across a loop wrap still owns
-    // the new pass.
-    commit_control_edit(control, &resp, before, after);
+        // A value only clamped into the span, not edited, is never written back.
+        if resp.changed() || v != start {
+            *set = v;
+        }
+        resp
+    });
     glow.fill(
         ui,
         control,
@@ -590,7 +521,6 @@ fn control_knob(
         resp.rect.width() / 2.0,
         &resp,
     );
-    draw_link_marker(ui, &resp, control, ring_accent);
     resp
 }
 
@@ -632,41 +562,13 @@ pub(crate) fn knob_control_ui_in_range(
     max: f32,
     default: f32,
 ) -> egui::Response {
-    let ring_accent = Some(ui.visuals().selection.bg_fill);
-    declare_knob_taper(control, format);
-    let glow = GlowSlot::reserve(ui);
-    let before = control.value.get().clamp(min, max);
-    let mut v = before;
-    let resp = knob_ui_face(
-        ui,
-        id,
-        &mut v,
-        min,
-        max,
-        size,
-        default.clamp(min, max),
-        format,
-        KnobFace {
-            shown: Some(heard_shown(ui, control).clamp(min, max)),
-            ..KnobFace::parameter(ring_accent)
-        },
-    );
-    commit_control_edit(control, &resp, before, v);
-    glow.fill(
-        ui,
-        control,
-        resp.rect.center(),
-        resp.rect.width() / 2.0,
-        &resp,
-    );
-    resp
+    let face = KnobFace::parameter(Some(ui.visuals().selection.bg_fill));
+    let span = (min, max, default);
+    face_knob(ui, id, control, size, format, KnobPopups::Below, face, span)
 }
 
-/// `knob_control_ui`, but for a bipolar (pan-like) `EffectControl` —
-/// `pan_knob_ui`'s centered-arc geometry, otherwise identical (accent
-/// read the same way off the ambient `plugin_visuals` scope, same
-/// touch/drag-wins-over-automation tracking, same `stepped_knob_
-/// control` floor-to-a-whole-step guarantee for a stepped format).
+/// `knob_control_ui`, but for a bipolar (pan-like) `EffectControl`:
+/// `pan_knob_ui`'s centered-arc geometry.
 pub(crate) fn pan_knob_control_ui(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -676,42 +578,10 @@ pub(crate) fn pan_knob_control_ui(
 ) -> egui::Response {
     let face = KnobFace {
         centered: true,
-        shown: Some(heard_shown(ui, control)),
         ..KnobFace::parameter(Some(ui.visuals().selection.bg_fill))
     };
-    declare_knob_taper(control, format);
-    let glow = GlowSlot::reserve(ui);
-    let (resp, before, after) = if format.is_stepped() {
-        let face = stepped_face(face, control);
-        stepped_knob_control(ui, id, control, |ui, raw, min, top| {
-            let default = stepped_raw_for(control.default());
-            knob_ui_face(ui, id, raw, min, top, size, default, format, face)
-        })
-    } else {
-        let before = control.value.get();
-        let mut v = before;
-        let resp = knob_ui_face(
-            ui,
-            id,
-            &mut v,
-            control.min(),
-            control.max(),
-            size,
-            control.default(),
-            format,
-            face,
-        );
-        (resp, before, v)
-    };
-    commit_control_edit(control, &resp, before, after);
-    glow.fill(
-        ui,
-        control,
-        resp.rect.center(),
-        resp.rect.width() / 2.0,
-        &resp,
-    );
-    resp
+    let span = (control.min(), control.max(), control.default());
+    face_knob(ui, id, control, size, format, KnobPopups::Below, face, span)
 }
 
 #[cfg(test)]
@@ -2276,12 +2146,10 @@ fn knob_at_rect(
 
     // The painted rotation reflects the drag position `t`, so the pointer/
     // arc angle matches what dragging there felt like.
-    let editing_now = response.changed() || response.dragged();
-    let drawn = match face.shown {
-        Some(shown) if !editing_now => shown,
-        _ => *value,
-    };
-    let t = knob_t(drawn, min, max, format);
+    let seen = face
+        .shown
+        .map_or(*value, |shown| drawn(&response, *value, shown));
+    let t = knob_t(seen, min, max, format);
     let start_angle = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
 
@@ -2357,7 +2225,7 @@ fn knob_at_rect(
         painter.text(
             center,
             egui::Align2::CENTER_CENTER,
-            format.display(drawn),
+            format.display(seen),
             crate::fonts::small_font(),
             centre_value_color(ui, &response),
         );
@@ -2673,45 +2541,49 @@ pub(super) fn nested_knob_control(
         };
         declare_knob_taper(outer_control, KnobFormat::SecondsFromMs);
         declare_knob_taper(inner_control, percent_of_control(inner_control));
-        let outer_before = outer_control.value.get();
-        let inner_before = inner_control.value.get();
-        let mut outer_v = outer_before;
-        let inner_start = mirror(inner_before);
-        let mut inner_v = inner_start;
-        let (outer_resp, inner_resp) = nested_knob_ui_shown(
-            ui,
-            egui::Id::new(outer_salt),
-            &mut outer_v,
-            outer_control.min(),
-            outer_control.max(),
-            KnobSize::L,
-            outer_control.default(),
-            KnobFormat::SecondsFromMs,
-            egui::Id::new(inner_salt),
-            &mut inner_v,
-            inner_control.min(),
-            inner_control.max(),
-            inner_size,
-            inner_control.default(),
-            percent_of_control(inner_control),
-            ui.visuals().selection.bg_fill,
-            true,
-            (
-                Some(heard_shown(ui, outer_control)),
-                Some(mirror(heard_shown(ui, inner_control))),
-            ),
-        );
-        // Before `on_hover_text` consumes each response.
-        commit_control_edit(outer_control, &outer_resp, outer_before, outer_v);
-        // Untouched, the inner value isn't mirrored back: the round trip
-        // isn't exact in floating point.
-        let inner_after = if inner_v == inner_start {
-            inner_before
-        } else {
-            mirror(inner_v)
-        };
-        commit_control_edit(inner_control, &inner_resp, inner_before, inner_after);
-        outer_resp.on_hover_text(full_name(outer_label).unwrap_or(outer_label));
+        let mut outer_resp = None;
+        let inner_resp = param_widget(ui, inner_control, |ui, inner_set, inner_shown| {
+            let mut resp = None;
+            outer_resp = Some(param_widget(
+                ui,
+                outer_control,
+                |ui, outer_set, outer_shown| {
+                    let start = mirror(*inner_set);
+                    let mut inner_v = start;
+                    let (outer, inner) = nested_knob_ui_shown(
+                        ui,
+                        egui::Id::new(outer_salt),
+                        outer_set,
+                        outer_control.min(),
+                        outer_control.max(),
+                        KnobSize::L,
+                        outer_control.default(),
+                        KnobFormat::SecondsFromMs,
+                        egui::Id::new(inner_salt),
+                        &mut inner_v,
+                        inner_control.min(),
+                        inner_control.max(),
+                        inner_size,
+                        inner_control.default(),
+                        percent_of_control(inner_control),
+                        ui.visuals().selection.bg_fill,
+                        true,
+                        (Some(outer_shown), Some(mirror(inner_shown))),
+                    );
+                    // Untouched, the inner value isn't mirrored back: the round trip
+                    // isn't exact in floating point.
+                    if inner_v != start {
+                        *inner_set = mirror(inner_v);
+                    }
+                    resp = Some(inner);
+                    outer
+                },
+            ));
+            resp.expect("drawn")
+        });
+        if let Some(outer_resp) = outer_resp {
+            outer_resp.on_hover_text(full_name(outer_label).unwrap_or(outer_label));
+        }
         inner_resp.on_hover_text(inner_label);
     });
 }

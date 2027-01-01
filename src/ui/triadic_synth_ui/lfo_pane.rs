@@ -9,10 +9,7 @@
 //! to the middle of its Osc pane ([`ropes`]), display only.
 
 use super::*;
-use crate::ui::widgets::{
-    commit_control_edit, declare_knob_taper, draw_link_marker, dropdown, heard_rate_state,
-    rate_control_shown, toggle_pill, DropdownOpts, RateSpec, RateState,
-};
+use crate::ui::widgets::{dropdown, param_rate_control, toggle_pill, DropdownOpts, ParamRateLook};
 
 /// The shape pills, by the plugin's Shape values (`lfo::LfoShape::OSC_ROW`:
 /// Triangle, Saw, Square, smooth noise).
@@ -200,8 +197,8 @@ fn clock_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     });
 }
 
-/// The rate knob without a value line: Hz while free, the division while synced, through the one
-/// `rate_control` the Delay and the LFO-macher use (its value shows while dragged or hovered).
+/// The rate knob without a value line: Hz while free, the division while synced, through the
+/// Delay's `param_rate_control` (its value shows while dragged or hovered).
 fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     let (Some(rate), Some(division), Some(sync)) = (
         find(c, "Osc LFO Rate"),
@@ -211,55 +208,18 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
         return;
     };
     let synced = sync.value.get() >= 0.5;
-    let hz = KnobFormat::Raw {
-        decimals: 2,
-        suffix: " Hz",
-    };
-    let spec = RateSpec {
+    let look = ParamRateLook {
         labels: &DIVISION_LABELS,
-        division_default: division.default() as usize,
-        free_min: rate.min(),
-        free_max: rate.max(),
-        free_default: rate.default(),
-        free_format: hz,
+        free_format: KnobFormat::Raw {
+            decimals: 2,
+            suffix: " Hz",
+        },
         free_readout: |hz| format!("{hz:.2} Hz"),
         size: KnobSize::M,
         column_width: KnobSize::M.px(),
         readout: false,
-        parameter: true,
     };
-    let before = RateState {
-        synced,
-        division: division.value.get() as usize,
-        free: rate.value.get(),
-    };
-    let active = if synced {
-        (division, KnobFormat::StepLabels(&DIVISION_LABELS))
-    } else {
-        (rate, hz)
-    };
-    declare_knob_taper(active.0, active.1);
-    let shown = heard_rate_state(ui, synced, division, rate);
-    let out = rate_control_shown(
-        ui,
-        egui::Id::new((salt, "lfo_rate")),
-        "",
-        before,
-        Some(shown),
-        &spec,
-    );
-    let (control, was, now) = if synced {
-        (division, division.value.get(), out.state.division as f32)
-    } else {
-        (rate, before.free, out.state.free)
-    };
-    commit_control_edit(control, &out.response, was, now);
-    draw_link_marker(
-        ui,
-        &out.response,
-        control,
-        Some(ui.visuals().selection.bg_fill),
-    );
+    param_rate_control(ui, (salt, "lfo_rate"), "", rate, division, synced, &look);
 }
 
 /// One target row, `width` wide: the oscillator's name at the left, the

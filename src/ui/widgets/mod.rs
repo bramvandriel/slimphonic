@@ -46,8 +46,6 @@ mod filter_field_tests;
 mod form_row;
 #[cfg(test)]
 mod glow_tests;
-#[cfg(test)]
-mod heard_knob_tests;
 mod icon_label;
 mod knob;
 #[cfg(test)]
@@ -72,6 +70,9 @@ mod panes;
 #[cfg(test)]
 mod panes_fold_tests;
 mod param_curve;
+mod param_widget;
+#[cfg(test)]
+pub(crate) mod param_widget_tests;
 mod piano_keys;
 mod pill_scrollbar;
 mod popups;
@@ -120,6 +121,7 @@ pub(crate) use note_selector::*;
 pub(crate) use note_strip::{paint_note_strip, NoteStrip, NARROWEST, NOTE_STRIP_HEIGHT};
 pub(crate) use panes::*;
 pub(crate) use param_curve::*;
+pub(crate) use param_widget::*;
 pub(crate) use piano_keys::*;
 pub(crate) use pill_scrollbar::*;
 pub(crate) use popups::*;

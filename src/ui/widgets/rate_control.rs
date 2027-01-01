@@ -58,26 +58,6 @@ pub(crate) fn rate_control(
     rate_control_shown(ui, id, label, state, None, spec)
 }
 
-/// The rate a parameter-backed control draws: the heard division while synced, the heard free
-/// value while not (`heard_shown`, which keeps the knob repainting while a lane moves it).
-pub(crate) fn heard_rate_state(
-    ui: &egui::Ui,
-    synced: bool,
-    division: &effects::EffectControl,
-    free: &effects::EffectControl,
-) -> RateState {
-    let (division_now, free_now) = if synced {
-        (heard_shown(ui, division), free.value.get())
-    } else {
-        (division.value.get(), heard_shown(ui, free))
-    };
-    RateState {
-        synced,
-        division: division_now.max(0.0) as usize,
-        free: free_now,
-    }
-}
-
 /// A knob stepping through `labels` (a note division, a grid division): value in, value out,
 /// its raw position kept in `ui.memory` under `id` so a drag glides (lesson 4 of
 /// `docs/ui-lessons.md`). The state gets whole steps, the labels show on hover and drag.
@@ -108,14 +88,14 @@ pub(crate) fn division_knob(
     (response, division as usize)
 }
 
-/// `rate_control` drawing `shown` (a heard state, `heard_rate_state`) instead of `state`;
-/// edits still start from `state`.
-pub(crate) fn rate_control_shown(
+/// `rate_control` drawing `shown`, the mode's value as a parameter shows it, instead of
+/// `state`'s; edits still start from `state`.
+fn rate_control_shown(
     ui: &mut egui::Ui,
     id: egui::Id,
     label: &str,
     state: RateState,
-    shown: Option<RateState>,
+    shown: Option<f32>,
     spec: &RateSpec,
 ) -> RateOutput {
     knob_column(ui, label, spec.column_width, |ui| {
@@ -128,8 +108,9 @@ pub(crate) fn rate_control_shown(
         let mut out = state;
         let response = if state.synced {
             let last = spec.labels.len().saturating_sub(1);
+            let shown = shown.map(|v| (v.max(0.0) as usize).min(last));
             let face = KnobFace {
-                shown: shown.map(|s| stepped_raw_for(s.division.min(last) as f32)),
+                shown: shown.map(|d| stepped_raw_for(d as f32)),
                 ..face
             };
             let (response, division) = division_knob(
@@ -143,21 +124,17 @@ pub(crate) fn rate_control_shown(
             );
             out.division = division;
             // The readout follows the knob: the heard division unless the knob is being edited.
-            let read = match shown {
-                Some(s) if !response.changed() && !response.dragged() => s.division,
-                _ => out.division,
-            };
-            let read = read.min(spec.labels.len().saturating_sub(1));
+            let read = shown.map_or(out.division, |d| {
+                drawn(&response, out.division as f32, d as f32) as usize
+            });
+            let read = read.min(last);
             if spec.readout {
                 ui.label(egui::RichText::new(spec.labels[read]).small());
             }
             response
         } else {
             let mut free = state.free;
-            let face = KnobFace {
-                shown: shown.map(|s| s.free),
-                ..face
-            };
+            let face = KnobFace { shown, ..face };
             let response = knob_ui_face(
                 ui,
                 id,
@@ -170,10 +147,7 @@ pub(crate) fn rate_control_shown(
                 face,
             );
             out.free = free;
-            let read = match shown {
-                Some(s) if !response.changed() && !response.dragged() => s.free,
-                _ => out.free,
-            };
+            let read = shown.map_or(out.free, |v| drawn(&response, out.free, v));
             if spec.readout {
                 ui.label(egui::RichText::new((spec.free_readout)(read)).small());
             }
@@ -296,38 +270,30 @@ pub(crate) fn param_rate_control(
         readout: look.readout,
         parameter: true,
     };
-    let before = RateState {
-        synced,
-        division: division_control.value.get() as usize,
-        free: free_control.value.get(),
-    };
-    let active = if synced {
+    let (control, format) = if synced {
         (division_control, KnobFormat::StepLabels(look.labels))
     } else {
         (free_control, look.free_format)
     };
-    declare_knob_taper(active.0, active.1);
-    let shown = heard_rate_state(ui, synced, division_control, free_control);
-    let out = rate_control_shown(ui, egui::Id::new(salt), label, before, Some(shown), &spec);
-    let (control, was, now) = if synced {
-        // The control's own value, not `before.division`: a fractional one (a project load) is
-        // floored and written back plainly.
-        (
-            division_control,
-            division_control.value.get(),
-            out.state.division as f32,
-        )
-    } else {
-        (free_control, before.free, out.state.free)
-    };
-    commit_control_edit(control, &out.response, was, now);
-    draw_link_marker(
-        ui,
-        &out.response,
-        control,
-        Some(ui.visuals().selection.bg_fill),
-    );
-    out.response
+    declare_knob_taper(control, format);
+    let response = param_widget(ui, control, |ui, set, shown| {
+        // The mode's knob reads only its own field.
+        let state = RateState {
+            synced,
+            division: *set as usize,
+            free: *set,
+        };
+        let out = rate_control_shown(ui, egui::Id::new(salt), label, state, Some(shown), &spec);
+        // A fractional division (a project load) comes back floored.
+        *set = if synced {
+            out.state.division as f32
+        } else {
+            out.state.free
+        };
+        out.response
+    });
+    draw_link_marker(ui, &response, control, Some(ui.visuals().selection.bg_fill));
+    response
 }
 
 #[cfg(test)]
