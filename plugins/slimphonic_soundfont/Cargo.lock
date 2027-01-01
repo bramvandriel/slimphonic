@@ -250,6 +250,7 @@ name = "region_loader"
 version = "0.1.0"
 dependencies = [
  "audio_decode",
+ "clap_abi",
  "clap_plugin_support",
  "region_engine",
  "rt_handoff",

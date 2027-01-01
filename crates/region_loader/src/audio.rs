@@ -132,9 +132,8 @@ impl AudioSide {
     }
 
     /// A MIDI message that is no note. True for CC 121: the wheel and the pressure are
-    /// back, and the caller gives back what stands for the controllers of [`take_moved`].
-    ///
-    /// [`take_moved`]: AudioSide::take_moved
+    /// back, and the caller gives back what stands for the controllers
+    /// ([`AudioSide::restore_moved`]).
     fn midi(&mut self, data: [u8; 3]) -> bool {
         let [status, a, b] = data;
         let (a, b) = (a & 0x7F, b & 0x7F);
@@ -175,9 +174,14 @@ impl AudioSide {
         false
     }
 
-    /// The controllers MIDI has moved, one bit each; they count as not moved from now on.
-    pub fn take_moved(&mut self) -> u128 {
-        std::mem::take(&mut self.midi_moved)
+    /// Gives the controllers MIDI has moved what `value` says stands for each; they count as
+    /// not moved from now on.
+    pub fn restore_moved(&mut self, mut value: impl FnMut(u16) -> f32) {
+        let moved = std::mem::take(&mut self.midi_moved);
+        for cc in (0..128u16).filter(|cc| moved & (1 << cc) != 0) {
+            let value = value(cc);
+            self.controller(cc, value);
+        }
     }
 
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {

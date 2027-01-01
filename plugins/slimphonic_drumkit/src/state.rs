@@ -137,6 +137,7 @@ unsafe fn read_state(stream: *const ClapIStream, host: *const ClapHost) -> Optio
 }
 
 /// The `.sfz` is parsed here, so names and missing files are known at once; the sounds follow.
+/// A state asking for what plays already loads nothing.
 pub(crate) unsafe extern "C" fn state_load(
     plugin: *const ClapPlugin,
     stream: *const ClapIStream,
@@ -150,14 +151,15 @@ pub(crate) unsafe extern "C" fn state_load(
         };
         apply_f64_values(shared, &state.params);
         let mut kit = shared.kit();
-        kit.sfz = state.sfz;
-        kit.known = state.known;
-        kit.pads = vec![Pad::default(); MAX_PADS];
-        // As saved: a pad without a key stays without.
-        for (slot, pad) in kit.pads.iter_mut().zip(state.pads) {
-            *slot = pad;
+        if kit.restore(state.sfz, state.pads) {
+            kit.index();
+            drop(kit);
+            note_names_changed(plugin);
+        } else {
+            kit.known = state.known;
+            kit.read();
+            changed(plugin, kit);
         }
-        changed(plugin, kit);
         true
     })
 }

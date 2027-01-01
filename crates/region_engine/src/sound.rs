@@ -156,6 +156,11 @@ impl Playback {
         self
     }
 
+    /// Lets go of the loop under `head`: it runs on to the end.
+    pub(crate) fn leave(&mut self, head: &mut Playhead) {
+        (self.looped, head.looping) = (None, false);
+    }
+
     /// A `head` put before the region's start plays from there, not silence.
     pub(crate) fn reach_back(&mut self, head: &Playhead) {
         self.start = self.start.min(head.position as i64);

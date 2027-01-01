@@ -14,7 +14,7 @@ use crate::filter::{moved, moved_band, VoiceFilter};
 use crate::lfo::{LfoState, MAX_LFOS};
 use crate::routes::{Live, Sources, Sums, NOTE_SOURCES};
 use crate::SFZ_OFF_SHAPE;
-use crate::{Eg, Filter, LoopMode, OffMode, Part, Playback, Playhead, Region, SoundData};
+use crate::{Eg, Filter, OffMode, Part, Playback, Playhead, Region, SoundData};
 use crate::{Start, Target};
 
 /// Frames per envelope step.
@@ -109,7 +109,6 @@ pub(crate) struct Voice {
     pub origin: Origin,
     /// Until the note-off, whatever the pedals do after it.
     pub key_down: bool,
-    pub one_shot: bool,
     sound: u32,
     playback: Playback,
     head: Playhead,
@@ -172,15 +171,13 @@ pub(crate) struct Voice {
     pub done: bool,
 }
 
-/// The kernel over `x`, `t` of the way from row `a` to row `b`; four sums side
-/// by side, so that it vectorises.
+/// The kernel's weights over `x`; four sums side by side, so that it vectorises.
 #[inline]
-fn convolve(x: &[f32], a: &[f32], b: &[f32], t: f32) -> f32 {
+fn convolve(x: &[f32], weights: &[f32; TAPS]) -> f32 {
     let mut sum = [0.0f32; 4];
-    let rows = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
-    for (x, (a, b)) in x.as_chunks::<4>().0.iter().zip(rows) {
+    for (x, w) in x.as_chunks::<4>().0.iter().zip(weights.as_chunks::<4>().0) {
         for k in 0..4 {
-            sum[k] += x[k] * (a[k] + (b[k] - a[k]) * t);
+            sum[k] += x[k] * w[k];
         }
     }
     sum[0] + sum[1] + sum[2] + sum[3]
@@ -415,8 +412,6 @@ impl Voice {
             age: birth.age,
             origin,
             key_down: origin == Origin::Note,
-            one_shot: part.run
-                || (part.envelope.is_none() && region.sound.loop_mode == LoopMode::OneShot),
             sound: region.sound.index,
             playback,
             head,
@@ -597,6 +592,11 @@ impl Voice {
         secs
     }
 
+    /// Without its loop from here on.
+    pub fn play_once(&mut self) {
+        self.playback.leave(&mut self.head);
+    }
+
     pub fn express(&mut self, kind: Kind, value: f64) {
         self.expressions.set(kind, value);
     }
@@ -750,6 +750,8 @@ impl Voice {
             );
             // By the cell's ratio, so that a cut block picks the same kernel.
             let table = tables.pick((1.0 / bounded(self.cell_ratio * tune)) as f32);
+            // The full-band kernel on a whole frame gives that frame.
+            let full_band = bounded(self.cell_ratio * tune) <= 1.0;
             let base = self.head.position.floor();
             let mut played = 0;
             while played < n && !self.done {
@@ -759,12 +761,19 @@ impl Voice {
                 }
                 let whole = self.head.position.floor();
                 let k = (whole - base) as usize;
-                let (a, b, t) = table.weights(self.head.position - whole);
-                let mut l = convolve(&source_l[k..k + TAPS], a, b, t);
-                let mut r = if stereo {
-                    convolve(&source_r[k..k + TAPS], a, b, t)
+                let between = self.head.position - whole;
+                let (mut l, mut r) = if full_band && between == 0.0 {
+                    let l = source_l[k + BEFORE];
+                    (l, if stereo { source_r[k + BEFORE] } else { l })
                 } else {
-                    l
+                    let (a, b, t) = table.weights(between);
+                    let weights = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+                    let l = convolve(&source_l[k..k + TAPS], &weights);
+                    let r = match stereo {
+                        true => convolve(&source_r[k..k + TAPS], &weights),
+                        false => l,
+                    };
+                    (l, r)
                 };
                 for filter in self.filters.iter_mut().flatten() {
                     (l, r) = filter.process(l, r, stereo);

@@ -297,6 +297,14 @@ fn a_note_expression_reaches_only_the_voices_it_addresses() {
     // Both voices on the left, only the first on the right.
     assert!((left[1999] - 2.0 * right[1999]).abs() < 1e-4);
     assert!(right[1999] > 0.1);
+    // Without an id only the key's newest note: the hit still ringing keeps its pan.
+    let mut e = engine(vec![looped(1000, |_| {})], flat(0.5));
+    on(&mut e, 0, 60, -1);
+    on(&mut e, 10, 60, -1);
+    e.express(10, Some(60), -1, Kind::Pan, 0.0);
+    let (left, right) = render(&mut e, 2000);
+    assert!((left[1999] - 2.0 * right[1999]).abs() < 1e-4);
+    assert!(right[1999] > 0.1);
 }
 
 #[test]
@@ -1720,6 +1728,22 @@ fn a_parts_run_and_envelope_say_what_a_note_off_and_a_loop_do() {
     off(&mut e, 100, 60, 1);
     render(&mut e, 200);
     assert_eq!(live(&e).len(), 2);
+    // The note-off goes by what the part says then: a hit born in Run stops, one born with an
+    // envelope rings to the end of its sound.
+    for (born, then, rings) in [(run, own, false), (own, run, true)] {
+        let mut e = parts(1, mono(vec![0.5; 4_800]), |r| {
+            r.sound.loop_mode = LoopMode::Continuous;
+        });
+        e.set_part(0, born);
+        on(&mut e, 0, 60, 1);
+        render(&mut e, 100);
+        e.set_part(0, then);
+        off(&mut e, 900, 60, 1);
+        render(&mut e, 4_000);
+        assert_eq!(!e.silent(), rings, "born in Run: {}", born.run);
+        render(&mut e, 20_000);
+        assert!(e.silent(), "no loop goes on for ever");
+    }
 }
 
 #[test]

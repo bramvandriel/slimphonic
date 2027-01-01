@@ -3,6 +3,7 @@
 //! and the one it replaced comes back to be freed on such a thread.
 
 use crate::load::{self, Cache, Description, Progress, Request};
+use clap_abi::ClapHost;
 use region_engine::{Engine, Region};
 use rt_handoff::Mailbox;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -145,14 +146,36 @@ impl Loader {
         self.wake.store(true, Ordering::Release);
     }
 
-    /// Frees the engine the audio thread handed back, off the main thread.
+    /// Frees the engine the audio thread handed back since the last call, off the main thread.
     pub fn free(self: &Arc<Self>) {
+        if !self.wake.swap(false, Ordering::AcqRel) {
+            return;
+        }
         let loader = self.clone();
         if self
             .spawn(move || loader.install.collect_retired())
             .is_err()
         {
             self.install.collect_retired();
+        }
+    }
+
+    /// A `done` for [`Loader::start`] in a plugin: asks `host` (null: none) for a block and a
+    /// callback.
+    ///
+    /// # Safety
+    /// The plugin's `destroy` joins the loader, so the host still has the plugin.
+    pub unsafe fn wake_host(host: *const ClapHost) -> impl FnOnce() + Send + 'static {
+        let host = host as usize;
+        move || {
+            let host = host as *const ClapHost;
+            // SAFETY: as the caller promised.
+            unsafe {
+                if !host.is_null() {
+                    ((*host).request_process)(host);
+                }
+                clap_plugin_support::request_callback(host);
+            }
         }
     }
 

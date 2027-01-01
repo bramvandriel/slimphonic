@@ -109,12 +109,20 @@ fn ready(plugin: &TestPlugin) {
     plugin.restart();
 }
 
-/// A kit whose first pad plays `samples`.
-fn playing(samples: Vec<i16>) -> TestPlugin {
+/// A kit whose first pad plays `samples`, which its first block takes: the bus stands as it
+/// was activated.
+fn loaded(samples: Vec<i16>) -> TestPlugin {
     let dir = folder(&[("a.wav", samples)]);
     let plugin = new();
     file(&plugin, 0, &dir.join("a.wav"));
-    ready(&plugin);
+    wait(&plugin);
+    plugin
+}
+
+/// [`loaded`], and the bus at rest on whatever the test sets next.
+fn playing(samples: Vec<i16>) -> TestPlugin {
+    let plugin = loaded(samples);
+    plugin.restart();
     plugin
 }
 
@@ -452,6 +460,7 @@ fn tune_and_a_notes_expressions_move_the_hit() {
     }
     let pan = CLAP_NOTE_EXPRESSION_PAN;
     let events = [(0, On(0, KEY, 1.0)), (0, Expression(0, KEY, pan, 1.0))];
+    plugin.reset();
     assert!(
         peak(&render(&plugin, &events, 8)[1_024..]) < 1e-3,
         "hard right"
@@ -533,6 +542,12 @@ fn a_state_brings_the_kit_back_and_keeps_what_is_missing() {
     ready(&again);
     assert_eq!(again.get_value(SLOTS_PER_PAD + SLOT_VOLUME_DB), Some(-9.0));
     assert_eq!(again.save(), Some(state.clone()));
+    // The same kit again loads nothing once nothing is missing.
+    let whole = playing(flat(0.5));
+    let same = whole.save().expect("state");
+    assert!(whole.load(&same));
+    let shared = unsafe { Plugin::shared_of(whole.ptr()) };
+    assert!(!shared.loader.loading() && !shared.loader.has_offer());
     assert!(peak(&render(&again, &[(0, On(0, 36, 1.0))], 4)) > 0.1);
 
     let moved = dir.join("moved.sfz");
@@ -674,7 +689,10 @@ fn hash_bits(samples: &[f32]) -> u64 {
 /// to exactly these bits: the event walk moved no event to another frame or order.
 #[test]
 fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
-    let plugin = playing(noise());
+    let plugin = loaded(noise());
+    // A block before the events, so Glue glides from where it stands.
+    plugin.process(None, &mut [0.0; 256], &mut [0.0; 256], &[]);
+    plugin.on_main_thread();
     let blocks = [
         vec![
             Param(0, SLOT_VOLUME_DB, -3.0),
@@ -772,15 +790,28 @@ fn bus_hits(warmth: f64, offline: bool) -> Vec<f32> {
     l.into_iter().zip(r).flat_map(|(l, r)| [l, r]).collect()
 }
 
+/// A hit on the block's first frame at full velocity, every 47th block, the whole bus on.
 #[test]
 fn the_playback_bus_renders_as_pinned() {
+    let plugin = loaded(kick());
+    set_param(&plugin, WARMTH_PARAM_ID, 100.0);
+    set_param(&plugin, GLUE_PARAM_ID, 50.0);
+    set_param(&plugin, TRANSIENTS_PARAM_ID, 70.0);
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let mut out = Vec::new();
+    for block in 0..300 {
+        let keys: &[i16] = if block % 47 == 0 { &[KEY] } else { &[] };
+        plugin.process(None, &mut l, &mut r, keys);
+        plugin.on_main_thread();
+        out.extend(l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]));
+    }
     // Per system: the platform's C maths library rounds the last bit differently.
     let pinned = if cfg!(windows) {
         0x742b_257e_b509_6f6f
     } else {
         0x9afb_ad6c_d995_b5cf
     };
-    assert_eq!(hash_bits(&bus_hits(100.0, false)), pinned);
+    assert_eq!(hash_bits(&out), pinned);
 }
 
 /// Offline, Warmth's oversampler delays the whole bus (bypass included) by exactly the latency

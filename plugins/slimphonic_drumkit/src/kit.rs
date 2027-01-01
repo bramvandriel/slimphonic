@@ -117,13 +117,45 @@ impl Kit {
         }
     }
 
-    /// Reads the `.sfz` anew, dropping it when no pad plays it.
-    pub(crate) fn read(&mut self) {
+    /// Drops the `.sfz` when no pad plays it.
+    fn drop_unused(&mut self) {
         if self.pads.iter().all(|p| p.source != Source::Kit) {
             self.sfz.clear();
             self.known = Default::default();
+            self.needs = None;
+            self.error.clear();
         }
+    }
+
+    /// After a change of pads: what the latest load found is old news.
+    pub(crate) fn edited(&mut self) {
+        self.drop_unused();
         self.unread.clear();
+        self.revision = self.revision.wrapping_add(1);
+        self.index();
+    }
+
+    /// Puts a saved state's `.sfz` and pads in, a key on two pads going to the later one.
+    /// True when what plays is what this asks for and none of it is missing or failed.
+    pub(crate) fn restore(&mut self, sfz: String, pads: Vec<Pad>) -> bool {
+        let old_sfz = std::mem::replace(&mut self.sfz, sfz);
+        let old = std::mem::replace(&mut self.pads, vec![Pad::default(); MAX_PADS]);
+        for (at, mut pad) in pads.into_iter().enumerate() {
+            let key = pad.key.take();
+            self.pads[at] = pad;
+            self.take_key(at, key);
+        }
+        let sounds =
+            |pads: &[Pad]| -> Vec<_> { pads.iter().map(|p| (p.key, p.source.clone())).collect() };
+        old_sfz == self.sfz
+            && sounds(&old) == sounds(&self.pads)
+            && self.error.is_empty()
+            && self.found.iter().all(|found| found.missing.is_none())
+    }
+
+    /// Reads the `.sfz` anew.
+    pub(crate) fn read(&mut self) {
+        self.drop_unused();
         self.error.clear();
         self.needs = None;
         if !self.sfz.is_empty() {
@@ -139,12 +171,11 @@ impl Kit {
                 Err(why) => self.error = why,
             }
         }
-        self.revision = self.revision.wrapping_add(1);
-        self.index();
+        self.edited();
     }
 
     /// Each pad's files and the names, from what was read and what a load found.
-    fn index(&mut self) {
+    pub(crate) fn index(&mut self) {
         self.found = self.pads.iter().map(|pad| self.find(pad)).collect();
         let named = self
             .pads
@@ -249,21 +280,12 @@ impl Shared {
                 (region.sustain, region.sostenuto) = (false, false);
             }
         };
-        let host = host as usize;
         self.loader.start(
             request,
             move |instrument| sfz::keep_kit_keys(instrument, &keys),
             edit,
-            move || {
-                let host = host as *const ClapHost;
-                // SAFETY: `destroy` joins this thread, so the host still has the plugin.
-                unsafe {
-                    if !host.is_null() {
-                        ((*host).request_process)(host);
-                    }
-                    clap_plugin_support::request_callback(host);
-                }
-            },
+            // SAFETY: `destroy` joins the loader.
+            unsafe { Loader::wake_host(host) },
         );
     }
 }
@@ -275,7 +297,13 @@ pub(crate) unsafe fn settle(plugin: *const ClapPlugin) {
     let mut found = shared.loader.found_latest();
     let mut kit = shared.kit();
     match shared.loader.take_found() {
-        Some(Ok(taken)) => found = Some(taken),
+        Some(Ok(taken)) => {
+            found = Some(taken);
+            // An earlier load's failure; a lost `.sfz` stays said.
+            if kit.needs.is_some() {
+                kit.error.clear();
+            }
+        }
         Some(Err(why)) => {
             eprintln!("Drum Kit: the sounds could not be loaded: {why}");
             kit.error = why;
@@ -288,11 +316,10 @@ pub(crate) unsafe fn settle(plugin: *const ClapPlugin) {
     }
 }
 
-/// After a change: the `.sfz` read, the sounds asked for and the host told of the names.
-/// Unlocks before it calls the host.
-pub(crate) unsafe fn changed(plugin: *const ClapPlugin, mut kit: std::sync::MutexGuard<'_, Kit>) {
+/// After a change: the sounds asked for and the host told of the names. Unlocks before it
+/// calls the host.
+pub(crate) unsafe fn changed(plugin: *const ClapPlugin, kit: std::sync::MutexGuard<'_, Kit>) {
     let shared = Plugin::shared_of(plugin);
-    kit.read();
     shared.load(&kit, Plugin::host_of(plugin));
     drop(kit);
     note_names_changed(plugin);
@@ -350,6 +377,7 @@ unsafe extern "C" fn set_kit(
         for (pad, new) in given.into_iter().enumerate() {
             kit.set(pad, new);
         }
+        kit.read();
         changed(plugin, kit);
         true
     })
@@ -367,6 +395,8 @@ unsafe extern "C" fn set_pad(
         };
         let mut kit = Plugin::shared_of(plugin).kit();
         kit.set(pad as usize, new);
+        // The `.sfz` is not read anew: that is a kit's worth of files for each pad.
+        kit.edited();
         changed(plugin, kit);
         true
     })
@@ -458,6 +488,7 @@ unsafe extern "C" fn set_kit_path(plugin: *const ClapPlugin, sfz: *const u8, len
         };
         let mut kit = Plugin::shared_of(plugin).kit();
         kit.sfz = sfz.to_string();
+        kit.read();
         changed(plugin, kit);
         true
     })

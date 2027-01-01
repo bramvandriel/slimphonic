@@ -14,8 +14,8 @@ use crate::part::PARTS;
 use crate::routes::NOTE_SOURCES;
 use crate::voice::{Birth, Extra, Origin, Voice, HALF_WIDTH};
 use crate::{
-    Bank, Chooser, Part, Playback, Region, SoundData, Start, Starts, Trigger, MAX_OWED_RELEASES,
-    NO_LIMIT,
+    Bank, Chooser, LoopMode, Part, Playback, Region, SoundData, Start, Starts, Trigger,
+    MAX_OWED_RELEASES, NO_LIMIT,
 };
 
 /// Voices that sound at once. As many again may be fading out.
@@ -99,6 +99,11 @@ pub struct Engine {
 /// Sounding and not on its way out.
 fn live(voice: &Voice) -> bool {
     !voice.done && voice.off.is_none()
+}
+
+/// Whether a note-off leaves a voice of `region` alone.
+fn plays_out(region: &Region, part: &Part) -> bool {
+    part.run || (part.envelope.is_none() && region.sound.loop_mode == LoopMode::OneShot)
 }
 
 fn id_fits(voice: &Voice, id: i64) -> bool {
@@ -306,8 +311,18 @@ impl Engine {
                 kind,
                 value,
             } => {
+                // Without an id it is the key's newest note, and what its note-off started:
+                // a hit still ringing keeps its own.
+                let newest = key.filter(|_| id < 0).and_then(|key| {
+                    let notes =
+                        (self.voices.iter()).filter(|v| v.origin == Origin::Note && v.key == key);
+                    notes.map(|v| v.event).max()
+                });
                 for voice in &mut self.voices {
-                    if key.is_none_or(|k| k == voice.key) && id_fits(voice, id) {
+                    let of_newest = newest.is_none_or(|event| {
+                        voice.event == event || voice.origin != Origin::Note && voice.event > event
+                    });
+                    if of_newest && key.is_none_or(|k| k == voice.key) && id_fits(voice, id) {
                         voice.express(kind, value);
                     }
                 }
@@ -405,18 +420,20 @@ impl Engine {
         let regions = self.chooser.bank().regions();
         for voice in &mut self.voices {
             voice.key_down = false;
-            if one_shots || !voice.one_shot {
-                let region = &regions[voice.region as usize];
-                voice.release(region, &self.parts[usize::from(region.part)]);
+            let region = &regions[voice.region as usize];
+            let part = &self.parts[usize::from(region.part)];
+            if one_shots || !plays_out(region, part) {
+                voice.release(region, part);
             }
         }
     }
 
-    /// Releases the voices whose key is up and that no pedal holds.
+    /// Releases the voices whose key is up and that no pedal holds, as their part's values
+    /// say now.
     fn release_let_go(&mut self) {
         let regions = self.chooser.bank().regions();
         for voice in &mut self.voices {
-            let waits = voice.origin == Origin::Note && !voice.key_down && !voice.one_shot;
+            let waits = voice.origin == Origin::Note && !voice.key_down;
             if waits
                 && voice.off.is_none()
                 && !self
@@ -424,7 +441,13 @@ impl Engine {
                     .pedal_holds(voice.region, usize::from(voice.key))
             {
                 let region = &regions[voice.region as usize];
-                voice.release(region, &self.parts[usize::from(region.part)]);
+                let part = &self.parts[usize::from(region.part)];
+                if part.run {
+                    // A loop it was born with ends, or it would ring for ever.
+                    voice.play_once();
+                } else if !plays_out(region, part) {
+                    voice.release(region, part);
+                }
             }
         }
     }

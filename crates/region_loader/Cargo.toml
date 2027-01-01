@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 audio_decode = { path = "../audio_decode" }
+clap_abi = { path = "../clap_abi" }
 clap_plugin_support = { path = "../clap_plugin_support" }
 region_engine = { path = "../region_engine" }
 rt_handoff = { path = "../rt_handoff" }

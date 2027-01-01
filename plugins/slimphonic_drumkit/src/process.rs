@@ -2,7 +2,7 @@
 //! bus over it. A block's events land each on its own frame.
 
 use super::*;
-use region_engine::{Event, Part};
+use region_engine::Part;
 
 /// Upper bound on frames per block.
 const MAX_BLOCK_FRAMES: usize = 8192;
@@ -143,13 +143,7 @@ impl AudioState {
             event => {
                 // CC 121: the controllers back where the kit's file starts them.
                 if self.side.note(event) {
-                    let moved = self.side.take_moved();
-                    for cc in (0..128u16).filter(|cc| moved & (1 << cc) != 0) {
-                        self.side.send(Event::Controller {
-                            number: cc,
-                            value: self.initial[usize::from(cc)],
-                        });
-                    }
+                    self.side.restore_moved(|cc| self.initial[usize::from(cc)]);
                 }
             }
         }

@@ -107,12 +107,11 @@ impl AudioState {
 
     /// The controllers MIDI moved go back to their parameters.
     fn forget_midi(&mut self, shared: &Shared) {
-        let moved = self.side.take_moved();
-        for cc in (0..128u16).filter(|cc| moved & (1 << cc) != 0) {
+        self.side.restore_moved(|cc| {
             let value = value(shared, params::CC_BASE + u32::from(cc)) as f32;
             self.seen[usize::from(cc)] = value;
-            self.side.controller(cc, value);
-        }
+            value
+        });
     }
 
     /// # Safety

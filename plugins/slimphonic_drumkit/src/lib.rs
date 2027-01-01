@@ -699,10 +699,7 @@ unsafe extern "C" fn plugin_get_extension(
 unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         kit::settle(plugin);
-        let loader = &Plugin::shared_of(plugin).loader;
-        if loader.wake.swap(false, Ordering::AcqRel) {
-            loader.free();
-        }
+        Plugin::shared_of(plugin).loader.free();
     })
 }
 

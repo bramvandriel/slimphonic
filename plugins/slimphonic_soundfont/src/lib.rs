@@ -138,7 +138,6 @@ impl Shared {
             instrument: (!path.is_empty()).then(|| (path.into(), preset)),
             ..Request::default()
         };
-        let host = host as usize;
         self.loader.start(
             request,
             |_| {},
@@ -147,16 +146,8 @@ impl Shared {
                     sfz::add_player_mix(regions, !i.owns_cc7, !i.owns_cc10);
                 }
             },
-            move || {
-                let host = host as *const ClapHost;
-                // SAFETY: `destroy` joins this thread, so the host still has the plugin.
-                unsafe {
-                    if !host.is_null() {
-                        ((*host).request_process)(host);
-                    }
-                    clap_plugin_support::request_callback(host);
-                }
-            },
+            // SAFETY: `destroy` joins the loader.
+            unsafe { Loader::wake_host(host) },
         );
     }
 }
@@ -347,10 +338,7 @@ unsafe extern "C" fn plugin_destroy(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         settle(plugin);
-        let loader = &Plugin::shared_of(plugin).loader;
-        if loader.wake.swap(false, Ordering::AcqRel) {
-            loader.free();
-        }
+        Plugin::shared_of(plugin).loader.free();
     })
 }
 
