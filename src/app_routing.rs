@@ -167,7 +167,14 @@ impl SlimphonicApp {
                 })
             })
             .collect();
-        edges.extend(self.sidechain_taps());
+        edges.extend(self.fixed_edges());
+        edges
+    }
+
+    /// The connections no regrouping or reroute rewrites: sidechain taps, take feeds and
+    /// hardware ropes. Their loop checks start from these.
+    pub(crate) fn fixed_edges(&self) -> Vec<(u64, u64)> {
+        let mut edges = self.sidechain_taps();
         // A take track feeds its Input Bus (computed, `Track::take_feed_edge`).
         self.extend_take_feeds(&mut edges);
         // A hardware rope runs from an Output Bus to the Input Bus it returns to.
@@ -629,7 +636,7 @@ impl SlimphonicApp {
             .copied()
             .filter(|&id| self.is_bus_like(id))
             .collect();
-        let (new_routes, report) = reroute_around(&routes, ids, &buses, &self.sidechain_taps());
+        let (new_routes, report) = reroute_around(&routes, ids, &buses, &self.fixed_edges());
         for (id, track_routes) in new_routes {
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
                 track.route_targets = track_routes;

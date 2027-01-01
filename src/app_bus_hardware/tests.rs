@@ -440,6 +440,12 @@ fn a_hardware_rope_blocks_a_loop_back() {
     assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
     assert!(app.connect_route(input, crate::RouteTarget::Track(track), 100.0));
     assert!(!app.connect_route(track, crate::RouteTarget::Track(out), 100.0));
+    // Grouping asks the same: a Group that feeds the Output Bus cannot take the Input Bus.
+    let (mut app, out, input, track) = rope_rig();
+    assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
+    let group = app.group_tracks(&[track]).expect("grouped");
+    assert!(app.connect_route(group, crate::RouteTarget::Track(out), 100.0));
+    assert!(!app.drop_tracks(input, crate::track_hierarchy::DropSlot::Into(group)));
 }
 
 #[test]

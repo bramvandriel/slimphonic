@@ -178,7 +178,7 @@ impl SlimphonicApp {
             .iter()
             .map(|t| (t.id, t.route_targets.clone()))
             .collect();
-        membership_routes(&routes, changes, leave, &self.sidechain_taps()).map_err(|l| {
+        membership_routes(&routes, changes, leave, &self.fixed_edges()).map_err(|l| {
             let (from, to) = (self.name_of(l.from), self.name_of(l.to));
             if from.is_empty() || to.is_empty() {
                 "Not done: it would make a routing loop.".to_string()
