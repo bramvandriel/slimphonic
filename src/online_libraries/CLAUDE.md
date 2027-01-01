@@ -15,7 +15,6 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/recipe.rs` | A site's recipe as data (`sites/<id>.json` + its CSS and JS), what it `offers` (samples or SoundFonts), `sign_in_state`, `checks_sign_in_on`, `redirects_to_login_from`; `UserLibrary` (one the user added: name, search page, login page) and `OnlineLibrarySettings` (hidden ids, added libraries, in the settings file); `active`, the one rule of which libraries show (never none); `validate` runs in a test. |
 | `src/online_libraries/sign_in.rs` | `TabSignIn`, one tab's sign-in state machine (login once, home once after signing in, mismatch at the deadline), and the watcher script. Pure. |
 | `src/online_libraries/check.rs` | The online check's verdicts (missing, unexpected, unparsable, blocked) and its page script. Pure. |
-| `src/online_libraries/bench.rs` | The page benchmark's pure side: the page script (load timing, 2 s settle, 3 s scripted scroll with every frame interval), `RunResult`, median/percentile/late counts, the summary table. |
 | `src/online_libraries/preload.rs` | Which tabs the child loads in the background (`preload_targets`: the most recently used, then the nearest by tab order, at most two), `UsedTabs`, and `Seen`, the 5 s "used" rule. Pure. |
 | `src/online_libraries/tabs.rs` | `Tabs`, what the web view does and when, without a toolkit: the tab on show, preloading, sign-in steps, the compact view, the download events. Each input returns the `Action`s the engine's shell (`child/view.rs`) performs in order. |
 | `src/online_libraries/downloads.rs` | A download's way from `.incoming/<n>` into `<Service>/<yyyy-mm-dd>/`, the day it started, under a name reserved then; the same name in earlier day folders goes (`remove_earlier_copies`). No GTK. |
@@ -26,11 +25,9 @@ the record: `docs/design-notes.md`, "Online libraries".
 | `src/online_libraries/child/ffi.rs` | GLib, GObject, GTK 3, WebKitGTK 4.1 and JavaScriptCore loaded by dlopen in the child only. |
 | `src/online_libraries/child/view.rs` | The GTK shell of `tabs.rs`: plug or standalone window, one view per recipe in a stack, the shared context, stdin commands, the signals handed to `Tabs`, its actions performed. |
 | `src/online_libraries/child/check.rs` | The `online-check` mode: every recipe's page off-screen, one verdict line per site, an exit code. |
-| `src/online_libraries/child/bench.rs` | The `online-bench` mode: one site at a time, `runs` fresh contexts and views each (off-screen or visible), the web processes' RSS from `/proc`, one JSON line per run, the table on stderr. |
 | `src/online_libraries/win/mod.rs` | The web view on Windows, WebView2 in our own process: its end of the link in a GUI-thread `thread_local`, drained by the root pass; the shell of `tabs.rs` (one controller per tab, made when first shown or preloaded); the bar's commands on the tab on show, a link's new window opened in its own page, a page's downloads placed and followed for `tabs.rs`, the sign-in watcher and the recipe's fix-up script put in before a tab's first page and the watcher's messages checked (`accept_report`), the compact stylesheet as a `<style>` element in every document while signed in, a page whose process is gone told (`gone_because`; the whole browser process ending closes the link instead, as a dead child does), Ctrl+Space queued for the companion's `route_keys`, the keyboard ours from a click beside the page until one on it; the guard around every callback. |
 | `src/online_libraries/win/loader.rs` | Finds the installed WebView2 runtime and asks its DLL for an environment; the only file that names them. |
 | `src/online_libraries/win/tests.rs` | Test-only: a controller arriving after Quit is closed, a panic in a callback closes the link, which folders hold a runtime, which keys in a page are the DAW's, a download's size and end, a forged message dropped, the compact script's CSS literal and its late id, which process failures are told. |
-| `src/online_libraries/bench_tests.rs` | Test-only: the benchmark's statistics, table text, JSON round trip and script. |
 | `src/online_libraries/recipe_tests.rs` | Test-only: the shipped recipes are valid, `validate` names each broken rule, hosts and sign-in rules. |
 | `src/online_libraries/sign_in_tests.rs` | Test-only: `TabSignIn` (login once, home once, mismatch at the deadline, the bar's toggle) and the watcher script. |
 | `src/online_libraries/check_tests.rs` | Test-only: the online check's verdicts and its page script. |
@@ -64,7 +61,7 @@ the record: `docs/design-notes.md`, "Online libraries".
   one rule on every OS (`names::safe_file_name`, through `clean_file_name`, which keeps a
   suggestion's last path component, and `folder_name`). The data folder's lock is `File::try_lock`. Folders come
   from `dirs`.
-- **One shell per system.** `child/{ffi,view,bench,check}` are cfg-gated to Linux; elsewhere `child::run` answers every command with `child::NOT_AVAILABLE`, through the same `check-libs` path as a missing WebKitGTK. Windows starts no child: `win/` holds WebView2 in the app's process.
+- **One shell per system.** `child/{ffi,view,check}` are cfg-gated to Linux; elsewhere `child::run` answers every command with `child::NOT_AVAILABLE`, through the same `check-libs` path as a missing WebKitGTK. Windows starts no child: `win/` holds WebView2 in the app's process.
 - **On Windows no borrow or lock is held across a WebView2 call**, which may run a callback at once: `win::drain` runs before `online()` is taken, a callback never takes it, and each runs under `win::guarded` (a panic closes the link, never the app).
 - **Writing never blocks the GUI.** Commands go through a bounded queue on a writer thread;
   a child that stops reading is marked unresponsive and dropped.
@@ -112,30 +109,8 @@ the record: `docs/design-notes.md`, "Online libraries".
    `data-qa`, not `data-testid`), edit `sites/<id>.json` (and its CSS), run the check again
    until it exits 0, and `cargo test online_libraries`.
 
-## Measuring the pages
-
-`scripts/online-bench.sh [--runs N] [--site ID]... [--visible]` (needs `target/release/slimphonic`)
-runs the child's `bench` mode under three WebKit variants (none, `WEBKIT_DISABLE_DMABUF_RENDERER=1`,
-`WEBKIT_WEB_RENDER_DEVICE_FILE=/dev/dri/renderD129`); or directly
-`SLIMPHONIC_WEB='{"mode":"bench","runs":3,"sites":["splice"]}' target/release/slimphonic`.
-Signed out, a scratch data folder, one site at a time, each run a cold fresh view; the app
-may stay open. One JSON line per run on stdout, a median table per site on stderr; exit 1
-when a run failed or timed out (60 s).
-
-- `ttfb` the server's first answer, `dcl` the page usable, `load` loaded (ms from navigation
-  start): these are mostly the site and the network.
-- `idle` the longest gap between frames during the 2 s after load (a script busy while idle).
-- `frames`, `p50`, `p95`, `max` the frame intervals of a 3 s scripted scroll of the page's
-  main scroller; `late` > 25 ms, `vlate` > 50 ms (a long main-thread block; WebKit has no
-  Long Tasks API). `frames 0` means rAF did not tick.
-- `MB` transferred (where the browser reports it), `rssMB` the web processes' resident memory.
-
-Off-screen frame times miss the final on-screen compositing step; `--visible` includes it but
-opens real windows on the desktop. Slow `ttfb`/`load` with smooth frames is the site; late
-frames while scrolling are rendering (ours or the page's scripts).
-
 ## Testing
 
 - One `*_tests.rs` per concern (`recipe_tests`, `downloads_tests`, `sign_in_tests`, `names_tests`, `protocol_tests`, `preload_tests`, `tabs_tests`, `check_tests`); the app side is `app_online_libraries/tests.rs`.
-- Tests never open a page window or the network; page measuring is the ignored `bench_tests.rs`/`child/bench.rs` path.
+- Tests never open a page window or the network.
 - `docs/guards.md` (processes only through `web_catalog::tools`).

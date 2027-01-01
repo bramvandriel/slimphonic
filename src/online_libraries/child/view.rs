@@ -157,7 +157,7 @@ pub(super) fn run(web: &'static Web, args: ChildArgs) -> Result<(), String> {
     let (session, standalone_site) = match args {
         ChildArgs::Embed(session) => (session, None),
         ChildArgs::Standalone { site, session } => (session, Some(site)),
-        ChildArgs::CheckLibs | ChildArgs::OnlineCheck { .. } | ChildArgs::Bench { .. } => {
+        ChildArgs::CheckLibs | ChildArgs::OnlineCheck { .. } => {
             unreachable!("handled before the window starts")
         }
     };

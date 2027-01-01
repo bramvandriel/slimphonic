@@ -74,40 +74,6 @@ fn the_libs_report_is_one_json_line() {
     assert_eq!(line, r#"{"ok":true,"detail":"2.52.6"}"#);
 }
 
-#[test]
-fn the_bench_mode_has_defaults_and_takes_every_field() {
-    let parse = |s: &str| serde_json::from_str::<ChildArgs>(s).unwrap();
-    let defaults = Session {
-        data_dir: None,
-        downloads: None,
-        sandbox: true,
-        libraries: Default::default(),
-    };
-    assert_eq!(
-        parse(r#"{"mode":"bench"}"#),
-        ChildArgs::Bench {
-            runs: 3,
-            sites: None,
-            visible: false,
-            session: defaults.clone(),
-        }
-    );
-    assert_eq!(
-        parse(
-            r#"{"mode":"bench","runs":1,"sites":["splice","bandlab"],"visible":true,"sandbox":false}"#
-        ),
-        ChildArgs::Bench {
-            runs: 1,
-            sites: Some(vec!["splice".into(), "bandlab".into()]),
-            visible: true,
-            session: Session {
-                sandbox: false,
-                ..defaults
-            },
-        }
-    );
-}
-
 /// A plain link to a pack (FreePats' `.7z`, `application/x-7z-compressed`, no
 /// `Content-Disposition`) is a download; a page, an iframe's file and an empty answer are not.
 #[cfg(target_os = "linux")]
