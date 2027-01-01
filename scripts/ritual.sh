@@ -21,6 +21,7 @@
 #                                          committed .clap through X.clap.tmp + mv; the build
 #                                          remaps the checkout, CARGO_HOME and RUSTUP_HOME, and a
 #                                          result still containing $HOME is refused
+#   scripts/ritual.sh rebuild-clap --all   the same for every plugin, the test probe included
 #   scripts/ritual.sh deps <unit>          the dependency baseline (needs the network): available
 #                                          updates, release binary size, tree lines, duplicates,
 #                                          OSV advisories over every Cargo.lock, licences; written
@@ -186,7 +187,13 @@ rebuild_clap() {
 }
 
 if [[ "${1:-}" == "rebuild-clap" ]]; then
-    [[ $# -eq 2 ]] || die "usage: scripts/ritual.sh rebuild-clap <plugin>"
+    [[ $# -eq 2 ]] || die "usage: scripts/ritual.sh rebuild-clap <plugin>|--all"
+    if [[ "$2" == --all ]]; then
+        for dir in "$REPO"/plugins/slimphonic_*/; do
+            "$0" rebuild-clap "$(basename "$dir")" || exit 1
+        done
+        exit 0
+    fi
     rebuild_clap "$2"
 fi
 
