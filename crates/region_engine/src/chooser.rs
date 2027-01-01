@@ -102,6 +102,8 @@ pub struct Chooser {
     /// Round robin: the notes or triggers each region has seen.
     counters: Vec<u32>,
     owed: Vec<Owed>,
+    /// What `random` starts from, and starts from again at a reset.
+    seed: u64,
     random: XorShift64Star,
     event: u64,
 }
@@ -125,6 +127,7 @@ impl Chooser {
             velocity_before: 0.0,
             previous_key: None,
             program: 0,
+            seed,
             random: XorShift64Star::new(seed),
             event: 0,
         }
@@ -161,9 +164,10 @@ impl Chooser {
         self.switch
     }
 
-    /// Back to as loaded: no key, pedal or round-robin history. The random
-    /// series runs on.
+    /// Back to as loaded: no key, pedal or round-robin history, and the random
+    /// series from its start, so every Play and export sounds the same.
     pub fn reset(&mut self) {
+        self.random = XorShift64Star::new(self.seed);
         self.all_notes_off();
         self.reset_controllers();
         self.switch = self.bank.default_switch;

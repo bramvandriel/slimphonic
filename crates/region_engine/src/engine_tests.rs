@@ -1150,18 +1150,27 @@ fn a_random_value_is_the_notes_own_and_repeats_with_the_seed() {
         let bank = Bank::new(vec![region], &[]).unwrap();
         let mut e = Engine::new(bank, vec![flat(1.0)], RATE, seed);
         let velocity = 1.0;
-        [(60, 1), (61, 2)].map(|(key, id)| {
-            e.event(Event::Reset);
-            e.event(Event::NoteOn { key, velocity, id });
-            let (mut left, mut right) = ([0.0; 64], [0.0; 64]);
-            e.render(&mut left, &mut right);
-            left[32]
+        // Two notes, then the same two after a reset.
+        [false, true].map(|reset| {
+            if reset {
+                e.event(Event::Reset);
+            }
+            [(60, 1), (61, 2)].map(|(key, id)| {
+                e.event(Event::AllSoundOff);
+                e.render(&mut [0.0; 1024], &mut [0.0; 1024]);
+                e.event(Event::NoteOn { key, velocity, id });
+                let (mut left, mut right) = ([0.0; 64], [0.0; 64]);
+                e.render(&mut left, &mut right);
+                left[32]
+            })
         })
     };
-    let [a, b] = notes(7);
+    let [first, after_reset] = notes(7);
+    let [a, b] = first;
     assert!(a != b, "{a} {b}");
-    assert_eq!(notes(7), [a, b]);
-    assert!(notes(8) != [a, b]);
+    assert_eq!(after_reset, first, "a reset starts the series again");
+    assert_eq!(notes(7)[0], first);
+    assert!(notes(8)[0] != first);
 }
 
 /// The level in dB of a sine of `hz` through a note of `set`, against the same

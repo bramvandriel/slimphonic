@@ -89,6 +89,8 @@ pub struct Engine {
     frames: u64,
     age: u64,
     steals: u64,
+    /// What `random` and `note_random` start from, and start from again at a reset.
+    seed: u64,
     random: XorShift64Star,
     neutral: (NoteExpressions, Tilt),
     /// Controllers 131 to 141 as the last note-on left them.
@@ -114,6 +116,14 @@ fn plays_out(region: &Region, part: &Part) -> bool {
 
 fn id_fits(voice: &Voice, id: i64) -> bool {
     id < 0 || voice.id < 0 || voice.id == id
+}
+
+/// The voices' and the notes' random series of an engine of `seed`.
+fn random_series(seed: u64) -> (XorShift64Star, XorShift64Star) {
+    (
+        XorShift64Star::new(seed ^ xorshift::GOLDEN_GAMMA),
+        XorShift64Star::new(seed.rotate_left(32) ^ xorshift::GOLDEN_GAMMA),
+    )
 }
 
 fn neutral(sample_rate: f32) -> (NoteExpressions, Tilt) {
@@ -161,10 +171,11 @@ impl Engine {
             frames: 0,
             age: 0,
             steals: 0,
-            random: XorShift64Star::new(seed ^ xorshift::GOLDEN_GAMMA),
+            seed,
+            random: random_series(seed).0,
             neutral: neutral(sample_rate),
             note: [0.0; NOTE_SOURCES],
-            note_random: XorShift64Star::new(seed.rotate_left(32) ^ xorshift::GOLDEN_GAMMA),
+            note_random: random_series(seed).1,
             last_key: None,
             // sfizz's first note hears 1.
             alternate: true,
@@ -355,6 +366,7 @@ impl Engine {
                 self.chooser.reset();
                 self.drop_voices();
                 (self.last_key, self.alternate) = (None, true);
+                (self.random, self.note_random) = random_series(self.seed);
                 self.output.rest();
             }
         }
