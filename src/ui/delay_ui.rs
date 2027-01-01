@@ -892,9 +892,8 @@ mod width_ballooning_regression_probe {
         let sync = find(&controls, "Sync").unwrap();
         div_l.value.set(3.0);
         let ctx = crate::fonts::context();
-        let id = egui::Id::new(1);
-        let raw_id = id.with("stepped_raw");
-        ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
+        let raw_id = egui::Id::new(1).with("division").with("stepped_raw");
+        ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.2_f32));
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, sync);
@@ -903,11 +902,11 @@ mod width_ballooning_regression_probe {
         let raw_after: f32 = ctx
             .memory(|m| m.data.get_temp(raw_id))
             .expect("time_knob should keep its own raw position in memory");
-        assert_eq!(raw_after, 3.5, "the knob's own continuous position must not be rounded away just because Sync mode snaps the plugin-facing value");
+        assert_eq!(raw_after, 3.2, "the knob's own continuous position must not be rounded away just because Sync mode snaps the plugin-facing value");
         assert_eq!(
             div_l.value.get(),
             3.0,
-            "the plugin-facing Div L value should be the raw position rounded down (3.5 -> 3)"
+            "the plugin-facing Div L value should be the raw position rounded down (3.2 -> 3)"
         );
     }
 
