@@ -28,10 +28,10 @@ fn fold_bits(hash: &mut u64, samples: &[f32]) {
 }
 
 /// Every pool feature but ends in one run: ratios above and below 1, start frames, gains,
-/// tune, pan, a delay, a filter, gated and ungated note-offs, a fade-out, a retime and finished
+/// tune, pan, a delay, gated and ungated note-offs, a fade-out, a retime and finished
 /// voices; with `steals` also a lowered limit and steals on a full pool, without them a pool
 /// large enough for every voice. Cubic reads a band-limited copy above ratio 1.
-fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steals: bool) -> u64 {
+fn feature_render(quality: InterpolationQuality, bank: bool, steals: bool) -> u64 {
     let raw = noise(7, 30_000);
     let right = noise(11, 30_000);
     let limited = band_limited_copy(&raw[..], anti_alias_cutoff_hz(2.3, RATE), RATE);
@@ -61,16 +61,6 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
             3 => {
                 pool.note_on_at(67, 3, 1.5, short, 2_000.0, 0.5);
                 pool.delay_newest(67, 37);
-                let coeffs = BiquadCoeffs::from_params(
-                    &FilterParams {
-                        kind: FilterKind::LowPass,
-                        freq_hz: 3_000.0,
-                        gain_db: 0.0,
-                        q: biquad::BUTTERWORTH_Q,
-                    },
-                    RATE,
-                );
-                pool.filter_newest(67, VoiceFilter::new(&[coeffs]));
             }
             8 => pool.note_off(60, true),
             12 => pool.note_off(64, false),
@@ -86,7 +76,7 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
                     );
                 }
             }
-            40 => pool.fade_out(72, 100),
+            40 => pool.fade_out_where(|n, _| n == 72, 100),
             55 if steals => pool.set_active_limit(3),
             60 => pool.retime(|f, _| f, |f, _| f * 1.25 + 3.0),
             70 => {
@@ -106,18 +96,14 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
             &raw
         };
         finished.clear();
-        if stereo {
-            pool.render_stereo_and_collect_finished(
-                src,
-                &right[..],
-                quality,
-                &mut out_l,
-                &mut out_r,
-                &mut finished,
-            );
-        } else {
-            pool.render_and_collect_finished(src, quality, &mut out_l, &mut finished);
-        }
+        pool.render_stereo_and_collect_finished(
+            src,
+            &right[..],
+            quality,
+            &mut out_l,
+            &mut out_r,
+            &mut finished,
+        );
         fold_bits(&mut hash, &out_l);
         fold_bits(&mut hash, &out_r);
         for (n, id) in &finished {
@@ -127,100 +113,41 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
     hash
 }
 
-/// The render's one tuned voice is a note expression of +12 semitones (ratio exactly 2) and
-/// its pan 0.6: the hashes below were taken on the code before note expressions moved into
-/// `note_expression` (the voice's own `tune_factor` 2.0 and pan gains `(1 - 0.6, 1)`).
-///
-/// [`feature_render`]'s hashes without steals, pinned on master `82d3243e`, before steals
-/// faded in every pool (its plain pool rendered bit for bit as `9b0e25ae`, before voice ends).
-const NO_STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
+/// [`feature_render`]'s hashes without steals and with them (seven notes on a pool of 6 still
+/// holding older voices, the limit lowered to 3), taken before the per-voice filter and the
+/// mono render were removed, with the filter left out of the render. The one tuned voice is a
+/// note expression of +12 semitones (ratio exactly 2) and its pan 0.6.
+const RENDERS: [(InterpolationQuality, bool, u64, u64); 3] = [
     (
         InterpolationQuality::Cubic,
         false,
-        false,
-        0x1a40_56e7_46c7_3d5b,
-    ),
-    (
-        InterpolationQuality::Cubic,
-        false,
-        true,
-        0xe429_39ec_78a2_14a8,
+        0xab3b_ab11_9c1a_ca07,
+        0xda4b_04b5_24fa_4c83,
     ),
     (
         InterpolationQuality::Sinc,
         true,
-        false,
-        0x66f4_0e07_fd72_fb2a,
-    ),
-    (
-        InterpolationQuality::Sinc,
-        true,
-        true,
-        0xc814_e804_2175_1463,
+        0x7740_269d_90c7_1402,
+        0x0241_5de9_ce24_c294,
     ),
     (
         InterpolationQuality::Sinc,
         false,
-        true,
-        0x8360_31c9_3a05_1c3b,
-    ),
-];
-
-/// [`feature_render`]'s hashes with steals: they moved when every steal and lowered limit
-/// began to fade (seven notes on a pool of 6 still holding older voices, the limit lowered to
-/// 3).
-const STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
-    (
-        InterpolationQuality::Cubic,
-        false,
-        false,
-        0x50c5_8d1c_15fe_42b5,
-    ),
-    (
-        InterpolationQuality::Cubic,
-        false,
-        true,
-        0x7e62_ed3f_8ea1_abc5,
-    ),
-    (
-        InterpolationQuality::Sinc,
-        true,
-        false,
-        0x1b18_6f32_a163_2314,
-    ),
-    (
-        InterpolationQuality::Sinc,
-        true,
-        true,
-        0xec07_f289_60ac_6e04,
-    ),
-    (
-        InterpolationQuality::Sinc,
-        false,
-        true,
-        0xaeba_6c8e_f247_967b,
+        0xbed2_bb45_fae0_96b5,
+        0xc845_f1bd_e6c3_047d,
     ),
 ];
 
 #[test]
-fn a_pool_that_steals_nothing_renders_bit_for_bit_as_before_ends_and_fading_steals() {
-    for (quality, bank, stereo, pinned) in NO_STEAL_RENDERS {
-        let got = feature_render(quality, bank, stereo, false);
-        assert_eq!(
-            got, pinned,
-            "{quality:?} bank {bank} stereo {stereo}: {got:#018x}"
-        );
-    }
-}
-
-#[test]
-fn a_pool_with_steals_and_a_lowered_limit_renders_as_pinned() {
-    for (quality, bank, stereo, pinned) in STEAL_RENDERS {
-        let got = feature_render(quality, bank, stereo, true);
-        assert_eq!(
-            got, pinned,
-            "{quality:?} bank {bank} stereo {stereo}: {got:#018x}"
-        );
+fn a_pool_renders_as_pinned_with_and_without_steals() {
+    for (quality, bank, no_steal, steal) in RENDERS {
+        for (steals, pinned) in [(false, no_steal), (true, steal)] {
+            let got = feature_render(quality, bank, steals);
+            assert_eq!(
+                got, pinned,
+                "{quality:?} bank {bank} steals {steals}: {got:#018x}"
+            );
+        }
     }
 }
 

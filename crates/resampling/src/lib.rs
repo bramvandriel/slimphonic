@@ -33,7 +33,7 @@ pub use sinc_kernel::SincKernel;
 
 use std::sync::Arc;
 
-use biquad::{Biquad, BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
+use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
 pub use note_expression::Kind as ExpressionKind;
 use note_expression::{NoteExpressions, Tilt};
 
@@ -527,7 +527,6 @@ fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
 
 /// The shared AHDSR envelope (`crates/envelope`), re-exported so voice
 /// users need only this crate.
-pub use biquad::BiquadCoeffs as FilterSection;
 pub use envelope::{
     decay_level, decay_stage_secs, envelope_curve, falling_stage_secs, release_factor,
     sfz_decay_to_stage_secs, stage_secs_to_sfz_decay, AdsrParams, Fall, MAX_TENSION,
@@ -646,9 +645,6 @@ pub struct Voice {
     /// Output frames still to wait before the voice starts (SFZ's
     /// `delay`): silent, playhead and envelope standing still.
     wait_frames: u32,
-    /// Its own filters (an SFZ region's), applied to what it reads before
-    /// the envelope; `None` is no filter, bit for bit as before.
-    filter: Option<VoiceFilter>,
     /// Keys-keep-tempo state; `None` for a tape-style voice.
     kt: Option<keep_tempo::KeepTempoVoice>,
     /// Where the voice stops before the source does (a slice's end); `None` plays on.
@@ -710,7 +706,6 @@ impl Voice {
             fade_out_len: 0,
             fade_out_pos: 0,
             wait_frames: 0,
-            filter: None,
             kt: None,
             end: None,
             heard: false,
@@ -893,49 +888,11 @@ impl Voice {
         }
     }
 
-    /// Renders `out.len()` samples from `source`, adding into `out`, and
-    /// advances the playhead and envelope. For cubic at
-    /// `playback_ratio > 1.0` the source must already be band-limited
+    /// Renders `out_l.len()` frames, adding into `out_l`/`out_r`, and advances
+    /// the playhead and envelope: one of each per output frame, reading
+    /// `left`/`right` at the same position (a mono source is both). For cubic
+    /// at `playback_ratio > 1.0` the sources must already be band-limited
     /// (see [`band_limited_copy`]).
-    pub fn render<S: PlaybackSource + ?Sized>(
-        &mut self,
-        source: &S,
-        quality: InterpolationQuality,
-        bank: Option<&SincBank>,
-        out: &mut [f32],
-    ) {
-        let cutoff_scale = self.cutoff_scale();
-        let table = bank.map(|b| b.pick(cutoff_scale));
-        let wait = self.take_wait(out.len());
-        for slot in out[wait..].iter_mut() {
-            if self.finished_in(source) {
-                break;
-            }
-            let raw = match (quality, table) {
-                (InterpolationQuality::Sinc, Some(table)) => {
-                    table.interpolate(source, self.playhead, self.release_started_at)
-                }
-                _ => Self::read_at(
-                    source,
-                    self.playhead,
-                    quality,
-                    cutoff_scale,
-                    self.release_started_at,
-                ),
-            };
-            let raw = match &mut self.filter {
-                Some(filter) => filter.process(raw, 0.0).0,
-                None => raw,
-            };
-            *slot += raw * self.envelope.advance() * self.gain * self.frame_gain();
-            self.playhead += self.ratio() as f64;
-        }
-    }
-
-    /// Stereo [`Self::render`]: one shared playhead/envelope per output
-    /// sample reading `left`/`right` at the same position. Calling
-    /// `render` twice would advance both twice (double speed, half the
-    /// envelope time).
     pub fn render_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
         &mut self,
         left: &L,
@@ -963,10 +920,6 @@ impl Voice {
                 break;
             }
             let (mut raw_l, mut raw_r) = self.read_pair(left, right, quality, table, cutoff_scale);
-            (raw_l, raw_r) = match &mut self.filter {
-                Some(filter) => filter.process(raw_l, raw_r),
-                None => (raw_l, raw_r),
-            };
             if tilt_on {
                 self.expressions.next_brightness();
                 (raw_l, raw_r) = self.tilt_frame(raw_l, raw_r);
@@ -1061,48 +1014,6 @@ impl Voice {
                 sinc_interpolate(source, pos, cutoff_scale, 8, release_anchor)
             }
         }
-    }
-}
-
-/// The most filter sections a voice runs through: two six-pole filters and
-/// three EQ bands (an SFZ region's `fil`, `fil2` and `eq1`..`eq3`).
-pub const VOICE_FILTER_SECTIONS: usize = 9;
-
-/// A voice's own filters: up to [`VOICE_FILTER_SECTIONS`] biquad sections
-/// in series, the same coefficients on both channels, each with its own
-/// state. Built off the audio thread or at a note-on; no allocation.
-#[derive(Clone, Copy, Default)]
-pub struct VoiceFilter {
-    count: usize,
-    left: [Biquad; VOICE_FILTER_SECTIONS],
-    right: [Biquad; VOICE_FILTER_SECTIONS],
-}
-
-impl VoiceFilter {
-    /// The sections in order; any past [`VOICE_FILTER_SECTIONS`] are left
-    /// out.
-    pub fn new(sections: &[BiquadCoeffs]) -> Self {
-        let mut filter = Self::default();
-        for (i, coeffs) in sections.iter().take(VOICE_FILTER_SECTIONS).enumerate() {
-            filter.left[i] = Biquad::new(*coeffs);
-            filter.right[i] = Biquad::new(*coeffs);
-        }
-        filter.count = sections.len().min(VOICE_FILTER_SECTIONS);
-        filter
-    }
-
-    #[inline]
-    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        // f64 between the sections, so only the chain's two ends round.
-        let (mut l, mut r) = (f64::from(l), f64::from(r));
-        for i in 0..self.count {
-            l = self.left[i].process_f64(l);
-            r = self.right[i].process_f64(r);
-        }
-        (
-            biquad::narrow_without_subnormals(l),
-            biquad::narrow_without_subnormals(r),
-        )
     }
 }
 
@@ -1436,15 +1347,6 @@ impl VoicePool {
         }
     }
 
-    /// The newest voice of `note` runs through `filter` from now on (an SFZ
-    /// region's filters and EQ, set right after its note-on). A copy into
-    /// the voice, real-time safe; a keys-keep-tempo voice ignores it.
-    pub fn filter_newest(&mut self, note: u8, filter: VoiceFilter) {
-        if let Some(voice) = self.newest_mut(note) {
-            voice.filter = Some(filter);
-        }
-    }
-
     /// The newest voice of `note` waits `frames` output frames before it
     /// starts (SFZ's `delay`): silent, its playhead and envelope still. A
     /// field write, real-time safe.
@@ -1501,13 +1403,6 @@ impl VoicePool {
                 i += 1;
             }
         }
-    }
-
-    /// Fades every voice of `note` out over `frames` output frames, then
-    /// ends it: an exclusive group's silencing without a click. No
-    /// allocation.
-    pub fn fade_out(&mut self, note: u8, frames: usize) {
-        self.fade_out_where(|n, _| n == note, frames);
     }
 
     /// Fades every voice out over `frames` output frames, then ends it (a Mono slice's cut).
@@ -1568,67 +1463,8 @@ impl VoicePool {
         }
     }
 
-    /// The caller's ids (`note_on`'s `note_id`) of `note`'s voices that are
-    /// not fading out, in no particular order: what a voice limit counts.
-    pub fn sounding_ids(&self, note: u8) -> impl Iterator<Item = i64> + '_ {
-        self.voices
-            .iter()
-            .filter(move |v| v.note == note && !v.is_fading_out())
-            .map(|v| v.note_id)
-    }
-
-    /// Fades the voices of `note` whose id `pick` accepts out over `frames`
-    /// output frames, then ends them (a voice limit's steal). No allocation.
-    pub fn fade_out_ids(&mut self, note: u8, pick: impl Fn(i64) -> bool, frames: usize) {
-        self.fade_out_where(|n, id| n == note && pick(id), frames);
-    }
-
-    /// Immediately removes every voice matching `note`, no release tail:
-    /// what a choke group needs (a closed hi-hat choking an open one).
-    pub fn choke(&mut self, note: u8) {
-        let mut i = 0;
-        while i < self.voices.len() {
-            if self.voices[i].note == note {
-                let voice = self.voices.remove(i);
-                Self::recycle(&mut self.kt, voice);
-            } else {
-                i += 1;
-            }
-        }
-    }
-
-    /// Mixes every active voice into `out` (not cleared first) and drops
-    /// voices that finished during this block.
-    pub fn render<S: PlaybackSource + ?Sized>(
-        &mut self,
-        source: &S,
-        quality: InterpolationQuality,
-        out: &mut [f32],
-    ) {
-        for voice in &mut self.voices {
-            voice.render(source, quality, self.sinc_bank.as_deref(), out);
-        }
-        self.drop_finished(source, None);
-    }
-
-    /// [`Self::render`] that also appends `(note, note_id)` for every
-    /// voice that finished to `finished`, for a host's `NOTE_END` events.
-    /// Allocation-free while `finished` has room (a caller-owned scratch,
-    /// cleared by the caller, capacity kept).
-    pub fn render_and_collect_finished<S: PlaybackSource + ?Sized>(
-        &mut self,
-        source: &S,
-        quality: InterpolationQuality,
-        out: &mut [f32],
-        finished: &mut Vec<(u8, i64)>,
-    ) {
-        for voice in &mut self.voices {
-            voice.render(source, quality, self.sinc_bank.as_deref(), out);
-        }
-        self.drop_finished(source, Some(finished));
-    }
-
-    /// Stereo [`Self::render`]; see [`Voice::render_stereo`].
+    /// Mixes every active voice into `out_l`/`out_r` (not cleared first) and
+    /// drops voices that finished during this block; see [`Voice::render_stereo`].
     pub fn render_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
         &mut self,
         left: &L,
@@ -1641,7 +1477,10 @@ impl VoicePool {
         self.drop_finished(left, None);
     }
 
-    /// Stereo counterpart of [`Self::render_and_collect_finished`].
+    /// [`Self::render_stereo`] that also appends `(note, note_id)` for every
+    /// voice that finished to `finished`, for a host's `NOTE_END` events.
+    /// Allocation-free while `finished` has room (a caller-owned scratch,
+    /// cleared by the caller, capacity kept).
     pub fn render_stereo_and_collect_finished<
         L: PlaybackSource + ?Sized,
         R: PlaybackSource + ?Sized,
@@ -1684,105 +1523,24 @@ impl VoicePool {
     }
 }
 
+/// The tests' mono render: the left channel of the stereo one, both reading `source`. The
+/// right channel goes to the stack, so a test can count allocations around it.
+#[cfg(test)]
+impl VoicePool {
+    fn render<S: PlaybackSource + ?Sized>(
+        &mut self,
+        source: &S,
+        quality: InterpolationQuality,
+        out: &mut [f32],
+    ) {
+        let mut right = [0.0; 16_384];
+        self.render_stereo(source, source, quality, out, &mut right[..out.len()]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The nine sections of a voice's chain against an f64 direct-form-I chain of the same
-    /// coefficients: only the f32 audio at its two ends may differ.
-    #[test]
-    fn a_voice_filter_matches_an_f64_reference() {
-        let rate = 48_000.0;
-        let section = |kind, freq_hz, gain_db| {
-            BiquadCoeffs::from_params(
-                &FilterParams {
-                    kind,
-                    freq_hz,
-                    gain_db,
-                    q: biquad::BUTTERWORTH_Q,
-                },
-                rate,
-            )
-        };
-        let sections = [
-            section(FilterKind::HighPass, 20.0, 0.0),
-            section(FilterKind::HighPass, 30.0, 0.0),
-            section(FilterKind::LowShelf, 40.0, 6.0),
-            section(FilterKind::Peaking, 30.0, 6.0),
-            section(FilterKind::HighPass, 25.0, 0.0),
-            section(FilterKind::LowPass, 8_000.0, 0.0),
-            section(FilterKind::Peaking, 1_000.0, -4.0),
-            section(FilterKind::HighShelf, 6_000.0, 3.0),
-            section(FilterKind::LowPass, 12_000.0, 0.0),
-        ];
-        let mut filter = VoiceFilter::new(&sections);
-        // Direct form I, f64: one x history and one y history per section.
-        let mut history = [[0.0f64; 4]; VOICE_FILTER_SECTIONS];
-        let mut noise = 0x2545_f491_4f6c_dd1du64;
-        let (mut err, mut level) = (0.0f64, 0.0f64);
-        for i in 0..rate as usize {
-            noise ^= noise << 13;
-            noise ^= noise >> 7;
-            noise ^= noise << 17;
-            let x = ((noise >> 11) as f64 / (1u64 << 53) as f64 - 0.5) as f32;
-            let (out, _) = filter.process(x, x);
-            let mut v = f64::from(x);
-            for (c, h) in sections.iter().zip(&mut history) {
-                let y = c.b0 * v + c.b1 * h[0] + c.b2 * h[1] - c.a1 * h[2] - c.a2 * h[3];
-                *h = [v, h[0], y, h[2]];
-                v = y;
-            }
-            if i >= 24_000 {
-                err += (f64::from(out) - v).powi(2);
-                level += f64::from(x).powi(2);
-            }
-        }
-        let db = 10.0 * (err / level).log10();
-        assert!(
-            db <= -130.0,
-            "the voice filter's error is {db:.1} dB re the input"
-        );
-    }
-
-    #[test]
-    fn a_voice_filter_filters_only_its_own_voice() {
-        // A constant through a high-pass dies away; the plain voice holds.
-        let source = vec![0.5f32; 4_800];
-        let flat = AdsrParams {
-            attack_secs: 0.0,
-            decay_secs: 0.0,
-            ..AdsrParams::default()
-        };
-        let high_pass = BiquadCoeffs::from_params(
-            &FilterParams {
-                kind: FilterKind::HighPass,
-                freq_hz: 1_000.0,
-                gain_db: 0.0,
-                q: biquad::BUTTERWORTH_Q,
-            },
-            48_000.0,
-        );
-        let render = |filtered: bool| {
-            let mut pool = VoicePool::new(2, 48_000.0);
-            pool.note_on(0, 0, 1.0, flat, 1.0);
-            if filtered {
-                pool.filter_newest(0, VoiceFilter::new(&[high_pass]));
-            }
-            let (mut l, mut r) = (vec![0.0f32; 2_000], vec![0.0f32; 2_000]);
-            pool.render_stereo(
-                &source[..],
-                &source[..],
-                InterpolationQuality::Cubic,
-                &mut l,
-                &mut r,
-            );
-            l
-        };
-        let plain = render(false);
-        let filtered = render(true);
-        assert!(plain[1_999] > 0.49);
-        assert!(filtered[1_999].abs() < 1e-3, "{}", filtered[1_999]);
-    }
 
     #[test]
     fn a_delayed_voice_starts_later_and_plays_the_same() {
@@ -1836,7 +1594,7 @@ mod tests {
         pool.note_on(0, 0, 1.0, flat, 1.0);
         let mut warm = vec![0.0f32; 200];
         pool.render(&source[..], InterpolationQuality::None, &mut warm);
-        pool.fade_out(0, 4);
+        pool.fade_out_where(|n, _| n == 0, 4);
         let mut out = vec![0.0f32; 8];
         pool.render(&source[..], InterpolationQuality::None, &mut out);
         let level = warm[199];
@@ -2103,64 +1861,6 @@ mod tests {
     }
 
     #[test]
-    fn choke_stops_a_voice_immediately_not_just_eventually() {
-        // A constant, always-audible source, so silence after choke() is
-        // unambiguous.
-        let source = [1.0f32; 20];
-        let mut pool = VoicePool::new(4, 1000.0);
-        let sustained = AdsrParams {
-            delay_secs: 0.0,
-            fall: Fall::Linear,
-            attack_secs: 0.0,
-            decay_secs: 0.0,
-            sustain_level: 1.0,
-            release_secs: 1.0,
-            ..Default::default()
-        };
-        pool.note_on(60, 0, 1.0, sustained, 1.0);
-        let mut warm_up = vec![0.0f32; 2];
-        pool.render(&source[..], InterpolationQuality::None, &mut warm_up);
-        assert!(
-            warm_up.iter().all(|&s| s != 0.0),
-            "sanity check: the voice should be audible before choking it"
-        );
-
-        pool.choke(60);
-        assert_eq!(
-            pool.active_voice_count(),
-            0,
-            "choke should remove the voice outright, not just start its release"
-        );
-
-        let mut out = vec![1.0f32; 4]; // pre-fill with a non-zero sentinel so a no-op render would be caught too
-        out.fill(0.0);
-        pool.render(&source[..], InterpolationQuality::None, &mut out);
-        assert_eq!(out, vec![0.0, 0.0, 0.0, 0.0], "a choked voice must contribute nothing on the very next render, not fade out via its own release stage");
-    }
-
-    #[test]
-    fn choke_only_removes_the_matching_note() {
-        let mut pool = VoicePool::new(4, 1000.0);
-        let sustained = AdsrParams {
-            delay_secs: 0.0,
-            fall: Fall::Linear,
-            attack_secs: 0.0,
-            decay_secs: 0.0,
-            sustain_level: 1.0,
-            release_secs: 1.0,
-            ..Default::default()
-        };
-        pool.note_on(60, 0, 1.0, sustained, 1.0);
-        pool.note_on(64, 1, 1.0, sustained, 1.0);
-        pool.choke(60);
-        assert_eq!(
-            pool.active_voice_count(),
-            1,
-            "choking note 60 should leave note 64's own voice untouched"
-        );
-    }
-
-    #[test]
     fn voice_pool_caps_polyphony_and_steals_oldest() {
         let mut pool = VoicePool::new(2, 48_000.0);
         pool.note_on(60, 0, 1.0, AdsrParams::default(), 1.0);
@@ -2366,13 +2066,15 @@ mod tests {
         pool.note_on(64, 42, 1.0, params, 1.0);
         pool.note_off(64, true);
         let source = vec![0.0f32; 100];
-        let mut out = vec![0.0f32; 50];
+        let (mut out, mut right) = (vec![0.0f32; 50], vec![0.0f32; 50]);
         let mut all_finished = Vec::new();
         for _ in 0..10 {
-            pool.render_and_collect_finished(
+            pool.render_stereo_and_collect_finished(
+                &source[..],
                 &source[..],
                 InterpolationQuality::Cubic,
                 &mut out,
+                &mut right,
                 &mut all_finished,
             );
         }
@@ -2704,7 +2406,6 @@ mod tests {
         let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
         let before = events();
         for _ in 0..16 {
-            pool.render(&source[..], InterpolationQuality::Sinc, &mut out);
             pool.render_stereo(
                 &source[..],
                 &source[..],

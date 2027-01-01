@@ -1636,8 +1636,14 @@ mod tests {
             ..Default::default()
         };
         pool.note_on(60, 0, 1.0, sustained, 1.0);
-        let mut out = vec![0.0f32; 100];
-        pool.render(&source, InterpolationQuality::None, &mut out);
+        let (mut out, mut right) = (vec![0.0f32; 100], vec![0.0f32; 100]);
+        pool.render_stereo(
+            &source,
+            &source,
+            InterpolationQuality::None,
+            &mut out,
+            &mut right,
+        );
         assert_eq!(
             pool.active_voice_count(),
             1,

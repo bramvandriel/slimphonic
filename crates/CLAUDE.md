@@ -330,23 +330,20 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `resampling` — pitch-ratio/playback-rate core behind the Sampler's
   own voice architecture. A voice carries a `note_expression::NoteExpressions` (a note's
   pan, tuning, pressure and brightness, all neutral, so bit for bit as before and no work,
-  until set): `VoicePool::express_newest` (how the Drum Kit applies a note expression to the hit its
-  note-on just started) sets them on the newest voice of a note,
-  `express_where(pick, kind, value)` on every voice a host's address picks. A voice may also carry its own
-  filters (`VoiceFilter`, up to nine `biquad` sections, `filter_newest`; without one no
-  filter code runs). `delay_newest` holds
+  until set): `VoicePool::express_newest` sets them on the newest voice of a note,
+  `express_where(pick, kind, value)` on every voice a host's address picks. `delay_newest` holds
   a voice back a number of frames before it starts at all (SFZ's `delay`: playhead
-  and envelope still), `fade_out` ramps voices out and ends them (an `off_mode`
-  fade); `fade_out_where(pick, frames)` and `fade_out_all` are the same for a host's
-  wildcard note-off or choke and a Mono slice's cut (a running fade is never lengthened).
+  and envelope still). `fade_out_where(pick, frames)` ramps voices out and ends them (a host's
+  wildcard note-off or choke) and `fade_out_all` all of them (a Mono slice's cut); a running
+  fade is never lengthened.
   The Slicer's voices start through `note_on_slice(note, id, ratio, envelope, gain,
   VoiceSpan)`: start frame, an optional end frame (silent there, after a linear fade of
   `end_fade_frames` that follows the playhead's distance, so a retune or `retime`, which
   maps the end with the playhead, still lands on it), a fade-in and the note's tuning, set
   on the pushed voice with no search. A steal or a lowered limit fades the oldest voice not
   already ending over `STEAL_FADE_SECS` (2 ms; a voice no block rendered yet is removed:
-  cutting it is silent), and the limit counts only voices not ending, in every pool (the
-  Sampler's both modes, every Drum Kit pool). So does a Keys Keep Tempo key that finds all 12
+  cutting it is silent), and the limit counts only voices not ending (the Sampler's both
+  modes). So does a Keys Keep Tempo key that finds all 12
   stretchers taken: it fades the oldest stretched voice (`assign_stretchers`) and waits, silent,
   for that voice's stretcher, which `free_faded_stretchers` takes the frame the fade is done,
   inside the block when it ends in it (so the key starts within 2 ms, and no more than 12
