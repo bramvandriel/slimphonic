@@ -131,6 +131,14 @@ impl Shared {
                     },
                 );
             }
+            // A build that carries Step and Fine takes them off the voices' own ratio, and one
+            // that does not gives them back (`tuned_ratio`), or they would count twice or not at all.
+            let old_tune = audio.derived.as_ref().and_then(|d| d.request.tune_cents);
+            let new_tune = new.request.tune_cents;
+            if old_tune.is_some() != new_tune.is_some() {
+                let cents = old_tune.unwrap_or(0) - new_tune.unwrap_or(0);
+                audio.voice_pool.retune((cents as f32 / 1200.0).exp2());
+            }
             if let Some(old) = audio.derived.replace(new) {
                 results.retire(old);
             }

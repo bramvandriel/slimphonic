@@ -1128,6 +1128,14 @@ impl VoicePool {
             .fold(None, |acc, r| Some(acc.map_or(r, |a: f32| a.max(r))))
     }
 
+    /// Every sounding voice's ratio times `factor`: for a source that took over, or gave back,
+    /// part of the pitch.
+    pub fn retune(&mut self, factor: f32) {
+        self.voices
+            .iter_mut()
+            .for_each(|v| v.playback_ratio *= factor);
+    }
+
     /// Moves every voice to the same musical place in a re-timed source.
     /// `resolve(raw frame, release anchor)` turns a raw playhead or anchor
     /// (a looping voice's runs past the end) into the frame the source

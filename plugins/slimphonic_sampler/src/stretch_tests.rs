@@ -119,6 +119,42 @@ fn stretch_off_renders_as_before() {
     assert_eq!(audio(&stretch_off).installed_builds, 0, "nothing built");
 }
 
+/// Stretch switched with a note struck before the new build lands: the note ends up at the
+/// pitch of one struck after it, with Step counted once whether the build carries it or not.
+#[test]
+fn a_note_struck_before_the_build_lands_takes_step_once() {
+    let _serial = crate::handoff_tests::SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let pcm = sine_pcm(96_000, 440.0);
+    let cycles = |plugin: &TestPlugin| {
+        let out: Vec<f32> = (0..16).flat_map(|_| block(plugin, &[])).collect();
+        out.windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count()
+    };
+    for to in [1.0, 0.0] {
+        let params = [
+            (PARAM_STRETCH, 1.0 - to),
+            (PARAM_SAMPLE_TEMPO, 120.0),
+            (PARAM_ENVELOPE_ACTIVE, 0.0),
+            (PARAM_COARSE_TUNE, 12.0),
+            (PARAM_LOOP_MODE, 1.0),
+        ];
+        let plugin = sampler(&pcm, &params, Some(120.0));
+        let landed = |stretch: bool| {
+            move |a: &AudioState| a.requested.is_none() && a.current_key().5.is_some() == stretch
+        };
+        assert!(run_until(&plugin, landed(to == 0.0)));
+        plugin.flush_values(&[(PARAM_STRETCH, to)]);
+        block(&plugin, &[60]);
+        assert!(run_until(&plugin, landed(to == 1.0)));
+        let heard = cycles(&plugin);
+        // 880 Hz over 4096 frames.
+        assert!((148..=153).contains(&heard), "Stretch to {to}: {heard}");
+    }
+}
+
 #[test]
 fn a_100_bpm_loop_at_120_plays_shorter_by_100_over_120() {
     let _serial = crate::handoff_tests::SERIAL
