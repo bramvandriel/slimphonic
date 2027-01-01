@@ -295,6 +295,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             detector_runs: AtomicU64::new(0),
             #[cfg(test)]
             worker_builds: AtomicU64::new(0),
+            #[cfg(test)]
+            panic_builds: AtomicU64::new(0),
             failed: Mutex::new(None),
             failure_reported: AtomicBool::new(false),
             #[cfg(test)]

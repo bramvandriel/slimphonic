@@ -212,6 +212,10 @@ pub(crate) struct DeriveShared {
     /// Failure lines sent to the host, so a test can tell a burst said it once.
     #[cfg(test)]
     pub(crate) failure_reports: AtomicU64,
+    /// How many of the next builds a test makes panic: of this plugin, as other tests' workers
+    /// build meanwhile.
+    #[cfg(test)]
+    pub(crate) panic_builds: AtomicU64,
 }
 
 /// The ranked onsets of one generation of the raw sample, and the generation the worker is
@@ -312,10 +316,6 @@ unsafe impl Send for WorkerHost {}
 #[cfg(test)]
 pub(crate) static INSTALLED_BUILDS: AtomicU64 = AtomicU64::new(0);
 
-/// How many of the next builds a test makes panic.
-#[cfg(test)]
-pub(crate) static PANIC_BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// Worker threads alive, so a test can prove `destroy` joins its own.
 #[cfg(test)]
 pub(crate) static LIVE_WORKERS: std::sync::atomic::AtomicIsize =
@@ -359,8 +359,8 @@ pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     #[cfg(test)]
                     // Only this thread writes the counter while a test runs.
-                    if PANIC_BUILDS.load(Ordering::SeqCst) > 0 {
-                        PANIC_BUILDS.fetch_sub(1, Ordering::SeqCst);
+                    if shared.panic_builds.load(Ordering::SeqCst) > 0 {
+                        shared.panic_builds.fetch_sub(1, Ordering::SeqCst);
                         panic!("a build made to fail by a test");
                     }
                     build_derived(request, &asset, &waiting)
