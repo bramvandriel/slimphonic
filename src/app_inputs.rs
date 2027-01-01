@@ -493,6 +493,9 @@ impl SlimphonicApp {
         let unique = make_unique_name(&desired, |n| self.tracks.iter().any(|t| t.name == n))
             .unwrap_or(desired);
 
+        // The old input goes now (a take on it ends and is kept): should the new one refuse,
+        // a capture left running would record the wrong device and stop the retries.
+        self.release_track_input(track_id);
         // A pick by hand is answered, refused before or not.
         self.input_state.refused.remove(&track_id);
         let pick = InputPick {

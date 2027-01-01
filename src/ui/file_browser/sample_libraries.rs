@@ -280,8 +280,8 @@ impl SlimphonicApp {
                 .map(|hit| NavRow::new(hit.path.clone(), 0, None)),
         );
         for hit in hits {
-            let text = &hit.display;
-            self.draw_sample_file_row(ui, &hit.path, 0.0, text, text, None, scroll_to_selection);
+            let text = Some(hit.display.as_str());
+            self.draw_sample_file_row(ui, &hit.path, 0.0, text, None, scroll_to_selection);
         }
     }
 
@@ -427,16 +427,6 @@ impl SlimphonicApp {
             if self.sample_dir_cache.search.is_fragment(wav) {
                 continue;
             }
-            let name = wav
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let hover = format!(
-                "{name}\n\n{} {}",
-                texts::text("browser.sample_file.select"),
-                texts::fill("browser.sample_file.drag", &[("rename", &rename_hint())])
-            );
             // An `.sf2` unfolds to its presets.
             let open = has_extension(wav, &["sf2"]).then(|| expanded.contains(wav));
             order.push(match open {
@@ -444,7 +434,7 @@ impl SlimphonicApp {
                 None => NavRow::new(wav.clone(), depth + 1, None),
             });
             let scroll = scroll_to_selection;
-            if self.draw_sample_file_row(ui, wav, indent, &name, &hover, open, scroll) {
+            if self.draw_sample_file_row(ui, wav, indent, None, open, scroll) {
                 if expanded.contains(wav) {
                     expanded.remove(wav);
                 } else {
@@ -455,10 +445,9 @@ impl SlimphonicApp {
                 continue;
             }
             for preset in sf2_presets(wav).iter() {
-                let name = sound_font_name(preset);
                 order.push(NavRow::new(preset.clone(), depth + 2, None));
                 let indent = indent + INDENT_PX;
-                self.draw_sample_file_row(ui, preset, indent, &name, &name, None, scroll);
+                self.draw_sample_file_row(ui, preset, indent, None, None, scroll);
             }
         }
     }
@@ -519,17 +508,15 @@ impl SlimphonicApp {
         }
     }
 
-    /// One sample-file row, shared by the tree (bare filename, indented)
-    /// and search mode (path relative to the root, flat). `open` is the fold of an `.sf2` row
-    /// in the tree; whether its arrow was clicked.
-    #[allow(clippy::too_many_arguments)]
+    /// One sample-file row, shared by the tree (bare filename, indented) and search mode
+    /// (`hit`, the path relative to the root, flat). `open` is the fold of an `.sf2` row in
+    /// the tree; whether its arrow was clicked.
     fn draw_sample_file_row(
         &mut self,
         ui: &mut egui::Ui,
         wav: &Path,
         indent: f32,
-        display: &str,
-        hover_text: &str,
+        hit: Option<&str>,
         open: Option<bool>,
         scroll_to_selection: bool,
     ) -> bool {
@@ -579,6 +566,9 @@ impl SlimphonicApp {
                 .then(|| self.sample_dir_cache.search.sound_font(wav))
                 .flatten();
             let file = sound_font_file(wav);
+            // A tree row reads as its file's name, a preset as its own.
+            let file_name = wav.file_name().unwrap_or_default().to_string_lossy();
+            let display = hit.unwrap_or(if preset.is_some() { &name } else { &file_name });
             let (glyph, hover) = if sound_font {
                 let folder = file.parent().unwrap_or(file).display();
                 let mut hover = format!("{name}\n{folder}");
@@ -588,7 +578,14 @@ impl SlimphonicApp {
                 }
                 (icons::SOUND_FONT, hover)
             } else {
-                (icons::SAMPLE, hover_text.to_string())
+                let hover = hit.map(str::to_string).unwrap_or_else(|| {
+                    format!(
+                        "{display}\n\n{} {}",
+                        texts::text("browser.sample_file.select"),
+                        texts::fill("browser.sample_file.drag", &[("rename", &rename_hint())])
+                    )
+                });
+                (icons::SAMPLE, hover)
             };
             let size = facts.map(|f| crate::app_online_libraries::format_size(f.size));
             let label = format!("{glyph} {display}");

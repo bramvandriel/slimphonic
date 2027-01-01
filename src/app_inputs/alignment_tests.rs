@@ -2754,6 +2754,27 @@ fn a_bound_input_that_never_opened_connects_once_its_device_takes_it_and_says_so
 }
 
 #[test]
+fn a_pick_that_refuses_lets_go_of_the_old_device_and_is_retried() {
+    let mut rig = Rig::new("refusing pick", vec![m4(), mic()]);
+    let track = rig.add_track("m4", 0);
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    rig.inputs.set_refusing("mic", true);
+    let source = rig.inputs.source("mic");
+    rig.app
+        .connect_track_input(idx, &source, "In", InputChannels::Mono(0));
+    rig.app.ui_time = 10.0;
+    frames_until_listing_settles(&mut rig);
+    assert!(rig.app.tracks[idx].track.input_capture().is_none());
+    rig.inputs.set_refusing("mic", false);
+    rig.app.ui_time = 20.0;
+    frames_until_listing_settles(&mut rig);
+    assert!(wait_for_capture(&mut rig, idx));
+    let capture = rig.app.tracks[idx].track.input_capture().unwrap();
+    assert!(rig.inputs.kill("mic"));
+    assert!(!capture.is_alive(), "it records the device the track names");
+}
+
+#[test]
 fn a_track_with_a_pending_connect_is_not_revived_twice() {
     let mut rig = Rig::new("pending", vec![m4()]);
     let track = rig.add_track("m4", 0);
