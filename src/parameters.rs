@@ -217,25 +217,91 @@ impl crate::project::AutomationTargetData {
     }
 }
 
+/// One control of the session, as `for_each_control` meets it.
+pub(crate) struct Visit<'a> {
+    pub id: ParameterId,
+    /// `None` under Master.
+    track: Option<&'a Track>,
+    /// `None` for a track's own knobs.
+    plugin: Option<&'a str>,
+    pub ctl: &'a effects::EffectControl,
+}
+
+impl Visit<'_> {
+    fn element(&self) -> &str {
+        self.track.map_or("Master", |t| &t.name)
+    }
+
+    /// "Element — Plugin — Name" (a track's own knob skips the middle part).
+    fn display_name(&self) -> String {
+        let (element, name) = (self.element(), self.ctl.name());
+        match self.plugin {
+            None => format!("{element} — {name}"),
+            Some(plugin) => format!("{element} — {plugin} — {name}"),
+        }
+    }
+
+    /// What a touch is called: a track's instrument goes without its plugin's name.
+    fn touch_name(&self) -> String {
+        match self.id {
+            ParameterId::PluginParam(ParameterOwner::Instrument(_), _) => {
+                format!("{} — {}", self.element(), self.ctl.name())
+            }
+            _ => self.display_name(),
+        }
+    }
+
+    fn build(&self) -> Parameter {
+        let ParameterId::PluginParam(owner, index) = self.id;
+        let ctl = self.ctl;
+        Parameter {
+            id: self.id,
+            display_name: self.display_name(),
+            element: self.element().to_string(),
+            plugin: self.plugin.unwrap_or(MIXER_STRIP_LABEL).to_string(),
+            name: ctl.name().to_string(),
+            min: ctl.min(),
+            max: ctl.max(),
+            default: ctl.default(),
+            format: match owner {
+                ParameterOwner::TrackStrip(_) if matches!(index, strip::PAN | strip::INPUT_PAN) => {
+                    ui::HOST_PAN_FORMAT
+                }
+                ParameterOwner::TrackStrip(_) => ui::HOST_PERCENT_FORMAT,
+                _ => ui::percent_of_control(ctl),
+            },
+            taper: ctl.range.taper(),
+            accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
+        }
+    }
+
+    /// `build` for what automation and links are offered: not a knob the track doesn't
+    /// show, nor a plugin parameter automation can't or shouldn't drive.
+    fn target(&self) -> Option<Parameter> {
+        let ParameterId::PluginParam(_, index) = self.id;
+        let offered = match (self.plugin, self.track) {
+            (None, Some(track)) => {
+                strip_knob_offered(track, index)
+                    && (index < strip::INPUT_GAIN || track.has_input_knobs())
+            }
+            _ => {
+                let flags = self.ctl.flags();
+                !flags.hidden() && !flags.read_only() && flags.automatable()
+            }
+        };
+        offered.then(|| self.build())
+    }
+}
+
 /// One of a track's own knobs (`strip`) as a `Parameter`.
 fn strip_param(track: &Track, index: usize, ctl: &effects::EffectControl) -> Parameter {
-    Parameter {
+    Visit {
         id: ParameterId::PluginParam(ParameterOwner::TrackStrip(track.id), index),
-        display_name: format!("{} — {}", track.name, ctl.name()),
-        element: track.name.clone(),
-        plugin: MIXER_STRIP_LABEL.to_string(),
-        name: ctl.name().to_string(),
-        min: ctl.min(),
-        max: ctl.max(),
-        default: ctl.default(),
-        format: if matches!(index, strip::PAN | strip::INPUT_PAN) {
-            ui::HOST_PAN_FORMAT
-        } else {
-            ui::HOST_PERCENT_FORMAT
-        },
-        taper: ctl.range.taper(),
-        accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
+        track: Some(track),
+        plugin: None,
+        ctl,
     }
+    .build()
 }
 
 /// A track's built-in Volume knob as a `Parameter`.
@@ -268,38 +334,6 @@ fn strip_knob_offered(track: &Track, index: usize) -> bool {
 /// How the dialog's tree labels a track's own Volume/Pan "plugin".
 pub(crate) const MIXER_STRIP_LABEL: &str = "Mixer";
 
-/// Pushes every control of one owner onto `params`; `element` is the
-/// track's name (or "Master"), `plugin` the instrument's or effect's.
-fn push_plugin_params(
-    params: &mut Vec<Parameter>,
-    owner: ParameterOwner,
-    element: &str,
-    plugin: &str,
-    controls: &[effects::EffectControl],
-) {
-    for (index, ctl) in controls.iter().enumerate() {
-        // Keeps `index` (the parameter's identity) while leaving out what
-        // automation can't or shouldn't drive.
-        let flags = ctl.flags();
-        if flags.hidden() || flags.read_only() || !flags.automatable() {
-            continue;
-        }
-        params.push(Parameter {
-            id: ParameterId::PluginParam(owner, index),
-            display_name: format!("{element} — {plugin} — {}", ctl.name()),
-            element: element.to_string(),
-            plugin: plugin.to_string(),
-            name: ctl.name().to_string(),
-            min: ctl.min(),
-            max: ctl.max(),
-            default: ctl.default(),
-            format: ui::percent_of_control(ctl),
-            taper: ctl.range.taper(),
-            accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
-        });
-    }
-}
-
 /// Every automatable parameter in the session. `master_effects` is
 /// `None` without a live audio engine.
 pub(crate) fn list_parameters(
@@ -307,58 +341,38 @@ pub(crate) fn list_parameters(
     master_effects: Option<&effects::EffectChain>,
 ) -> Vec<Parameter> {
     let mut params = Vec::new();
-    for track in tracks {
-        if strip_knob_offered(track, strip::VOLUME) {
-            params.push(track_volume(track));
-        }
-        if strip_knob_offered(track, strip::PAN) {
-            params.push(track_pan(track));
-        }
-        if track.has_input_knobs() {
-            params.push(track_input_gain(track));
-            params.push(track_input_pan(track));
-        }
-        let instrument: Option<(&str, &[effects::EffectControl])> = match &track.slot {
-            InstrumentSlot::Plugin(handle) => Some((&handle.display_name, &handle.controls)),
-            InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
-        };
-        if let Some((plugin, controls)) = instrument {
-            push_plugin_params(
-                &mut params,
-                ParameterOwner::Instrument(track.id),
-                &track.name,
-                plugin,
-                controls,
-            );
-        }
-        {
-            let slots = track.track.effect_slots();
-            for slot in slots.iter() {
-                push_plugin_params(
-                    &mut params,
-                    ParameterOwner::TrackEffect(track.id, slot.id),
-                    &track.name,
-                    &slot.display_name,
-                    &slot.controls,
-                );
-            }
-        }
-    }
-    if let Some(master_effects) = master_effects {
-        {
-            let slots = master_effects.snapshot();
-            for slot in slots.iter() {
-                push_plugin_params(
-                    &mut params,
-                    ParameterOwner::MasterEffect(slot.id),
-                    "Master",
-                    &slot.display_name,
-                    &slot.controls,
-                );
-            }
-        }
-    }
+    for_each_control(tracks, master_effects, |c| params.extend(c.target()));
     params
+}
+
+/// The entry `list_parameters` has for `id`.
+pub(crate) fn parameter(
+    tracks: &[Track],
+    master_effects: Option<&effects::EffectChain>,
+    id: ParameterId,
+) -> Option<Parameter> {
+    let mut found = None;
+    for_each_control(tracks, master_effects, |c| {
+        if c.id == id {
+            found = c.target();
+        }
+    });
+    found
+}
+
+/// What a touch of the control `id` names is called.
+pub(crate) fn touch_name(
+    tracks: &[Track],
+    master_effects: Option<&effects::EffectChain>,
+    id: ParameterId,
+) -> Option<String> {
+    let mut found = None;
+    for_each_control(tracks, master_effects, |c| {
+        if c.id == id {
+            found = Some(c.touch_name());
+        }
+    });
+    found
 }
 
 /// The last parameter the user touched; `id` is `None` if resolution
@@ -496,32 +510,57 @@ pub(crate) fn control_of(
     }
 }
 
-/// Every control in the session, for a pass that has to reach them all.
+/// Every control in the session, for a pass that has to reach them all: each track's own
+/// knobs, its instrument's and effects' controls, then Master's effects.
 pub(crate) fn for_each_control(
     tracks: &[Track],
     master_effects: Option<&effects::EffectChain>,
-    mut f: impl FnMut(&effects::EffectControl),
+    mut f: impl FnMut(Visit<'_>),
 ) {
     for track in tracks {
-        for ctl in [
+        let strip = [
             &track.track.volume_control,
             &track.track.pan_control,
             &track.track.input_gain_control,
             &track.track.input_pan_control,
-        ] {
-            f(ctl);
-        }
+        ];
+        let owner = ParameterOwner::TrackStrip(track.id);
+        visit_owner(&mut f, owner, Some(track), None, strip);
         if let InstrumentSlot::Plugin(handle) = &track.slot {
-            handle.controls.iter().for_each(&mut f);
+            let owner = ParameterOwner::Instrument(track.id);
+            let name = Some(handle.display_name.as_str());
+            visit_owner(&mut f, owner, Some(track), name, &handle.controls);
         }
         for slot in track.track.effect_slots().iter() {
-            slot.controls.iter().for_each(&mut f);
+            let owner = ParameterOwner::TrackEffect(track.id, slot.id);
+            let name = Some(slot.display_name.as_str());
+            visit_owner(&mut f, owner, Some(track), name, &slot.controls);
         }
     }
     if let Some(master_effects) = master_effects {
         for slot in master_effects.snapshot().iter() {
-            slot.controls.iter().for_each(&mut f);
+            let owner = ParameterOwner::MasterEffect(slot.id);
+            let name = Some(slot.display_name.as_str());
+            visit_owner(&mut f, owner, None, name, &slot.controls);
         }
+    }
+}
+
+/// `for_each_control` over one owner's controls, whose place in them is their index.
+fn visit_owner<'a>(
+    f: &mut impl FnMut(Visit<'_>),
+    owner: ParameterOwner,
+    track: Option<&'a Track>,
+    plugin: Option<&'a str>,
+    controls: impl IntoIterator<Item = &'a effects::EffectControl>,
+) {
+    for (index, ctl) in controls.into_iter().enumerate() {
+        f(Visit {
+            id: ParameterId::PluginParam(owner, index),
+            track,
+            plugin,
+            ctl,
+        });
     }
 }
 
@@ -559,69 +598,19 @@ pub(crate) fn resolve_control_touch(
     weak: &Weak<atomic_value::AtomicF32>,
     fallback_name: &str,
 ) -> (Option<ParameterId>, String) {
-    let Some(cell) = weak.upgrade() else {
-        return (None, fallback_name.to_string());
-    };
-    for track in tracks {
-        let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
-            InstrumentSlot::Plugin(handle) => Some(&handle.controls),
-            InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => None,
-        };
-        if let Some(controls) = instrument_controls {
-            if let Some((index, ctl)) = controls
-                .iter()
-                .enumerate()
-                .find(|(_, c)| Arc::ptr_eq(&c.value, &cell))
-            {
-                return (
-                    Some(ParameterId::PluginParam(
-                        ParameterOwner::Instrument(track.id),
-                        index,
-                    )),
-                    format!("{} — {}", track.name, ctl.name()),
-                );
+    let mut found = None;
+    if let Some(cell) = weak.upgrade() {
+        for_each_control(tracks, master_effects, |c| {
+            // A strip knob's touch arrives already resolved (`record_resolved_touch`).
+            if found.is_none() && c.plugin.is_some() && Arc::ptr_eq(&c.ctl.value, &cell) {
+                found = Some((c.id, c.touch_name()));
             }
-        }
-        {
-            let slots = track.track.effect_slots();
-            for slot in slots.iter() {
-                if let Some((index, ctl)) = slot
-                    .controls
-                    .iter()
-                    .enumerate()
-                    .find(|(_, c)| Arc::ptr_eq(&c.value, &cell))
-                {
-                    return (
-                        Some(ParameterId::PluginParam(
-                            ParameterOwner::TrackEffect(track.id, slot.id),
-                            index,
-                        )),
-                        format!("{} — {} — {}", track.name, slot.display_name, ctl.name()),
-                    );
-                }
-            }
-        }
+        });
     }
-    if let Some(master_effects) = master_effects {
-        let slots = master_effects.snapshot();
-        for slot in slots.iter() {
-            if let Some((index, ctl)) = slot
-                .controls
-                .iter()
-                .enumerate()
-                .find(|(_, c)| Arc::ptr_eq(&c.value, &cell))
-            {
-                return (
-                    Some(ParameterId::PluginParam(
-                        ParameterOwner::MasterEffect(slot.id),
-                        index,
-                    )),
-                    format!("Master — {} — {}", slot.display_name, ctl.name()),
-                );
-            }
-        }
+    match found {
+        Some((id, name)) => (Some(id), name),
+        None => (None, fallback_name.to_string()),
     }
-    (None, fallback_name.to_string())
 }
 
 #[cfg(test)]
@@ -646,20 +635,18 @@ mod target_filter_tests {
             flags: effects::ControlFlags::from_clap(0),
             ..controls[5].meta()
         });
-        let mut params = Vec::new();
-        push_plugin_params(
-            &mut params,
-            ParameterOwner::Instrument(1),
-            "t",
-            "p",
+        let mut indices = Vec::new();
+        let owner = ParameterOwner::Instrument(1);
+        visit_owner(
+            &mut |c| indices.extend(c.target().map(|p| p.id)),
+            owner,
+            None,
+            Some("p"),
             &controls,
         );
-        let indices: Vec<usize> = params
-            .iter()
-            .map(|p| {
-                let ParameterId::PluginParam(_, index) = p.id;
-                index
-            })
+        let indices: Vec<usize> = indices
+            .into_iter()
+            .map(|ParameterId::PluginParam(_, index)| index)
             .collect();
         assert_eq!(
             indices,

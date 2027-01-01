@@ -292,11 +292,8 @@ impl SlimphonicApp {
     /// without a target.
     fn first_target_percent(&self, track_idx: usize) -> Option<f32> {
         let target = self.tracks.get(track_idx)?.live_targets().next()?;
-        let params = crate::parameters::list_parameters(
-            &self.tracks,
-            self.audio.as_ref().map(|a| a.master_effects.as_ref()),
-        );
-        let p = params.iter().find(|p| p.id == target)?;
+        let master = self.audio.as_ref().map(|a| a.master_effects.as_ref());
+        let p = crate::parameters::parameter(&self.tracks, master, target)?;
         let span = (p.max - p.min).abs();
         if span <= f32::EPSILON {
             return None;
@@ -593,8 +590,8 @@ impl SlimphonicApp {
     pub(crate) fn mark_lane_coverage(&self, lanes: &[automation::PlacedAutomationTrack]) {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         crate::parameters::for_each_control(&self.tracks, master, |c| {
-            c.heard.set_lanes(0);
-            c.heard.set_glow(None);
+            c.ctl.heard.set_lanes(0);
+            c.ctl.heard.set_glow(None);
         });
         for track in self
             .tracks
@@ -1064,10 +1061,7 @@ impl SlimphonicApp {
         target: crate::parameters::ParameterId,
     ) -> Option<crate::project::SavedTarget> {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
-        let name = crate::parameters::list_parameters(&self.tracks, master)
-            .into_iter()
-            .find(|p| p.id == target)?
-            .display_name;
+        let name = crate::parameters::parameter(&self.tracks, master, target)?.display_name;
         Some(crate::project::SavedTarget {
             target: self.target_to_data(target)?,
             name,

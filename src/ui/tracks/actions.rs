@@ -223,6 +223,8 @@ pub(super) struct TracksPaneActions {
     pub toggle_ab: Option<u64>,
     /// Input pan / Input gain knob gestures this frame, one undo step per gesture.
     pub knob_steps: Vec<crate::app_undo::KnobStep>,
+    /// Each drawn Automation track's name button, for its picker and hover text.
+    pub target_names: Vec<(u64, egui::Response)>,
     /// An Automation track's target popup added or removed a target.
     pub automation_targets_edit: Option<(
         u64,
@@ -458,6 +460,7 @@ impl SlimphonicApp {
             toggle_mute,
             toggle_ab,
             knob_steps,
+            target_names: _,
             automation_targets_edit,
         } = actions;
         if let Some((pressed, step)) = height_step {

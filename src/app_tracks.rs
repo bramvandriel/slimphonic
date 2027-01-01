@@ -2624,50 +2624,21 @@ impl SlimphonicApp {
         if self.poll_target_control_flags(target, index).read_only() {
             return;
         }
-        let (id, name) = match &target.owner {
+        use parameters::ParameterOwner as Owner;
+        let owner = match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
-                let track = &self.tracks[*track_index];
-                let control = match &track.slot {
-                    InstrumentSlot::Plugin(handle) => &handle.controls[index],
-                    InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => return,
-                };
-                let control_name = &control.name();
-                (
-                    parameters::ParameterId::PluginParam(
-                        parameters::ParameterOwner::Instrument(track.id),
-                        index,
-                    ),
-                    format!("{} — {}", track.name, control_name),
-                )
+                Owner::Instrument(self.tracks[*track_index].id)
             }
             ParamPollOwner::TrackEffect { track_index, slot } => {
-                let track = &self.tracks[*track_index];
-                (
-                    parameters::ParameterId::PluginParam(
-                        parameters::ParameterOwner::TrackEffect(track.id, slot.id),
-                        index,
-                    ),
-                    format!(
-                        "{} — {} — {}",
-                        track.name,
-                        slot.display_name,
-                        slot.controls[index].name()
-                    ),
-                )
+                Owner::TrackEffect(self.tracks[*track_index].id, slot.id)
             }
-            ParamPollOwner::MasterEffect { slot } => (
-                parameters::ParameterId::PluginParam(
-                    parameters::ParameterOwner::MasterEffect(slot.id),
-                    index,
-                ),
-                format!(
-                    "Master — {} — {}",
-                    slot.display_name,
-                    slot.controls[index].name()
-                ),
-            ),
+            ParamPollOwner::MasterEffect { slot } => Owner::MasterEffect(slot.id),
         };
-        parameters::record_resolved_touch(id, name);
+        let id = parameters::ParameterId::PluginParam(owner, index);
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        if let Some(name) = parameters::touch_name(&self.tracks, master, id) {
+            parameters::record_resolved_touch(id, name);
+        }
     }
 
     /// Stages every track's connections on its audio handle and publishes

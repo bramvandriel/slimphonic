@@ -54,13 +54,7 @@ impl SlimphonicApp {
     /// The target name of every open automation editor's clip, by clip id:
     /// the first target of the first Automation track placing it.
     fn open_editor_target_names(&self) -> Vec<(u64, String)> {
-        if !self.automation_library.iter().any(|c| c.show_editor) {
-            return Vec::new();
-        }
-        let params = crate::parameters::list_parameters(
-            &self.tracks,
-            self.audio.as_ref().map(|a| a.master_effects.as_ref()),
-        );
+        let master = self.audio.as_ref().map(|a| a.master_effects.as_ref());
         self.automation_library
             .iter()
             .filter(|clip| clip.show_editor)
@@ -70,8 +64,8 @@ impl SlimphonicApp {
                     .iter()
                     .filter(|t| t.automation_instances.iter().any(|i| i.clip_id == clip.id))
                     .find_map(|t| t.live_targets().next())?;
-                let param = params.iter().find(|p| p.id == target)?;
-                Some((clip.id, param.display_name.clone()))
+                let param = crate::parameters::parameter(&self.tracks, master, target)?;
+                Some((clip.id, param.display_name))
             })
             .collect()
     }

@@ -199,7 +199,7 @@ impl SlimphonicApp {
     /// Marks, on every control, whether a link drives it (the knob dot).
     pub(crate) fn refresh_linked_flags(&mut self) {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
-        parameters::for_each_control(&self.tracks, master, |ctl| ctl.set_linked(false));
+        parameters::for_each_control(&self.tracks, master, |c| c.ctl.set_linked(false));
         for link in self.links.iter().filter(|l| l.active) {
             if let Some(ctl) = parameters::control_of(&self.tracks, master, link.target) {
                 ctl.set_linked(true);
@@ -421,9 +421,7 @@ impl SlimphonicApp {
             &take.samples,
         );
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
-        let display = parameters::list_parameters(&self.tracks, master)
-            .into_iter()
-            .find(|p| p.id == target)
+        let display = parameters::parameter(&self.tracks, master, target)
             .map_or_else(|| "Parameter".to_string(), |p| p.display_name);
 
         // The track a child hangs under: the parameter's own track when it

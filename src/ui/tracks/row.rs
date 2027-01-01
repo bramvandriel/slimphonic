@@ -148,15 +148,11 @@ pub(super) struct RowCtx<'a> {
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
     /// The placements being dragged (the one, or a set's members).
     pub hidden_clips: &'a HashSet<(ClipKind, u64)>,
-    pub automation_target_params: &'a [parameters::Parameter],
     /// Why each automation target not in effect is not (lane track, place in the lane, reason).
     pub target_whys: &'a [(u64, usize, String)],
     /// The SoundFonts a save copies whatever their size; `None` while the song keeps
     /// references.
     pub collect_anyway: Option<&'a std::collections::BTreeSet<String>>,
-    pub last_touched_target: Option<&'a (parameters::ParameterId, String)>,
-    /// Recent touches, newest first, unfiltered (the picker narrows them).
-    pub recent_touch_targets: &'a [(parameters::ParameterId, String)],
     pub input_sources: &'a [InputSource],
     /// The system input gain last read per source id (`app_inputs`).
     pub input_gains: &'a HashMap<String, Result<crate::audio_input::SourceGain, String>>,

@@ -498,31 +498,10 @@ impl SlimphonicApp {
                 _ => 0.0,
             };
             let dragging_is_move = matches!(&self.dragging, Some(DragPayload::Instance { .. }));
-            // Every automatable parameter for an automation track's "connect"
-            // picker, computed before the row loop borrows `self.tracks`.
-            // `master_effects` is `None` only without an audio engine.
             let prefs = &self.web_catalog.prefs;
             let instrument_plugins = header::instrument_plugins(prefs, &self.available_plugins);
             let dragged_plugin_kind =
                 drop_zones::dragged_plugin_kind(prefs, self.dragging.as_ref());
-            let automation_target_params: Vec<parameters::Parameter> = parameters::list_parameters(
-                &self.tracks,
-                self.audio.as_ref().map(|a| a.master_effects.as_ref()),
-            );
-            // The last knob the user moved anywhere, for the dialog's "Add
-            // last tweaked" shortcut; cloned out before the row loop borrows
-            // `self.tracks`.
-            let last_touched_target: Option<(parameters::ParameterId, String)> = self
-                .last_touched_parameter
-                .as_ref()
-                .and_then(|t| t.id.map(|id| (id, t.display_name.clone())));
-            // The recently tweaked parameters (newest first), for a linked
-            // track's picker; each popup narrows them to its parent's.
-            let recent_touch_targets: Vec<(parameters::ParameterId, String)> = self
-                .recent_touches
-                .iter()
-                .filter_map(|t| t.id.map(|id| (id, t.display_name.clone())))
-                .collect();
 
             // The rows' context is built once, for the pinned strip and the scrolling rows alike.
             // The lanes' left edge is last frame's (the ruler fixes it, further down).
@@ -599,12 +578,9 @@ impl SlimphonicApp {
                 hidden_clips: &hidden_clips,
                 declick_clip_edges: self.declick_clip_edges,
                 clip_audio: &self.clip_audio,
-                automation_target_params: &automation_target_params,
                 target_whys: &target_whys,
                 collect_anyway: (self.save.samples == crate::project::SamplesChoice::Collect)
                     .then_some(&self.save.collect_anyway),
-                last_touched_target: last_touched_target.as_ref(),
-                recent_touch_targets: &recent_touch_targets,
                 input_sources: &self.input_sources,
                 input_gains: &self.input_state.gains,
                 input_level: &mut self.input_state.level,
@@ -1142,6 +1118,11 @@ impl SlimphonicApp {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe));
             }
 
+            for (id, name) in std::mem::take(&mut actions.target_names) {
+                if let Some(action) = self.draw_target_menus(ui, id, &name, &target_whys) {
+                    actions.automation_targets_edit = Some((id, action));
+                }
+            }
             let dropped = std::mem::take(&mut os_drag.dropped);
             self.apply_tracks_pane_actions(
                 actions,

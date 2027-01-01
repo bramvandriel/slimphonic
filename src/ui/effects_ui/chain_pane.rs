@@ -1256,18 +1256,10 @@ impl SlimphonicApp {
             }
             _ => None,
         };
-        // What the Add menu lists: the installed, not hidden, audio and MIDI effects.
-        let installed: Vec<AnyPluginInfo> = self
-            .web_catalog
-            .prefs
-            .visible_plugins(&self.available_plugins)
-            .into_iter()
-            .filter(|p| effect_role_of(self.web_catalog.prefs.kind_of(p)).is_some())
-            .collect();
         // Current before the panel's closure borrows the fields it edits.
         self.refresh_routing();
         let row_plugins = |add_hover| RowPlugins {
-            installed: &installed,
+            available: &self.available_plugins,
             prefs: &self.web_catalog.prefs,
             dragging: dragging_effect.as_ref(),
             add_hover,

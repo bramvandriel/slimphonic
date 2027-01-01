@@ -7,13 +7,12 @@ use crate::plugin_prefs::PluginPrefs;
 use crate::ui::file_browser::{draw_plugin_type_menu, forget_type_menu_selection};
 use crate::ui::widgets::{filter_field, picker_popup_with};
 
-/// What the pane's row needs of the installed plugins: the ones the Add menu lists, the user's
-/// kinds and groups, the Browser plugin being dragged over the pane (an effect or MIDI effect)
-/// and the Add button's hover text, plus the stream's sample rate and the Tracks pane's grid
-/// (faces draw with them).
+/// What the pane's row needs of the installed plugins: all of them (the Add menu picks its
+/// own while open), the user's kinds and groups, the Browser plugin being dragged over the pane
+/// (an effect or MIDI effect) and the Add button's hover text, plus the stream's sample rate and
+/// the Tracks pane's grid (faces draw with them).
 pub(super) struct RowPlugins<'a> {
-    /// Installed, not hidden, audio and MIDI effects only.
-    pub(super) installed: &'a [AnyPluginInfo],
+    pub(super) available: &'a [AnyPluginInfo],
     pub(super) prefs: &'a PluginPrefs,
     pub(super) dragging: Option<&'a AnyPluginInfo>,
     pub(super) add_hover: Option<&'a str>,
@@ -23,11 +22,11 @@ pub(super) struct RowPlugins<'a> {
 }
 
 impl<'a> RowPlugins<'a> {
-    /// A row offering `installed`, with nothing dragged and no hover text.
+    /// A row offering `available`, with nothing dragged and no hover text.
     #[cfg(test)]
-    pub(super) fn of(installed: &'a [AnyPluginInfo], prefs: &'a PluginPrefs) -> Self {
+    pub(super) fn of(available: &'a [AnyPluginInfo], prefs: &'a PluginPrefs) -> Self {
         Self {
-            installed,
+            available,
             prefs,
             dragging: None,
             add_hover: None,
@@ -144,16 +143,13 @@ pub(super) fn draw_add_button(
                 field.request_focus();
             }
             ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
-            let listed: Vec<AnyPluginInfo> = row
-                .installed
-                .iter()
-                .filter(|p| match row.role_of(p) {
-                    Some(effects::EffectRole::Midi) => offer_midi,
-                    Some(effects::EffectRole::Audio) => offer_audio,
-                    None => false,
-                })
-                .cloned()
-                .collect();
+            // Not hidden, audio and MIDI effects only.
+            let mut listed = row.prefs.visible_plugins(row.available);
+            listed.retain(|p| match row.role_of(p) {
+                Some(effects::EffectRole::Midi) => offer_midi,
+                Some(effects::EffectRole::Audio) => offer_audio,
+                None => false,
+            });
             let max_height = ui.ctx().content_rect().height() * MENU_HEIGHT_SHARE;
             draw_plugin_type_menu(ui, tree_id, &listed, row.prefs, &query, max_height)
         },

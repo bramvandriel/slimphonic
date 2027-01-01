@@ -165,13 +165,10 @@ impl SlimphonicApp {
             Some(n) => param_name(n).to_string(),
             None => {
                 let master = self.audio.as_ref().map(|a| &*a.master_effects);
-                crate::parameters::list_parameters(&self.tracks, master)
-                    .into_iter()
-                    .find(|p| p.id == target)
-                    .map_or_else(
-                        || format!("Parameter {}", index + 1),
-                        |p| param_name(&p.display_name).to_string(),
-                    )
+                crate::parameters::parameter(&self.tracks, master, target).map_or_else(
+                    || format!("Parameter {}", index + 1),
+                    |p| param_name(&p.display_name).to_string(),
+                )
             }
         };
         let plugin = self.plugin_name_of(owner);

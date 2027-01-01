@@ -6,7 +6,7 @@ use crate::project::pieces::PieceName;
 use crate::soundfont::TrackEntry;
 use crate::track_layout::Segment;
 use crate::track_selection::{ClickMods, RowVisual};
-use crate::ui::automation_targets_ui::{why_of, WAITING};
+use crate::ui::automation_targets_ui::why_of;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
 use crate::ui::widgets::{held_scope, round_step_button, widget_state_scope_why, WidgetState};
@@ -949,21 +949,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 SelectOpen::None => {}
             }
         }
-        let action = crate::ui::automation_targets_ui::draw_automation_targets_popup(
-            ui,
-            popup_id,
-            &name_response,
-            track.id,
-            row.automation_target_params,
-            &track.automation_targets,
-            row.target_whys,
-            row.last_touched_target,
-            row.recent_touch_targets,
-            track.linked_to,
-        );
-        if let Some(action) = action {
-            row.actions.automation_targets_edit = Some((track.id, action));
-        }
         if draw_lost_targets_glyph(ui, track, row.target_whys, &name_response) {
             row.actions.focus_track_idx = Some(i);
             egui::Popup::open_id(ui.ctx(), popup_id);
@@ -997,27 +982,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 |ui| add_track_below_entry(ui, track, &mut row.actions.add_track_below),
             );
         }
-        name_response.on_hover_ui(|ui| {
-            if track.automation_targets.is_empty() {
-                ui.label(texts::text("tracks.automation_unconnected"));
-                return;
-            }
-            ui.label(texts::text("tracks.automating"));
-            for (at, t) in track.automation_targets.iter().enumerate() {
-                let why = why_of(row.target_whys, track.id, at);
-                let name = match (t.id, why) {
-                    (Some(id), None) => crate::ui::automation_targets_ui::target_name(
-                        row.automation_target_params,
-                        id,
-                    ),
-                    (_, why) => {
-                        let why = why.as_deref().unwrap_or(WAITING);
-                        format!("{} ({why})", t.saved.name)
-                    }
-                };
-                ui.label(name);
-            }
-        });
+        // Its picker and hover text list parameters of every track: drawn after the rows.
+        row.actions.target_names.push((track.id, name_response));
     } else if track.kind == crate::TrackKind::Recording {
         // A Recording track's name button opens the
         // input dialog once selected -- the same

@@ -19,7 +19,10 @@ use eframe::egui;
 use super::file_browser::TreeNav;
 use super::list_click::list_click;
 use super::widgets::{picker_popup_with, pill_button_enabled, pill_painted};
-use crate::parameters::{Parameter, ParameterId, ParameterOwner};
+use crate::parameters::{
+    list_parameters, parameter, LastTouchedParameter, Parameter, ParameterId, ParameterOwner,
+};
+use crate::texts;
 use crate::truncate_label;
 use crate::AutomationTarget;
 
@@ -177,6 +180,59 @@ pub(crate) fn draw_automation_targets_popup(
     );
     ui.memory_mut(|m| m.data.insert_temp(state_id(track_id), state));
     action
+}
+
+impl crate::SlimphonicApp {
+    /// Automation track `track_id`'s picker and the hover text of its name button `name`,
+    /// drawn after the rows: the parameter list is built only while the picker is open.
+    pub(crate) fn draw_target_menus(
+        &self,
+        ui: &egui::Ui,
+        track_id: u64,
+        name: &egui::Response,
+        whys: &[(u64, usize, String)],
+    ) -> Option<AutomationTargetsAction> {
+        let track = self.tracks.iter().find(|t| t.id == track_id)?;
+        let master = self.audio.as_ref().map(|a| a.master_effects.as_ref());
+        let popup_id = egui::Id::new(("automation_targets_popup", track_id));
+        let mut action = None;
+        if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            let pair = |t: &LastTouchedParameter| t.id.map(|id| (id, t.display_name.clone()));
+            let last_touched = self.last_touched_parameter.as_ref().and_then(pair);
+            let recent: Vec<_> = self.recent_touches.iter().filter_map(pair).collect();
+            action = draw_automation_targets_popup(
+                ui,
+                popup_id,
+                name,
+                track_id,
+                &list_parameters(&self.tracks, master),
+                &track.automation_targets,
+                whys,
+                last_touched.as_ref(),
+                &recent,
+                track.linked_to,
+            );
+        }
+        name.clone().on_hover_ui(|ui| {
+            if track.automation_targets.is_empty() {
+                ui.label(texts::text("tracks.automation_unconnected"));
+                return;
+            }
+            ui.label(texts::text("tracks.automating"));
+            for (at, t) in track.automation_targets.iter().enumerate() {
+                let shown = match (t.id, why_of(whys, track_id, at)) {
+                    (Some(id), None) => parameter(&self.tracks, master, id)
+                        .map_or_else(|| MISSING.to_string(), |p| p.display_name),
+                    (_, why) => {
+                        let why = why.as_deref().unwrap_or(WAITING);
+                        format!("{} ({why})", t.saved.name)
+                    }
+                };
+                ui.label(shown);
+            }
+        });
+        action
+    }
 }
 
 /// What the dialog's tree offers: every parameter for a free Automation
@@ -456,7 +512,7 @@ fn draw_targets_column(
 }
 
 /// What a lost target says when the resolver has no reason for it.
-pub(crate) const WAITING: &str = "waiting";
+const WAITING: &str = "waiting";
 
 /// The reason target `at` of lane `lane` is not in effect, when there is one.
 pub(crate) fn why_of(whys: &[(u64, usize, String)], lane: u64, at: usize) -> Option<String> {
@@ -464,12 +520,15 @@ pub(crate) fn why_of(whys: &[(u64, usize, String)], lane: u64, at: usize) -> Opt
     found.map(|(.., text)| text.clone())
 }
 
+/// What stands for a target the parameter list has no entry for.
+const MISSING: &str = "(missing)";
+
 /// A live target's name as the parameter list shows it.
-pub(crate) fn target_name(params: &[Parameter], id: ParameterId) -> String {
+fn target_name(params: &[Parameter], id: ParameterId) -> String {
     params
         .iter()
         .find(|p| p.id == id)
-        .map_or_else(|| "(missing)".to_string(), |p| p.display_name.clone())
+        .map_or_else(|| MISSING.to_string(), |p| p.display_name.clone())
 }
 
 /// One tree row: an expand arrow for a folder (`open` is `Some`), an
