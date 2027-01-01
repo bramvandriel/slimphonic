@@ -38,7 +38,7 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/refresh_tests.rs` | Test-only: `refresh.rs` against a fake `curl` and fixtures signed once by a throwaway key (`testdata/catalog_refresh/`). |
 | `src/web_catalog/tools.rs` | The one place that spawns external programs (`curl`, `tar`, `unzip`, `ar`, `7z`), every argument and output bounded; also the long-lived web child, the sandbox's plugin host child (`spawn_plugin_host`) and the file manager showing a folder (`show_folder`, never waited for). |
 | `src/web_catalog/tools_tests.rs` | Test-only: `tools.rs` argv, validation, parsers and `run()` against fake tools and real archives. |
-| `src/web_catalog/worker.rs` | The thread installs and uninstalls run on: requests in, replies out, no app state; no egui. |
+| `src/web_catalog/worker.rs` | The catalogue's jobs, one `OneShot` each (installs and uninstalls one at a time): requests in, replies out, no app state; no egui. |
 
 **`src/web_catalog/`** — the plugin catalogue and everything that
 checks it; no egui anywhere in it, each file one concern:
@@ -158,10 +158,10 @@ checks it; no egui anywhere in it, each file one concern:
   bytes placed: the same pack is not fetched again, and uninstall or a newer pack removes the
   folder only while it has both figures, else it stays. An install whose pack would be fetched
   (none yet, or its folder gone) is offered as an update.
-- `worker` — the thread installs run on: requests in, replies out, a
-  panic is that job's failure, a dead thread respawns on the next send.
-- `images` — fetch, cache (32 MB) and decode a picture to RGBA on the
-  worker, limits set before decoding; absent means the placeholder.
+- `worker` — one `OneShot` per job: requests in, replies out, a panic is
+  that job's failure; installs and uninstalls run one at a time.
+- `images` — fetch, cache (32 MB) and decode a picture to RGBA on a
+  job of its own, limits set before decoding; absent means the placeholder.
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 - `refresh` — the signed catalogue refresh (C13). `PUBLIC_KEY` is Bram's minisign key

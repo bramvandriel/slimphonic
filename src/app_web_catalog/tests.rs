@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::web_catalog::install::{InstallError, Record};
+use crate::web_catalog::install::Record;
 use crate::web_catalog::install_tests::{names_in, Rig};
 use crate::web_catalog::probe::Quarantine;
 use crate::web_catalog::tools::Tool;
-use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker, STOPPED_UNEXPECTEDLY};
+use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker};
 use test_tmp::TestDir;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -216,42 +216,32 @@ fn a_refusal_is_a_failed_job_and_sends_nothing() {
 }
 
 #[test]
-fn the_catalogue_worker_that_died_is_restarted_on_the_next_request() {
-    let rig = Rig::with_plugin();
+fn a_picture_does_not_wait_for_an_install() {
+    let pid_dir = TestDir::new("slim-tools");
+    let pid_file = pid_dir.path().join("curl.pid");
+    let rig = hanging_rig(pid_file.clone());
     let catalog = rig.catalog(|_| {});
     let mut worker = WebCatalogWorker::new();
-    worker.send(Request::PanicOutsideGuard);
+    worker.send(Request::Install(Box::new(rig.plan(&catalog, &[]))));
+    wait_for_file(&pid_file);
+    worker.send(Request::FetchImage {
+        catalog_id: "fake".into(),
+        url: "no-such-picture".into(),
+        expected_sha256: None,
+    });
     let start = Instant::now();
-    let mut replies = Vec::new();
-    while !replies.contains(&Reply::Died) {
-        assert!(start.elapsed() < WAIT, "the death was never reported");
-        replies.extend(worker.try_recv_all());
+    while !worker
+        .try_recv_all()
+        .iter()
+        .any(|r| matches!(r, Reply::ImageFailed { .. }))
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the picture waited"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(replies.iter().any(|r| matches!(
-        r,
-        Reply::InstallFailed { error: InstallError::Failed(why), .. }
-            if why == STOPPED_UNEXPECTEDLY
-    )));
-    assert!(!worker.is_running());
-
-    worker.send(Request::Install(Box::new(rig.plan(&catalog, &[]))));
-    assert!(worker.is_running());
-    let start = Instant::now();
-    loop {
-        assert!(
-            start.elapsed() < WAIT,
-            "the respawned worker never answered"
-        );
-        if worker
-            .try_recv_all()
-            .iter()
-            .any(|r| matches!(r, Reply::Installed(_)))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(worker.is_running(), "the install still runs");
 }
 
 #[test]

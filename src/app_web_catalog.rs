@@ -1,7 +1,7 @@
 //! The web catalogue's session model: the catalogue, one `InstallJob` per entry being installed or
 //! removed, and what to show for each entry (`status_of`). The only place the install records
 //! in the settings file are written, and the only caller of `rescan_plugins` for an install.
-//! The worker thread (`web_catalog/worker.rs`) never touches the app; `poll` is where its
+//! The jobs (`web_catalog/worker.rs`) never touch the app; `poll` is where their
 //! replies become session state, once per frame from `update()`. The UI (C7) reads this and
 //! calls the methods below, nothing else.
 //!
@@ -1068,7 +1068,6 @@ impl WebCatalog {
                     self.github_errors.insert(catalog_id, reason);
                 }
                 Reply::CatalogRefresh(outcome) => events.extend(self.apply_refresh(outcome)),
-                Reply::Died => {}
             }
         }
         events
