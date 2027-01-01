@@ -17,8 +17,8 @@ use super::panel_probe::{probe_controls_from, PerScale};
 use super::parametric_eq_ui::freq_to_x;
 use super::sweep_panel::{Placed, SweepHelp, SweepPanel, ENV_RELEASE_FORMAT};
 use super::widgets::{
-    blend, button_pill, large_param_knob_in, pill_width_tight, response_graph, sampled, GraphEdit,
-    KnobFormat, KnobSize, Spread, PERCENT_FORMAT,
+    blend, button_pill, heard_shown, large_param_knob_in, pill_width_tight, response_graph,
+    sampled, GraphEdit, KnobFormat, KnobSize, Spread, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::parameters::apply_user_edit;
@@ -222,8 +222,8 @@ fn draw_graph(
     } else {
         flanger::Style::Clean
     };
-    let low_cut_hz =
-        (low_cut.value.get() >= flanger::LOW_CUT_RANGE_HZ.0).then(|| low_cut.value.get());
+    let low_cut = heard_shown(ui, low_cut);
+    let low_cut_hz = (low_cut >= flanger::LOW_CUT_RANGE_HZ.0).then_some(low_cut);
     // Bucket's centre never sits under its floor: the handle and the resting curve stand there.
     let delay_ms = match style {
         flanger::Style::Bucket => delay.value.get().max(flanger::BUCKET_FLOOR_MS),
@@ -236,19 +236,21 @@ fn draw_graph(
         (true, GraphEdit::Reset) => apply_user_edit(delay, delay.default()),
         (false, graph_edit) => edit(graph_edit),
     };
+    // The curve draws what is heard; the handle stays on the set values it drags.
+    let curve = column_at(
+        live_ms.unwrap_or(delay_ms),
+        heard_shown(ui, feedback) / 100.0,
+        low_cut_hz,
+        (heard_shown(ui, mix) / 100.0, style),
+        tape,
+    );
     response_graph(
         ui,
         egui::Id::new((salt, "flanger_graph")),
         size,
         texts::text(GRAPH_HELP),
         |rect| handle_pos(delay_ms, feedback, rect),
-        column_at(
-            live_ms.unwrap_or(delay_ms),
-            feedback.value.get() / 100.0,
-            low_cut_hz,
-            (mix.value.get() / 100.0, style),
-            tape,
-        ),
+        curve,
         edit,
     );
 }

@@ -59,9 +59,11 @@ impl<'a, const N: usize> ParamCurve<'a, N> {
     /// The curve exactly as the plugin plays it (its sanitize), as
     /// editable points whose ids are their slots.
     pub(crate) fn read(&self) -> Vec<AutomationPoint> {
+        // not the primitive: the curve is dragged and written back from what this reads
         let count = (self.count.value.get().round() as usize).clamp(self.min_points, N);
         let raw: Vec<(f32, f32, f32)> = self.slots[..count]
             .iter()
+            // not the primitive: the same set values, slot by slot
             .map(|[t, v, k]| (t.value.get(), v.value.get(), k.value.get()))
             .collect();
         let mut out = [curve::CurvePoint {

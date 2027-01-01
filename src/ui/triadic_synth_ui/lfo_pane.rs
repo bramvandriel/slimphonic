@@ -9,7 +9,9 @@
 //! to the middle of its Osc pane ([`ropes`]), display only.
 
 use super::*;
-use crate::ui::widgets::{dropdown, param_rate_control, toggle_pill, DropdownOpts, ParamRateLook};
+use crate::ui::widgets::{
+    control_dropdown, param_rate_control, toggle_pill, DropdownOpts, ParamRateLook,
+};
 
 /// The shape pills, by the plugin's Shape values (`lfo::LfoShape::OSC_ROW`:
 /// Triangle, Saw, Square, smooth noise).
@@ -267,21 +269,22 @@ fn target_row(
         ui.add_space(gap);
         let mut dropdown_rect = egui::Rect::NOTHING;
         cell(ui, dropdown_width, &mut |ui| {
-            let opts = DropdownOpts::new(targets[current].0)
-                .width(dropdown_width)
-                .lit(heard);
-            dropdown_rect = dropdown(ui, (salt, "lfo_row", o), opts, |ui| {
-                for (value, (label, hover)) in targets.iter().take(entries).enumerate() {
-                    if ui
-                        .selectable_label(current == value, *label)
+            dropdown_rect = control_dropdown(
+                ui,
+                target,
+                (salt, "lfo_row", o),
+                entries,
+                |shown| {
+                    DropdownOpts::new(targets[shown].0)
+                        .width(dropdown_width)
+                        .lit(heard)
+                },
+                |ui, value, selected| {
+                    let (label, hover) = targets[value];
+                    ui.selectable_label(selected, label)
                         .on_hover_text(texts::text(hover))
-                        .clicked()
-                    {
-                        parameters::apply_user_edit(target, value as f32);
-                    }
-                }
-            })
-            .response
+                },
+            )
             .on_hover_text(texts::text("triadic.lfo.target.row"))
             .rect;
         });

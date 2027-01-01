@@ -8,6 +8,11 @@ use crate::effects::EffectControl;
 pub(crate) enum Gesture {
     /// A short drag up and right from the widget's middle.
     Drag,
+    Click,
+    /// A click that opens a list, and one on an entry of it.
+    Pick,
+    /// Nothing to edit with.
+    Look,
 }
 
 /// One frame of `draw` after `events`: everything painted, and the rect `draw` returns.
@@ -49,27 +54,33 @@ pub(crate) fn assert_widget(
     assert_ne!(moved, rest, "{name}: moved by the modulation");
     assert_eq!(moved, picture(), "{name}: to the modulated place");
     control.value.set(at(0.2));
+    let clicks = match gesture {
+        Gesture::Look => return,
+        Gesture::Pick => 2,
+        Gesture::Drag | Gesture::Click => 1,
+    };
 
     let ctx = crate::fonts::context();
     with_shown_block(10, || {
         frame(&ctx, Vec::new(), draw);
-        let from = frame(&ctx, Vec::new(), draw).1.center();
-        let to = match gesture {
-            Gesture::Drag => from + egui::vec2(8.0, -8.0),
-        };
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(from)],
-            vec![button(from, true)],
-            vec![egui::Event::PointerMoved(to)],
-            vec![button(to, false)],
-        ] {
-            frame(&ctx, events, draw);
+        for _ in 0..clicks {
+            let from = frame(&ctx, Vec::new(), draw).1.center();
+            let drag = egui::vec2(8.0, -8.0);
+            let to = from + drag * f32::from(gesture == Gesture::Drag);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![button(to, false)],
+            ] {
+                frame(&ctx, events, draw);
+            }
         }
     });
     let value = control.value.get();
@@ -147,8 +158,38 @@ type Row = (
 
 #[test]
 fn every_widget_draws_the_modulated_value_and_edits_the_set_one() {
-    use Gesture::Drag;
-    let rows: [Row; 10] = [
+    use Gesture::{Click, Drag, Pick};
+    const CYCLE: CycleValues = CycleValues {
+        off: 0,
+        once: 1,
+        twice: 2,
+    };
+    let rows: [Row; 15] = [
+        ("choice pill", 1.0, Click, |ui, c| {
+            control_choice_pill(ui, &c[0], 1, "One", 60.0).rect
+        }),
+        ("toggle pill", 1.0, Click, |ui, c| {
+            toggle_pill(ui, &c[0], "On", 60.0).rect
+        }),
+        ("cycle pill", 2.0, Click, |ui, c| {
+            let words = ["Off", "Once", "Twice"];
+            control_cycle_pill(ui, &c[0], words, CYCLE, egui::vec2(60.0, 18.0)).rect
+        }),
+        ("drag value", 10.0, Drag, |ui, c| {
+            control_drag_value(ui, &c[0], true, |field| field.range(0.0..=10.0).speed(0.1)).rect
+        }),
+        ("dropdown", 4.0, Pick, |ui, c| {
+            let mut entry = None;
+            let opts = |shown| DropdownOpts::new(LABELS[shown]);
+            let shut = control_dropdown(ui, &c[0], id(), 5, opts, |ui, value, selected| {
+                let item = ui.selectable_label(selected, LABELS[value]);
+                if value == 4 {
+                    entry = Some(item.rect);
+                }
+                item
+            });
+            entry.unwrap_or(shut.rect)
+        }),
         ("knob", 10.0, Drag, |ui, c| {
             knob_control_ui(ui, id(), &c[0], SIZE, PLAIN).rect
         }),

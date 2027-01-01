@@ -1,8 +1,7 @@
 //! Slim Arpeggiatore's panel: one Arp pane, one line of Pattern and Rate (dropdowns, in the
 //! piano roll's clip Arp words), Range (whole octaves in the knob's centre) and Gate (percent
-//! in the knob's centre). Every edit goes through the control (`parameters::apply_user_edit`
-//! or the knob's own commit), so the wrapper's parameter undo, automation and links treat it
-//! as any bundled panel's. The pane fills the window's width, the room past its natural
+//! in the knob's centre). Every widget is built on `param_widget`, so the wrapper's
+//! parameter undo, automation and links treat it as any bundled panel's. The pane fills the window's width, the room past its natural
 //! width shared equally by the four columns (lesson 23).
 
 use std::sync::Arc;
@@ -11,13 +10,12 @@ use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, PerScale};
 use super::widgets::{
-    dropdown, dropdown_width_for, knob_column, knob_control_ui_value_in_centre,
+    control_dropdown, dropdown_width_for, knob_column, knob_control_ui_value_in_centre,
     pane_horizontal_margins, titled_pane, DropdownOpts, KnobFormat, KnobSize, PANEL_ROW_GAP,
     PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use crate::parameters;
 use crate::texts;
 
 /// Range's and Gate's knob, the clip Arp's size: the line is as tall as it.
@@ -217,22 +215,15 @@ fn index_dropdown(
     labels: Vec<String>,
     hover: &str,
 ) -> egui::Response {
-    let current = (ctrl.value.get().round().max(0.0) as usize).min(labels.len() - 1);
-    let opts = DropdownOpts::new(labels[current].clone()).width(width);
-    let mut picked = None;
-    let response = dropdown(ui, id_salt, opts, |ui| {
-        for (value, label) in labels.iter().enumerate() {
-            if ui.selectable_label(current == value, label).clicked() {
-                picked = Some(value);
-            }
-        }
-    })
-    .response
-    .on_hover_text(hover);
-    if let Some(value) = picked.filter(|&v| v != current) {
-        parameters::apply_user_edit(ctrl, value as f32);
-    }
-    response
+    control_dropdown(
+        ui,
+        ctrl,
+        id_salt,
+        labels.len(),
+        |shown| DropdownOpts::new(labels[shown].clone()).width(width),
+        |ui, value, selected| ui.selectable_label(selected, &labels[value]),
+    )
+    .on_hover_text(hover)
 }
 
 /// The panel's natural size plus the measuring slack; the window adds its chrome and its

@@ -11,7 +11,7 @@ use super::*;
 use crate::param_undo::{EditScope, GestureInput, ParamUndo};
 use crate::ui::panel_probe::find_text;
 use crate::ui::widgets::{pill_geometry, SCOPE_ROUNDING, SCOPE_SCREEN};
-use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
+use crate::{parameters, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 /// Pane headings, as painted (`pane_heading` upper-cases them).
 const HEADINGS: [&str; 3] = ["MOD\u{2192}OSC 2", "MOD\u{2192}OSC 3", "UNISON"];

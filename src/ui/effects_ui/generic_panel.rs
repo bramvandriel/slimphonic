@@ -1,8 +1,8 @@
 //! The Generic tab of a plugin wrapper: parameter rows, the value box, the control list, the CLAP parameter and global menus, and the keep-on-one-core row.
 
 use super::*;
-use crate::ui::widgets::GlowSlot;
 use crate::ui::widgets::MenuUntilClosedExt;
+use crate::ui::widgets::{drawn, heard_shown, lend, param_click, param_widget, GlowSlot};
 
 /// Renders a `clap.context-menu` item list into an open egui menu,
 /// calling `on_click(action_id)`. Flattened: submenus become an italic
@@ -210,26 +210,35 @@ pub(super) fn value_box_text(text: &str) -> String {
 /// A row's value box: a fixed-width `DragField` over `min..=max` (a drag
 /// across it spans the range as the rail does), its text from `format`
 /// fitted by [`value_box_text`], the whole text on hover when cut; a typed
-/// value goes through `parse`. With `step`, the value lands on a step.
+/// value goes through `parse`. With `step`, the set value lands on a step.
 fn value_box(
     ui: &mut egui::Ui,
-    value: &mut f32,
+    (set, shown): (&mut f32, f32),
     (min, max): (f32, f32),
     step: Option<f32>,
     format: &dyn Fn(f64) -> String,
     parse: &dyn Fn(&str) -> Option<f64>,
 ) -> egui::Response {
-    let full = format(f64::from(*value));
+    let full = format(f64::from(shown));
     let speed = f64::from((max - min).abs()) / f64::from(GENERIC_SLIDER_WIDTH);
-    let drag = crate::ui::widgets::DragField::new(value)
-        .range(min..=max)
-        .speed(speed)
-        .custom_formatter(|v, _| value_box_text(&format(v)))
-        .custom_parser(parse);
     let size = egui::vec2(generic_value_width(ui), ui.spacing().interact_size.y);
-    let mut response = ui.add_sized(size, drag);
+    // `add_sized`, with the field's `lend` inside the ui it makes.
+    let layout = egui::Layout::centered_and_justified(ui.layout().main_dir());
+    let mut response = ui
+        .allocate_ui_with_layout(size, layout, |ui| {
+            lend(ui, set, shown, |ui, value| {
+                ui.add(
+                    crate::ui::widgets::DragField::new(value)
+                        .range(min..=max)
+                        .speed(speed)
+                        .custom_formatter(|v, _| value_box_text(&format(v)))
+                        .custom_parser(parse),
+                )
+            })
+        })
+        .inner;
     if let Some(step) = step.filter(|s| *s > 0.0) {
-        *value = (min + ((*value - min) / step).round() * step).clamp(min.min(max), max.max(min));
+        *set = (min + ((*set - min) / step).round() * step).clamp(min.min(max), max.max(min));
     }
     if value_box_text(&full) != full {
         response = response.on_hover_text(full);
@@ -330,8 +339,6 @@ pub(super) fn generic_control_row(
                 },
             )
             .inner;
-        let before = control.value.get();
-        let mut value = before;
         let (min, max) = (control.min(), control.max());
         let meta = control.meta();
         let kind = row_kind(meta.flags);
@@ -345,69 +352,71 @@ pub(super) fn generic_control_row(
             ui.set_min_width(column_width);
             ui.spacing_mut().slider_width = GENERIC_SLIDER_WIDTH;
             match kind {
-                RowKind::Slider => {
-                    let glow = GlowSlot::reserve(ui);
-                    let rail = ui.add(egui::Slider::new(&mut value, min..=max).show_value(false)); // not a pill: the Generic tab is plain on purpose
-                                                                                                   // The plugin's own text when it has one ("440 Hz"; a VST3 value is
-                                                                                                   // otherwise a bare 0..1), else the number.
-                    let has_text = text_of(before).is_some();
-                    let format = |v: f64| {
-                        has_text
-                            .then(|| text_of(v as f32))
-                            .flatten()
-                            .unwrap_or_else(|| value_number_text(v))
-                    };
-                    glow_behind_handle(glow, ui, control, &rail, value);
-                    let boxed = value_box(ui, &mut value, (min, max), None, &format, &value_of);
-                    let response = rail.union(boxed);
-                    commit_control_edit(control, &response, before, value);
-                    response
-                }
-                RowKind::Stepped => {
-                    let step = meta.step_size(min, max);
-                    let glow = GlowSlot::reserve(ui);
-                    let rail = ui.add(
-                        egui::Slider::new(&mut value, min..=max) // not a pill: the Generic tab is plain on purpose
-                            .step_by(step as f64)
-                            .show_value(false),
-                    );
-                    let format = |v: f64| {
-                        text_of(v as f32).unwrap_or_else(|| {
-                            // The step's number: counted from the range's start
-                            // when the range is cut into steps.
-                            let at = if meta.step_count > 0 {
-                                (v - min as f64) / step as f64
-                            } else {
-                                v
-                            };
-                            format!("{}", at.round())
-                        })
-                    };
-                    glow_behind_handle(glow, ui, control, &rail, value);
-                    let boxed =
-                        value_box(ui, &mut value, (min, max), Some(step), &format, &value_of);
-                    let response = rail.union(boxed);
-                    commit_control_edit(control, &response, before, value);
-                    response
+                RowKind::Slider | RowKind::Stepped => {
+                    let step = (kind == RowKind::Stepped).then(|| meta.step_size(min, max));
+                    param_widget(ui, control, |ui, set, mut shown| {
+                        // egui's slider rounds what it is given to a step, and that would
+                        // read as an edit: a moved value comes in on a step.
+                        if let Some(step) = step.filter(|s| shown != *set && *s > 0.0) {
+                            let (min, step) = (f64::from(min), f64::from(step));
+                            shown = (min + ((f64::from(shown) - min) / step).round() * step) as f32;
+                        }
+                        let glow = GlowSlot::reserve(ui);
+                        let rail = lend(ui, set, shown, |ui, value| {
+                            let slider = egui::Slider::new(value, min..=max).show_value(false); // not a pill: the Generic tab is plain on purpose
+                            ui.add(match step {
+                                Some(step) => slider.step_by(f64::from(step)),
+                                None => slider,
+                            })
+                        });
+                        // The plugin's own text when it has one ("440 Hz"; a VST3 value is
+                        // otherwise a bare 0..1), else the number.
+                        let has_text = step.is_none() && text_of(shown).is_some();
+                        let format = |v: f64| match step {
+                            None => has_text
+                                .then(|| text_of(v as f32))
+                                .flatten()
+                                .unwrap_or_else(|| value_number_text(v)),
+                            Some(step) => text_of(v as f32).unwrap_or_else(|| {
+                                // The step's number: counted from the range's start
+                                // when the range is cut into steps.
+                                let at = if meta.step_count > 0 {
+                                    (v - f64::from(min)) / f64::from(step)
+                                } else {
+                                    v
+                                };
+                                format!("{}", at.round())
+                            }),
+                        };
+                        let now = drawn(&rail, *set, shown);
+                        glow_behind_handle(glow, ui, control, &rail, now);
+                        rail.union(value_box(
+                            ui,
+                            (set, now),
+                            (min, max),
+                            step,
+                            &format,
+                            &value_of,
+                        ))
+                    })
                 }
                 RowKind::ReadOnly => {
-                    let full = text_of(before).unwrap_or_else(|| value_number_text(before.into()));
-                    let shown = value_box_text(&full);
-                    let label = ui.add(egui::Label::new(&shown).sense(egui::Sense::CLICK));
-                    if shown != full {
+                    let value = heard_shown(ui, control);
+                    let full = text_of(value).unwrap_or_else(|| value_number_text(value.into()));
+                    let cut = value_box_text(&full);
+                    let label = ui.add(egui::Label::new(&cut).sense(egui::Sense::CLICK));
+                    if cut != full {
                         label.on_hover_text(full)
                     } else {
                         label
                     }
                 }
-                RowKind::Bypass => {
-                    let bypassed = control.is_on();
-                    let toggle = bypass_toggle(ui, bypassed);
-                    if toggle.clicked() {
-                        parameters::apply_user_edit(control, control.on_value(!bypassed));
-                    }
-                    toggle
-                }
+                RowKind::Bypass => param_click(
+                    ui,
+                    control,
+                    |ui, shown| bypass_toggle(ui, shown > (min + max) * 0.5),
+                    |_| control.on_value(!control.is_on()),
+                ),
             }
         });
         let rects = RowRects {

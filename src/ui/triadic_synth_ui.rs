@@ -37,7 +37,7 @@ use super::widgets::{
     ADSR_KNOB_SPACING, FINE_FORMAT, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING,
     PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
-use crate::{effects, parameters, texts, InstrumentHandle};
+use crate::{effects, texts, InstrumentHandle};
 
 mod lfo_pane;
 mod scope;

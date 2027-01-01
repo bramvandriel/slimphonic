@@ -36,17 +36,17 @@ use super::missing_plugin_ui::{
 use super::plugin_facts::{draw_facts_line, plugin_facts_memo, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,
-    knob_control_ui_with_popups, knob_took_right_click, right_aligned_knob, tab_strip_styled,
-    KnobFormat, KnobPopups, KnobSize, TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
+    adsr_cluster_format, adsr_indices, effect_slot_curve_strip, knob_control_ui_with_popups,
+    knob_took_right_click, right_aligned_knob, tab_strip_styled, KnobFormat, KnobPopups, KnobSize,
+    TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use super::wrapper_overlay::{BarLayer, PickerItem};
 use crate::clap_host::ClapMenuItem;
 use crate::param_undo::{EditScope, GestureInput, ParamUndo};
 use crate::{
-    blend_color, effects, parameters, theme, truncate_label, AnyPluginInfo, DragPayload,
-    InstrumentHandle, InstrumentSlot, RouteTarget, SlimphonicApp,
+    blend_color, effects, theme, truncate_label, AnyPluginInfo, DragPayload, InstrumentHandle,
+    InstrumentSlot, RouteTarget, SlimphonicApp,
 };
 
 pub(crate) use chain_pane::{

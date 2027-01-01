@@ -18,8 +18,8 @@ use super::panel_probe::{probe_controls_from, PerScale};
 use super::parametric_eq_ui::freq_to_x;
 use super::sweep_panel::{Placed, SweepHelp, SweepPanel, ENV_RELEASE_FORMAT};
 use super::widgets::{
-    knob_column, knob_control_ui_value_in_centre, large_param_knob_in, response_graph, sampled,
-    KnobFormat, KnobSize, PERCENT_FORMAT,
+    heard_shown, knob_column, knob_control_ui_value_in_centre, large_param_knob_in, response_graph,
+    sampled, KnobFormat, KnobSize, PERCENT_FORMAT,
 };
 use crate::texts;
 
@@ -87,18 +87,20 @@ fn draw_graph(
     ) else {
         return;
     };
+    // The curve draws what is heard; the handle stays on the set values it drags.
+    let curve = sampled(response_at(
+        live_hz.unwrap_or_else(|| heard_shown(ui, centre)),
+        2 * (heard_shown(ui, stages).round() as usize + 1),
+        heard_shown(ui, feedback) / 100.0,
+        heard_shown(ui, mix) / 100.0,
+    ));
     response_graph(
         ui,
         egui::Id::new((salt, "phaser_graph")),
         size,
         texts::text(GRAPH_HELP),
         |rect| handle_pos(centre, feedback, rect),
-        sampled(response_at(
-            live_hz.unwrap_or(centre.value.get()),
-            2 * (stages.value.get().round() as usize + 1),
-            feedback.value.get() / 100.0,
-            mix.value.get() / 100.0,
-        )),
+        curve,
         handle_edit(centre, |hz| hz, feedback),
     );
 }

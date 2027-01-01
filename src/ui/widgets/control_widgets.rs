@@ -1,15 +1,16 @@
 //! Widgets bound to one plugin param: choice pills and pill rows, on/off
 //! pills, a note selector and a drag value, plus a drag value for a value
-//! derived from params. Each reads the param, draws, and writes a click
-//! through `parameters::apply_user_edit`, so every panel's toggle latches
-//! automation the same way.
+//! derived from params, and a dropdown. The ones over a param are built on
+//! `param_widget`.
 
 use eframe::egui;
 
 use super::DragField;
-use super::{button_pill, commit_control_edit, pill_button_lit_sized, pill_button_look, PillLit};
+use super::{
+    button_pill, dropdown, lend, param_click, param_widget, pill_button_lit_sized,
+    pill_button_look, DropdownOpts, PillLit,
+};
 use crate::effects::EffectControl;
-use crate::parameters;
 
 /// One pill of a choice row: the param value it sets, its label, and an
 /// optional hover text.
@@ -52,12 +53,12 @@ pub(crate) fn control_choice_pill(
     label: &str,
     width: f32,
 ) -> egui::Response {
-    let selected = ctrl.value.get().round() as i32 == value as i32;
-    let response = pill_button_look(ui, label, selected, width);
-    if response.clicked() {
-        parameters::apply_user_edit(ctrl, value as f32);
-    }
-    response
+    param_click(
+        ui,
+        ctrl,
+        |ui, shown| pill_button_look(ui, label, shown.round() as i32 == value as i32, width),
+        |_| value as f32,
+    )
 }
 
 /// The values a [`control_cycle_pill`] steps its param through.
@@ -118,12 +119,12 @@ pub(crate) fn control_cycle_pill(
     values: CycleValues,
     size: egui::Vec2,
 ) -> egui::Response {
-    let current = ctrl.value.get().round() as i32;
-    let (response, next) = cycle_pill(ui, current, labels, values, size);
-    if let Some(next) = next {
-        parameters::apply_user_edit(ctrl, next as f32);
-    }
-    response
+    param_click(
+        ui,
+        ctrl,
+        |ui, shown| cycle_pill(ui, shown.round() as i32, labels, values, size).0,
+        |set| values.next(set.round() as i32) as f32,
+    )
 }
 
 /// `pills` for `ctrl`, each `width` wide, laid out in `ui`'s own
@@ -167,12 +168,42 @@ pub(crate) fn toggle_pill(
     label: &str,
     width: f32,
 ) -> egui::Response {
-    let on = ctrl.value.get() >= 0.5;
-    let response = button_pill(ui, label, on, width);
-    if response.clicked() {
-        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-    }
-    response
+    param_click(
+        ui,
+        ctrl,
+        |ui, shown| button_pill(ui, label, shown >= 0.5, width),
+        |set| if set >= 0.5 { 0.0 } else { 1.0 },
+    )
+}
+
+/// A dropdown over the stepped `ctrl` with `entries` values from 0: the box (`opts`) shows the
+/// shown entry, the menu (`item`, told whether the entry is the set one) picks the set one.
+pub(crate) fn control_dropdown(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    id_salt: impl std::hash::Hash,
+    entries: usize,
+    opts: impl FnOnce(usize) -> DropdownOpts,
+    mut item: impl FnMut(&mut egui::Ui, usize, bool) -> egui::Response,
+) -> egui::Response {
+    let index = move |v: f32| (v.round().max(0.0) as usize).min(entries - 1);
+    param_widget(ui, ctrl, |ui, set, shown| {
+        let current = index(*set);
+        let mut picked = None;
+        let mut response = dropdown(ui, id_salt, opts(index(shown)), |ui| {
+            for value in 0..entries {
+                if item(ui, value, value == current).clicked() {
+                    picked = Some(value);
+                }
+            }
+        })
+        .response;
+        if let Some(value) = picked.filter(|&v| v != current) {
+            *set = value as f32;
+            response.mark_changed();
+        }
+        response
+    })
 }
 
 /// `ctrl` as a [`DragField`] (shaped by `configure`), active or
@@ -184,13 +215,13 @@ pub(crate) fn control_drag_value(
     enabled: bool,
     configure: impl FnOnce(DragField<'_, f32>) -> DragField<'_, f32>,
 ) -> egui::Response {
-    let before = ctrl.value.get();
-    let mut value = before;
-    let response = super::widget_state_scope(ui, super::WidgetState::active_if(enabled), |ui| {
-        ui.add(configure(DragField::new(&mut value)))
-    });
-    commit_control_edit(ctrl, &response, before, value);
-    response
+    param_widget(ui, ctrl, |ui, set, shown| {
+        super::widget_state_scope(ui, super::WidgetState::active_if(enabled), |ui| {
+            lend(ui, set, shown, |ui, value| {
+                ui.add(configure(DragField::new(value)))
+            })
+        })
+    })
 }
 
 /// A value derived from params, not one itself (the Sampler's Bars), as an

@@ -1074,31 +1074,34 @@ fn mode_dropdown(
     let Some(mode) = super::drumkit_ui::pad_mode_control(handle, pad) else {
         return;
     };
-    let current = super::drumkit_ui::pad_mode(handle, pad);
     let mut env_picked = false;
-    let combo = ui
+    let response = ui
         .scope(|ui| {
             ui.spacing_mut().button_padding.x = MODE_PADDING;
-            // The narrowed column elides a name that no longer fits instead of growing.
-            let opts = crate::ui::widgets::DropdownOpts::new(MODE_NAMES[current])
-                .width(width)
-                .truncate();
-            crate::ui::widgets::dropdown(ui, ("groovebox_mode", salt, pad), opts, |ui| {
-                for (value, (&label, hover)) in MODE_NAMES.iter().zip(MODE_HELP).enumerate() {
+            crate::ui::widgets::control_dropdown(
+                ui,
+                mode,
+                ("groovebox_mode", salt, pad),
+                MODE_NAMES.len(),
+                // The narrowed column elides a name that no longer fits instead of growing.
+                |shown| {
+                    crate::ui::widgets::DropdownOpts::new(MODE_NAMES[shown])
+                        .width(width)
+                        .truncate()
+                },
+                |ui, value, selected| {
                     let item = ui
-                        .selectable_label(current == value, label)
-                        .on_hover_text(texts::text(hover));
+                        .selectable_label(selected, MODE_NAMES[value])
+                        .on_hover_text(texts::text(MODE_HELP[value]));
                     #[cfg(test)]
                     GEOMETRY.note(ui.ctx(), format!("mode{pad}_{value}"), item.rect);
-                    if item.clicked() {
-                        crate::parameters::apply_user_edit(mode, value as f32);
-                        env_picked |= value == MODE_ENVELOPE;
-                    }
-                }
-            })
+                    env_picked |= item.clicked() && value == MODE_ENVELOPE;
+                    item
+                },
+            )
         })
-        .inner;
-    let response = combo.response.on_hover_text(texts::text("groovebox.mode"));
+        .inner
+        .on_hover_text(texts::text("groovebox.mode"));
     #[cfg(test)]
     GEOMETRY.note(ui.ctx(), format!("mode{pad}"), response.rect);
     #[cfg(test)]

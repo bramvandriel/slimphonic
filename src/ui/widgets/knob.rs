@@ -1739,7 +1739,7 @@ pub(crate) struct KnobFace {
     /// arc toward either extreme the further the value strays from it.
     pub centered: bool,
     /// `true` for a knob bound to a parameter its caller records as touched (through
-    /// `commit_control_edit` or `parameters::record_resolved_touch`): only such a knob offers
+    /// `param_widget` or `parameters::record_resolved_touch`): only such a knob offers
     /// "Link to the last moved hardware knob", which binds the last touched parameter.
     pub parameter: bool,
     /// Write the formatted value centred in the knob, in the small font, over the arc; the

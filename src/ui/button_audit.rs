@@ -275,6 +275,41 @@ fn no_second_pill_painter() {
     );
 }
 
+/// A widget over a parameter gets its set value from `widgets/param_widget.rs`, never by
+/// reaching into the control: that is what keeps the drawn (automated, modulated) and set values
+/// apart in every widget.
+#[test]
+fn a_widget_reaches_a_parameters_value_only_through_the_primitive() {
+    const EXCEPTION: &str = "// not the primitive:";
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("src/ui/effects_ui/generic_panel.rs")];
+    collect(&root.join("src/ui/widgets"), &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = crate::source_audit::rel_slash(&path, &root);
+        if rel == "src/ui/widgets/param_widget.rs" {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let numbered = crate::source_audit::production_lines(&source);
+        for (i, (number, line)) in numbered.iter().enumerate() {
+            if !line.contains(".value.get()") && !line.contains(".value.set(") {
+                continue;
+            }
+            let from = i.saturating_sub(3);
+            if !numbered[from..=i].iter().any(|l| l.1.contains(EXCEPTION)) {
+                bad.push(format!("{rel}:{number}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a widget reads or writes a parameter past `widgets::param_widget`: build it on that, \
+         or mark the line with `{EXCEPTION} <why>`:\n{}",
+        bad.join("\n")
+    );
+}
+
 /// Marks a full-screen click-sensing layer that is deliberately not a modal's backdrop.
 const NOT_A_MODAL: &str = "// not a modal:";
 

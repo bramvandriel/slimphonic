@@ -1081,3 +1081,51 @@ fn the_whole_generic_tab_scrolls_as_one_above_a_fixed_keyboard() {
     assert!(key_before.is_finite(), "the keyboard is drawn");
     assert_eq!(key_before, key_after, "the keyboard stays at the foot");
 }
+
+#[test]
+fn every_generic_row_draws_the_modulated_value_and_edits_the_set_one() {
+    use crate::ui::widgets::param_widget_tests::{assert_widget, Gesture};
+    use clap_abi::{CLAP_PARAM_IS_BYPASS, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED};
+    // The part of the row's widget to take hold of: the rail at its left, the value box after.
+    let rail = |r: egui::Rect| r.with_max_x(r.left() + GENERIC_SLIDER_WIDTH);
+    let boxed = |r: egui::Rect| r.with_min_x(r.left() + GENERIC_SLIDER_WIDTH);
+    let whole = |r: egui::Rect| r;
+    type Part<'a> = &'a dyn Fn(egui::Rect) -> egui::Rect;
+    let rows: [(&str, u32, f32, Gesture, Part); 6] = [
+        ("slider", 0, 10.0, Gesture::Drag, &rail),
+        ("value box", 0, 10.0, Gesture::Drag, &boxed),
+        (
+            "stepped slider",
+            CLAP_PARAM_IS_STEPPED,
+            10.0,
+            Gesture::Drag,
+            &rail,
+        ),
+        (
+            "stepped value box",
+            CLAP_PARAM_IS_STEPPED,
+            10.0,
+            Gesture::Drag,
+            &boxed,
+        ),
+        (
+            "read-only",
+            CLAP_PARAM_IS_READONLY,
+            10.0,
+            Gesture::Look,
+            &whole,
+        ),
+        ("bypass", CLAP_PARAM_IS_BYPASS, 1.0, Gesture::Click, &whole),
+    ];
+    for (name, flags, max, gesture, part) in rows {
+        let controls = probe_controls_from([("P", 0.0, max, 0.0)]);
+        controls[0].set_meta(effects::ControlMeta {
+            module: Arc::from(""),
+            flags: effects::ControlFlags::from_clap(flags),
+            step_count: 0,
+        });
+        assert_widget(name, &controls[0], gesture, &mut |ui| {
+            part(generic_control_row(ui, &controls[0], None).widget)
+        });
+    }
+}

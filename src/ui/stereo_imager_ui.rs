@@ -17,10 +17,10 @@ use crate::texts;
 use super::effects_ui::face_with_knobs;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
-    control_pills, db_format, indexed_pills, knob_column, knob_control_ui, pan_knob_control_ui,
-    panel_scroll_area, pill_width_tight, text_width, titled_pane, titled_pane_with, toggle_pill,
-    KnobFormat, KnobSize, PaneOptions, PillSpec, BLOCK_GAP, PANEL_ROW_GAP, PERCENT_FORMAT,
-    PILL_SPACING,
+    control_pills, db_format, heard_shown, indexed_pills, knob_column, knob_control_ui,
+    pan_knob_control_ui, panel_scroll_area, pill_width_tight, text_width, titled_pane,
+    titled_pane_with, toggle_pill, KnobFormat, KnobSize, PaneOptions, PillSpec, BLOCK_GAP,
+    PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 
@@ -385,10 +385,9 @@ fn draw_mode_pane(
             });
         }
         if mode == POSITION {
-            ui.label(mono_line(|name| {
-                find(c, name).map_or(0.0, |k| k.value.get())
-            }))
-            .on_hover_text(texts::text("stereo_imager.mono_loss"));
+            let line = mono_line(|name| find(c, name).map_or(0.0, |k| heard_shown(ui, k)));
+            ui.label(line)
+                .on_hover_text(texts::text("stereo_imager.mono_loss"));
         }
         stereoize
     })
@@ -436,7 +435,7 @@ fn draw_output_pane(
 ) -> egui::Rect {
     let options = PaneOptions {
         min_height,
-        lit: find(c, "Listen").is_some_and(|listen| listen.value.get() >= 0.5),
+        lit: find(c, "Listen").is_some_and(|listen| heard_shown(ui, listen) >= 0.5),
         ..Default::default()
     };
     titled_pane_with(ui, "Output", options, |ui| {

@@ -40,13 +40,56 @@ pub(crate) fn param_widget(
     response
 }
 
+/// [`param_widget`] for a click: `draw` is lit by the shown value, and a click puts `next` of
+/// the set one.
+pub(crate) fn param_click(
+    ui: &mut egui::Ui,
+    control: &EffectControl,
+    draw: impl FnOnce(&mut egui::Ui, f32) -> egui::Response,
+    next: impl FnOnce(f32) -> f32,
+) -> egui::Response {
+    param_widget(ui, control, |ui, set, shown| {
+        let mut response = draw(ui, shown);
+        if response.clicked() {
+            *set = next(*set);
+            response.mark_changed();
+        }
+        response
+    })
+}
+
+/// For a widget that draws the very value it edits (egui's slider, our drag field): `add` gets
+/// `shown`, or `set` while the user holds or types in it, so an edit starts from the set value.
+/// Only what `add` changes comes back into `set`.
+pub(crate) fn lend(
+    ui: &mut egui::Ui,
+    set: &mut f32,
+    shown: f32,
+    add: impl FnOnce(&mut egui::Ui, &mut f32) -> egui::Response,
+) -> egui::Response {
+    // A drag field has this id; a slider's is its own, so the last frame's answer counts too.
+    let id = ui.next_auto_id();
+    let held = ui.ctx().is_being_dragged(id)
+        || ui.memory(|m| m.has_focus(id))
+        || ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let start = if held { *set } else { shown };
+    let mut value = start;
+    let response = add(ui, &mut value);
+    if response.changed() || value != start {
+        *set = value;
+    }
+    let holding = response.is_pointer_button_down_on() || response.has_focus();
+    ui.data_mut(|d| d.insert_temp(id, holding));
+    response
+}
+
 /// Lands a widget's edit of `control` (`before` is the value the widget read, `after` what it
 /// holds now): a drag's start marks it user-controlled, an edit goes through
 /// `parameters::apply_user_edit` (latch, then write, then touch), and a drag's end releases it.
 /// Without an edit, a differing `after` (a stepped knob flooring a fractional value) is written
 /// plainly, with no latch; an equal one isn't written, so an idle widget can't put back a value
 /// automation replaced since the widget read it.
-pub(crate) fn commit_control_edit(
+fn commit_control_edit(
     control: &EffectControl,
     response: &egui::Response,
     before: f32,

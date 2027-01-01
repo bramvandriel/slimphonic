@@ -22,8 +22,8 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot, probe_frame, Pe
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
 use super::widgets::{
-    button_pill, control_pill_row, control_pills, toggle_pill, top_row_gap, widget_state_scope,
-    PillSpec, WidgetState, PANEL_ROW_GAP,
+    button_pill, control_pill_row, control_pills, heard_shown, toggle_pill, top_row_gap,
+    widget_state_scope, PillSpec, WidgetState, PANEL_ROW_GAP,
 };
 use super::widgets::{callout, callout_size, CalloutKind};
 use super::widgets::{
@@ -978,7 +978,7 @@ fn draw_timing_pane(
                         KnobSize::M,
                         OFFSET_FORMAT,
                     )
-                    .on_hover_text(offset_hover(ctrl.value.get(), cycle_ms));
+                    .on_hover_text(offset_hover(heard_shown(ui, ctrl), cycle_ms));
                 }
             })
             .response
