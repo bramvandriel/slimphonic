@@ -429,6 +429,26 @@ fn hits_are_limited_per_pad_and_choked_per_group() {
     );
 }
 
+/// An empty pad, a lost sound and a velocity no layer covers are hits too.
+#[test]
+fn a_hit_chokes_its_group_even_where_it_plays_nothing() {
+    let text = "<region> sample=a.wav key=60\n<region> sample=a.wav key=61 lovel=100\n\
+                <region> sample=gone.wav key=62";
+    let plugin = playing_sfz(text, &[("a.wav", flat(0.25))], &[60, 61, 62]);
+    let empty = pad_data(63, CLAP_DRUMKIT_SOURCE_EMPTY, "");
+    assert!(unsafe { (kit(&plugin).set_pad)(plugin.ptr(), 3, &empty) });
+    ready(&plugin);
+    voices_only(&plugin);
+    for pad in 0..4 {
+        set_param(&plugin, pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP, 1.0);
+    }
+    for key in [61, 62, 63] {
+        plugin.reset();
+        let out = render(&plugin, &[(0, On(0, 60, 1.0)), (4, On(0, key, 0.5))], 8);
+        assert!(out[1_023] > 0.1 && out[1_024 + 400] == 0.0, "{key}");
+    }
+}
+
 /// A host's choke fades its pad and reports the note's end.
 #[test]
 fn a_hosts_choke_ends_the_pads_note() {

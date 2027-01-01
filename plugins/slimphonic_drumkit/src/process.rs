@@ -141,6 +141,13 @@ impl AudioState {
         match event {
             NoteEvent::Choke(note) => self.choke(shared, time, note),
             event => {
+                // A hit silences its choke group, whether or not it sounds.
+                if let NoteEvent::On { key, velocity, .. } = event {
+                    let pad = shared.pad_for_key(key).filter(|_| velocity > 0.0);
+                    if let Some((pad, engine)) = pad.zip(self.side.engine.as_mut()) {
+                        engine.choke(pad);
+                    }
+                }
                 // CC 121: the controllers back where the kit's file starts them.
                 if self.side.note(event) {
                     self.side.restore_moved(|cc| self.initial[usize::from(cc)]);

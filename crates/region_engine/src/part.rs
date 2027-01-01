@@ -30,7 +30,8 @@ pub struct Part {
     pub envelope: Option<AdsrParams>,
     /// Plays a region once to its end: no loop, and no note-off.
     pub run: bool,
-    /// Above 0: a note-on of this part fades the other parts with the same number.
+    /// Above 0: [`Engine::choke`](crate::Engine::choke) of this part fades the other parts
+    /// with the same number.
     pub choke: u8,
     /// The most notes that sound at once, the oldest going first. Not read where the part's
     /// regions set a polyphony.

@@ -192,8 +192,8 @@ impl Engine {
         sounding
     }
 
-    /// Before a note's starts: what its parts choke, and what gives way to their hit
-    /// limit. A start whose sound is not there counts for neither.
+    /// Before a note's starts: what gives way to its parts' hit limit. A start whose sound
+    /// is not there counts for none.
     fn hit(&mut self) {
         let mut done = [false; PARTS];
         for i in 0..self.starts.list().len() {
@@ -204,12 +204,13 @@ impl Engine {
             {
                 continue;
             }
-            self.choke(part);
             self.limit_hits(part);
         }
     }
 
-    fn choke(&mut self, part: u8) {
+    /// Fades the voices of the other parts in `part`'s choke group over 6 ms: for a hit of
+    /// `part`, before its note-on, whether or not anything of it sounds.
+    pub fn choke(&mut self, part: u8) {
         let group = self.parts[usize::from(part)].choke;
         if group == 0 {
             return;

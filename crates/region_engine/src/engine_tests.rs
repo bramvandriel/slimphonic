@@ -1782,10 +1782,12 @@ fn a_hit_in_a_choke_group_fades_its_other_parts_and_cut_part_one_part() {
         e.set_part(part, values);
     }
     for key in [60, 62, 63, 61] {
+        e.choke(key - 60);
         on(&mut e, 0, key, i64::from(key));
         render(&mut e, 100);
     }
     // Part 1's second hit leaves its first.
+    e.choke(1);
     on(&mut e, 0, 61, 1);
     render(&mut e, 100);
     let sounding = |e: &Engine| live(e).iter().map(|v| v.key).collect::<Vec<_>>();
