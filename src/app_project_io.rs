@@ -909,6 +909,7 @@ impl SlimphonicApp {
             // Another folder is another song: the next look is its baseline.
             if !is_current {
                 self.save.pieces = Default::default();
+                self.follow_copies();
             }
         }
         match (&result, hidden) {
@@ -2749,8 +2750,9 @@ impl SlimphonicApp {
         };
         let mut used = self.in_memory_sample_files();
         used.extend(named);
+        let unnamed = crate::app_versions::without_named(&[unlisted], dir, files.to_vec());
         (files.iter())
-            .filter(|f| used.contains(*f) || names_file(&unlisted, f))
+            .filter(|f| used.contains(*f) || !unnamed.contains(f))
             .cloned()
             .collect()
     }
@@ -2819,8 +2821,8 @@ impl SlimphonicApp {
                 .filter(|c| !gone.contains(&c.id))
                 .map(|c| real(&c.path)),
         );
-        let mut unused = self.without_versions(&dir, project::unused_samples(&dir, &keep))?;
-        unused.retain(|p| !names_file(&unlisted, p));
+        let unused = self.without_versions(&dir, project::unused_samples(&dir, &keep))?;
+        let unused = crate::app_versions::without_named(&[unlisted.as_str()], &dir, unused);
         if gone.is_empty() && unused.is_empty() {
             return Ok(0);
         }

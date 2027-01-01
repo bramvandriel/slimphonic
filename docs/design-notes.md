@@ -78,8 +78,10 @@ Letters are chronological. **Done** (`plans/done/`):
 - **N. Drum Kit** — 16 pads, choke groups, a Glue/Transients/Warmth
   bus, SFZ/IDF
   import. Since 2026-10-30 (Bram: the Drum Kit gets every behaviour SFZ
-  compatibility needs, the panel unchanged for now) a pad holds an SFZ key's
-  regions as layers (`plugins/slimphonic_drumkit/src/pad.rs`): velocity and
+  compatibility needs, the panel unchanged for now) a pad held an SFZ key's
+  regions as layers of the kit's own playing, since replaced by the shared engine
+  ("Drum Kit and Groovebox on the shared engine" below, which holds where they
+  differ): velocity and
   controller ranges (live MIDI CCs, `set_ccN` defaults), round robin per
   region (sfizz's counting, not Sforzando's shared counter), random layers,
   release triggers, exclusive groups across pads (`off_mode` fast as a 6 ms

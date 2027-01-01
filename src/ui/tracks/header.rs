@@ -762,26 +762,30 @@ fn sound_font_entries(
     let id = track.slot.handle().map_or("", |h| h.plugin_id());
     let player = id == crate::BUNDLED_SOUNDFONT_ID;
     let other = match id {
-        crate::BUNDLED_SOUNDFONT_ID => "soundfont.open_in_kit",
-        crate::BUNDLED_DRUMKIT_ID => "soundfont.open_in_player",
+        crate::BUNDLED_SOUNDFONT_ID => Some("soundfont.open_in_kit"),
+        crate::BUNDLED_DRUMKIT_ID => Some("soundfont.open_in_player"),
+        // Its kit is collected as the Drum Kit's; it has no "Open in".
+        crate::BUNDLED_GROOVEBOX_ID => None,
         _ => return,
     };
     let path = crate::soundfont::sound_font_of(track);
-    ui.separator();
-    // The Drum Kit plays no `.sf2`.
-    let sf2 = (path.as_deref()).is_some_and(|p| {
-        crate::file_kind::has_extension(crate::file_kind::sound_font_file(p), &["sf2"])
-    });
-    let can = path.is_some() && !(player && sf2);
-    let why = match sf2 {
-        true => "soundfont.kit_plays_sfz",
-        false => "soundfont.no_file",
-    };
-    // not a pill: menu entry
-    let entry = ui.add_enabled(can, egui::Button::new(texts::text(other)));
-    if entry.on_disabled_hover_text(texts::text(why)).clicked() {
-        *action = Some((track.id, TrackEntry::OpenIn));
-        ui.close();
+    if let Some(other) = other {
+        ui.separator();
+        // The Drum Kit plays no `.sf2`.
+        let sf2 = (path.as_deref()).is_some_and(|p| {
+            crate::file_kind::has_extension(crate::file_kind::sound_font_file(p), &["sf2"])
+        });
+        let can = path.is_some() && !(player && sf2);
+        let why = match sf2 {
+            true => "soundfont.kit_plays_sfz",
+            false => "soundfont.no_file",
+        };
+        // not a pill: menu entry
+        let entry = ui.add_enabled(can, egui::Button::new(texts::text(other)));
+        if entry.on_disabled_hover_text(texts::text(why)).clicked() {
+            *action = Some((track.id, TrackEntry::OpenIn));
+            ui.close();
+        }
     }
     let (Some(anyway), Some(path)) = (collect_anyway, path) else {
         return;

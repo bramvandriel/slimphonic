@@ -9,8 +9,8 @@ use sfz::{LoopMode, ModTarget, SfzInstrument, SfzRegion, Trigger};
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
-/// The Mode value of Gate: not exported (Run is the default, Envelope is folded).
-const MODE_GATE: usize = 1;
+/// The Mode value of Run, the one an imported kit starts in.
+const MODE_RUN: usize = 0;
 /// Group numbers a two-pad choke group writes, one per pad (`BASE + pad`): far above the
 /// numbers a kit writes by hand.
 const CHOKE_GROUP_BASE: u32 = 1000;
@@ -82,8 +82,18 @@ fn fold_knobs(
     region.volume_db += knob(SLOT_VOLUME_DB);
     region.tune += knob(SLOT_TUNE).round() * 100.0;
     if knob(SLOT_PAN) != 0.0 {
-        let (pan, db) = balanced(region.pan, knob(SLOT_PAN));
-        (region.pan, region.volume_db) = (pan, region.volume_db + db);
+        // A narrowed stereo sound is balanced by `position`, which scales what comes out;
+        // `pan` scales what goes into the width mix.
+        let stereo = region.width != 100.0
+            && audio_decode::AudioFileDecoder::open(Path::new(&region.sample))
+                .is_ok_and(|sound| sound.channels() == Some(2));
+        let at = match stereo {
+            true => &mut region.position,
+            false => &mut region.pan,
+        };
+        let (moved, db) = balanced(*at, knob(SLOT_PAN));
+        *at = moved;
+        region.volume_db += db;
     }
     if let Some((group, off_by)) = choke {
         region.group = if region.group == 0 {
@@ -97,9 +107,14 @@ fn fold_knobs(
             region.off_by
         };
     }
+    let mode = pad_mode(handle, pad);
+    // Run plays each region once to its end.
+    if mode == MODE_RUN {
+        region.loop_mode = Some(LoopMode::OneShot);
+    }
     // In Envelope mode every region plays the pad's envelope, its own ignored, and is
     // released by the note's end.
-    if pad_mode(handle, pad) != MODE_ENVELOPE {
+    if mode != MODE_ENVELOPE {
         return;
     }
     let e = envelope_indices(pad).map(|id| handle.controls.get(id).map_or(0.0, |c| c.value.get()));
@@ -157,20 +172,14 @@ fn choke_ids(handle: &Arc<InstrumentHandle>, pads: &[usize], pad: usize) -> Opti
 /// A single file as the region the plugin plays it by: at its own pitch on its key, the gain
 /// in step with the velocity, the whole file once, deaf to the pedals.
 fn file_region(path: &str, key: u8) -> SfzRegion {
-    let key = i32::from(key);
     SfzRegion {
-        sample: path.to_string(),
-        lokey: Some(key),
-        hikey: Some(key),
-        pitch_keycenter: Some(key),
         pitch_keytrack: 0.0,
         bend_up: 0.0,
         bend_down: 0.0,
-        amp_velcurve: vec![(0, 0.0), (127, 1.0)],
         loop_mode: Some(LoopMode::NoLoop),
         sustain_sw: false,
         sostenuto_sw: false,
-        ..SfzRegion::default()
+        ..SfzRegion::on_key(path.to_string(), key)
     }
 }
 
@@ -184,7 +193,7 @@ pub(crate) struct Exported {
     pub(crate) missing: Vec<String>,
     /// What the export did not carry over exactly, one sentence each.
     pub(crate) notes: Vec<String>,
-    /// A knob the export leaves out (Glue, Warmth, Transients, Gate mode) is off its default.
+    /// A knob the export leaves out (Glue, Warmth, Transients, a pad's mode) is off its default.
     pub(crate) left_out: bool,
 }
 
@@ -348,7 +357,7 @@ fn write_kit(
             .iter()
             .filter_map(|&id| h.controls.get(id))
             .any(|c| c.value.get() != c.default())
-            || indices.iter().any(|p| pad_mode(h, *p) == MODE_GATE)
+            || indices.iter().any(|p| pad_mode(h, *p) != MODE_RUN)
     });
     Ok(Exported {
         folder: folder.to_path_buf(),

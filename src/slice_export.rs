@@ -1,7 +1,7 @@
 //! A Sampler's slices as WAV files in the project's samples folder, one per slice, for Send
 //! to Drum Kit (plan 4.7, B17). The app decodes the sample itself, applies the Sampler's
 //! edits and cuts each slice as the Sampler plays it: unstretched, reversed when the slice
-//! is, with the slice fades baked in. Gain and pitch stay out of the file; the pad's layer
+//! is, with the slice fades baked in. Gain and pitch stay out of the file; the kit's `.sfz`
 //! carries them. Blocking: run it on a `one_shot::OneShot` worker.
 
 use std::io;

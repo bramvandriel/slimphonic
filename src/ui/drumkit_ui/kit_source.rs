@@ -76,7 +76,6 @@ impl PickerSource for KitSource<'_> {
         run_kit_work(ui.ctx(), self.track, self.window.clone(), import);
     }
 
-    /// A kit that was imported (picked or dropped): one undo step, and its name.
     /// The name box fills while the kit's sounds load, as the player's does.
     fn status(&self, _ui: &egui::Ui) -> BarStatus {
         BarStatus {
@@ -85,6 +84,7 @@ impl PickerSource for KitSource<'_> {
         }
     }
 
+    /// A kit that was imported (picked or dropped): one undo step, and its name.
     fn settle(&self, ui: &egui::Ui) {
         let Some((path, before)) = self.window.take_imported(ui.ctx()) else {
             return;

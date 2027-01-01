@@ -128,9 +128,7 @@ fn controller_ranges_and_their_starting_values() {
          <region> sample=open.wav key=46 locc4=90 hicc4=127
          <region> sample=closed.wav key=46 hicc4=10",
     );
-    assert_eq!(i.cc_default(4), 100);
-    assert_eq!(i.cc_default(7), 64);
-    assert_eq!(i.cc_default(1), 0);
+    assert_eq!(i.cc_defaults, [(4, 100.0), (7, 63.5)]);
     assert_eq!(
         i.regions[0].cc_ranges,
         [CcRange {
@@ -150,23 +148,6 @@ fn controller_ranges_and_their_starting_values() {
 }
 
 #[test]
-fn the_velocity_curve_follows_sfz() {
-    let plain = SfzRegion::default();
-    assert_eq!(plain.velocity_gain(127), 1.0);
-    // Squared by default.
-    assert!((plain.velocity_gain(64) - (64.0f32 / 127.0).powi(2)).abs() < 1e-6);
-    let flat = regions("<region> sample=a.wav amp_veltrack=0").remove(0);
-    assert_eq!(flat.velocity_gain(1), 1.0);
-    let half = regions("<region> sample=a.wav amp_veltrack=50").remove(0);
-    assert!((half.velocity_gain(0) - 0.5).abs() < 1e-6);
-    // A point at 64 makes the curve linear on both sides of it.
-    let curved = regions("<region> sample=a.wav amp_velcurve_64=1").remove(0);
-    assert_eq!(curved.velocity_gain(64), 1.0);
-    assert_eq!(curved.velocity_gain(100), 1.0);
-    assert!((curved.velocity_gain(32) - 0.5).abs() < 1e-6);
-}
-
-#[test]
 fn pitch_gain_offset_and_end() {
     let r = regions(
         "<region> sample=a.wav lokey=40 hikey=44 pitch_keycenter=42 tune=-20 transpose=1
@@ -174,8 +155,7 @@ fn pitch_gain_offset_and_end() {
          <region> sample=b.wav key=40 end=-1",
     );
     assert!(r[0].covers_key(44) && !r[0].covers_key(45));
-    assert_eq!(r[0].cents_for_key(42), 80.0);
-    assert_eq!(r[0].cents_for_key(44), 280.0);
+    assert_eq!((r[0].tune, r[0].transpose), (-20.0, 1.0));
     assert!((r[0].gain_db() - (-6.0 - 6.0206)).abs() < 1e-3);
     assert_eq!(
         (r[0].offset, r[0].offset_random, r[0].end),
@@ -185,66 +165,15 @@ fn pitch_gain_offset_and_end() {
 }
 
 #[test]
-fn controller_modulations_evaluate_at_the_starting_values() {
-    let i = parsed(
-        "<control> set_cc30=127 set_cc31=0 set_cc41=64
-         <curve> curve_index=7 v000=1 v127=0
-         <global> group_volume=-3 master_amplitude=50
-         <region> sample=close.wav key=36 amplitude_cc30=100 tune_oncc41=200 pan_oncc41=-50 width=0 width_oncc30=100
-         <region> sample=room.wav key=36 amplitude_oncc31=100
-         <region> sample=curved.wav key=36 volume_oncc31=-12 volume_curvecc31=7
-         <region> sample=curve_only.wav key=36 amplitude_curvecc31=4",
-    );
-    let mods: Vec<StaticMods> = i.regions.iter().map(|r| i.static_mods(r)).collect();
-    assert_eq!(mods[0].amplitude, 1.0);
-    assert_eq!((i.regions[0].width, mods[0].width), (0.0, 100.0));
-    assert!((mods[0].tune_cents - 200.0 * 64.0 / 127.0).abs() < 1e-3);
-    assert!((mods[0].pan + 50.0 * 64.0 / 127.0).abs() < 1e-3);
-    assert_eq!(
-        mods[1].amplitude, 0.0,
-        "a mic fader at 0 silences its region"
-    );
-    // The file's curve 7 is 1 at a controller value of 0.
-    assert_eq!(mods[2].volume_db, -12.0);
-    assert_eq!(
-        mods[3].amplitude, 1.0,
-        "a curve with no amount moves nothing"
-    );
-    assert!((i.regions[0].gain_db() - (-3.0 - 6.0206)).abs() < 1e-3);
+fn a_headers_volume_and_amplitude_add_to_the_regions_gain() {
+    let r = regions("<global> group_volume=-3 master_amplitude=50 <region> sample=a.wav key=36");
+    assert!((r[0].gain_db() - (-3.0 - 6.0206)).abs() < 1e-3);
 }
 
 #[test]
-fn the_amplitude_envelope_with_its_controller_modulations() {
-    let i = parsed(
-        "<control> set_cc4=127
-         <region> sample=a.wav key=42 ampeg_attack=0.01 ampeg_decay=0.5 ampeg_sustain=20
-           ampeg_release=0.3 ampeg_decay_oncc4=1.5
-         <region> sample=b.wav key=42",
-    );
-    let env = i.envelope(&i.regions[0]).unwrap();
-    assert_eq!(
-        (env.attack, env.hold, env.sustain, env.release),
-        (0.01, 0.0, 20.0, 0.3)
-    );
-    assert!((env.decay - 2.0).abs() < 1e-6);
-    assert_eq!(
-        i.envelope(&i.regions[1]),
-        None,
-        "no ampeg opcode, no envelope of its own"
-    );
-}
-
-#[test]
-fn a_start_delay_with_its_controller() {
-    let i = parsed(
-        "<control> set_cc20=127
-         <region> sample=room.wav key=36 delay=0.01 delay_random=0.002 delay_cc20=0.02
-           ampeg_delay=0.005",
-    );
-    let r = &i.regions[0];
-    assert_eq!((r.delay, r.delay_random), (0.01, 0.002));
-    assert!((i.static_mods(r).delay - 0.02).abs() < 1e-6);
-    assert_eq!(i.envelope(r).unwrap().delay, 0.005);
+fn a_start_delay_is_read() {
+    let r = regions("<region> sample=room.wav key=36 delay=0.01 delay_random=0.002");
+    assert_eq!((r[0].delay, r[0].delay_random), (0.01, 0.002));
 }
 
 #[test]
@@ -257,18 +186,6 @@ fn keyswitches_and_off_modes() {
     assert!(r[0].plays_at_start() && !r[1].plays_at_start());
     assert_eq!(r[0].off_mode, OffMode::Normal);
     assert_eq!((r[1].off_mode, r[1].off_time), (OffMode::Time, 0.1));
-}
-
-#[test]
-fn envelope_shapes_fill_in_arias_defaults() {
-    let i = parsed(
-        "<region> sample=a.wav key=36 ampeg_decay=0.5 ampeg_decay_shape=4
-         <region> sample=b.wav key=36 ampeg_decay=0.5",
-    );
-    let shaped = i.envelope(&i.regions[0]).unwrap();
-    assert_eq!(shaped.shapes, Some([0.0, 4.0, DEFAULT_FALL_SHAPE]));
-    assert_eq!(i.envelope(&i.regions[1]).unwrap().shapes, None);
-    assert!(!i.unsupported.contains_key("ampeg_decay_shape"));
 }
 
 #[test]
@@ -297,24 +214,12 @@ fn filters_and_eq_bands_with_their_controller_modulations() {
     assert_eq!(r.filters[1].cutoff, Some(8000.0));
     assert_eq!((r.eq[0].freq, r.eq[0].bw, r.eq[0].gain), (100.0, 2.0, -6.0));
     assert_eq!(r.eq[2].freq, 5000.0, "SFZ's default band frequencies");
-    let mods = i.static_mods(r);
-    assert_eq!(mods.cutoff_cents[0], 1200.0);
-    assert_eq!(mods.eq_gain_db[1], 4.0);
     // The `_sv` type plays as the plain one, and says so.
     assert!(
         i.unsupported.keys().eq(["filN_type"]),
         "{:?}",
         i.unsupported
     );
-}
-
-#[test]
-fn builtin_curves() {
-    let i = SfzInstrument::default();
-    assert_eq!(i.curve(0, 127), 1.0);
-    assert_eq!(i.curve(1, 0), -1.0);
-    assert_eq!(i.curve(2, 0), 1.0);
-    assert_eq!(i.curve(4, 127), 1.0);
 }
 
 #[test]
@@ -902,7 +807,6 @@ fn a_huge_key_number_does_not_overflow() {
     );
     assert_eq!(r[0].lokey, Some(i32::MAX));
     assert_eq!(parse_key("c2147483647"), None);
-    assert!(r[0].cents_for_key(i32::MIN).is_finite());
 }
 
 fn region_text(text: &str) -> String {
@@ -1244,14 +1148,20 @@ fn the_engines_region_plays_the_level_pitch_and_velocity_the_opcodes_say() {
         let p = &made.pitch;
         for key in [0, 38, 127] {
             let cents = (key - i32::from(p.key_center)) as f32 * p.key_track + p.tune;
-            assert_eq!(cents, r.cents_for_key(key), "{text}, key {key}");
+            // SFZ's default centre is 60 whatever the key range.
+            let away = key - r.pitch_keycenter.unwrap_or(60);
+            let said = r.tune + r.transpose * 100.0 + away as f32 * r.pitch_keytrack;
+            assert_eq!(cents, said, "{text}, key {key}");
         }
         for v in [0, 1, 40, 64, 127] {
             let gain = made.amp.velocity_gain(f32::from(v) / 127.0);
-            assert!(
-                (gain - r.velocity_gain(v)).abs() < 1e-6,
-                "{text}, velocity {v}"
-            );
+            // SFZ's squared curve without points, then `amp_veltrack` percent of it.
+            let curve = match r.amp_velcurve.is_empty() {
+                true => (f32::from(v) / 127.0).powi(2),
+                false => curve_at(&r.amp_velcurve, v),
+            };
+            let said = region_engine::velocity_law(r.amp_veltrack / 100.0, curve);
+            assert!((gain - said).abs() < 1e-6, "{text}, velocity {v}");
         }
     }
 }

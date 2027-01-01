@@ -1026,14 +1026,28 @@ impl ClapMainThread {
             return None;
         }
         self.drum_unheard = false;
-        let kit = self.soundfont_info()?.path.clone();
-        let pads = self.unloaded_drum_pads().into_iter();
-        let bad = pads.map(|(_, path)| path).filter(|path| {
-            std::path::Path::new(path).exists() && std::path::Path::new(path) != kit
-        });
-        let bad: Vec<String> = bad.collect();
-        let new = bad.into_iter().filter(|p| self.drum_told.insert(p.clone()));
-        Some(new.collect())
+        let info = self.soundfont_info()?;
+        let there = info
+            .missing
+            .iter()
+            .filter(|p| std::path::Path::new(p).exists());
+        let new = there.filter(|p| self.drum_told.insert((*p).clone()));
+        Some(new.cloned().collect())
+    }
+
+    /// Tells a Drum Kit or a SoundFont Player that a file it names at `from` is at `to`;
+    /// nothing is loaded anew. Whether it named it.
+    pub(crate) fn file_moved(&mut self, from: &std::path::Path, to: &std::path::Path) -> bool {
+        // The extension tables live as long as the plugin.
+        let moved = unsafe {
+            let kit = self.core.drumkit_ext.map(|ext| (*ext).file_moved);
+            kit.or_else(|| self.core.soundfont_ext.map(|ext| (*ext).file_moved))
+        };
+        let text = |p: &std::path::Path| p.to_str().and_then(|p| std::ffi::CString::new(p).ok());
+        let (Some(moved), Some(from), Some(to)) = (moved, text(from), text(to)) else {
+            return false;
+        };
+        unsafe { moved(self.core.plugin_ptr, from.as_ptr(), to.as_ptr()) }
     }
 }
 

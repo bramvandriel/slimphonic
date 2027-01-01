@@ -161,8 +161,7 @@ pub struct SfzRegion {
     /// `ampeg_attack_shape`, `ampeg_decay_shape`, `ampeg_release_shape`.
     pub ampeg_shape: [Option<f32>; 3],
     /// The modulations (`amplitude_onccN`, `pitch_onccN` and the rest), one
-    /// per target and source. [`SfzInstrument::static_mods`] evaluates them
-    /// at the controllers' starting values.
+    /// per target and source.
     pub mods: Vec<Modulation>,
     /// `amp_random` (dB) and `pitch_random` (cents): the most a voice draws.
     pub amp_random: f32,
@@ -262,24 +261,6 @@ pub enum ModTarget {
 /// The `ampeg_*` stages in [`SfzRegion::ampeg`]'s order.
 pub const AMPEG_STAGES: [&str; 6] = ["delay", "attack", "hold", "decay", "sustain", "release"];
 
-/// An amplitude envelope in SFZ's units: seconds, `sustain` in percent.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ampeg {
-    pub delay: f32,
-    pub attack: f32,
-    pub hold: f32,
-    pub decay: f32,
-    pub sustain: f32,
-    pub release: f32,
-    /// The attack, decay and release shapes when the region sets any:
-    /// 0 linear, positive slow at first, negative fast at first (ARIA:
-    /// `x^(1 + s)`, mirrored for a negative `s`), the unset ones at ARIA's
-    /// defaults (attack 0, decay and release [`DEFAULT_FALL_SHAPE`]);
-    /// `None` keeps SFZ 1's curves, a linear attack and decay and release
-    /// falling linearly in dB.
-    pub shapes: Option<[f32; 3]>,
-}
-
 /// ARIA's decay and release shape: the curve closest to SFZ 1's fall,
 /// linear in dB.
 pub const DEFAULT_FALL_SHAPE: f32 = -10.3616;
@@ -302,25 +283,6 @@ pub struct Modulation {
     /// `_smoothccN` and `_stepccN`: how a live change is shaped.
     pub smooth: Option<f32>,
     pub step: Option<f32>,
-}
-
-/// What a region's controller modulations add up to at a set of
-/// controller values.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StaticMods {
-    /// A linear factor on the amplitude.
-    pub amplitude: f32,
-    pub volume_db: f32,
-    pub pan: f32,
-    pub tune_cents: f32,
-    pub offset: f32,
-    pub width: f32,
-    pub delay: f32,
-    pub cutoff_cents: [f32; 2],
-    pub resonance_db: [f32; 2],
-    pub eq_gain_db: [f32; 3],
-    pub eq_freq_hz: [f32; 3],
-    pub eq_bw: [f32; 3],
 }
 
 impl Default for SfzRegion {
@@ -416,6 +378,19 @@ impl Default for SfzRegion {
 }
 
 impl SfzRegion {
+    /// One sound file on one key at its own pitch, its gain in step with the velocity.
+    pub fn on_key(sample: String, key: u8) -> SfzRegion {
+        let key = Some(i32::from(key));
+        SfzRegion {
+            sample,
+            lokey: key,
+            hikey: key,
+            pitch_keycenter: key,
+            amp_velcurve: vec![(0, 0.0), (127, 1.0)],
+            ..SfzRegion::default()
+        }
+    }
+
     /// Whether the region plays with only its starting keyswitch held.
     pub fn plays_at_start(&self) -> bool {
         !self.disabled
@@ -437,14 +412,6 @@ impl SfzRegion {
         }
     }
 
-    /// The cents this region plays `key` away from its sample's own pitch:
-    /// `tune`, `transpose` and the keytracked distance from the key centre.
-    pub fn cents_for_key(&self, key: i32) -> f32 {
-        // SFZ's default centre is 60 whatever the key range.
-        let center = self.pitch_keycenter.unwrap_or(60);
-        self.tune + self.transpose * 100.0 + key.saturating_sub(center) as f32 * self.pitch_keytrack
-    }
-
     /// The region's volume and amplitude opcodes, every header level's
     /// included, as one gain in dB; controller modulations not included.
     pub fn gain_db(&self) -> f32 {
@@ -453,21 +420,6 @@ impl SfzRegion {
             .iter()
             .fold(self.amplitude / 100.0, |a, h| a * h / 100.0);
         self.volume_db + self.header_volume_db.iter().sum::<f32>() + amplitude_to_db(amplitude)
-    }
-
-    /// The gain a hit at `velocity` (`0..=127`) plays this region at,
-    /// `0..=1`: the velocity curve (`amp_velcurve_N` points, linear between
-    /// them, from 0 at 0 to 1 at 127 unless a point says otherwise; SFZ's
-    /// squared curve without any), followed by `amp_veltrack` percent of it.
-    pub fn velocity_gain(&self, velocity: u8) -> f32 {
-        let v = velocity.min(127);
-        let curve = if self.amp_velcurve.is_empty() {
-            let x = v as f32 / 127.0;
-            x * x
-        } else {
-            curve_at(&self.amp_velcurve, v)
-        };
-        region_engine::velocity_law((self.amp_veltrack / 100.0).clamp(-1.0, 1.0), curve)
     }
 }
 
@@ -659,125 +611,6 @@ pub struct SfzInstrument {
     /// The file's own `<curve>`s by `curve_index`, 128 values each.
     pub curves: BTreeMap<u32, Vec<f32>>,
 }
-
-impl SfzInstrument {
-    /// Controller `cc`'s starting value, to the nearest MIDI step.
-    pub fn cc_default(&self, cc: u16) -> u8 {
-        self.cc_defaults
-            .iter()
-            .rev()
-            .find(|(c, _)| *c == cc)
-            .map_or(0, |(_, v)| v.round() as u8)
-    }
-
-    /// Curve `index` at controller value `value`: the file's own `<curve>`,
-    /// else SFZ's built-in ones (0 linear, 1 bipolar, 2 inverted, 3 bipolar
-    /// inverted, 4 squared, 5 square root, 6 square root inverted), else
-    /// linear.
-    pub fn curve(&self, index: u32, value: u8) -> f32 {
-        let x = value.min(127) as f32 / 127.0;
-        if let Some(points) = self.curves.get(&index) {
-            return points[value.min(127) as usize];
-        }
-        match index {
-            1 => 2.0 * x - 1.0,
-            2 => 1.0 - x,
-            3 => 1.0 - 2.0 * x,
-            4 => x * x,
-            5 => x.sqrt(),
-            6 => (1.0 - x).sqrt(),
-            _ => x,
-        }
-    }
-
-    /// `region`'s controller modulations with every controller at its
-    /// starting value (`set_ccN`).
-    pub fn static_mods(&self, region: &SfzRegion) -> StaticMods {
-        let mut mods = StaticMods {
-            amplitude: 1.0,
-            volume_db: 0.0,
-            pan: 0.0,
-            tune_cents: 0.0,
-            offset: 0.0,
-            width: 0.0,
-            delay: 0.0,
-            cutoff_cents: [0.0; 2],
-            resonance_db: [0.0; 2],
-            eq_gain_db: [0.0; 3],
-            eq_freq_hz: [0.0; 3],
-            eq_bw: [0.0; 3],
-        };
-        for m in &region.mods {
-            let Some(amount) = m.amount else { continue };
-            let Source::Cc(cc) = m.source;
-            let value = self.cc_default(cc);
-            let curved = self.curve(m.curve, value);
-            match m.target {
-                ModTarget::Amplitude => mods.amplitude *= amount / 100.0 * curved,
-                ModTarget::Volume => mods.volume_db += amount * curved,
-                ModTarget::Pan => mods.pan += amount * curved,
-                ModTarget::Tune => mods.tune_cents += amount * curved,
-                ModTarget::Offset => mods.offset += amount * value as f32 / 127.0,
-                ModTarget::Width => mods.width += amount * curved,
-                ModTarget::Delay => mods.delay += amount * curved,
-                ModTarget::Cutoff(f) => mods.cutoff_cents[f] += amount * curved,
-                ModTarget::Resonance(f) => mods.resonance_db[f] += amount * curved,
-                ModTarget::EqGain(b) => mods.eq_gain_db[b] += amount * curved,
-                ModTarget::EqFreq(b) => mods.eq_freq_hz[b] += amount * curved,
-                ModTarget::EqBw(b) => mods.eq_bw[b] += amount * curved,
-                ModTarget::Ampeg(_)
-                | ModTarget::Veltrack
-                | ModTarget::Position
-                | ModTarget::LfoDepth(_)
-                | ModTarget::LfoFreq(_)
-                | ModTarget::EgStage(..)
-                | ModTarget::EgDepth(_)
-                | ModTarget::Lfo(..) => {}
-            }
-        }
-        mods
-    }
-
-    /// `region`'s amplitude envelope with its controller modulations at
-    /// the starting values, SFZ's defaults for the stages it leaves out
-    /// (release 1 ms, sustain 100 %, the rest 0); `None` when the region
-    /// has no `ampeg` opcode at all, so a player keeps its own.
-    pub fn envelope(&self, region: &SfzRegion) -> Option<Ampeg> {
-        let mut stages = region.ampeg;
-        for m in &region.mods {
-            let (ModTarget::Ampeg(stage), Some(amount)) = (m.target, m.amount) else {
-                continue;
-            };
-            let Source::Cc(cc) = m.source;
-            let moved = amount * self.curve(m.curve, self.cc_default(cc));
-            let base = stages[stage].unwrap_or(AMPEG_DEFAULTS[stage]);
-            stages[stage] = Some(base + moved);
-        }
-        if stages.iter().all(Option::is_none) && region.ampeg_shape.iter().all(Option::is_none) {
-            return None;
-        }
-        let shapes = region.ampeg_shape.iter().any(Option::is_some).then(|| {
-            [
-                region.ampeg_shape[0].unwrap_or(0.0),
-                region.ampeg_shape[1].unwrap_or(DEFAULT_FALL_SHAPE),
-                region.ampeg_shape[2].unwrap_or(DEFAULT_FALL_SHAPE),
-            ]
-        });
-        let stage = |i: usize| stages[i].unwrap_or(AMPEG_DEFAULTS[i]).max(0.0);
-        Some(Ampeg {
-            delay: stage(0),
-            attack: stage(1),
-            hold: stage(2),
-            decay: stage(3),
-            sustain: stage(4).min(100.0),
-            release: stage(5),
-            shapes,
-        })
-    }
-}
-
-/// SFZ's value for an `ampeg` stage the file leaves out.
-const AMPEG_DEFAULTS: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 100.0, 0.001];
 
 /// A `<curve>`'s 128 values from its `vN` points, linear between them,
 /// 0 at 0 and 1 at 127 where the file gives none.

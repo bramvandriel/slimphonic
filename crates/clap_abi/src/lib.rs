@@ -808,7 +808,13 @@ pub struct ClapPluginSoundfont {
     /// `c <controller used but not named>`, `k <keys 0 to 63> <keys 64 to 127>`. Returns the bytes it needs and writes them when
     /// `capacity` holds them all.
     pub describe: unsafe extern "C" fn(*const ClapPlugin, out: *mut u8, capacity: u32) -> u32,
+    pub file_moved: ClapFileMoved,
 }
+
+/// A file the plugin names at `from` (UTF-8) is at `to` now with the same content: the name
+/// follows and what sounds stays. Whether the plugin named it. `[main-thread]`.
+pub type ClapFileMoved =
+    unsafe extern "C" fn(*const ClapPlugin, from: *const c_char, to: *const c_char) -> bool;
 
 // com.slimphonic.key-range: the keys an instrument sounds, so a keyboard can grey the rest. A
 // plugin without it plays every key.
@@ -891,6 +897,7 @@ pub struct ClapPluginDrumkit {
     /// As the player's: `p <sfz path>`, `i <fingerprint> <size>` and `o <source.json>`, the
     /// last two as the `.sfz` was last read, so a lost one is known by them.
     pub describe: unsafe extern "C" fn(*const ClapPlugin, out: *mut u8, capacity: u32) -> u32,
+    pub file_moved: ClapFileMoved,
 }
 
 // com.slimphonic.state-paths: a custom host extension (LV2's

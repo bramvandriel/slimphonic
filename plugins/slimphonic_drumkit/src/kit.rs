@@ -4,6 +4,7 @@
 use super::*;
 use region_engine::Region;
 use region_loader::Request;
+use std::ffi::{c_char, CStr};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -296,7 +297,10 @@ pub(crate) unsafe fn settle(plugin: *const ClapPlugin) {
     // What cannot be read is known as soon as the worker has, a block taking the sounds or not.
     let mut found = shared.loader.found_latest();
     let mut kit = shared.kit();
-    match shared.loader.take_found() {
+    let taken = shared.loader.take_found();
+    // The host reads the description and the error anew.
+    kit.revision = kit.revision.wrapping_add(u32::from(taken.is_some()));
+    match taken {
         Some(Ok(taken)) => {
             found = Some(taken);
             // An earlier load's failure; a lost `.sfz` stays said.
@@ -312,6 +316,7 @@ pub(crate) unsafe fn settle(plugin: *const ClapPlugin) {
     }
     if let Some(found) = found.filter(|found| found.missing != kit.unread) {
         kit.unread = found.missing;
+        kit.revision = kit.revision.wrapping_add(1);
         kit.index();
     }
 }
@@ -494,6 +499,40 @@ unsafe extern "C" fn set_kit_path(plugin: *const ClapPlugin, sfz: *const u8, len
     })
 }
 
+unsafe extern "C" fn file_moved(
+    plugin: *const ClapPlugin,
+    from: *const c_char,
+    to: *const c_char,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let (Ok(from), Ok(to)) = (CStr::from_ptr(from).to_str(), CStr::from_ptr(to).to_str())
+        else {
+            return false;
+        };
+        let shared = Plugin::shared_of(plugin);
+        let mut kit = shared.kit();
+        let mut named = kit.sfz == from;
+        if named {
+            kit.sfz = to.to_string();
+        }
+        for pad in &mut kit.pads {
+            if matches!(&pad.source, Source::File(path) if path == from) {
+                pad.source = Source::File(to.to_string());
+                named = true;
+            }
+        }
+        if named {
+            // No load: the sounds are the ones that play. One still running reads the old
+            // place, so it starts over.
+            kit.read();
+            if shared.loader.loading() {
+                changed(plugin, kit);
+            }
+        }
+        named
+    })
+}
+
 unsafe extern "C" fn status(plugin: *const ClapPlugin, out: *mut ClapSoundfontStatus) -> bool {
     clap_abi::ffi_guard(false, || {
         let Some(out) = out.as_mut() else {
@@ -518,11 +557,17 @@ unsafe extern "C" fn describe(plugin: *const ClapPlugin, out: *mut u8, capacity:
         let kit = Plugin::shared_of(plugin).kit();
         let line = |s: &str| s.replace(['\n', '\r'], " ");
         let (fingerprint, size, note) = &kit.known;
-        let text = format!(
+        let mut text = format!(
             "p {}\ni {fingerprint} {size}\no {}\n",
             line(&kit.sfz),
             line(note)
         );
+        // Every sound that is gone or unreadable, as the file it is.
+        for name in &kit.unread {
+            let file = kit.needs.as_ref().and_then(|n| n.files.get(name)).cloned();
+            let file = file.unwrap_or_else(|| Path::new(&kit.sfz).with_file_name(name));
+            text += &format!("m {}\n", line(&file.display().to_string()));
+        }
         if !out.is_null() && text.len() <= capacity as usize {
             std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
         }
@@ -541,4 +586,5 @@ pub(crate) static DRUMKIT_EXT: ClapPluginDrumkit = ClapPluginDrumkit {
     set_kit_path,
     status,
     describe,
+    file_moved,
 };

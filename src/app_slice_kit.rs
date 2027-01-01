@@ -220,16 +220,10 @@ fn write_slice_kit(
         let number = send.spans[file.index].number;
         let name = file.path.file_name().unwrap_or_default();
         regions.push(sfz::SfzRegion {
-            sample: name.to_string_lossy().into_owned(),
-            lokey: Some(key.into()),
-            hikey: Some(key.into()),
-            pitch_keycenter: Some(key.into()),
             volume_db: slice.gain_db,
             tune: slice.pitch * 100.0,
-            // Linear, as a single file on a pad.
-            amp_velcurve: vec![(0, 0.0), (127, 1.0)],
             group_label: Some(format!("Slice {number:02}")),
-            ..sfz::SfzRegion::default()
+            ..sfz::SfzRegion::on_key(name.to_string_lossy().into_owned(), key)
         });
         slices.push(sample_asset::Slice {
             key: Some(key),

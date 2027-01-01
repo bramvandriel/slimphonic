@@ -396,6 +396,40 @@ unsafe extern "C" fn soundfont_load(
     })
 }
 
+/// The file at `from` is at `to`: its name follows, nothing is loaded unless a load still reads
+/// the old place.
+unsafe extern "C" fn soundfont_file_moved(
+    plugin: *const ClapPlugin,
+    from: *const c_char,
+    to: *const c_char,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let (Ok(from), Ok(to)) = (CStr::from_ptr(from).to_str(), CStr::from_ptr(to).to_str())
+        else {
+            return false;
+        };
+        let shared = Plugin::shared_of(plugin);
+        let mut main = shared.main();
+        let (asked, playing) = (main.path == from, main.loaded == from);
+        if playing {
+            main.loaded = to.to_string();
+        }
+        if asked {
+            main.path = to.to_string();
+        }
+        if !(asked || playing) {
+            return false;
+        }
+        main.revision += 1;
+        let preset = main.preset;
+        drop(main);
+        if asked && shared.loader.loading() {
+            shared.load(to.to_string(), preset, Plugin::host_of(plugin));
+        }
+        true
+    })
+}
+
 unsafe extern "C" fn soundfont_status(
     plugin: *const ClapPlugin,
     out: *mut ClapSoundfontStatus,
@@ -486,6 +520,7 @@ static SOUNDFONT_EXT: ClapPluginSoundfont = ClapPluginSoundfont {
     load: soundfont_load,
     status: soundfont_status,
     describe: soundfont_describe,
+    file_moved: soundfont_file_moved,
 };
 
 /// A load of `path` that failed or left sounds out, to the host's log and stderr.

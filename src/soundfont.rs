@@ -251,10 +251,14 @@ pub(crate) fn lands_here(track: &Track, drum: bool) -> bool {
     id == crate::BUNDLED_SOUNDFONT_ID || (id == crate::BUNDLED_DRUMKIT_ID && drum)
 }
 
-/// The SoundFont `track`'s player or Drum Kit holds, which "Open in" takes along: the file
-/// the player was asked for, or the kit's `.sfz`.
+/// The SoundFont `track`'s player, Drum Kit or Groovebox holds, which "Open in" takes along:
+/// the file the player was asked for, or the kit's `.sfz`.
 pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
-    let ids = [crate::BUNDLED_SOUNDFONT_ID, crate::BUNDLED_DRUMKIT_ID];
+    let ids = [
+        crate::BUNDLED_SOUNDFONT_ID,
+        crate::BUNDLED_DRUMKIT_ID,
+        crate::BUNDLED_GROOVEBOX_ID,
+    ];
     if !ids.contains(&instrument_id(track)) {
         return None;
     }
@@ -507,6 +511,24 @@ impl SlimphonicApp {
         self.tracks
             .iter()
             .any(|track| info(&track.track).is_some_and(|i| i.loading.is_some()))
+    }
+
+    /// After a Save As: the Drum Kits and SoundFont Players name the copies the song now
+    /// holds, as the folder it left may go. What sounds stays. A window's undo keeps whole
+    /// states, which would bring the old names back, so it starts over, as the app's does.
+    pub(crate) fn follow_copies(&mut self) {
+        let dir = self.save.home.dir();
+        let copies = &self.plugin_file_copies;
+        for track in &mut self.tracks {
+            let moved = track.track.with_clap_main_thread(|plugin| {
+                // An earlier save's copy may lie in the folder left.
+                let here = copies.iter().filter(|(_, to)| to.starts_with(dir));
+                here.fold(false, |any, (from, to)| plugin.file_moved(from, to) | any)
+            });
+            if moved == Some(true) {
+                track.view.param_undo = Default::default();
+            }
+        }
     }
 }
 

@@ -435,6 +435,91 @@ fn a_second_send_makes_a_second_track_on_the_same_files() {
     });
 }
 
+/// A first Save As deletes the hidden folder the kit was written into: the kit follows the
+/// copies without a load, so a pad drop, Export and undo still find every sound.
+#[test]
+fn after_a_first_save_as_a_slice_kit_takes_a_drop_exports_and_undoes() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("save_as", 2);
+        rig.app.save.home = crate::app_state::ProjectHome::Unsaved(rig.home.to_path_buf());
+        rig.send_and_wait();
+        crate::ui::drumkit_ui::wait_for_kit(&rig.kit());
+        let idx = rig.kit_idx();
+        let handle = rig.app.tracks[idx].slot.handle().expect("a kit").clone();
+        let window = &mut rig.app.tracks[idx].view.param_undo;
+        window.begin_burst(&handle.controls, 0, 0.0);
+
+        let out = TestDir::new("slimphonic_test_slice_kit_save_as_out");
+        let saved = rig
+            .app
+            .save_project_as_into(out.join("song"), None, Some("song"));
+        saved.expect("saved");
+        assert!(!rig.home.exists(), "the hidden folder is gone");
+        let info = crate::soundfont::info(&rig.kit()).expect("a kit");
+        assert!(info.path.starts_with(out.join("song")), "{:?}", info.path);
+        assert!(info.loading.is_none(), "what sounds stays");
+        assert!(!rig.app.tracks[idx].view.param_undo.can_undo());
+
+        let own = out.join("own.wav");
+        wav_writer::write_wav_f32(&own, 1, RATE, &[0.5; 4_800]).unwrap();
+        let path = own.to_string_lossy().into_owned();
+        let took = rig
+            .kit()
+            .with_clap_main_thread(|m| m.load_drum_pad(1, &path));
+        assert_eq!(took, Some(true));
+        let sounds = |rig: &Rig| {
+            // A hit in the swap's fade is not played.
+            crate::ui::drumkit_ui::wait_for_kit(&rig.kit());
+            rig.render(idx, 4);
+            [36, 37].map(|key| rig.hit(key).0 > 0.01)
+        };
+        assert_eq!(sounds(&rig), [true, true]);
+
+        use crate::ui::drumkit_ui::{kit_window, run_kit_work, KitWork};
+        let export = KitWork::Export {
+            dir: out.join("export"),
+            name: "Kit".to_string(),
+            handle: handle.clone(),
+        };
+        let ctx = crate::fonts::context();
+        run_kit_work(&ctx, &rig.kit(), kit_window(&handle), export);
+        let text = std::fs::read_to_string(out.join("export/Kit/Kit.sfz")).expect("exported");
+        assert!(!text.contains("*silence"), "{text}");
+
+        let other = out.file("Other Kit.sfz", "<region> sample=own.wav key=40");
+        let id = rig.app.tracks[idx].id;
+        rig.app.drop_sound_font(&other, Some(id));
+        rig.app.undo();
+        assert_eq!(sounds(&rig), [true, true], "undone");
+    });
+}
+
+/// A version names a slice kit by its `.sfz` alone: Clean Up and Delete keep its WAVs with it.
+#[test]
+fn clean_up_and_delete_keep_the_slices_only_a_version_still_uses() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::tone("versions", 2);
+        rig.send_and_wait();
+        let tier = crate::app_state::SaveTier::Manual;
+        rig.app.save_project(tier).expect("saved with the kit");
+        rig.app.remove_track(rig.kit_idx());
+        rig.app.save_project(tier).expect("saved without");
+        let samples = rig.home.join("samples");
+        let slice = std::fs::read_dir(&samples)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().contains("Loop slice 01"))
+            .expect("a slice");
+        assert!(rig.app.refuse_sample_delete(&slice).is_err(), "Delete");
+        rig.app.cleanup_unused_samples().expect("cleaned up");
+        assert_eq!(
+            rig.sample_files(),
+            ["Loop slice 01.wav", "Loop slice 02.wav"]
+        );
+    });
+}
+
 /// A render that fails makes no track and no undo step, and the Status bar says why.
 #[test]
 fn a_failed_render_makes_no_track_and_says_so() {

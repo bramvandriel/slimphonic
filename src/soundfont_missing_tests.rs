@@ -108,6 +108,50 @@ fn a_moved_or_renamed_soundfont_is_found_and_loaded_with_the_songs_knobs() {
 }
 
 #[test]
+fn a_moved_kit_is_found_and_keeps_its_knobs_and_file_pads() {
+    with_temp_config_home(|| {
+        let (mut app, mut driver, dir, idx) = app_with_player();
+        let clap = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        app.change_instrument_to_plugin(
+            idx,
+            &crate::plugin_source::PluginSource::clap(&clap, crate::BUNDLED_DRUMKIT_ID),
+            "Kit",
+        );
+        for folder in ["orig", "lib"] {
+            std::fs::create_dir(dir.join(folder)).expect("a folder");
+        }
+        std::fs::copy(dir.join("a.wav"), dir.join("orig/a.wav")).expect("the sound");
+        let file = dir.file("orig/Kit.sfz", "<region> sample=a.wav key=36");
+        let library = SampleLibraryEntry {
+            name: "Lib".into(),
+            path: dir.join("lib"),
+        };
+        settings::save_sample_libraries(&[library]).expect("a library");
+        let own = dir.join("a.wav").to_string_lossy().into_owned();
+        let track = app.tracks[0].track.clone();
+        crate::ui::drumkit_ui::import_kit(&track, &file).expect("taken");
+        track.with_clap_main_thread(|kit| kit.load_drum_pad(1, &own));
+        crate::parameters::apply_edit(&knob(&app, "Pad 1 Volume"), -6.0, false);
+        driver.pump_blocks(4, 256);
+        let song = dir.join("song");
+        app.save_project_as_into(song.clone(), None, Some("song"))
+            .expect("saved");
+        std::fs::rename(dir.join("orig"), dir.join("lib/there")).expect("moved");
+        assert!(app.open_project_reporting(song), "opened");
+        let found = dir.join("lib/there/Kit.sfz");
+        run_until(&mut app, &mut driver, |app| {
+            let info = soundfont::info(&app.tracks[0].track).expect("a kit");
+            info.path == found && info.loading.is_none() && info.error.is_none()
+        });
+        assert_eq!(knob(&app, "Pad 1 Volume").value.get(), -6.0);
+        let pad = app.tracks[0]
+            .track
+            .with_clap_main_thread(|kit| kit.drum_pad_path(1));
+        assert_eq!(pad.flatten(), Some(own));
+    });
+}
+
+#[test]
 fn a_result_for_a_player_that_has_another_file_by_then_is_dropped() {
     with_temp_config_home(|| {
         let (mut app, mut driver, dir, _) = reopened(|dir| {

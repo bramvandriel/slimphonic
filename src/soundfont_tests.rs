@@ -166,50 +166,90 @@ fn a_pick_is_one_undo_step_and_a_preset_over_another_file_sets_its_knobs() {
 
 #[test]
 fn a_freeze_asked_for_during_a_load_holds_the_sound_from_its_first_frame() {
-    let (mut app, _driver, dir, idx) = app_with_player();
-    let path = dir.file("one.sfz", "<region> sample=a.wav");
-    let clip = app.create_kept_midi_clip(Some(idx));
-    let note = crate::midi_clip::MidiNote {
-        id: 1,
-        note: 60,
-        start_beat: 0.0,
-        length_beats: 1.0,
-        velocity: 100,
-        release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
-        expressions: Vec::new(),
-    };
-    let entry = app.midi_library.iter_mut().find(|c| c.id == clip);
-    entry.expect("the clip").notes_mut().push(note);
-    app.create_midi_instance(idx, clip, 0.0);
-    app.publish_midi_notes(4.0);
-    load(&app.tracks[idx].track, &path).expect("asked");
+    for kit in [false, true] {
+        let (mut app, _driver, dir, player) = app_with_player();
+        let idx = match kit {
+            true => {
+                let clap =
+                    crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+                let source = PluginSource::clap(&clap, crate::BUNDLED_DRUMKIT_ID);
+                app.add_track_with_plugin(&source, "Kit")
+            }
+            false => player,
+        };
+        let path = dir.file("one.sfz", "<region> sample=a.wav key=60");
+        let clip = app.create_kept_midi_clip(Some(idx));
+        let note = crate::midi_clip::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        };
+        let entry = app.midi_library.iter_mut().find(|c| c.id == clip);
+        entry.expect("the clip").notes_mut().push(note);
+        app.create_midi_instance(idx, clip, 0.0);
+        app.publish_midi_notes(4.0);
+        let ask = |app: &SlimphonicApp| {
+            let track = &app.tracks[idx].track;
+            match kit {
+                true => drop(crate::ui::drumkit_ui::import_kit(track, &path).expect("asked")),
+                false => load(track, &path).expect("asked"),
+            }
+        };
+        ask(&app);
 
-    let info = app.export_context();
-    let choices = crate::settings::load_export_settings();
-    let mut dlg = ExportDialog::new(&choices, &info);
-    app.begin_check_from(&mut dlg, &info);
-    assert!(matches!(dlg.stage, Stage::Loading(_)), "the export waits");
-    app.cancel_export_run(&mut dlg);
-    app.export_dialog = Some(dlg);
-    app.poll_export();
-    let dlg = app.export_dialog.take().expect("still open");
-    assert_eq!(dlg.notice.as_deref(), Some("Export cancelled."));
+        let info = app.export_context();
+        let choices = crate::settings::load_export_settings();
+        let mut dlg = ExportDialog::new(&choices, &info);
+        app.begin_check_from(&mut dlg, &info);
+        assert!(
+            matches!(dlg.stage, Stage::Loading(_)),
+            "{kit}: the export waits"
+        );
+        app.cancel_export_run(&mut dlg);
+        app.export_dialog = Some(dlg);
+        app.poll_export();
+        let dlg = app.export_dialog.take().expect("still open");
+        assert_eq!(dlg.notice.as_deref(), Some("Export cancelled."));
 
-    load(&app.tracks[idx].track, &path).expect("asked again");
-    let id = app.tracks[idx].id;
-    app.begin_freeze(&[id], crate::audio::TapPoint::Dry);
-    let started = std::time::Instant::now();
-    while app.freeze.is_running() {
-        app.service_plugin_callbacks();
-        app.poll_freeze();
-        assert!(started.elapsed().as_secs() < 60, "the run never ended");
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        ask(&app);
+        let id = app.tracks[idx].id;
+        app.begin_freeze(&[id], crate::audio::TapPoint::Dry);
+        let started = std::time::Instant::now();
+        while app.freeze.is_running() {
+            app.service_plugin_callbacks();
+            app.poll_freeze();
+            assert!(started.elapsed().as_secs() < 60, "the run never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut files = std::fs::read_dir(app.frozen_dir()).expect("rendered");
+        let frozen = files.next().expect("a file").expect("readable").path();
+        let audio = audio_decode::decode_mono_or_stereo(&frozen).expect("decodes");
+        let _ = std::fs::remove_file(&frozen);
+        assert!(audio.samples[..64].iter().any(|&s| s.abs() > 0.01), "{kit}");
     }
-    let mut files = std::fs::read_dir(app.frozen_dir()).expect("rendered");
-    let frozen = files.next().expect("a file").expect("readable").path();
-    let audio = audio_decode::decode_mono_or_stereo(&frozen).expect("decodes");
-    let _ = std::fs::remove_file(&frozen);
-    assert!(audio.samples[..64].iter().any(|&s| s.abs() > 0.01));
+}
+
+#[test]
+fn a_save_as_leaves_the_player_naming_the_songs_copy_without_a_load() {
+    let (mut app, mut driver, dir, idx) = app_with_player();
+    let path = dir.file("one.sfz", "<region> sample=a.wav key=60");
+    app.save.samples = crate::project::SamplesChoice::Collect;
+    load(&app.tracks[idx].track, &path).expect("asked");
+    settle(&mut app, &mut driver, idx, |i| i.memory > 0);
+    let song = dir.join("song");
+    app.save_project_as_into(song.clone(), None, Some("song"))
+        .expect("saved");
+    let heard = info(&app.tracks[idx].track).expect("a player");
+    assert!(
+        heard.path.starts_with(crate::project::samples_dir(&song)),
+        "{:?}",
+        heard.path
+    );
+    assert!(heard.loading.is_none(), "what sounds stays");
 }
 
 #[test]

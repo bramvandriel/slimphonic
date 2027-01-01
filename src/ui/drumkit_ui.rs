@@ -52,7 +52,7 @@ pub(crate) use kit_report::{kit_window, unreadable_sounds, KitOutcome, KitWindow
 pub(crate) use kit_source::KitSource;
 
 /// The pads the panel shows, and the ones with parameters of their own (the plugin's
-/// `PAD_COUNT`); a kit's later pads play at the defaults on their layers' own settings (B28).
+/// `PAD_COUNT`); a kit's later pads play at the defaults on their regions' own settings (B28).
 pub(crate) const PAD_COUNT: usize = clap_abi::CLAP_DRUMKIT_PAD_COUNT as usize;
 /// Must match `plugins/slimphonic_drumkit/src/lib.rs`'s own
 /// `FIRST_PAD_NOTE` exactly.

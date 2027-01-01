@@ -537,15 +537,20 @@ fn a_dropped_sample_that_fails_shows_the_mark_and_one_that_loads_does_not() {
 fn a_sound_only_the_load_finds_bad_is_said_in_one_line() {
     use std::os::unix::fs::PermissionsExt;
     let mut rig = Rig::new("unreadable");
-    let locked = rig.wav("locked.wav");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Two sounds of one pad: each counts.
+    let mut regions = String::new();
+    for name in ["locked.wav", "shut.wav"] {
+        let locked = rig.wav(name);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        regions += &format!("<region> sample={name} key=36\n");
+    }
     let sfz = rig.dir.join("kit.sfz");
-    std::fs::write(&sfz, "<region> sample=locked.wav key=36\n").unwrap();
+    std::fs::write(&sfz, regions).unwrap();
     rig.drop_files(&[sfz]);
     rig.app.report_soundfonts();
     assert_eq!(
         rig.app.status.text(),
-        Some("kit: 1 sound could not be read")
+        Some("kit: 2 sounds could not be read")
     );
     let track = rig.track();
     let again = track.with_clap_main_thread(|main| main.drum_unreadable());
@@ -794,47 +799,67 @@ fn an_exported_kit_imports_as_the_running_kit_with_its_samples_in_the_folder() {
 #[test]
 fn the_pad_knobs_come_out_in_the_layers_and_the_export_sounds_like_the_kit() {
     crate::settings::with_temp_config_home(|| {
-        let mut rig = Rig::new("export_knobs");
-        rig.sine("a.wav", 440.0);
-        let sfz = rig.dir.join("one.sfz");
-        std::fs::write(&sfz, "<region> sample=a.wav key=36\n").unwrap();
-        rig.drop_files(&[sfz]);
-        let handle = rig.handle();
-        for (slot, value) in [(SLOT_VOLUME_DB, -6.0), (SLOT_PAN, 0.5), (SLOT_TUNE, 3.0)] {
-            crate::parameters::apply_user_edit(pad_control(&handle, 0, slot).unwrap(), value);
-        }
-        let out = rig.out();
-        rig.export();
-        // The Volume, and what the Pan's balance makes of a centred region at constant power.
-        let region = &reimported(&out, "Kit")[0];
-        assert!(
-            (region.volume_db - -8.04).abs() < 0.01,
-            "{}",
-            region.volume_db
-        );
-        assert!((region.pan - 40.97).abs() < 0.01, "{}", region.pan);
-        assert_eq!(region.tune, 300.0);
+        // A mono sound is placed by `pan`, a narrowed stereo one by `position`.
+        for stereo in [false, true] {
+            let mut rig = Rig::new("export_knobs");
+            let wav = rig.sine("a.wav", 440.0);
+            let mut region = "<region> sample=a.wav key=36".to_string();
+            if stereo {
+                // Only the left channel sounds, so a wrong place for the pan shows.
+                let frames: Vec<f32> = (0..96_000)
+                    .map(|i| match i % 2 {
+                        0 => {
+                            0.5 * (std::f32::consts::TAU * 440.0 * (i / 2) as f32 / 48_000.0).sin()
+                        }
+                        _ => 0.0,
+                    })
+                    .collect();
+                wav_writer::write_wav_f32(&wav, 2, 48_000, &frames).unwrap();
+                region += " width=50";
+            }
+            let sfz = rig.dir.join("one.sfz");
+            std::fs::write(&sfz, region).unwrap();
+            rig.drop_files(std::slice::from_ref(&sfz));
+            let handle = rig.handle();
+            for (slot, value) in [(SLOT_VOLUME_DB, -6.0), (SLOT_PAN, 0.5), (SLOT_TUNE, 3.0)] {
+                crate::parameters::apply_user_edit(pad_control(&handle, 0, slot).unwrap(), value);
+            }
+            let out = rig.out();
+            rig.export();
+            // The Volume, and what the Pan's balance makes of a centred region at constant power.
+            let region = &reimported(&out, "Kit")[0];
+            assert!(
+                (region.volume_db - -8.04).abs() < 0.01,
+                "{}",
+                region.volume_db
+            );
+            let at = if stereo { region.position } else { region.pan };
+            assert!((at - 40.97).abs() < 0.01, "{at}");
+            assert_eq!(region.tune, 300.0);
+            // The pad is in Run.
+            assert_eq!(region.loop_mode, Some(sfz::LoopMode::OneShot));
 
-        let mut fresh = Rig::new("export_knobs_fresh");
-        fresh.drop_files(&[out.join("Kit/Kit.sfz")]);
-        let (was, now) = (render_hit(&rig.track(), 36), render_hit(&fresh.track(), 36));
-        assert!(was.iter().any(|s| s.abs() > 0.01), "the original sounds");
-        let worst = was
-            .iter()
-            .zip(&now)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f32::max);
-        assert!(worst < 1e-3, "worst sample difference {worst}");
-        // Tuned up three semitones the sine is not the untuned one: the check can see Tune.
-        let mut plain = Rig::new("export_knobs_plain");
-        plain.drop_files(&[rig.dir.join("one.sfz")]);
-        let untuned = render_hit(&plain.track(), 36);
-        let apart = was
-            .iter()
-            .zip(&untuned)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f32::max);
-        assert!(apart > 0.05, "{apart}");
+            let mut fresh = Rig::new("export_knobs_fresh");
+            fresh.drop_files(&[out.join("Kit/Kit.sfz")]);
+            let (was, now) = (render_hit(&rig.track(), 36), render_hit(&fresh.track(), 36));
+            assert!(was.iter().any(|s| s.abs() > 0.01), "the original sounds");
+            let worst = was
+                .iter()
+                .zip(&now)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 1e-3, "worst sample difference {worst}");
+            // Tuned up three semitones the sine is not the untuned one: the check can see Tune.
+            let mut plain = Rig::new("export_knobs_plain");
+            plain.drop_files(&[sfz]);
+            let untuned = render_hit(&plain.track(), 36);
+            let apart = was
+                .iter()
+                .zip(&untuned)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(apart > 0.05, "{apart}");
+        }
     });
 }
 
@@ -1030,7 +1055,8 @@ fn glue_off_default_adds_the_not_exported_sentence() {
         );
         crate::parameters::apply_user_edit(&rig.handle().controls[GLUE_PARAM_ID], 0.0);
         let mode = pad_mode_control(&rig.handle(), 0).unwrap().clone();
-        for (value, said) in [(2.0, false), (1.0, true)] {
+        // Envelope, Gate, Run: the exported kit starts in Run.
+        for (value, said) in [(2.0, true), (1.0, true), (0.0, false)] {
             crate::parameters::apply_user_edit(&mode, value);
             std::fs::remove_dir_all(out.join("Kit")).unwrap();
             rig.export();

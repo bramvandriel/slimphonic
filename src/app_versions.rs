@@ -227,7 +227,7 @@ pub(crate) fn without_files_named_in(
     song_dir: &Path,
     remaining: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, ()> {
-    let mut remaining = remaining;
+    let mut texts = Vec::new();
     let song = folder.join(SONG_FILE);
     let mut files = vec![song.clone()];
     files.extend(
@@ -272,10 +272,35 @@ pub(crate) fn without_files_named_in(
         if pieces::is_tombstone(&bytes) {
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes);
-        remaining.retain(|path| !names_file(&text, path));
+        texts.push(String::from_utf8_lossy(&bytes).into_owned());
     }
-    Ok(remaining)
+    Ok(without_named(&texts, song_dir, remaining))
+}
+
+/// `remaining` without what `texts` name: a file by its name, and with a SoundFont every file
+/// it needs. A SoundFont counts when it is among `remaining` or lies loose in the samples of
+/// `song_dir`, as a slice kit's `.sfz` does, whose WAVs only it names.
+pub(crate) fn without_named(
+    texts: &[impl AsRef<str>],
+    song_dir: &Path,
+    mut remaining: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    if remaining.is_empty() {
+        return remaining;
+    }
+    let named = |path: &Path| texts.iter().any(|text| names_file(text.as_ref(), path));
+    let canonical = |path: &Path| {
+        crate::platform::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let loose = std::fs::read_dir(crate::project::samples_dir(song_dir));
+    let loose = loose.into_iter().flatten().flatten().map(|e| e.path());
+    let needed: HashSet<PathBuf> = (remaining.iter().cloned().chain(loose))
+        .filter(|path| crate::file_kind::is_sound_font(path) && named(path))
+        .flat_map(|path| crate::soundfont_item::files_of(&path))
+        .map(|path| canonical(&path))
+        .collect();
+    remaining.retain(|path| !named(path) && !needed.contains(&canonical(path)));
+    remaining
 }
 
 /// Whether `text`, of a piece or state file, holds `path`'s file name, plain or JSON-escaped.

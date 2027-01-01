@@ -1,8 +1,8 @@
 //! The Touch level law: how loud a note is for its velocity, and how that changes with Touch.
 //!
 //! The grand's source files are level-equalised per layer and its own law, the SFZ's
-//! (`amp_veltrack=98.5`, no `amp_velcurve`, so the default squared velocity curve:
-//! `crates/sfz`'s `SfzRegion::velocity_gain`, `1 - t + t (v/127)^2` with `t = 0.985`),
+//! (`amp_veltrack=98.5`, no `amp_velcurve`, so the default squared velocity curve,
+//! `1 - t + t (v/127)^2` with `t = 0.985`),
 //! carries all the loudness: `(1 - 0.985) + 0.985 v^2` in amplitude. This law keeps that shape, a floor plus a power of
 //! the velocity `v` (0..1): `gain = f + (1 - f) v^p`, 1 at velocity 127, `f` at 0. It is one
 //! smooth curve over the whole velocity range, so the layer that plays a note never shows in
