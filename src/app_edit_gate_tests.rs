@@ -552,7 +552,11 @@ fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
     let auto = app.create_automation_clip(4.0);
     app.automation_library[0].discard_if_closed_untouched = None;
     for (time, value) in [(1.0, 0.2), (2.0, 0.4), (3.0, 0.6)] {
-        app.insert_automation_point(auto, time, value);
+        app.apply_automation_point_edit(AutomationPointEdit::Insert {
+            clip_id: auto,
+            time_beats: time,
+            value,
+        });
     }
     // Placed on the Automation track and in the first MIDI clip's own lane.
     let placed = || crate::AutomationClipInstance {

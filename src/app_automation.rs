@@ -378,25 +378,35 @@ impl SlimphonicApp {
                 clip_id,
                 time_beats,
                 value,
-            } => self.insert_automation_point(clip_id, time_beats, value),
+            } => self.edit_clip_points(clip_id, true, |clip| {
+                automation_ui::insert_point(clip, time_beats, value);
+            }),
             AutomationPointEdit::Move {
                 clip_id,
                 point_id,
                 time_beats,
                 value,
                 first_frame,
-            } => self.move_automation_point(clip_id, point_id, time_beats, value, first_frame),
+            } => self.edit_clip_points(clip_id, first_frame, |clip| {
+                automation_ui::move_point(clip, point_id, time_beats, value);
+            }),
+            // The clip's first and last points stay put in time (`move_point_value_only`).
             AutomationPointEdit::MoveValueOnly {
                 clip_id,
                 point_id,
                 value,
                 first_frame,
-            } => self.move_automation_point_value_only(clip_id, point_id, value, first_frame),
+            } => self.edit_clip_points(clip_id, first_frame, |clip| {
+                automation_ui::move_point_value_only(&mut clip.points, point_id, value);
+            }),
+            // A typed value.
             AutomationPointEdit::SetValue {
                 clip_id,
                 point_id,
                 value,
-            } => self.set_automation_point_value(clip_id, point_id, value),
+            } => self.edit_clip_points(clip_id, true, |clip| {
+                automation_ui::move_point_value_only(&mut clip.points, point_id, value);
+            }),
             AutomationPointEdit::Delete { clip_id, point_id } => {
                 self.delete_automation_point(clip_id, point_id)
             }
@@ -406,13 +416,9 @@ impl SlimphonicApp {
                 delta_y_px,
                 height_px,
                 first_frame,
-            } => self.bend_automation_segment(
-                clip_id,
-                left_point_id,
-                delta_y_px,
-                height_px,
-                first_frame,
-            ),
+            } => self.edit_clip_points(clip_id, first_frame, |clip| {
+                automation_ui::bend_segment(&mut clip.points, left_point_id, delta_y_px, height_px);
+            }),
         }
     }
 
@@ -913,37 +919,15 @@ impl SlimphonicApp {
         self.remove_placed_clip(Self::instances_mut, owner, instance_id);
     }
 
-    /// Adds a point to `clip_id`'s curve from a Tracks-pane lane
-    /// double-click (`ui/tracks.rs`'s `AutomationPointEdit::Insert`) --
-    /// the app-level undo stack push this needs `&mut self` for, plus one
-    /// entry on the clip's own editor history so an open editor undoes the
-    /// lane edit in order too (`plans/20260919.
-    /// WaveformLodAndInlineAutomation.md` Part B), then straight through
-    /// to the same `insert_point` the editor's own double-click uses.
-    pub(crate) fn insert_automation_point(&mut self, clip_id: u64, time_beats: f32, value: f32) {
-        if self.automation_clip_is_generated(clip_id) {
-            return;
-        }
-        self.push_app_undo();
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.push_history();
-            automation_ui::insert_point(clip, time_beats, value);
-        }
-    }
-
-    /// Moves point `point_id` on `clip_id`'s curve from a lane drag.
-    /// `first_frame` (the drag's first frame, `lane_response.drag_
-    /// started()`) is the only frame that pushes undo/history, mirroring
-    /// the editor's own "push once at drag start" convention -- every
-    /// later frame of the same drag calls straight through to `move_
-    /// point` with no snapshot.
-    pub(crate) fn move_automation_point(
+    /// Changes the curve of `clip_id` from a lane, never a generated clip's. `first_frame`
+    /// (a drag's first frame; a single click's only one) alone pushes the app's undo step and
+    /// one entry on the clip's own editor history, so an open editor undoes lane edits in
+    /// order too.
+    fn edit_clip_points(
         &mut self,
         clip_id: u64,
-        point_id: u64,
-        time_beats: f32,
-        value: f32,
         first_frame: bool,
+        edit: impl FnOnce(&mut automation::AutomationLibraryClip),
     ) {
         if self.automation_clip_is_generated(clip_id) {
             return;
@@ -955,75 +939,7 @@ impl SlimphonicApp {
             if first_frame {
                 clip.push_history();
             }
-            automation_ui::move_point(clip, point_id, time_beats, value);
-        }
-    }
-
-    /// Sets `point_id`'s value to a typed one, as one undo step.
-    pub(crate) fn set_automation_point_value(&mut self, clip_id: u64, point_id: u64, value: f32) {
-        if self.automation_clip_is_generated(clip_id) {
-            return;
-        }
-        self.push_app_undo();
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.push_history();
-            automation_ui::move_point_value_only(&mut clip.points, point_id, value);
-        }
-    }
-
-    /// Moves `point_id`'s value only from a lane drag on the clip's own
-    /// first or last point (`ui/tracks.rs`'s `AutomationPointEdit::
-    /// MoveValueOnly`), straight through to `automation_ui::move_point_
-    /// value_only` rather than `move_point` -- see that function's own
-    /// doc comment for why the two end points are kept off `move_point`'s
-    /// time-drag entirely. Same undo/history shape as `move_automation_
-    /// point`.
-    pub(crate) fn move_automation_point_value_only(
-        &mut self,
-        clip_id: u64,
-        point_id: u64,
-        value: f32,
-        first_frame: bool,
-    ) {
-        if self.automation_clip_is_generated(clip_id) {
-            return;
-        }
-        if first_frame {
-            self.push_app_undo();
-        }
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            if first_frame {
-                clip.push_history();
-            }
-            automation_ui::move_point_value_only(&mut clip.points, point_id, value);
-        }
-    }
-
-    /// Bends segment `left_point_id`'s tension on `clip_id`'s curve from a
-    /// lane drag on the curve itself (`ui/tracks.rs`'s `AutomationPointEdit
-    /// ::Bend`), straight through to the editor's own `bend_segment` so the
-    /// mouse-follows-slope direction rule (`ui/automation_ui.rs`) holds
-    /// here too. `first_frame` mirrors `move_automation_point` exactly:
-    /// only the drag's first frame pushes undo/history.
-    pub(crate) fn bend_automation_segment(
-        &mut self,
-        clip_id: u64,
-        left_point_id: u64,
-        delta_y_px: f32,
-        height_px: f32,
-        first_frame: bool,
-    ) {
-        if self.automation_clip_is_generated(clip_id) {
-            return;
-        }
-        if first_frame {
-            self.push_app_undo();
-        }
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            if first_frame {
-                clip.push_history();
-            }
-            automation_ui::bend_segment(&mut clip.points, left_point_id, delta_y_px, height_px);
+            edit(clip);
         }
     }
 
@@ -1301,7 +1217,11 @@ mod untouched_new_clip_tests {
     #[test]
     fn a_point_added_on_the_lane_keeps_it() {
         let (mut app, _, clip_id, undo_depth) = with_new_clip();
-        app.insert_automation_point(clip_id, 2.0, 80.0);
+        app.apply_automation_point_edit(AutomationPointEdit::Insert {
+            clip_id,
+            time_beats: 2.0,
+            value: 80.0,
+        });
         app.close_automation_editor(clip_id);
         assert!(app.automation_library.iter().any(|c| c.id == clip_id));
         assert!(app.undo.undo_stack.len() > undo_depth);

@@ -318,10 +318,37 @@ fn no_lane_edit_touches_a_generated_clips_points() {
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let before = clip(&app, id).points.clone();
     let undo_depth = app.undo.undo_stack.len();
-    app.insert_automation_point(id, 1.0, 10.0);
-    app.move_automation_point(id, 1, 1.0, 10.0, true);
-    app.move_automation_point_value_only(id, 1, 10.0, true);
-    app.bend_automation_segment(id, 1, 5.0, 100.0, true);
+    use crate::ui::tracks::AutomationPointEdit as Edit;
+    let (clip_id, point_id, value, first_frame) = (id, 1, 10.0, true);
+    for edit in [
+        Edit::Insert {
+            clip_id,
+            time_beats: 1.0,
+            value,
+        },
+        Edit::Move {
+            clip_id,
+            point_id,
+            time_beats: 1.0,
+            value,
+            first_frame,
+        },
+        Edit::MoveValueOnly {
+            clip_id,
+            point_id,
+            value,
+            first_frame,
+        },
+        Edit::Bend {
+            clip_id,
+            left_point_id: point_id,
+            delta_y_px: 5.0,
+            height_px: 100.0,
+            first_frame,
+        },
+    ] {
+        app.apply_automation_point_edit(edit);
+    }
     app.delete_automation_point(id, 1);
     app.erase_automation_point(id, 1);
     assert_eq!(clip(&app, id).points, before);
