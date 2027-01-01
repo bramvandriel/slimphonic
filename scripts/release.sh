@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
-for tool in dpkg-deb dpkg-shlibdeps nm objdump strip; do
+for tool in dpkg-deb dpkg-shlibdeps nm objdump readelf strip; do
     command -v "$tool" >/dev/null || die "$tool is missing (packages: dpkg-dev, binutils)"
 done
 
@@ -52,6 +52,11 @@ if [[ -n "$empty" ]]; then
     suffix="-without-songs" note=", without songs: for tests only"
 fi
 
+# The home folder as named and as it resolves: either may end up in a build.
+homes=("$HOME")
+resolved_home="$(realpath -m "$HOME")"
+[[ "$resolved_home" == "$HOME" ]] || homes+=("$resolved_home")
+
 name="slimphonic_${version}${prerelease}_amd64$suffix.deb"
 rm -f "$REPO/dist/$name"
 target=""
@@ -61,8 +66,9 @@ if [[ -z "$binary" ]]; then
     target="$(realpath -m "${CARGO_TARGET_DIR:-$REPO/target}")"
     # No home folder in what ships: panic locations are remapped here, and
     # SLIMPHONIC_INSTALLED leaves the checkout path out.
-    flags="--remap-path-prefix=$HOME=/build"
-    [[ "$REPO/" == "$HOME/"* ]] || flags="--remap-path-prefix=$REPO=/build/checkout $flags"
+    flags=""
+    [[ "$REPO/" == "$HOME/"* ]] || flags="--remap-path-prefix=$REPO=/build/checkout"
+    for home in "${homes[@]}"; do flags+=" --remap-path-prefix=$home=/build"; done
     var=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
     (cd "$REPO" && env -u CARGO_BUILD_TARGET -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$var=${!var:+${!var} }$flags" SLIMPHONIC_INSTALLED=1 \
         cargo build --release --locked --target-dir "$target")
@@ -112,9 +118,19 @@ while read -r dir file; do
 done <<<"$plugins"
 
 for file in "$root/usr/bin/slimphonic" "${claps[@]}"; do
-    grep -aqF "$HOME" "$file" || continue
-    [[ -z "$target" ]] || die "${file##*/} contains $HOME"
-    echo "release: warning: ${file##*/} contains $HOME: for development only" >&2
+    for home in "${homes[@]}"; do
+        status=0
+        grep -aqF -- "$home" "$file" || status=$?
+        [[ $status != 1 ]] || continue
+        [[ $status == 0 ]] || die "grep could not read ${file##*/}"
+        [[ -z "$target" ]] || die "${file##*/} contains $home"
+        echo "release: warning: ${file##*/} contains $home: for development only" >&2
+    done
+done
+for file in "${claps[@]}"; do
+    sections="$(readelf -S --wide "$file")" || die "readelf could not read ${file##*/}"
+    [[ "$sections" != *" .debug"* && "$sections" != *" .zdebug"* ]] \
+        || die "${file##*/} has a debug section"
 done
 
 put_tracked "$share" assets/presets
