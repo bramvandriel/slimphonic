@@ -260,12 +260,32 @@ pub fn decode_audio_file_cancellable(
     path: &Path,
     cancel: Option<&AtomicBool>,
 ) -> Result<DecodedAudio, String> {
+    stereo_up_to(path, cancel, MAX_DECODED_SAMPLES)
+}
+
+/// The most samples a whole-file decode holds, 2 GB of them: a small FLAC
+/// of constant frames decodes to tens of gigabytes.
+const MAX_DECODED_SAMPLES: usize = (2 << 30) / std::mem::size_of::<f32>();
+
+fn within_limit(samples: usize, limit: usize) -> Result<(), String> {
+    if samples > limit {
+        return Err("longer than Slimphonic reads at once".to_string());
+    }
+    Ok(())
+}
+
+fn stereo_up_to(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    limit: usize,
+) -> Result<DecodedAudio, String> {
     let mut decoder = AudioFileDecoder::open(path)?;
     let mut stereo_src: Vec<f32> = Vec::new();
     while let Some(chunk) = decoder.next_chunk()? {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(DECODE_CANCELLED.to_string());
         }
+        within_limit(stereo_src.len() + chunk.len(), limit)?;
         stereo_src.extend_from_slice(&chunk);
     }
     let src_rate = decoder
@@ -306,6 +326,10 @@ pub struct DecodedAudio {
 /// the first two. The rate is the decoded audio's own (never just the
 /// header's), and a file that decodes to no samples at all is an error.
 pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
+    mono_or_stereo_up_to(path, MAX_DECODED_SAMPLES)
+}
+
+fn mono_or_stereo_up_to(path: &Path, limit: usize) -> Result<DecodedAudio, String> {
     let mut decoder = AudioFileDecoder::open(path)?;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut src_rate: Option<u32> = None;
@@ -331,7 +355,9 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
             }
         })?
         .is_some()
-    {}
+    {
+        within_limit(interleaved.len(), limit)?;
+    }
 
     if layout_changed {
         return Err("file changes its channel layout mid-stream".to_string());
@@ -490,6 +516,20 @@ mod tests {
         assert_eq!((d.samples, d.invalid_samples), (expected.to_vec(), 3));
         let d = decode_audio_file(&path).unwrap();
         assert_eq!((d.samples, d.invalid_samples), (expected.to_vec(), 3));
+    }
+
+    #[test]
+    fn a_whole_file_decode_stops_at_its_limit() {
+        let tone = fixture("tone.wav");
+        let samples = decode_mono_or_stereo(&tone).unwrap().samples.len();
+        assert!(mono_or_stereo_up_to(&tone, samples).is_ok());
+        assert!(stereo_up_to(&tone, None, 2 * samples).is_ok());
+        for refused in [
+            mono_or_stereo_up_to(&tone, samples - 1),
+            stereo_up_to(&tone, None, 2 * samples - 1),
+        ] {
+            assert_eq!(refused.unwrap_err(), "longer than Slimphonic reads at once");
+        }
     }
 
     #[test]
