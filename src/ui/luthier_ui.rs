@@ -624,8 +624,7 @@ const fn every(knob: &'static Knob) -> Slot {
 
 /// A row of knob columns; a `workshop` row shows only with Workshop on.
 struct KnobRow {
-    /// A Step / Fine pair, drawn by the shared tuning widget exactly as
-    /// TriadicSynth's oscillators (`widgets::step_fine_knobs`).
+    /// A Step / Fine pair, drawn by `widgets::step_fine_knobs`.
     tuning: bool,
     workshop: bool,
     slots: &'static [Slot],

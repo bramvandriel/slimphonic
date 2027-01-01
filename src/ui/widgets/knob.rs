@@ -2829,10 +2829,8 @@ pub(crate) fn labeled_knob_width(size: KnobSize) -> f32 {
     (KnobSize::M.px() * 1.8).max(size.px() + 8.0)
 }
 
-/// A tuning pair exactly as TriadicSynth's oscillators show it: *Step*
-/// (whole semitones, a stepped bipolar knob) and *Fine* (cents, bipolar),
-/// labelled above, side by side (TriadicSynth draws them mid-sized). Shared by every panel with a
-/// Step/Fine pair (TriadicSynth's oscillators, Slim Luthier's strings).
+/// A tuning pair: *Step* (whole semitones, a stepped bipolar knob) and
+/// *Fine* (cents, bipolar), labelled above (Slim Luthier's strings).
 pub(crate) fn step_fine_knobs(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + Copy,

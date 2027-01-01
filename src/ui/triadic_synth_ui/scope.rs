@@ -149,9 +149,10 @@ pub(super) fn scope_cell(ctx: &egui::Context, id: egui::Id) -> ScopeCell {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<ScopeCell>(id).clone())
 }
 
-/// Brings `cell`'s scope to `kind` (a new generator if it changed) and,
-/// when `now` is given, to that time; `None` holds the trace still (see
-/// [`ChaosScope::hold`]). Then hands it to `draw`.
+/// Brings `cell`'s scope to `kind` (a new generator if it changed, or if
+/// the Freedom moved while held) and, when `now` is given, to that time;
+/// `None` holds the trace still (see [`ChaosScope::hold`]). Then hands it
+/// to `draw`.
 pub(super) fn with_chaos_scope<R>(
     cell: &ScopeCell,
     kind: Kind,
@@ -160,7 +161,8 @@ pub(super) fn with_chaos_scope<R>(
     draw: impl FnOnce(&ChaosScope) -> R,
 ) -> R {
     let mut guard = cell.lock_ignore_poison();
-    if guard.as_ref().map(ChaosScope::kind) != Some(kind) {
+    let stale = |s: &ChaosScope| s.kind() != kind || (now.is_none() && s.freedom != freedom);
+    if guard.as_ref().is_none_or(stale) {
         *guard = Some(ChaosScope::new(kind, freedom));
     }
     let scope = guard.as_mut().expect("just made");

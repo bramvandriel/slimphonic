@@ -535,10 +535,14 @@ fn the_scope_animates_only_while_the_editor_has_focus() {
         );
     }
     assert_eq!(snapshot(&h), held, "the ring moved while unfocused");
-    // A Freedom change while unfocused still draws the last frame.
+    // A Freedom change while unfocused remakes the held trace once.
     h.control("Osc 1 Freedom").value.set(0.8);
     h.frame(vec![]);
-    assert_eq!(snapshot(&h), held);
+    let remade = snapshot(&h);
+    assert_ne!(remade.1, held.1);
+    h.frame(vec![]);
+    assert_eq!(snapshot(&h), remade);
+    let held = remade;
 
     h.focused = true;
     let out = h.frame(vec![]);
@@ -1558,6 +1562,7 @@ fn each_osc_row_reads_level_display_step_over_fine_then_a_two_by_two_envelope() 
     for row in 0..3 {
         let screen = screens[row];
         assert!(level[row].right() < screen.left(), "left of the display");
+        assert!(step[row].right() < atk[row].left(), "step before atk");
         let (centre, radius) = face(level[row]);
         assert!((radius - KnobSize::L.px() / 2.0).abs() < 2.0, "{radius}");
         let middle = (level[row].top() + centre.y + radius) / 2.0;
@@ -1652,7 +1657,7 @@ fn an_oscillator_is_used_when_its_level_its_lfo_row_or_its_mod_chain_can_be_hear
     );
     type Case<'a> = (&'a [(&'a str, f32)], [bool; 3]);
     let cases: [Case; 6] = [
-        (&[], [false, false, false]),
+        (&[("Osc 3 LFO Depth", 10.0)], [false, false, false]),
         (&[("Osc 2 Level", 0.5)], [false, true, false]),
         (&[lfo, ("Osc 3 LFO Depth", 10.0)], [false, false, true]),
         (&[lfo, ("Osc 3 LFO Depth", -10.0)], [false, false, false]),

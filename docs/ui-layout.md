@@ -1690,8 +1690,8 @@ active in every state, then "bend in" and "bend out"; under it LFO -> Osc: four 
 width, then one line with the Sync and Retrig pills at one width, "rate" and its knob flush right
 (label centred between Retrig and the knob), then a plain "Targets" label and
 the target rows): the Amp Envelope section is gone, each oscillator has its own envelope
-(no Hold), the second of two lines of large knobs in its Osc row (level, step, fine over
-atk, dec, sus, rel, one column width, `tuning_row`, `envelope_row`); the Filter's fades read "cutoff fade-in"
+(no Hold) in its Osc row, which reads large level, display, step over fine, atk dec over
+sus rel (mid knobs, `knob_grid`), Mod or Unison; the Filter's fades read "cutoff fade-in"
 and "cutoff fade-out"),
 `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
