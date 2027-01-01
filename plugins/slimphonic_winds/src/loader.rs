@@ -138,7 +138,9 @@ pub(crate) struct Loader {
     spawn: AtomicBool,
     /// Audio to main: `on_main_thread` has something to do (spawn, free, report).
     wake: AtomicBool,
-    failure: Mutex<Option<LoadFailure>>,
+    /// Worker to main, what to `report`: a failed load, or `Some(None)` for the load that
+    /// followed one, which takes the error off the panel.
+    outcome: Mutex<Option<Option<LoadFailure>>>,
 }
 
 impl Loader {
@@ -155,7 +157,7 @@ impl Loader {
             busy: AtomicBool::new(false),
             spawn: AtomicBool::new(false),
             wake: AtomicBool::new(false),
-            failure: Mutex::new(None),
+            outcome: Mutex::new(None),
         })
     }
 
@@ -232,20 +234,23 @@ impl Loader {
         self.wake.swap(false, Ordering::AcqRel)
     }
 
-    /// Main thread, `on_main_thread`: frees what the audio thread handed back, reports a failed
-    /// load and starts the worker when asked.
+    /// What the worker has for `report`.
+    pub(crate) fn take_outcome(&self) -> Option<Option<LoadFailure>> {
+        self.outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Main thread, `on_main_thread`: frees what the audio thread handed back, reports what the
+    /// worker loaded or not and starts it when asked.
     ///
     /// # Safety
     /// `host` is null or the plugin's host.
     pub(crate) unsafe fn serve(self: &Arc<Self>, host: *const ClapHost) {
         self.install.collect_retired();
         self.release.collect_retired();
-        let failure = self
-            .failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if failure.is_some() {
+        if let Some(failure) = self.take_outcome() {
             report(failure.as_ref(), host);
         }
         if self.spawn.swap(false, Ordering::AcqRel) {
@@ -284,9 +289,9 @@ impl Loader {
                     Err(failure) => (None, Some(failure)),
                 };
                 let failed = if failure.is_some() { want } else { NONE };
-                self.failed.store(failed, Ordering::SeqCst);
-                if failure.is_some() {
-                    *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
+                let was_failed = self.failed.swap(failed, Ordering::SeqCst) != NONE;
+                if failure.is_some() || was_failed {
+                    *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
                 }
                 // `loaded` before the offer: a stale offer's `reload` must come after it.
                 self.loaded.store(want, Ordering::SeqCst);

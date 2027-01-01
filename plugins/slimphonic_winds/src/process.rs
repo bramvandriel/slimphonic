@@ -71,6 +71,9 @@ pub(crate) struct AudioState {
     controller: f64,
     /// The breath the engines were last given.
     breath: f64,
+    /// The pitch wheel in semitones, for an engine installed while it is held; Stop puts it
+    /// back to 0.
+    bend: f64,
     gain: f64,
     gain_coeff: f64,
 }
@@ -86,6 +89,7 @@ impl AudioState {
             wheel: 0.0,
             controller: 0.0,
             breath: 0.0,
+            bend: 0.0,
             gain: 1.0,
             gain_coeff: 1.0,
         }
@@ -124,6 +128,7 @@ impl AudioState {
         self.wheel = 0.0;
         self.controller = 0.0;
         self.breath = 0.0;
+        self.bend = 0.0;
         self.push_breath();
         self.gain = db_to_gain_f64(self.p[PARAM_LEVEL]);
     }
@@ -273,6 +278,9 @@ impl AudioState {
         self.key_engine = [1; 128];
         // The new engine knows nothing of the breath yet; the parameters follow with this block.
         self.breath = f64::NAN;
+        if let Some(engine) = &mut self.engines[0] {
+            engine.set_bend(self.bend, 0);
+        }
         self.loader.install.retire(swap);
         self.loader.wake_main();
     }
@@ -348,8 +356,9 @@ impl AudioState {
             }
             (0xE0, _) => {
                 let value = f64::from(u16::from(a) | u16::from(b) << 7);
+                self.bend = (value - 8192.0) / 8192.0 * MAX_BEND;
                 for engine in self.engines.iter_mut().flatten() {
-                    engine.set_bend((value - 8192.0) / 8192.0 * MAX_BEND, 0);
+                    engine.set_bend(self.bend, 0);
                 }
             }
             _ => {}

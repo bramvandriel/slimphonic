@@ -288,6 +288,22 @@ fn a_switch_loads_the_new_instrument_off_the_audio_thread_and_the_old_one_sounds
 }
 
 #[test]
+fn a_held_pitch_bend_carries_over_to_the_instrument_switched_to() {
+    let heard = |msb: u8| {
+        let winds = new_winds();
+        let events = [
+            TimedEvent::Midi(0, 0xE0, 127, msb),
+            param(0, PARAM_INSTRUMENT, 2.0),
+        ];
+        play_blocks(&winds, &events, 256, 256);
+        load_chosen(&winds);
+        cycles(&play_blocks(&winds, &[TimedEvent::On(0, 60, 0.8)], 24_000, 256).0[12_000..])
+    };
+    let ratio = heard(127) / heard(64);
+    assert!((ratio - 2f64.powf(2.0 / 12.0)).abs() < 0.01, "{ratio}");
+}
+
+#[test]
 fn an_engine_built_before_a_new_activation_is_built_again_for_the_new_rate() {
     let winds = new_winds();
     play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
@@ -344,6 +360,10 @@ fn a_set_that_fails_to_load_silences_its_instrument_and_is_reported() {
         0,
         "a set that failed to load sounds no key"
     );
+    // A good set chosen after it says so, which takes the error off the panel.
+    play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
+    load_chosen(&winds);
+    assert!(matches!(loader_of(&winds).take_outcome(), Some(None)));
 
     let sounds = TestDir::new("winds-loader-one-gone");
     std::fs::create_dir(sounds.join(SET_DIRS[0])).expect("folder");
