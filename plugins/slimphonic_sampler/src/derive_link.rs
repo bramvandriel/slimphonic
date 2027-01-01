@@ -31,6 +31,19 @@ impl AudioState {
         }
     }
 
+    /// Whether what `process` renders with now is what `want` asks for.
+    fn renders(&self, want: &DeriveRequest) -> bool {
+        self.current_key()
+            == (
+                want.toggles,
+                want.cutoff_hz,
+                want.ratio_q,
+                want.keep_onsets,
+                want.slicer_mode,
+                want.tune_cents,
+            )
+    }
+
     /// Whether the installed build carries the mirror.
     pub(crate) fn has_mirror(&self) -> bool {
         self.derived.as_ref().is_some_and(|d| d.mirrored())
@@ -202,6 +215,39 @@ impl Shared {
         asked && audio.requested.is_none()
     }
 
+    /// The build the params and the song tempo now call for.
+    fn wanted(&self, audio: &AudioState, cutoff_hz: Option<f32>) -> DeriveRequest {
+        let ratio_q = audio.wanted_ratio_q(&self.params);
+        let tune_cents = (audio.song_tempo.is_some() && self.params.stretch.get() >= 0.5)
+            .then(|| self.params.tune_cents());
+        let stretching = ratio_q != RATIO_ONE || tune_cents.is_some_and(|c| c != 0);
+        DeriveRequest {
+            generation: audio.asset_generation,
+            toggles: self.params.edit_toggles(),
+            cutoff_hz,
+            ratio_q,
+            keep_onsets: stretching && self.params.keep_onsets.get() >= 0.5,
+            tune_cents,
+            slicer_mode: self.params.slicer_mode(),
+        }
+    }
+
+    /// Audio thread, at `reset`: retires an installed build the params no longer call for. A
+    /// voice struck on it would be moved, and faded in, when the right one lands, which no
+    /// fresh instance does. A build that still fits stays, so Stop never loses a stretch.
+    pub(crate) fn drop_stale_build(&self, audio: &mut AudioState) {
+        let want = self.wanted(audio, audio.current_key().1);
+        if audio.derived.is_none() || audio.renders(&want) {
+            return;
+        }
+        if let Some(old) = audio.derived.take() {
+            self.derive.results.retire(old);
+        }
+        if let Some(worker) = self.worker_thread.get() {
+            worker.unpark();
+        }
+    }
+
     /// Audio thread, at block end: asks the worker for the edit toggles
     /// the params now set and, on the cubic path above the root pitch, the
     /// band-limit cutoff the fastest voice needs, unless that is already
@@ -209,8 +255,7 @@ impl Shared {
     /// stopping don't trigger a rebuild. A busy request slot retries next
     /// block.
     pub(crate) fn request_derive(&self, audio: &mut AudioState, quality: InterpolationQuality) {
-        let have = audio.current_key();
-        let have_cutoff = have.1;
+        let have_cutoff = audio.current_key().1;
         let needed_cutoff = if quality == InterpolationQuality::Cubic {
             audio
                 .voice_pool
@@ -222,28 +267,8 @@ impl Shared {
         } else {
             None
         };
-        let ratio_q = audio.wanted_ratio_q(&self.params);
-        let tune_cents = (audio.song_tempo.is_some() && self.params.stretch.get() >= 0.5)
-            .then(|| self.params.tune_cents());
-        let stretching = ratio_q != RATIO_ONE || tune_cents.is_some_and(|c| c != 0);
-        let want = DeriveRequest {
-            generation: audio.asset_generation,
-            toggles: self.params.edit_toggles(),
-            cutoff_hz: needed_cutoff.or(have_cutoff),
-            ratio_q,
-            keep_onsets: stretching && self.params.keep_onsets.get() >= 0.5,
-            tune_cents,
-            slicer_mode: self.params.slicer_mode(),
-        };
-        let wanted = (
-            want.toggles,
-            want.cutoff_hz,
-            want.ratio_q,
-            want.keep_onsets,
-            want.slicer_mode,
-            want.tune_cents,
-        );
-        if wanted == have {
+        let want = self.wanted(audio, needed_cutoff.or(have_cutoff));
+        if audio.renders(&want) {
             // Already rendering it; a build still in flight is now stale.
             audio.requested = None;
             audio.gave_up = None;

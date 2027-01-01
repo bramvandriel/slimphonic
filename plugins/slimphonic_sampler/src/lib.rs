@@ -411,6 +411,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         let audio = Plugin::audio_of(plugin);
         // A cut, not a fade: Stop silences at once (B23's exception, with a sample swap).
         audio.voice_pool.reset();
+        Plugin::shared_of(plugin).drop_stale_build(audio);
         // A build still in flight is forgotten (the next block end asks again), so an offline
         // render never waits for one asked for before it began.
         audio.requested = None;

@@ -1311,11 +1311,6 @@ const RESET_LEFT_OUT: &LeftOut = &[
         "the 2x latency, once reached, stays until the next activation, by design",
     ),
     (
-        c"com.slimphonic.sampler",
-        "Stretch",
-        "after Stretch on and off it differs from a fresh one from frame 1, by up to 0.27; open",
-    ),
-    (
         c"com.slimphonic.luthier",
         "",
         "differs from frame 2, by up to 0.08, after its velocity and key rows moved; on hold",
