@@ -261,20 +261,12 @@ impl AudioState {
     /// it, the one that was ringing is cut and handed back with the mailbox's box. Every held
     /// key's expressions now belong to the ringing engine. Accepted edge: a third switch
     /// before the first one's old engine has fallen silent cuts that engine's notes.
-    /// An engine built for an earlier `activate` (another rate) is handed back unused and
-    /// built again.
     fn install(&mut self) {
         let Some(mut swap) = self.loader.install.take() else {
             return;
         };
-        if swap.generation != self.loader.generation() {
-            self.loader.install.retire(swap);
-            self.loader.reload();
-            self.loader.wake_main();
-            return;
-        }
         self.engines.swap(0, 1);
-        std::mem::swap(&mut self.engines[0], &mut swap.engine);
+        std::mem::swap(&mut self.engines[0], &mut *swap);
         self.key_engine = [1; 128];
         // The new engine knows nothing of the breath yet; the parameters follow with this block.
         self.breath = f64::NAN;
@@ -292,7 +284,7 @@ impl AudioState {
             return;
         }
         if let Some(mut carrier) = self.loader.release.take() {
-            std::mem::swap(&mut self.engines[1], &mut carrier.engine);
+            std::mem::swap(&mut self.engines[1], &mut *carrier);
             self.loader.release.retire(carrier);
             self.loader.wake_main();
         }

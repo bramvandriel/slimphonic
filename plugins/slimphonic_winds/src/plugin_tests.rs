@@ -304,7 +304,7 @@ fn a_held_pitch_bend_carries_over_to_the_instrument_switched_to() {
 }
 
 #[test]
-fn an_engine_built_before_a_new_activation_is_built_again_for_the_new_rate() {
+fn a_new_activation_drops_the_engine_a_worker_built_for_the_old_rate() {
     let winds = new_winds();
     play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
     load_chosen(&winds); // built for 48 kHz
@@ -313,9 +313,6 @@ fn an_engine_built_before_a_new_activation_is_built_again_for_the_new_rate() {
         ((*plugin).deactivate)(plugin);
         assert!(((*plugin).activate)(plugin, 96_000.0, 1, 8192));
     }
-    // The block drops the stale engine; the worker builds the instrument again.
-    play_blocks(&winds, &[], 256, 256);
-    load_chosen(&winds);
     let (l, _) = play_blocks(&winds, &[TimedEvent::On(0, 60, 0.8)], 9600, 256);
     // 600 Hz for 0.1 s at 96 kHz: an engine still built for 48 kHz would sound 120 cycles.
     assert!((cycles(&l) - 60.0).abs() <= 2.0, "{} cycles", cycles(&l));
