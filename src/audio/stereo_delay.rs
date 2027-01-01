@@ -18,10 +18,6 @@ pub(crate) struct StereoDelay {
     capacity: usize,
     /// The block serial `ran_before` last saw: a track's alignment line.
     last_serial: u64,
-    /// Frames written since the last `reset`: a read further back than this is 0, so a reset
-    /// costs no memset (the audio thread resets on every gap, and a Group waking many
-    /// members would clear megabytes in one block).
-    written: usize,
 }
 
 impl StereoDelay {
@@ -36,7 +32,6 @@ impl StereoDelay {
             right: delay_line::DelayLine::new(frames + 8),
             capacity: frames,
             last_serial: 0,
-            written: 0,
         }
     }
 
@@ -55,7 +50,6 @@ impl StereoDelay {
             if channels >= 2 {
                 self.right.write(frame[1]);
             }
-            self.written += 1;
         }
     }
 
@@ -63,15 +57,11 @@ impl StereoDelay {
     pub(crate) fn push(&mut self, left: f32, right: f32) {
         self.left.write(left);
         self.right.write(right);
-        self.written += 1;
     }
 
     /// The frame `frames_back` writes ago (1 is the newest), both channels; silence for one
     /// from before the last `reset`.
     pub(crate) fn tap(&self, frames_back: usize) -> (f32, f32) {
-        if frames_back > self.written {
-            return (0.0, 0.0);
-        }
         (
             self.left.read_int(frames_back),
             self.right.read_int(frames_back),
@@ -80,7 +70,8 @@ impl StereoDelay {
 
     /// Forgets everything written so far: no audio from before is heard again.
     pub(crate) fn reset(&mut self) {
-        self.written = 0;
+        self.left.reset();
+        self.right.reset();
     }
 
     /// Delays `buffer` by exactly `delay_frames` (at most the line's capacity),
@@ -92,13 +83,11 @@ impl StereoDelay {
         // `read_int(1)` is the sample just written.
         let tap = delay_frames.min(self.capacity) + 1;
         for frame in buffer.chunks_exact_mut(channels) {
-            self.written += 1;
-            let heard = tap <= self.written;
             self.left.write(frame[0]);
-            frame[0] = if heard { self.left.read_int(tap) } else { 0.0 };
+            frame[0] = self.left.read_int(tap);
             if channels >= 2 {
                 self.right.write(frame[1]);
-                frame[1] = if heard { self.right.read_int(tap) } else { 0.0 };
+                frame[1] = self.right.read_int(tap);
             }
         }
     }

@@ -36,6 +36,9 @@ fn squares(x: &[f32]) -> f64 {
 pub struct DelayLine {
     buffer: Vec<f32>,
     write_pos: usize,
+    /// Writes since the last `reset`: a read further back is 0, so a reset costs no memset
+    /// (hosts reset on the audio thread, and a long delay's lines are megabytes).
+    written: usize,
 }
 
 impl DelayLine {
@@ -43,12 +46,13 @@ impl DelayLine {
         Self {
             buffer: vec![0.0; capacity_samples.max(4)],
             write_pos: 0,
+            written: 0,
         }
     }
 
     pub fn reset(&mut self) {
-        self.buffer.fill(0.0);
         self.write_pos = 0;
+        self.written = 0;
     }
 
     /// The sample `delay_samples` behind the most recent write, linearly
@@ -72,6 +76,9 @@ impl DelayLine {
     pub fn read_int(&self, delay_samples: usize) -> f32 {
         let len = self.buffer.len();
         let delay = delay_samples.clamp(1, len);
+        if delay > self.written {
+            return 0.0;
+        }
         // write_pos < len and delay in 1..=len, so one conditional wrap is
         // enough: `%` costs an integer division on every tap, and a
         // waveguide reads several taps per sample.
@@ -113,7 +120,7 @@ impl DelayLine {
     /// stored energy of a waveguide section of that length (times its
     /// impedance and time step), for passivity checks.
     pub fn sum_of_squares(&self, len: usize) -> f64 {
-        let len = len.min(self.buffer.len());
+        let len = len.min(self.buffer.len()).min(self.written);
         let w = self.write_pos;
         // The newest `len` writes: one contiguous run, or two across the
         // wrap. Four accumulators break the add chain's latency.
@@ -135,6 +142,7 @@ impl DelayLine {
         if self.write_pos == self.buffer.len() {
             self.write_pos = 0;
         }
+        self.written += 1;
     }
 
     /// The fixed capacity in samples, so a caller can size modulation
@@ -492,6 +500,24 @@ mod tests {
             line.write(fed_back);
         }
         assert_eq!(line.read(1.0), 0.0, "a feedback loop built on DelayLine should settle to exact zero, not linger as a denormal");
+    }
+
+    #[test]
+    fn a_reset_line_reads_as_a_new_one() {
+        let mut used = DelayLine::new(16);
+        for _ in 0..40 {
+            used.write(1.0);
+        }
+        used.reset();
+        let mut new = DelayLine::new(16);
+        for i in 0..24 {
+            for delay in 1..=16 {
+                assert_eq!(used.read_int(delay), new.read_int(delay), "{i}, {delay}");
+            }
+            assert_eq!(used.sum_of_squares(16), new.sum_of_squares(16), "{i}");
+            used.write(i as f32);
+            new.write(i as f32);
+        }
     }
 
     #[test]
