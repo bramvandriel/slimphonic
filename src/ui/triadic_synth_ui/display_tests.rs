@@ -9,6 +9,7 @@ use eframe::egui;
 use super::scope::{self, ChaosScope, MAX_STEP_SECS, RING_POINTS};
 use super::*;
 use crate::param_undo::{EditScope, GestureInput, ParamUndo};
+use crate::ui::panel_probe::find_text;
 use crate::ui::widgets::{pill_geometry, SCOPE_ROUNDING, SCOPE_SCREEN};
 use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
 
@@ -685,10 +686,10 @@ fn knob_on_line(d: &Drawn, label: egui::Rect, n: usize) -> egui::Rect {
     row[n]
 }
 
-/// The left pane reads top to bottom: Pitch, one row of the Poly / Legato / Mono pill and the
+/// The middle pane reads top to bottom: Pitch, one row of the Poly / Legato / Mono pill and the
 /// Glide knob (one centre, lesson 26, no "glide" label), "bend in", "bend out", then LFO -> Osc.
 #[test]
-fn the_left_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
+fn the_middle_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
     let mut h = Harness::new();
     h.frame(vec![]);
     let out = h.frame(vec![]);
@@ -876,7 +877,7 @@ fn the_drive_row_sits_under_the_filter_heading_and_a_separator_sits_above_out() 
     assert!(text_rect(&hovered, crate::texts::text("triadic.drive")).is_some());
 }
 
-/// The left pane is as wide as the Output pane (the Filter column), and both end where the
+/// The middle pane is as wide as the Output pane (the Filter column), and both end where the
 /// three Osc rows do: the rows grown by the same share when a pane needs more than they gave it.
 #[test]
 fn the_side_columns_are_as_wide_and_end_level_with_the_osc_rows() {
@@ -892,9 +893,9 @@ fn the_side_columns_are_as_wide_and_end_level_with_the_osc_rows() {
             let c = &h.handle.controls;
             let mut probe = crate::ui::panel_probe::invisible_probe(ui, "level_probe");
             let output = draw_output_box(&mut probe, c, salt + 1, rows, layout.output_width);
-            let mut probe = crate::ui::panel_probe::invisible_probe(ui, "left_level_probe");
+            let mut probe = crate::ui::panel_probe::invisible_probe(ui, "middle_level_probe");
             let (_, left) =
-                lfo_pane::left_column(&mut probe, c, salt + 2, rows, layout.output_width);
+                lfo_pane::middle_column(&mut probe, c, salt + 2, rows, layout.output_width);
             sizes = Some((output, left, rows));
         });
     });
@@ -1210,7 +1211,7 @@ fn the_shape_pills_are_one_row_and_each_sets_its_value() {
 
 /// The ropes: none while no target row does something; one per row that
 /// does (a target and a depth), a level line across the column gap (from
-/// the pane's right edge to the Osc rows' left, `COLUMN_GAP` less the
+/// the Osc rows' right edge to the pane's left, `COLUMN_GAP` less the
 /// spacing) at the middle of its Osc row, the three one Osc row apart.
 #[test]
 fn each_heard_target_row_ropes_level_to_the_middle_of_its_osc_row() {
@@ -1236,11 +1237,15 @@ fn each_heard_target_row_ropes_level_to_the_middle_of_its_osc_row() {
         parameters::apply_user_edit(h.control(&format!("Osc {o} LFO Target")), 3.0);
         parameters::apply_user_edit(h.control(&format!("Osc {o} LFO Depth")), 50.0);
     }
-    let all = ropes(&h.frame(vec![]));
+    let out = h.frame(vec![]);
+    let all = ropes(&out);
     assert_eq!(all.len(), 3);
+    let left = |text| find_text(&out.shapes, text).expect(text).left();
+    assert!(left("level") < all[0][0].x && all[0][1].x < left("PITCH"));
+    assert!(left("PITCH") < left("FILTER"), "Osc, Pitch and LFO, Filter");
     for [from, to] in &all {
         assert_eq!(from.y, to.y, "level");
-        assert_eq!(to.x, all[0][1].x, "all end at the Osc rows' left");
+        assert_eq!(to.x, all[0][1].x, "all end at the pane");
         assert!((to.x - from.x - COLUMN_GAP).abs() < 1.0, "across the gap");
     }
     let ys: Vec<f32> = all.iter().map(|r| r[0].y).collect();

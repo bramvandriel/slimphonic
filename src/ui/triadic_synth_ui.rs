@@ -1,13 +1,13 @@
-//! TriadicSynth's dedicated editor panel. Leftmost, the Pitch and LFO -> Osc pane
-//! (`lfo_pane.rs`), as wide as the Output pane, joined by a level line to the Osc
-//! rows its targets move. Then the Osc column: one wider pane per
+//! TriadicSynth's dedicated editor panel. Leftmost, the Osc column: one wide pane per
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
 //! scrollbar under it, the Freedom/Chaos scrollbar beside it), the
 //! level knob left of it, step over fine and the envelope as a 2x2 right of it, then a separator
 //! and that row's own "extra" section inline in the same pane: Osc 1
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
-//! same pane, since they belong to that oscillator. Right column: one
+//! same pane, since they belong to that oscillator. In the middle, the Pitch and
+//! LFO -> Osc pane (`lfo_pane.rs`), as wide as the Output pane, joined by a level
+//! line to the Osc rows its targets move. Right column: one
 //! Output pane with the Filter
 //! (type pills, C1/C2 comb buttons, Cut/Res/Key/Mix, the Fade in/out rows, the LFO row,
 //! then the Gain knob under its Out heading). Every pane uses
@@ -96,7 +96,7 @@ const FILTER_PILLS: [(&str, CycleValues, &str); 5] = [
         "triadic.filter.comb_odd",
     ),
 ];
-/// Between the panel's three columns (the left pane, the Osc rows, Output): one width for
+/// Between the panel's three columns (the Osc rows, the middle pane, Output): one width for
 /// both gaps (Bram, 2026-11-04).
 const COLUMN_GAP: f32 = 18.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
@@ -128,7 +128,7 @@ const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
 const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 const FILTER_PROBE_SALT: usize = 0x27D4_EB2F;
 const OUTPUT_PROBE_SALT: usize = 0x1656_67B1;
-const LEFT_PROBE_SALT: usize = 0x85EB_CA6B;
+const MIDDLE_PROBE_SALT: usize = 0x85EB_CA6B;
 /// The room either side of a label in Mod's type pills: every pill is
 /// the widest label plus this twice, so the four read as one matrix of
 /// equal cells.
@@ -189,21 +189,21 @@ pub(crate) fn draw_triadic_synth_panel(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {
-                // Three columns, the Pitch and LFO -> Osc pane (as wide as the
-                // Output pane), the Osc rows and the Output pane, one `COLUMN_GAP`
+                // Three columns, the Osc rows, the Pitch and LFO -> Osc pane (as
+                // wide as the Output pane) and the Output pane, one `COLUMN_GAP`
                 // apart: wider than the gaps between the Osc rows, since each
                 // column works on all three.
                 let top = ui.cursor().top();
                 let rows_height = pane_height * 3.0 + PANEL_ROW_GAP * 2.0;
-                let (heard, lfo) = lfo_pane::left_column(ui, c, salt, rows_height, output_width);
-                ui.add_space(COLUMN_GAP - PANEL_ROW_GAP);
                 let osc_rows = ui.vertical(|ui| {
                     draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width), block_side);
                 });
-                let osc_left = osc_rows.response.rect.left();
-                for rope in lfo_pane::ropes(ui, &heard, lfo.right(), top, pane_height, osc_left) {
+                ui.add_space(COLUMN_GAP - PANEL_ROW_GAP);
+                let (heard, lfo) = lfo_pane::middle_column(ui, c, salt, rows_height, output_width);
+                let gap = osc_rows.response.rect.right()..=lfo.left();
+                for rope in lfo_pane::ropes(ui, &heard, gap, top, pane_height) {
                     ui.painter().add(rope);
                 }
                 ui.add_space(COLUMN_GAP - PANEL_ROW_GAP);
@@ -306,7 +306,7 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
     // `min_height` as a floor, never a clip, so a taller Mod would only
     // grow its row, never lose anything.
     let unison_height = unison_rect.height();
-    // The Output pane and the left pane laid out at that row height: if either needs
+    // The Output pane and the middle pane laid out at that row height: if either needs
     // more than the three rows give it, every row grows by the same share
     // so the columns still end level (hence a third of the shortfall each).
     let mut output_probe = invisible_probe(ui, "output_probe");
@@ -317,16 +317,16 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
         0.0,
         output_width,
     );
-    let mut left_probe = invisible_probe(ui, "left_probe");
-    let (_, left) = lfo_pane::left_column(
-        &mut left_probe,
+    let mut middle_probe = invisible_probe(ui, "middle_probe");
+    let (_, middle) = lfo_pane::middle_column(
+        &mut middle_probe,
         c,
-        salt.wrapping_add(LEFT_PROBE_SALT),
+        salt.wrapping_add(MIDDLE_PROBE_SALT),
         0.0,
         output_width,
     );
     let shortfall = column_shortfall(output.height(), unison_height)
-        .max(column_shortfall(left.height(), unison_height));
+        .max(column_shortfall(middle.height(), unison_height));
     PanelLayout {
         block_side,
         osc_row_width: mod_rect.width().max(unison_rect.width()),
@@ -856,7 +856,7 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
 }
 
 /// The Output pane: the Filter and the voice controls, which work on the combined output of all
-/// three Osc rows, hence its doubled left-hand gap from the Osc column
+/// three Osc rows, hence its doubled left-hand gap
 /// (`draw_triadic_synth_panel`). The envelopes belong to the Osc rows.
 fn draw_output_box(
     ui: &mut egui::Ui,
@@ -1051,7 +1051,7 @@ fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
     });
 }
 
-/// The Pitch block of the left pane: its heading, one row of the Mono switch
+/// The Pitch block of the middle pane: its heading, one row of the Mono switch
 /// (Poly, Legato, Mono) with Glide right-aligned, then where a note's pitch starts and ends.
 fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     pane_heading(ui, "Pitch").finish(ui, ui.max_rect().right());
@@ -1509,7 +1509,7 @@ mod measure_panel_size_regression {
         // "Targets" is a plain label, "Out" a heading of the Output pane.
         let c = &handle.controls;
         let left = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            super::lfo_pane::left_column(ui, c, 1, 0.0, 200.0);
+            super::lfo_pane::middle_column(ui, c, 1, 0.0, 200.0);
         });
         let output = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             super::draw_output_box(ui, c, 2, 0.0, 200.0);

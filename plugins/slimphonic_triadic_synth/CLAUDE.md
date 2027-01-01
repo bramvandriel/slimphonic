@@ -230,7 +230,7 @@ Preset management"). The design, from its record (plan A and later):
   of it runs, bit for bit as before; `filter_chaos_tests.rs`. The panel's
   filter row gained a fifth knob, "chaos".
   The panel (U4, reworked to Bram's layout 2026-11-03 and 2026-11-04,
-  `src/ui/triadic_synth_ui/lfo_pane.rs`): the left pane left of the
+  `src/ui/triadic_synth_ui/lfo_pane.rs`): the middle pane right of the
   Osc rows, as wide as the Filter column (T6, 2026-12-14): a Pitch block (one
   cycle pill reading Legato (off look, Poly), Legato (lit) and Mono (bright), values 0, 2, 1, with the unlabelled Glide knob
   right-aligned on its row, then the "bend in" and "bend out" rows of the pitch time and
@@ -245,7 +245,7 @@ Preset management"). The design, from its record (plan A and later):
   the target from its setting, left lowers it), the dropdown
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
-  columns (left pane, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
+  columns (Osc rows, middle pane, Output) are one `COLUMN_GAP` (18) apart;
   the panel is 853 x 374 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
   column is Filter (a "drive" knob row under the heading, a separator, then the filter's own
   rows), Filter LFO, a separator, then an "Out" heading over the Gain knob ("Output Gain"). The

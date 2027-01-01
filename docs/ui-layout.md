@@ -1683,8 +1683,8 @@ an oscillator's display shows, a basic waveform's or Noise's still
 `audio_load::is_busy`: the CPU light's reading, published by the light each
 frame into the context's memory, busy from 70 % until under 50 %; its Output pane is the Filter,
 the Filter LFO and, under its own "Out" heading (a separator above it), the Gain knob; the Filter
-opens with a "drive" knob row, then a separator (the Pitch block sits atop the left
-pane as wide as the Output pane: one cycle pill reading Legato, Legato, Mono over Voice Mode (values 0, 2, 1, off look, lit, bright;
+opens with a "drive" knob row, then a separator (the Pitch block sits atop the middle
+pane, as wide as the Output pane: one cycle pill reading Legato, Legato, Mono over Voice Mode (values 0, 2, 1, off look, lit, bright;
 one width for the widest word, the hover the state's text) with the Glide knob right, unlabelled and
 active in every state, then "bend in" and "bend out"; under it LFO -> Osc: four shape pills filling the
 width, then one line with the Sync and Retrig pills at one width, "rate" and its knob flush right

@@ -1,4 +1,4 @@
-//! The left pane, left of the three Osc rows, as tall as they are together
+//! The middle pane, right of the three Osc rows, as tall as they are together
 //! and as wide as the Output pane: the Pitch block (`pitch_contents`), then
 //! LFO -> Osc (Bram's layout, 2026-11-03): the heading;
 //! the shape row (TRI SAW SQR RND, four equal pills filling the width); a
@@ -73,10 +73,10 @@ fn lfo_heading() -> String {
 /// The row labels.
 const ROW_LABELS: [&str; NUM_ROWS] = ["Osc 1", "Osc 2", "Osc 3"];
 
-/// The left pane, `height` tall (the three Osc rows and their gaps) and `width` wide (the Output
+/// The middle pane, `height` tall (the three Osc rows and their gaps) and `width` wide (the Output
 /// pane's): the Pitch block, then LFO -> Osc. Returns which rows do something (a target and a
 /// depth) and the pane's rect.
-pub(super) fn left_column(
+pub(super) fn middle_column(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
@@ -353,17 +353,16 @@ fn row_label_width(ui: &egui::Ui) -> f32 {
         .ceil()
 }
 
-/// A level line in the synth's accent across the gap, from the pane's
-/// right edge to the Osc rows' left (`osc_left`), at the middle of each
+/// A level line in the synth's accent across the `gap` between the Osc
+/// rows' right edge and the pane's left, at the middle of each
 /// heard row's Osc pane (the panes start at `top`, each `row_height` tall
 /// and `PANEL_ROW_GAP` apart).
 pub(super) fn ropes(
     ui: &egui::Ui,
     heard: &[bool; NUM_ROWS],
-    pane_right: f32,
+    gap: std::ops::RangeInclusive<f32>,
     top: f32,
     row_height: f32,
-    osc_left: f32,
 ) -> Vec<egui::Shape> {
     let stroke = egui::Stroke::new(ROPE_WIDTH, ui.visuals().selection.bg_fill);
     heard
@@ -372,7 +371,7 @@ pub(super) fn ropes(
         .filter(|(_, heard)| **heard)
         .map(|(o, _)| {
             let y = top + o as f32 * (row_height + PANEL_ROW_GAP) + row_height / 2.0;
-            egui::Shape::line_segment([egui::pos2(pane_right, y), egui::pos2(osc_left, y)], stroke)
+            egui::Shape::hline(gap.clone(), y, stroke)
         })
         .collect()
 }
