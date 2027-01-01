@@ -306,13 +306,14 @@ fn enter_in_the_clips_filter_box_never_opens_the_stale_selection() {
         rig.app.close_piano_roll(midi); // a new clip opens its piano roll
         rig.frame(Vec::new());
         rig.click_filter_box();
-        rig.app.browser_selection.midi_clip = Some(midi);
+        let picked = crate::ClipRef::Midi(midi);
+        rig.app.browser_selection.select_clip(Some(picked));
         rig.frame(key(egui::Key::Enter));
         rig.frame(Vec::new());
         let clip = rig.app.midi_library.iter().find(|c| c.id == midi).unwrap();
         assert!(!clip.show_piano_roll, "no piano roll opened");
         rig.type_text("x");
-        assert_eq!(rig.app.browser_selection.midi_clip, None, "typing clears");
+        assert_eq!(rig.app.browser_selection.clip(), None, "typing clears");
     });
 }
 

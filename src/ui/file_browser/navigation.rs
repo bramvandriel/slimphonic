@@ -26,13 +26,8 @@ pub(crate) struct BrowserSelection {
     pub(crate) sample: Option<PathBuf>,
     pub(crate) instrument: PluginTabNav,
     pub(crate) effect: PluginTabNav,
-    /// The Clips tab: a MIDI clip, an automation clip, or a row of MIDI's
-    /// "Browse for more" section (one at a time).
-    pub(crate) midi_clip: Option<u64>,
-    pub(crate) automation_clip: Option<u64>,
-    pub(crate) midi_browse: Option<PathBuf>,
-    /// A `Generators` template row (nothing to open: Enter shows a hint).
-    pub(crate) generator_template: Option<GeneratorTemplate>,
+    /// The Clips tab's navigator, kept as the plugin tabs' are: one row of it is selected.
+    pub(in crate::ui) clips: TreeNav<ClipsNavItem>,
     /// One-frame flag after Up/Down moved the sample selection: scroll it
     /// into view. Not set on clicks.
     pub(crate) scroll_to_selection: bool,
@@ -42,6 +37,21 @@ pub(crate) struct BrowserSelection {
     pub(crate) clicked_clip: Option<crate::ClipRef>,
     /// Where the Browser panel was drawn this frame: OS files released inside it go to the lists.
     pub(crate) rect: Option<egui::Rect>,
+}
+
+impl BrowserSelection {
+    /// The project clip whose Clips tab row is selected.
+    pub(crate) fn clip(&self) -> Option<ClipRef> {
+        match self.clips.selected {
+            Some(ClipsNavItem::Midi(id)) => Some(ClipRef::Midi(id)),
+            Some(ClipsNavItem::Automation(id)) => Some(ClipRef::Automation(id)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn select_clip(&mut self, clip: Option<ClipRef>) {
+        self.clips.selected = clip.and_then(ClipsNavItem::of);
+    }
 }
 
 /// Which keys the Browser's lists read this frame: worked out once per frame by

@@ -513,14 +513,14 @@ mod rename {
                 // A MIDI clip, then an automation clip.
                 app.left_tab = LeftTab::Clips;
                 let midi = app.create_kept_midi_clip(None);
-                app.browser_selection.midi_clip = Some(midi);
+                app.browser_selection.select_clip(Some(ClipRef::Midi(midi)));
                 frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
                 assert!(app.renames.midi_rename.is(&midi), "{key:?}: the MIDI clip");
                 app.renames.midi_rename.finish();
                 frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
                 let automation = app.create_automation_clip(4.0);
-                app.browser_selection.midi_clip = None;
-                app.browser_selection.automation_clip = Some(automation);
+                let picked = ClipRef::Automation(automation);
+                app.browser_selection.select_clip(Some(picked));
                 frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
                 assert!(app.renames.automation_rename.is(&automation), "{key:?}");
                 app.renames.automation_rename.finish();
@@ -559,7 +559,7 @@ mod rename {
                 .unwrap()
                 .name = name.clone();
             press_row(&mut app, &ctx, &name, 0.0, shift);
-            assert_eq!(app.browser_selection.midi_clip, Some(midi));
+            assert_eq!(app.browser_selection.clip(), Some(ClipRef::Midi(midi)));
             assert!(app.renames.midi_rename.target().is_none());
 
             let automation = app.create_automation_clip(4.0);
@@ -569,7 +569,8 @@ mod rename {
                 .unwrap()
                 .name = "Sweep".into();
             press_row(&mut app, &ctx, "Sweep", 0.0, shift);
-            assert_eq!(app.browser_selection.automation_clip, Some(automation));
+            let picked = Some(ClipRef::Automation(automation));
+            assert_eq!(app.browser_selection.clip(), picked);
             assert!(app.renames.automation_rename.target().is_none());
             let _ = std::fs::remove_dir_all(&f.root);
         });

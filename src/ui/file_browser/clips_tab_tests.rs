@@ -436,7 +436,8 @@ fn arrow_down_from_the_last_project_midi_clip_lands_on_the_first_automation_clip
     let ctx = crate::fonts::context();
     let auto = app.create_automation_clip(4.0);
     app.browser_active = true;
-    app.browser_selection.midi_clip = Some(app.midi_library[0].id);
+    let midi = ClipRef::Midi(app.midi_library[0].id);
+    app.browser_selection.select_clip(Some(midi));
     frame(&mut app, &ctx, Vec::new());
     let down = egui::Event::Key {
         key: egui::Key::ArrowDown,
@@ -446,8 +447,45 @@ fn arrow_down_from_the_last_project_midi_clip_lands_on_the_first_automation_clip
         modifiers: egui::Modifiers::NONE,
     };
     frame(&mut app, &ctx, vec![down]);
-    assert_eq!(app.browser_selection.automation_clip, Some(auto));
-    assert!(app.browser_selection.generator_template.is_none());
+    let auto = ClipRef::Automation(auto);
+    assert_eq!(app.browser_selection.clip(), Some(auto));
+}
+
+/// The whole tab scrolls, so rows below a long MIDI list are reached by the keys and shown.
+#[test]
+fn a_long_midi_list_scrolls_with_the_whole_tab() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    app.browser_active = true;
+    for _ in 0..60 {
+        app.create_kept_midi_clip(None);
+    }
+    let auto = app.create_automation_clip(4.0);
+    app.automation_library[0].name = "Sweep".into();
+    let ctx = crate::fonts::context();
+    let last = ClipRef::Midi(app.midi_library[59].id);
+    app.browser_selection.select_clip(Some(last));
+    frame(&mut app, &ctx, Vec::new());
+    let down = egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, &ctx, vec![down]);
+    assert_eq!(
+        app.browser_selection.clip(),
+        Some(ClipRef::Automation(auto))
+    );
+    // The scroll eases in over some frames.
+    let shown = (0..60).map(|_| frame(&mut app, &ctx, Vec::new())).last();
+    let sweep = shown
+        .into_iter()
+        .flatten()
+        .find(|(text, _)| text == "Sweep");
+    let (_, rect) = sweep.expect("the automation row is drawn");
+    assert!(rect.bottom() <= 700.0, "scrolled into view: {rect:?}");
 }
 
 /// Tempo and adjustment clips list apart under "Tempo clips", an adjustment as "<name> (adj)".

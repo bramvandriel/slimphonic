@@ -1109,8 +1109,8 @@ impl SlimphonicApp {
             track.midi_instances.retain(|inst| inst.midi_id != midi_id);
         }
         self.renames.midi_rename.finish_if(&midi_id);
-        if self.browser_selection.midi_clip == Some(midi_id) {
-            self.browser_selection.midi_clip = None;
+        if self.browser_selection.clip() == Some(crate::ClipRef::Midi(midi_id)) {
+            self.browser_selection.select_clip(None);
         }
         if self.loaded_clip.as_ref().map(|l| l.clip) == Some(crate::ClipRef::Midi(midi_id)) {
             self.loaded_clip = None;
@@ -2059,10 +2059,10 @@ mod delete_tests {
     fn deleting_a_midi_clip_clears_its_selection_and_cursor() {
         let mut app = SlimphonicApp::for_test();
         let id = app.create_midi_clip(None);
-        app.browser_selection.midi_clip = Some(id);
+        app.browser_selection.select_clip(Some(ClipRef::Midi(id)));
         app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(id)));
         app.delete_midi_clip(id);
-        assert_eq!(app.browser_selection.midi_clip, None);
+        assert_eq!(app.browser_selection.clip(), None);
         assert!(app.loaded_clip.is_none());
     }
 }

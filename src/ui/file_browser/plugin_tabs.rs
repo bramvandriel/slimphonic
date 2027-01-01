@@ -175,13 +175,11 @@ impl SlimphonicApp {
     }
 
     /// The Clips tab's on-disk `.mid` browser; clicking a file imports it
-    /// into the library and opens its piano roll. Rows go onto `order`.
+    /// into the library and opens its piano roll.
     pub(super) fn draw_midi_file_browser(
         &mut self,
         ui: &mut egui::Ui,
-        selected: Option<&Path>,
-        order: &mut Vec<ClipsNavItem>,
-        select: &mut Option<PathBuf>,
+        nav: &mut TreeNav<ClipsNavItem>,
     ) {
         dir_up_header(ui, &mut self.midi_browser.current_dir);
 
@@ -193,53 +191,45 @@ impl SlimphonicApp {
             .into_iter()
             .cloned()
             .collect();
-        egui::ScrollArea::vertical()
-            .id_salt("midi_browse_scroll")
-            // See the sibling comment on the Instruments/Effects list's own
-            // `ScrollArea` for why this matters.
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for dir in &dirs {
-                    order.push(ClipsNavItem::Dir(dir.clone()));
-                    let name = crate::ui::library_dialog::folder_name(dir);
-                    let is_selected = selected == Some(dir.as_path());
-                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
-                            .on_hover_text(&name)
-                    });
-                    if response.clicked() {
-                        self.midi_browser.current_dir = dir.clone();
-                        *select = Some(dir.clone());
-                    }
-                    response.context_menu_until_closed(|ui| {
-                        open_folder_entry(ui, dir, &mut self.status);
-                    });
-                }
-                if dirs.is_empty() && files.is_empty() {
-                    ui.weak("Nothing here.");
-                }
-                for file in &files {
-                    order.push(ClipsNavItem::File(file.clone()));
-                    let name = file
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    let label = format!("{} {name}", icons::MIDI_FILE);
-                    let is_selected = selected == Some(file.as_path());
-                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        truncating_label(ui, label, egui::Sense::click_and_drag())
-                            .on_hover_text(texts::text("browser.midi_file"))
-                    });
-                    if row_drag_started(&response) {
-                        self.dragging = Some(DragPayload::MidiFile(file.clone()));
-                    }
-                    if response.clicked() {
-                        *select = Some(file.clone());
-                        self.import_midi_busy(file.clone());
-                    }
-                }
+        let active = nav.active;
+        for dir in &dirs {
+            let name = crate::ui::library_dialog::folder_name(dir);
+            let response = nav.row(ClipsNavItem::Dir(dir.clone()), 0, None, |selected| {
+                selectable_row(ui, selected, active, |ui| {
+                    icon_label(ui, icons::PaintedIcon::Folder, &name, egui::Sense::click())
+                        .on_hover_text(&name)
+                })
             });
+            if response.clicked() {
+                self.midi_browser.current_dir = dir.clone();
+            }
+            response.context_menu_until_closed(|ui| {
+                open_folder_entry(ui, dir, &mut self.status);
+            });
+        }
+        if dirs.is_empty() && files.is_empty() {
+            ui.weak("Nothing here.");
+        }
+        for file in &files {
+            let name = file
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let label = format!("{} {name}", icons::MIDI_FILE);
+            let response = nav.row(ClipsNavItem::File(file.clone()), 0, None, |selected| {
+                selectable_row(ui, selected, active, |ui| {
+                    truncating_label(ui, label, egui::Sense::click_and_drag())
+                        .on_hover_text(texts::text("browser.midi_file"))
+                })
+            });
+            if row_drag_started(&response) {
+                self.dragging = Some(DragPayload::MidiFile(file.clone()));
+            }
+            if response.clicked() {
+                self.import_midi_busy(file.clone());
+            }
+        }
     }
 
     /// The Instruments tab: `draw_plugin_tab` for instruments; activating one adds

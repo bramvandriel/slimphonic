@@ -252,7 +252,8 @@ conversation, not ad hoc descriptions like "the left panel":
   From web, Hidden and the category groups: `fold_header`, a `NavItem::Group`, selectable, its
   fold egui's own `CollapsingState`, found by the id the header derives) and the effects pane's Add menu all use it; the Add menu
   reads Left and Right only while its search box is empty (otherwise they move the caret).
-  The Clips tab feeds it flat rows and reads Left and Right itself for its `.mid` folder.
+  The Clips tab registers flat rows with its own (the whole tab one scroll area) and reads Left
+  and Right itself for its `.mid` folder.
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
   plugins, grouped }` per section, `Grouping { labels, group_of }` for Instruments, `effect_type_groups` for Effects (MIDI,

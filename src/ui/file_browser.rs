@@ -467,12 +467,7 @@ impl SlimphonicApp {
             LeftTab::Samples => selection.sample = None,
             LeftTab::Instruments => selection.instrument.selected = None,
             LeftTab::Effects => selection.effect.selected = None,
-            LeftTab::Clips => {
-                selection.midi_clip = None;
-                selection.automation_clip = None;
-                selection.midi_browse = None;
-                selection.generator_template = None;
-            }
+            LeftTab::Clips => selection.clips.selected = None,
         }
     }
 
@@ -502,23 +497,23 @@ impl SlimphonicApp {
                 self.renames.sample_rename.start(path, name);
                 true
             }
-            LeftTab::Clips => {
-                if let Some(id) = self.browser_selection.midi_clip {
+            LeftTab::Clips => match self.browser_selection.clip() {
+                Some(ClipRef::Midi(id)) => {
                     let Some(clip) = self.midi_library.iter().find(|c| c.id == id) else {
                         return false;
                     };
                     self.renames.midi_rename.start(id, clip.name.clone());
                     true
-                } else if let Some(id) = self.browser_selection.automation_clip {
+                }
+                Some(ClipRef::Automation(id)) => {
                     let Some(clip) = self.automation_library.iter().find(|c| c.id == id) else {
                         return false;
                     };
                     self.renames.automation_rename.start(id, clip.name.clone());
                     true
-                } else {
-                    false
                 }
-            }
+                _ => false,
+            },
             LeftTab::Instruments | LeftTab::Effects => false,
         }
     }
