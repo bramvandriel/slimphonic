@@ -263,7 +263,7 @@ fn serve(
             Reply::RenderSwitched { hard_realtime }
         }
         Request::SampleRate(rate) => {
-            // No job runs meanwhile: the app asks with its stream stopped.
+            // The app may ask with its stream running: the structural lock keeps a job out.
             let followed = audio_half.lock_structural().as_mut().is_some_and(|hosted| {
                 hosted.sample_rate = rate;
                 crate::lock::as_audio_thread(|| match &mut hosted.plugin {

@@ -1404,7 +1404,8 @@ fn run(
         (0.8 * sine + 0.2 * noise) * peak
     };
     let (in_l, in_r): StereoBlock = (0..frames)
-        .map(|i| (signal(i, 220.0), signal(i, 330.0)))
+        // Off any note of the scale, so a pitch corrector has something to correct.
+        .map(|i| (signal(i, 229.0), signal(i, 343.0)))
         .unzip();
     let mut all = events.to_vec();
     if instrument {

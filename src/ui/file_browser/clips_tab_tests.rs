@@ -488,6 +488,47 @@ fn a_long_midi_list_scrolls_with_the_whole_tab() {
     assert!(rect.bottom() <= 700.0, "scrolled into view: {rect:?}");
 }
 
+/// Enter, Right and Left on a folder, below a long MIDI list, show what they select.
+#[test]
+fn going_into_or_out_of_a_folder_scrolls_to_the_new_selection() {
+    let dir = test_tmp::TestDir::new("clips-folder-scroll");
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("inner.mid"), b"").unwrap();
+    for (pressed, start, shown) in [
+        (egui::Key::Enter, dir.path(), "inner.mid"),
+        (egui::Key::ArrowRight, dir.path(), "inner.mid"),
+        (egui::Key::ArrowLeft, sub.as_path(), "sub"),
+    ] {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.left_tab = LeftTab::Clips;
+        app.browser_active = true;
+        for _ in 0..60 {
+            app.create_kept_midi_clip(None);
+        }
+        app.midi_browser.current_dir = start.to_path_buf();
+        let folder = (pressed != egui::Key::ArrowLeft).then(|| ClipsNavItem::Dir(sub.clone()));
+        app.browser_selection.clips.selected = folder;
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let key = egui::Event::Key {
+            key: pressed,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![key]);
+        let last = (0..60).map(|_| frame(&mut app, &ctx, Vec::new())).last();
+        let row = last.into_iter().flatten().find(|(t, _)| t.ends_with(shown));
+        let bottom = row.map(|(_, rect)| rect.bottom());
+        assert!(
+            bottom.is_some_and(|b| b <= 700.0),
+            "{pressed:?}: {bottom:?}"
+        );
+    }
+}
+
 /// Tempo and adjustment clips list apart under "Tempo clips", an adjustment as "<name> (adj)".
 #[test]
 fn tempo_and_adjustment_clips_list_under_tempo_clips() {

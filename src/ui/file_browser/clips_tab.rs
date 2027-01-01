@@ -250,7 +250,7 @@ impl SlimphonicApp {
                 let (dirs, files) = self.midi_browser.midi_entries(ui);
                 let dirs = dirs.into_iter().map(ClipsNavItem::Dir);
                 let files = files.into_iter().map(ClipsNavItem::File);
-                nav.selected = dirs.chain(files).next();
+                nav.go_to(dirs.chain(files).next());
             }
             // An Enter that opens or imports clears the selection, else it stays pending.
             Some(ClipsNavItem::Midi(id)) if out.enter => {
@@ -276,7 +276,7 @@ impl SlimphonicApp {
             let previous_dir = self.midi_browser.current_dir.clone();
             if let Some(up) = up_from(&previous_dir, &crate::platform::fs::drives()) {
                 self.midi_browser.current_dir = up;
-                nav.selected = Some(ClipsNavItem::Dir(previous_dir));
+                nav.go_to(Some(ClipsNavItem::Dir(previous_dir)));
             }
         }
         self.browser_selection.clips = nav;

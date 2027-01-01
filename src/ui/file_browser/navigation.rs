@@ -304,6 +304,12 @@ impl<K: PartialEq + Clone> TreeNav<K> {
         }
     }
 
+    /// Selects `key` and scrolls to it next frame, as the arrows do.
+    pub(in crate::ui) fn go_to(&mut self, key: Option<K>) {
+        self.scroll = key.is_some();
+        self.selected = key;
+    }
+
     /// A leaf row the view does not draw this frame: the keys still step over it.
     pub(in crate::ui) fn unseen(&mut self, key: K) {
         self.order.push(NavRow::new(key, 0, None));
