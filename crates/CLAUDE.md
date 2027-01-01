@@ -563,7 +563,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   the bands as a per-hop linear ramp, applied to bands delayed by a fixed
   1.5 ms lookahead (`clap.latency`), so a boost lands on the peak and a cut
   catches the leading edge; Link subtracts a 300 ms average of the applied
-  gain so loudness stays near unity. `set_params` recomputes per field
+  gain so loudness stays near unity. The Mix and Output gains slew at a
+  fixed rate per frame (5 ms for a change of 1), so any block cut gives the
+  same bits; the first frame after `new` or `reset` takes the knobs as they
+  stand. `set_params` recomputes per field
   (`per_field_param_changes_match_full_recomputation`). `drum_punch` is
   the one-knob mapping over the same engine (`DrumPunch`, 0.5 neutral,
   fixed drum settings): the Drum Kit's bus "Transients" knob, after

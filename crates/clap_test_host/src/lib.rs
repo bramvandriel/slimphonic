@@ -1329,8 +1329,6 @@ const BLOCK_SIZE_LEFT_OUT: &LeftOut = &[
     (c"com.slimphonic.sampler", "Reverse", REBUILD),
     (c"com.slimphonic.sampler", "Remove DC Offset", REBUILD),
     (c"com.slimphonic.sampler", "Normalize", REBUILD),
-    (c"com.slimphonic.transient_shaper", "Mix", RAMP_PER_CHUNK),
-    (c"com.slimphonic.transient_shaper", "Output", RAMP_PER_CHUNK),
     (
         c"com.slimphonic.luthier",
         "",
@@ -1339,8 +1337,6 @@ const BLOCK_SIZE_LEFT_OUT: &LeftOut = &[
 ];
 
 const NO_AUDIO: &str = "it puts out notes, not audio; its own tests compare them";
-const RAMP_PER_CHUNK: &str =
-    "its gain ramps across the block it arrives in (by up to 0.23); open, moves a pin";
 const REBUILD: &str = "the sample is rebuilt for it, which lands at the next block, by design";
 
 /// `moves` without the parameters `table` leaves out; none when it leaves the plugin out.

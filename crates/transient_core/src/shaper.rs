@@ -20,6 +20,8 @@ const LINK_MS: f32 = 300.0;
 /// fast attack.
 const RMS_MS: (f32, f32) = (2.0, 10.0);
 const FAST_ATTACK_MS: f32 = 1.0;
+/// How long the Mix and Output gains take over a change of 1.
+const GAIN_SLEW_MS: f32 = 5.0;
 
 /// The 14 plugin parameters in their raw units (the order of the plan's table).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,10 +227,13 @@ pub struct TransientShaper {
     write: usize,
     delay: usize,
     warmth: Warmth,
-    /// The gains the previous chunk ended on, so a change ramps across the next one.
-    dry_prev: f32,
-    wet_prev: f32,
-    out_prev: f32,
+    /// The Mix and Output gains as they stand, moving `gain_step` a frame to their knobs.
+    dry_now: f32,
+    wet_now: f32,
+    out_now: f32,
+    gain_step: f32,
+    /// No frame played since `new` or `reset`: the first one takes the knobs as they stand.
+    gains_unplayed: bool,
     /// Band-limits the Clip switch; one per channel, each with its own history.
     clip_l: Adaa<SoftClipCubic>,
     clip_r: Adaa<SoftClipCubic>,
@@ -278,9 +283,11 @@ impl TransientShaper {
             write: 0,
             delay,
             warmth: Warmth::new(sr),
-            dry_prev: derived.dry_gain,
-            wet_prev: derived.wet_gain,
-            out_prev: derived.out_gain,
+            dry_now: 0.0,
+            wet_now: 0.0,
+            out_now: 0.0,
+            gain_step: 1000.0 / (GAIN_SLEW_MS * sr),
+            gains_unplayed: true,
             clip_l: Adaa::new(SoftClipCubic),
             clip_r: Adaa::new(SoftClipCubic),
             clip_oversampled: None,
@@ -376,9 +383,7 @@ impl TransientShaper {
         self.ring.fill([0.0; 6]);
         self.write = 0;
         self.warmth.reset();
-        self.dry_prev = self.derived.dry_gain;
-        self.wet_prev = self.derived.wet_gain;
-        self.out_prev = self.derived.out_gain;
+        self.gains_unplayed = true;
     }
 
     /// The lookahead in samples at the current rate, plus one oversampler's latency for the
@@ -481,21 +486,19 @@ impl TransientShaper {
         self.finish(l, r, &dry_l, &dry_r);
     }
 
-    /// Mix, Output and Clip; the three gains ramp linearly across the chunk.
+    /// Mix, Output and Clip; the three gains slew to their knobs, frame by frame.
     fn finish(&mut self, l: &mut [f32], r: &mut [f32], dry_l: &[f32], dry_r: &[f32]) {
         let d = self.derived;
-        let inv = 1.0 / l.len() as f32;
-        let (mut dg, mut wg, mut og) = (self.dry_prev, self.wet_prev, self.out_prev);
-        let (sd, sw, so) = (
-            (d.dry_gain - dg) * inv,
-            (d.wet_gain - wg) * inv,
-            (d.out_gain - og) * inv,
-        );
+        let step = self.gain_step;
         let clip = self.params.clip;
+        if std::mem::take(&mut self.gains_unplayed) {
+            (self.dry_now, self.wet_now, self.out_now) = (d.dry_gain, d.wet_gain, d.out_gain);
+        }
         for i in 0..l.len() {
-            dg += sd;
-            wg += sw;
-            og += so;
+            slew(&mut self.dry_now, d.dry_gain, step);
+            slew(&mut self.wet_now, d.wet_gain, step);
+            slew(&mut self.out_now, d.out_gain, step);
+            let (dg, wg, og) = (self.dry_now, self.wet_now, self.out_now);
             let (mut yl, mut yr) = (
                 (l[i] * wg + dry_l[i] * dg) * og,
                 (r[i] * wg + dry_r[i] * dg) * og,
@@ -525,8 +528,18 @@ impl TransientShaper {
             l[i] = yl;
             r[i] = yr;
         }
-        (self.dry_prev, self.wet_prev, self.out_prev) = (d.dry_gain, d.wet_gain, d.out_gain);
     }
+}
+
+/// Moves `now` at most `step` towards `target`, and rests exactly on it.
+#[inline]
+fn slew(now: &mut f32, target: f32, step: f32) {
+    let left = target - *now;
+    *now = if left.abs() <= step {
+        target
+    } else {
+        *now + step.copysign(left)
+    };
 }
 
 /// The cubic soft clip with its ceiling moved from 2/3 to exactly 1.0, band-limited by ADAA.
