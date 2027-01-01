@@ -437,7 +437,8 @@ mod test_probe_hidden_tests {
             "the test probe is in the scan"
         );
         assert!(
-            !include_str!("../../tools/install_clap_plugins.sh").contains("test_probe"),
+            include_str!("../../tools/install_clap_plugins.sh")
+                .contains("== slimphonic_test_probe ]] && continue"),
             "the install script would link the test probe into ~/.clap"
         );
     }

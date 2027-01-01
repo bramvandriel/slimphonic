@@ -88,10 +88,6 @@ put_tracked() {
 
 strip -o "$root/usr/bin/slimphonic" "$binary"
 chmod 755 "$root/usr/bin/slimphonic"
-if grep -aqF "$HOME" "$root/usr/bin/slimphonic"; then
-    [[ -z "$target" ]] || die "the built binary contains $HOME"
-    echo "release: warning: the binary contains $HOME: for development only" >&2
-fi
 
 # The bundled plugins are the ones the app's own table names.
 plugins="$(awk -F'"' '
@@ -114,6 +110,12 @@ while read -r dir file; do
     fi
     put_tracked "$doc" "plugins/$dir/THIRD-PARTY-LICENSES.txt"
 done <<<"$plugins"
+
+for file in "$root/usr/bin/slimphonic" "${claps[@]}"; do
+    grep -aqF "$HOME" "$file" || continue
+    [[ -z "$target" ]] || die "${file##*/} contains $HOME"
+    echo "release: warning: ${file##*/} contains $HOME: for development only" >&2
+done
 
 put_tracked "$share" assets/presets
 put_tracked "$share" assets/songs

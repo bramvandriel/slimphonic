@@ -536,8 +536,8 @@ pub(crate) struct BundledPlugin {
 }
 
 /// Every bundled plugin, the one table the scan, `main.rs`'s id constants and the
-/// committed-binary audit read. A new bundled plugin is added here and in
-/// `tools/install_clap_plugins.sh`; a test checks both against `plugins/`. The test probe is
+/// committed-binary audit read. A new bundled plugin is added here; a test checks the table
+/// against `plugins/`. The test probe is
 /// deliberately absent (never scanned), and so is the Groovebox: the Drum Kit's binary under a
 /// second id.
 pub(crate) const BUNDLED: &[BundledPlugin] = &[
@@ -880,7 +880,7 @@ mod bundle_tests {
     use super::*;
 
     #[test]
-    fn the_bundled_table_matches_the_plugins_folder_and_the_install_script() {
+    fn the_bundled_table_matches_the_plugins_folder() {
         let mut on_disk: Vec<String> = std::fs::read_dir(bundled_plugins_root())
             .expect("the plugins folder")
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
@@ -894,16 +894,7 @@ mod bundle_tests {
             "plugins/ and plugin_library::BUNDLED disagree"
         );
 
-        let script = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/install_clap_plugins.sh"),
-        )
-        .expect("the install script");
         for plugin in BUNDLED {
-            let line = format!("\"{0}:lib{0}.so:{1}\"", plugin.dir, plugin.file);
-            assert!(
-                script.contains(&line),
-                "install_clap_plugins.sh lacks {line}"
-            );
             let source =
                 std::fs::read_to_string(bundled_plugins_root().join(plugin.dir).join("src/lib.rs"))
                     .expect("the plugin's lib.rs");
