@@ -148,31 +148,6 @@ pub(super) fn aware_version(reply: &GetPropertyReply) -> Option<u32> {
     reply.value32()?.next()
 }
 
-/// A property reply for the log: "absent", or its type name and first value ("ATOM 5",
-/// "WINDOW 0x400001"); a type with no 32-bit value reads "<type> (no 32-bit value)".
-pub(super) fn describe_property(reply: &GetPropertyReply) -> String {
-    if reply.type_ == u32::from(AtomEnum::NONE) {
-        return "absent".into();
-    }
-    let kind = [
-        (AtomEnum::ATOM, "ATOM"),
-        (AtomEnum::CARDINAL, "CARDINAL"),
-        (AtomEnum::INTEGER, "INTEGER"),
-        (AtomEnum::WINDOW, "WINDOW"),
-    ]
-    .iter()
-    .find(|(atom, _)| u32::from(*atom) == reply.type_)
-    .map_or_else(
-        || format!("atom {}", reply.type_),
-        |(_, name)| (*name).to_string(),
-    );
-    match reply.value32().and_then(|mut v| v.next()) {
-        Some(v) if kind == "WINDOW" => format!("{kind} {v:#x}"),
-        Some(v) => format!("{kind} {v}"),
-        None => format!("{kind} (no 32-bit value)"),
-    }
-}
-
 /// A source's `XdndTypeList`, at most [`MAX_TYPES`] atoms; `None` when it is not 32-bit ATOMs.
 pub(super) fn type_list_of(reply: &GetPropertyReply) -> Option<Vec<u32>> {
     if reply.type_ != u32::from(AtomEnum::ATOM) {
@@ -208,19 +183,6 @@ pub(super) fn relay_takes(
         && parse_client_message(atoms, message_type, [0; 5]).is_some()
 }
 
-/// A relay message's name for the log.
-fn message_name(atoms: &Atoms, message_type: u32) -> &'static str {
-    match message_type {
-        t if t == atoms.enter => "XdndEnter",
-        t if t == atoms.position => "XdndPosition",
-        t if t == atoms.status => "XdndStatus",
-        t if t == atoms.leave => "XdndLeave",
-        t if t == atoms.drop => "XdndDrop",
-        t if t == atoms.finished => "XdndFinished",
-        _ => "message",
-    }
-}
-
 /// The relay window, the proxy on W and the relay serving them; see the module comment.
 pub(super) struct XdndIo {
     r: u32,
@@ -234,19 +196,9 @@ pub(super) struct XdndIo {
     /// Paths of drops the relay took itself, until `take_paths`.
     paths: Vec<PathBuf>,
     started: Instant,
-    /// The target last logged for a Position and for a Status: those repeat on every pointer
-    /// move, so only the first after a change is logged.
-    logged_to: [Option<u32>; 2],
-    /// The XDND message types logged as not taken since the last Enter, one line each.
-    logged_refused: Vec<u32>,
-    /// The window the relay forwards the current drag to, as the messages it sent say.
-    forwarding: Option<u32>,
-    /// Whether the relay has said, for this drag and target, who takes the drag.
-    decision_logged: bool,
-    /// Whether an accepting Status from a forwarded target reached the source this drag.
-    accepted_status_relayed: bool,
-    /// The targets whose first Status of this drag is logged.
-    logged_status: Vec<u32>,
+    /// The Positions and Statuses (type, window) already logged in this drag: they repeat on
+    /// every pointer move.
+    logged: Vec<(u32, u32)>,
     /// The file of the offer in flight, and how the last one ended, until `take_offer_result`.
     offered: Option<PathBuf>,
     offer_done: Option<(PathBuf, bool)>,
@@ -286,7 +238,11 @@ impl XdndIo {
             .map_err(|e| e.to_string())?
             .check()
             .map_err(|e| e.to_string())?;
-        gui_debug!("xdnd: relay window {r:#x} created for companion {companion:#x}");
+        // The atoms name the message types in the lines below.
+        gui_debug!(
+            "xdnd: relay window {r:#x} created for companion {companion:#x}, {:x?}",
+            atoms.relay
+        );
         Ok(Self {
             r,
             root,
@@ -296,12 +252,7 @@ impl XdndIo {
             failed: false,
             paths: Vec::new(),
             started: Instant::now(),
-            logged_to: [None; 2],
-            logged_refused: Vec::new(),
-            forwarding: None,
-            decision_logged: false,
-            accepted_status_relayed: false,
-            logged_status: Vec::new(),
+            logged: Vec::new(),
             offered: None,
             offer_done: None,
         })
@@ -404,21 +355,7 @@ impl XdndIo {
                 };
                 let w = self.routed.as_ref().map(|(w, _)| *w);
                 if !relay_takes(ev.window, self.r, w, kind, &self.atoms.relay) {
-                    let xdnd = parse_client_message(&self.atoms.relay, kind, data).is_some();
-                    if xdnd && !self.logged_refused.contains(&kind) {
-                        self.logged_refused.push(kind);
-                        gui_debug!(
-                            "xdnd: {} for window {:#x} not taken (relay {:#x}, routed {:?})",
-                            message_name(&self.atoms.relay, kind),
-                            ev.window,
-                            self.r,
-                            w
-                        );
-                    }
                     return false;
-                }
-                if kind == self.atoms.relay.enter {
-                    self.logged_refused.clear();
                 }
                 if let Some(incoming) = parse_client_message(&self.atoms.relay, kind, data) {
                     self.feed(conn, incoming);
@@ -456,20 +393,14 @@ impl XdndIo {
     }
 
     fn feed(&mut self, conn: &RustConnection, incoming: Incoming) {
-        self.log_incoming(&incoming);
-        let Some((_, relay)) = self.routed.as_mut() else {
+        if self.routed.is_none() {
             return;
-        };
-        let mut work: VecDeque<Outgoing> = relay.handle(incoming, self.started.elapsed()).into();
+        }
+        let mut work: VecDeque<Outgoing> = self.handle(incoming).into();
         while let Some(out) = work.pop_front() {
             match self.execute(conn, out) {
                 Ok(None) => {}
-                Ok(Some(answer)) => {
-                    self.log_incoming(&answer);
-                    if let Some((_, relay)) = self.routed.as_mut() {
-                        work.extend(relay.handle(answer, self.started.elapsed()));
-                    }
-                }
+                Ok(Some(answer)) => work.extend(self.handle(answer)),
                 Err(e) => {
                     self.fail(conn, &e);
                     return;
@@ -479,19 +410,62 @@ impl XdndIo {
         let _ = conn.flush();
     }
 
+    /// Hands the relay one message, printed for the debug log.
+    fn handle(&mut self, incoming: Incoming) -> Vec<Outgoing> {
+        let atoms = self.atoms.relay;
+        let quiet = match &incoming {
+            Incoming::Tick => true,
+            Incoming::Enter(_) | Incoming::Offer { .. } => {
+                self.logged.clear();
+                false
+            }
+            Incoming::Position(p) => self.repeated(atoms.position, p.source),
+            Incoming::Status(s) => self.repeated(atoms.status, s.target),
+            _ => false,
+        };
+        if !quiet {
+            gui_debug!("xdnd: got {incoming:x?}");
+        }
+        match self.routed.as_mut() {
+            Some((_, relay)) => relay.handle(incoming, self.started.elapsed()),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether this is a Position or Status already logged for `window` in this drag.
+    fn repeated(&mut self, message_type: u32, window: u32) -> bool {
+        let atoms = &self.atoms.relay;
+        if message_type != atoms.position && message_type != atoms.status {
+            return false;
+        }
+        let seen = self.logged.contains(&(message_type, window));
+        if !seen {
+            self.logged.push((message_type, window));
+        }
+        seen
+    }
+
     /// Carries out one request or message; the answer to a request comes back for the relay.
     fn execute(
         &mut self,
         conn: &RustConnection,
         out: Outgoing,
     ) -> Result<Option<Incoming>, String> {
+        let quiet = match &out {
+            Outgoing::ClientMessage {
+                to, message_type, ..
+            } => self.repeated(*message_type, *to),
+            _ => false,
+        };
+        if !quiet {
+            gui_debug!("xdnd: do {out:x?}");
+        }
         match out {
             Outgoing::ClientMessage {
                 to,
                 message_type,
                 data,
             } => {
-                self.log_outgoing(to, message_type, data);
                 conn.send_event(
                     false,
                     to,
@@ -501,23 +475,7 @@ impl XdndIo {
                 .map_err(|e| format!("send_event to {to:#x}: {e}"))?;
                 Ok(None)
             }
-            Outgoing::SnapshotTree => {
-                let nodes = self.snapshot(conn)?;
-                let aware: Vec<String> = nodes
-                    .iter()
-                    .filter_map(|n| n.xdnd.map(|v| format!("{:#x} v{v}", n.id)))
-                    .take(8)
-                    .collect();
-                gui_debug!(
-                    "xdnd: tree of {:#x}: {} windows, {} XDND-aware [{}]",
-                    self.companion,
-                    nodes.len(),
-                    nodes.iter().filter(|n| n.xdnd.is_some()).count(),
-                    aware.join(", ")
-                );
-                self.log_windows(conn, &nodes);
-                Ok(Some(Incoming::Tree(nodes)))
-            }
+            Outgoing::SnapshotTree => Ok(Some(Incoming::Tree(self.snapshot(conn)?))),
             Outgoing::FetchTypeList { source } => {
                 let reply = conn
                     .get_property(
@@ -547,7 +505,6 @@ impl XdndIo {
                 Ok(None)
             }
             Outgoing::ConvertSelection { time } => {
-                gui_debug!("xdnd: the pointer was over the bar: converting XdndSelection");
                 conn.convert_selection(
                     self.r,
                     self.atoms.selection,
@@ -559,10 +516,6 @@ impl XdndIo {
                 Ok(None)
             }
             Outgoing::DeliverPaths(paths) => {
-                gui_debug!(
-                    "xdnd: {} dropped path(s) queued for the window",
-                    paths.len()
-                );
                 self.paths.extend(paths);
                 Ok(None)
             }
@@ -593,7 +546,6 @@ impl XdndIo {
                 Ok(None)
             }
             Outgoing::OfferDone { accepted } => {
-                gui_debug!("xdnd: offer ended, accepted: {accepted}");
                 self.end_offer(accepted);
                 Ok(None)
             }
@@ -670,55 +622,6 @@ impl XdndIo {
         Ok(nodes)
     }
 
-    /// One line for the companion and one for each window of the tree (at most 40): geometry,
-    /// mapped, `XdndAware` and `XdndProxy` as the server holds them. Read once per Enter, and
-    /// only when the debug log is on; an unreadable window logs "unreadable".
-    fn log_windows(&self, conn: &RustConnection, nodes: &[WindowNode]) {
-        if !super::debug_enabled() {
-            return;
-        }
-        let ids: Vec<u32> = std::iter::once(self.companion)
-            .chain(nodes.iter().take(40).map(|n| n.id))
-            .collect();
-        let read = |id: u32, atom: u32| {
-            conn.get_property(false, id, atom, AtomEnum::ANY, 0, 1)
-                .map_err(|e| e.to_string())
-        };
-        let cookies: Vec<_> = ids
-            .iter()
-            .map(|&id| (read(id, self.atoms.aware), read(id, self.atoms.proxy)))
-            .collect();
-        let describe = |cookie: Result<_, String>| {
-            cookie
-                .and_then(
-                    |c: x11rb::cookie::Cookie<'_, RustConnection, GetPropertyReply>| {
-                        c.reply().map_err(|e| e.to_string())
-                    },
-                )
-                .map_or_else(|_| "unreadable".to_string(), |r| describe_property(&r))
-        };
-        for (id, (aware, proxy)) in ids.iter().zip(cookies) {
-            let (aware, proxy) = (describe(aware), describe(proxy));
-            match nodes.iter().find(|n| n.id == *id) {
-                Some(n) => gui_debug!(
-                    "xdnd: window {id:#x} parent {:#x} {}x{}+{}+{} {} XdndAware {aware}, XdndProxy {proxy}",
-                    n.parent,
-                    n.rect_in_root.width,
-                    n.rect_in_root.height,
-                    n.rect_in_root.x,
-                    n.rect_in_root.y,
-                    if n.mapped { "mapped" } else { "unmapped" },
-                ),
-                None => gui_debug!(
-                    "xdnd: companion {id:#x} XdndAware {aware}, XdndProxy {proxy}"
-                ),
-            }
-        }
-        if nodes.len() > 40 {
-            gui_debug!("xdnd: {} more windows not listed", nodes.len() - 40);
-        }
-    }
-
     /// SelectionNotify for our `ConvertSelection`: reads the property the owner wrote (at most
     /// the cap), deletes it and hands the relay what it held.
     fn selection_arrived(&mut self, conn: &RustConnection, property: u32) {
@@ -757,112 +660,5 @@ impl XdndIo {
             let _ = conn.delete_property(w, self.atoms.proxy);
         }
         let _ = conn.flush();
-    }
-
-    fn log_incoming(&mut self, incoming: &Incoming) {
-        match incoming {
-            Incoming::Enter(e) => {
-                self.logged_to = [None; 2];
-                self.forwarding = None;
-                self.decision_logged = false;
-                self.accepted_status_relayed = false;
-                self.logged_status.clear();
-                gui_debug!(
-                    "xdnd: XdndEnter from {:#x} (v{}, more types: {}, types {:?})",
-                    e.source,
-                    e.version,
-                    e.more_types,
-                    e.types
-                );
-            }
-            Incoming::Leave { source } => {
-                self.logged_to = [None; 2];
-                gui_debug!("xdnd: XdndLeave from {source:#x}");
-                if self.forwarding.is_some() && !self.accepted_status_relayed {
-                    gui_debug!("xdnd: source sent Leave: no accepting Status reached it");
-                }
-            }
-            Incoming::Drop { source, time } => {
-                gui_debug!("xdnd: XdndDrop from {source:#x} at {time}");
-                match self.forwarding {
-                    Some(t) => gui_debug!("xdnd: drop decision: forwarded to {t:#x}"),
-                    None => gui_debug!(
-                        "xdnd: drop decision: no XDND-aware window under the pointer: the relay takes the drop itself"
-                    ),
-                }
-            }
-            Incoming::Finished(f) => {
-                gui_debug!(
-                    "xdnd: XdndFinished from {:#x}, accepted: {}",
-                    f.target,
-                    f.accepted
-                );
-            }
-            Incoming::TypeList { source, types } => {
-                gui_debug!("xdnd: {} types on {source:#x}", types.len());
-            }
-            Incoming::Selection(selection) => match selection {
-                Selection::Bytes(bytes) => gui_debug!("xdnd: selection of {} bytes", bytes.len()),
-                Selection::Incr => gui_debug!("xdnd: selection is INCR: refused"),
-                Selection::Refused => gui_debug!("xdnd: selection refused or empty"),
-            },
-            Incoming::Status(s) => {
-                if !self.logged_status.contains(&s.target) {
-                    self.logged_status.push(s.target);
-                    let action = if s.action == self.atoms.relay.action_copy {
-                        "XdndActionCopy".to_string()
-                    } else {
-                        format!("atom {}", s.action)
-                    };
-                    gui_debug!(
-                        "xdnd: XdndStatus from {:#x}: accept {}, action {action}",
-                        s.target,
-                        s.flags & 1
-                    );
-                }
-            }
-            Incoming::Position(_)
-            | Incoming::Tree(_)
-            | Incoming::Tick
-            | Incoming::Offer { .. }
-            | Incoming::SelectionRequest(_) => {}
-        }
-    }
-
-    fn log_outgoing(&mut self, to: u32, message_type: u32, data: [u32; 5]) {
-        let atoms = &self.atoms.relay;
-        let name = message_name(atoms, message_type);
-        let noisy = if message_type == atoms.position {
-            Some(0)
-        } else if message_type == atoms.status {
-            Some(1)
-        } else {
-            None
-        };
-        if message_type == atoms.enter {
-            self.forwarding = Some(to);
-            self.accepted_status_relayed = false;
-            gui_debug!("xdnd: enter decision: target {to:#x} picked");
-        } else if message_type == atoms.leave {
-            self.forwarding = None;
-            self.decision_logged = false;
-        } else if message_type == atoms.status {
-            if self.forwarding.is_none() && !self.decision_logged {
-                self.decision_logged = true;
-                gui_debug!(
-                    "xdnd: enter decision: no XDND-aware window under the pointer: the relay takes the drag itself"
-                );
-            }
-            if self.forwarding.is_some() && data[1] & 1 == 1 {
-                self.accepted_status_relayed = true;
-            }
-        }
-        if let Some(slot) = noisy {
-            if self.logged_to[slot] == Some(to) {
-                return;
-            }
-            self.logged_to[slot] = Some(to);
-        }
-        gui_debug!("xdnd: {name} to {to:#x} {data:x?}");
     }
 }

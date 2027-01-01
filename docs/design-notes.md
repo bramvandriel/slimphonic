@@ -4861,3 +4861,8 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   copies chosen by poly pressure), loads in the background, and a lost `.sfz` is looked for.
 - **Not built (nobody asked):** reverse, mute and solo per pad, an output per pad, the file's
   own SFZ knobs on the panel.
+
+## Measuring tools removed (2027-01-01)
+
+The cause log's report, the Online libraries' page benchmark and the drag-and-drop debug state
+machine are removed on Bram's word; the last version is in commit `3a2e333f`.

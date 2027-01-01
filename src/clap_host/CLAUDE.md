@@ -105,7 +105,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
   pointer or, over the bar or a plugin without XDND, takes the `text/uri-list` itself
   (`take_dropped_files`, merged by the wrapper into the files an egui drop brings). `hide()` and
   `Drop` clear the proxy; any X error or odd reply clears it and keeps it off for that window;
-  `SLIMPHONIC_XDND_RELAY=0` never sets it; `SLIMPHONIC_GUI_DEBUG=1` logs every step (`xdnd:`
+  `SLIMPHONIC_XDND_RELAY=0` never sets it; `SLIMPHONIC_GUI_DEBUG=1` prints the relay's messages (`xdnd:`
   lines). `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
   `#[ignore]`d `native_gui_live_docks_and_stays_visible` test checks it all with Vital on the
   real display — see that module's doc comment; an open GUI gets a
