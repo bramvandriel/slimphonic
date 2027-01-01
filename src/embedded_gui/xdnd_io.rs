@@ -423,8 +423,14 @@ impl XdndIo {
             Incoming::Status(s) => self.repeated(atoms.status, s.target),
             _ => false,
         };
-        if !quiet {
-            gui_debug!("xdnd: got {incoming:x?}");
+        // Dropped paths and selection bytes stay out: stderr is copied into the app's log file.
+        match &incoming {
+            _ if quiet => {}
+            Incoming::Offer { point, .. } => gui_debug!("xdnd: got Offer of 1 path at {point:?}"),
+            Incoming::Selection(Selection::Bytes(b)) => {
+                gui_debug!("xdnd: got Selection of {} bytes", b.len())
+            }
+            _ => gui_debug!("xdnd: got {incoming:x?}"),
         }
         match self.routed.as_mut() {
             Some((_, relay)) => relay.handle(incoming, self.started.elapsed()),
@@ -457,8 +463,14 @@ impl XdndIo {
             } => self.repeated(*message_type, *to),
             _ => false,
         };
-        if !quiet {
-            gui_debug!("xdnd: do {out:x?}");
+        match &out {
+            _ if quiet => {}
+            Outgoing::DeliverPaths(p) => gui_debug!("xdnd: do DeliverPaths, {}", p.len()),
+            Outgoing::AnswerSelection { request, bytes } => gui_debug!(
+                "xdnd: do AnswerSelection {request:x?} of {:?} bytes",
+                bytes.as_ref().map(Vec::len)
+            ),
+            _ => gui_debug!("xdnd: do {out:x?}"),
         }
         match out {
             Outgoing::ClientMessage {
