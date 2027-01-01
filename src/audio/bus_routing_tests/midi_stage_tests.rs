@@ -1586,7 +1586,7 @@ fn a_bypassing_note_held_back_at_the_mute_never_sounds_and_its_off_alone_comes_a
 }
 
 #[test]
-fn a_bypassing_off_whose_on_the_mute_dropped_does_not_cut_the_chains_note_on_that_key() {
+fn a_bypassing_note_chased_after_a_mute_does_not_cut_the_chains_note_on_that_key() {
     let (track, notes) = tracked_track(1);
     // 62 around the chain from 240 (held back to 304, dropped by the mute in block 1); 62
     // through it from 600, which takes the first one's off (at 600, then 664) before its on.

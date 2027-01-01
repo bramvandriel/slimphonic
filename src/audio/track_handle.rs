@@ -1533,15 +1533,14 @@ impl TrackHandle {
     }
 
     /// Audio thread, for a track not rendered this block: see
-    /// `Instrument::deliver_pending_params`. A busy lock retries next
-    /// block.
-    pub(super) fn deliver_pending_params(&self) {
+    /// `Instrument::deliver_pending_params` (the chain's slots get theirs from
+    /// `EffectChain::sit_out_block`). A busy lock retries next block.
+    pub(super) fn deliver_instrument_params(&self) {
         if let Ok(mut slot) = self.instrument.try_lock_audio() {
             if let Some(instrument) = slot.as_mut() {
                 instrument.deliver_pending_params();
             }
         }
-        self.effects.deliver_pending_params();
     }
 
     /// Audio thread, the one place a block settles a track's live ring, always called while

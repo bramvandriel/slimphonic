@@ -178,6 +178,57 @@ fn sidechain_slice_reaches_the_processor_with_the_right_values() {
     );
 }
 
+/// The tap waits four frames for a late input; what it held before a gap in the blocks (a
+/// mute, a bypass) or before an export never keys the slot.
+#[test]
+fn the_sidechain_line_plays_nothing_from_before_a_gap_or_a_render() {
+    for (what, serial, render) in [("a gap", 3, false), ("a render", 2, true)] {
+        let effect = RecordingEffect {
+            last_sidechain: Mutex::new(None),
+        };
+        let chain = chain_with_sidechain_slot(Box::new(effect), 42);
+        let run = |block_serial: u64, level: f32| {
+            let transport = crate::instrument::TransportInfo {
+                block_serial,
+                ..Default::default()
+            };
+            let lateness = InputLateness {
+                frames: 4,
+                frames_since_wrap: u64::MAX,
+            };
+            chain.process(
+                &mut [0.0; 8],
+                2,
+                48_000,
+                &transport,
+                0,
+                lateness,
+                &mut Vec::new(),
+                &mut |_, scratch: &mut Vec<f32>| {
+                    scratch.clear();
+                    scratch.extend_from_slice(&[level; 8]);
+                    Some(0)
+                },
+            );
+        };
+        run(1, 0.5);
+        if render {
+            chain.clear_latency_lines();
+        }
+        run(serial, 0.0);
+        let heard = chain.snapshot()[0]
+            .processor
+            .lock_for_test()
+            .as_any_mut()
+            .downcast_mut::<RecordingEffect>()
+            .unwrap()
+            .last_sidechain
+            .lock_ignore_poison()
+            .clone();
+        assert_eq!(heard, Some(vec![0.0; 8]), "{what}");
+    }
+}
+
 #[test]
 fn no_sidechain_source_means_the_processor_sees_none() {
     let effect = RecordingEffect {

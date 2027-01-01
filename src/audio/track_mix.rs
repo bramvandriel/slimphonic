@@ -554,7 +554,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         track.instrument_skipped.store(true, Ordering::Relaxed);
         track.effects.sit_out_block();
         // Not processed, but its plugins still take pending params.
-        track.deliver_pending_params();
+        track.deliver_instrument_params();
         // A muted input's monitor is drained and dropped, not left to
         // fill: a full ring would read as lost audio, and unmuting
         // would start on stale input.

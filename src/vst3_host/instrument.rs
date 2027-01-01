@@ -505,6 +505,9 @@ impl Instrument for Vst3Instrument {
             self.pending_midi.clear();
             return;
         }
+        // Releasing alone would let the tail sound on; cycling processing drops it, as for
+        // an effect.
+        self.core.cycle_processing_here();
         // Every held note released; `queue_note` admits a release up to
         // `NOTE_BLOCK_CAPACITY + HELD_NOTE_SLOTS`, which covers them all.
         let mut held = std::mem::take(&mut self.held_notes);

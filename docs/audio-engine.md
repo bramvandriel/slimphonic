@@ -286,11 +286,13 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
 - **A track that sat out starts clean.** Muted (a solo elsewhere is the same mute) or frozen,
   its instrument is reset at its first block back (`instrument_skipped`, `reset_sounding`: the
   queued live events stay) and the clips' and Group's sounding notes are chased; muted or
-  wet-frozen, its effect chain is too, latency and sidechain lines emptied
-  (`EffectChain::sit_out_block`). The compensation and alignment lines empty themselves after any
+  wet-frozen, its effect chain is too and the latency lines emptied
+  (`EffectChain::sit_out_block`; a chain switched off empties its lines at once and resets when it
+  is switched on). The compensation, alignment and sidechain lines empty themselves after any
   block they did not run in (`StereoDelay::ran_before`). So no tail from before is heard, and a
   live key held through a mute stops sounding at the unmute (the recorder still gets its
-  release; pressing it again plays).
+  release; pressing it again plays). The one exception is a LADSPA effect: the format has no reset
+  that is safe on the audio thread, so its own tail plays on.
 - **The live ring's fate** (`track_handle::LiveFate`, `TrackHandle::consume_live`): each block settles a
   track's live ring in one call per site, always while holding the instrument lock, so the
   ring has one consumer (a missed lock leaves the keys queued for next block). `Play`: every
@@ -588,4 +590,5 @@ runs on live input again, output stays the line's for `latency` frames, then a c
 appeared or grew while the slot was dry: the input passes dry until the line holds `latency` frames, one shift of that
 size). The plugin is reset when it runs again after Bypassed or Filling (`take_reset`). A missed plugin lock plays the
 line for the block and refills after. A latency change (`store_latency`) hands the old line's newest frames and phase to
-the new one. A render (`clear_latency_lines`) and an unfreeze (`clear_lines_pending`, with `reset_pending`) clear the lines.
+the new one. A render (`clear_latency_lines`) and a track back from a mute or a wet freeze (`clear_lines_pending`,
+honoured also while the chain is off) clear the lines.

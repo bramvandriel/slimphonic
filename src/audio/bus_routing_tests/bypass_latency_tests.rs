@@ -629,19 +629,23 @@ fn a_plugin_with_a_long_memory_is_reset_when_it_comes_back() {
 
 #[test]
 fn an_unfrozen_track_does_not_replay_what_its_bypassed_line_held_before_the_freeze() {
-    let slot = latency_slot(LATENCY);
-    slot.set_bypassed(true);
-    let track = signal_track(1, ramp);
-    track.effects.edit(|slots| slots.push(slot.clone()));
-    let harness = MixHarness::new(vec![track.clone()]);
-    harness.render_frames(1500);
-    // What a frozen block does to the chain; the track's input does not reach the line meanwhile.
-    track.effects.sit_out_block();
-    let after = harness.render_frames(LATENCY as usize);
-    assert!(
-        after.iter().all(|s| s.abs() < 1e-9),
-        "audio from before the freeze came out"
-    );
+    for chain_off in [false, true] {
+        let slot = latency_slot(LATENCY);
+        slot.set_bypassed(!chain_off);
+        let track = signal_track(1, ramp);
+        track.effects.edit(|slots| slots.push(slot.clone()));
+        track.effects.set_enabled(!chain_off);
+        let harness = MixHarness::new(vec![track.clone()]);
+        harness.render_frames(1500);
+        // What a frozen or muted block does to the chain; the track's input does not reach
+        // the line meanwhile.
+        track.effects.sit_out_block();
+        let after = harness.render_frames(LATENCY as usize);
+        assert!(
+            after.iter().all(|s| s.abs() < 1e-9),
+            "audio from before came out, chain off: {chain_off}"
+        );
+    }
 }
 
 #[test]

@@ -161,7 +161,13 @@ fn reset_releases_each_held_note_on_its_channel() {
     instrument.note_on_at(60, 100, 1, 0, false);
     instrument.note_off_at(60, 0, 0, 0, false);
     block(&state, &mut instrument);
+    let stops = state.count("processor.setProcessing(0)");
     instrument.reset();
+    assert_eq!(
+        state.count("processor.setProcessing(0)"),
+        stops + 1,
+        "processing cycled: the tail is gone"
+    );
     let seen = block(&state, &mut instrument);
     let offs: Vec<(i16, i16)> = seen
         .events

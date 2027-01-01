@@ -2509,14 +2509,17 @@ impl EffectChain {
         }
     }
 
-    /// Main thread, while no stream runs (before a render): empties every slot's latency line,
-    /// so audio from before does not come out of it.
+    /// Main thread, while no stream runs (before a render): empties every slot's latency and
+    /// sidechain lines, so audio from before does not come out of them.
     pub(crate) fn clear_latency_lines(&self) {
         self.with_slots(|slots| {
             for slot in slots {
                 let dry = self.skips(slot);
                 if let Some(line) = slot.latency_line.lock_ignore_poison().as_mut() {
                     line.clear(dry);
+                }
+                if let Some(delay) = slot.sidechain_delay.lock_ignore_poison().as_mut() {
+                    delay.reset();
                 }
             }
         });
@@ -2679,6 +2682,7 @@ impl EffectChain {
                             channels,
                             slot_late,
                             source_late,
+                            transport.block_serial,
                         );
                     }
                     let sidechain = has_sidechain.then_some(sidechain_scratch.as_slice());
@@ -2771,13 +2775,18 @@ impl EffectChain {
         let Ok(slots) = self.slots.try_lock_audio() else {
             return 1;
         };
-        if self.is_enabled() && self.reset_pending.load(Ordering::Relaxed) {
-            let mut all = true;
-            let clear_lines = self.clear_lines_pending.load(Ordering::Relaxed);
+        // A plugin is reset only while the chain is on, and stays owed until then; the
+        // lines are emptied either way, as a chain switched off still plays them.
+        let reset = self.is_enabled() && self.reset_pending.load(Ordering::Relaxed);
+        let clear_lines = self.clear_lines_pending.load(Ordering::Relaxed);
+        if reset || clear_lines {
+            let (mut all_reset, mut all_cleared) = (true, true);
             for slot in slots.iter() {
-                match slot.processor.try_lock_audio() {
-                    Ok(mut processor) => processor.reset(),
-                    Err(_) => all = false,
+                if reset {
+                    match slot.processor.try_lock_audio() {
+                        Ok(mut processor) => processor.reset(),
+                        Err(_) => all_reset = false,
+                    }
                 }
                 if clear_lines {
                     match slot.latency_line.try_lock_ignore_poison() {
@@ -2786,17 +2795,15 @@ impl EffectChain {
                                 line.clear_at_next_block();
                             }
                         }
-                        Err(_) => all = false,
-                    }
-                    match slot.sidechain_delay.try_lock_ignore_poison() {
-                        Ok(mut delay) => delay.iter_mut().for_each(|d| d.reset()),
-                        Err(_) => all = false,
+                        Err(_) => all_cleared = false,
                     }
                 }
             }
-            if all {
-                self.clear_lines_pending.store(false, Ordering::Relaxed);
+            if reset && all_reset {
                 self.reset_pending.store(false, Ordering::Relaxed);
+            }
+            if clear_lines && all_cleared {
+                self.clear_lines_pending.store(false, Ordering::Relaxed);
             }
         }
         let ChainBlock {
@@ -2886,6 +2893,7 @@ impl EffectChain {
         channels: usize,
         slot_late: u32,
         source_late: u32,
+        serial: u64,
     ) {
         use crate::audio::stereo_delay::MAX_ALIGN_FRAMES;
         let wanted = slot_late.saturating_sub(source_late) as usize;
@@ -2895,6 +2903,10 @@ impl EffectChain {
         }
         if let Ok(mut delay) = slot.sidechain_delay.try_lock_ignore_poison() {
             if let Some(delay) = delay.as_mut() {
+                // After any block the slot did not run in (muted, bypassed, the chain off).
+                if !delay.ran_before(serial) {
+                    delay.reset();
+                }
                 delay.process(scratch, channels, wanted);
             }
         }
