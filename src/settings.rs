@@ -18,11 +18,10 @@ use crate::audio_backend::BackendId;
 use crate::platform::os::Os;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
 struct SettingsFile {
-    #[serde(default)]
     sample_libraries: Vec<SampleLibraryData>,
     /// The Online libraries the user switched off or added (Settings tab of their window).
-    #[serde(default)]
     online_libraries: crate::online_libraries::recipe::OnlineLibrarySettings,
     /// One entry per user-added preset library, across every plugin —
     /// each tagged with which plugin it's for (a preset library is
@@ -30,171 +29,123 @@ struct SettingsFile {
     /// bundled factory library for a plugin is *not* stored here at
     /// all; it's a compile-time-known path (`presets::factory_preset_
     /// dir`), never a user-editable "Add Library" entry.
-    #[serde(default)]
     preset_libraries: Vec<PresetLibraryData>,
     /// Remembered so the Save dialog's Author field doesn't need
     /// retyping every time; `None` until the user saves a preset at
     /// least once.
-    #[serde(default)]
     default_preset_author: Option<String>,
     /// The name others see in a shared song (Settings > Collaboration); `None` until changed.
-    #[serde(default)]
     person_name: Option<String>,
     /// Every MIDI input device seen, with its enabled flag (`midi::devices`).
-    #[serde(default)]
     midi_devices: Vec<MidiDeviceSetting>,
     /// The MIDI dialog's Play helpers (`app_state::PlayHelpers`): Grid assist on/off and the
     /// record Strength, 0..=1; missing means off and 1. Latch is never saved.
-    #[serde(default)]
     play_grid_assist: Option<bool>,
-    #[serde(default)]
     play_strength: Option<f32>,
     /// The piano roll's Quantize settings (`grid_assist::QuantizeSettings`); absent means the
     /// default.
-    #[serde(default)]
     quantize: Option<crate::grid_assist::QuantizeSettings>,
     /// What a new project does with its samples (`project::SamplesChoice`); absent means leave
     /// them where they are.
-    #[serde(default)]
     samples_choice: Option<crate::project::SamplesChoice>,
     /// The folder the Drum Kit's "Export kit..." last wrote into; absent means home.
-    #[serde(default)]
     drumkit_export_folder: Option<PathBuf>,
     /// The folder that holds the project last saved (never the project's own folder); Open and
     /// Save As start there. Absent means the user's home (Documents on Windows).
-    #[serde(default)]
     project_folder: Option<PathBuf>,
     /// This installation's id on each computer the settings folder lives on (`machine_stamp`,
     /// "" when unreadable), made at the first lock: it names the lock file in a song
     /// (`collab/locks.rs`), and two computers must not share one.
-    #[serde(default)]
     collaborator_ids: std::collections::BTreeMap<String, u64>,
     /// The control scheme (`controls.rs`); absent means the default.
-    #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
     /// Shortcut overrides by action id (`actions::ROWS`), kept as written and checked entry by
     /// entry at load (`actions::Keymap::new`); the app never rewrites them.
-    #[serde(default)]
     shortcuts: Option<std::collections::BTreeMap<String, serde_json::Value>>,
     /// External sync (`midi_sync::SyncMode::id`) and each clock mode's
     /// port, from the BPM field's right-click menu.
-    #[serde(default)]
     midi_sync_mode: Option<String>,
-    #[serde(default)]
     midi_clock_follow_port: Option<String>,
-    #[serde(default)]
     midi_clock_send_port: Option<String>,
     /// Each clock mode's offset in milliseconds (`midi_sync::OFFSET_RANGE_MS`); clamped on load.
-    #[serde(default)]
     midi_clock_send_offset_ms: Option<f32>,
-    #[serde(default)]
     midi_clock_follow_offset_ms: Option<f32>,
     /// Ableton Link is on (remembered across restarts, like the sync mode).
-    #[serde(default)]
     link_enabled: Option<bool>,
     link_start_stop_sync: Option<bool>,
     /// Project folders opened or saved, most recent first, capped at
     /// `RECENT_PROJECTS_MAX`; display order comes from each song's
     /// mtime.
-    #[serde(default)]
     recent_projects: Vec<String>,
     /// The computer keyboard's octave and spelling, this machine's half of the layout
     /// (`plans/20260923.ComputerKeyboardAsMidi.md`); the root and scale are the project's
     /// key.
     /// The octave the Z row starts in; missing means 4.
-    #[serde(default)]
     keyboard_low_octave: Option<u8>,
     /// "by_key" spells notes by the keyboard's root and scale; missing means plain names.
-    #[serde(default)]
     keyboard_note_spelling: Option<String>,
     /// Per capture device (its source id): how much later than its
     /// reported latency its audio really arrives, in microseconds, so its
     /// takes land on the grid (`take_timing::device_delta`). Default 0;
     /// no UI yet (set by hand, later by a loopback measurement).
-    #[serde(default)]
     input_record_offsets_us: std::collections::BTreeMap<String, i64>,
     /// The track layout's sizes; written out with the defaults when
     /// missing, so they can be edited by hand (no UI).
-    #[serde(default)]
     track_layout: Option<TrackLayoutConfig>,
     /// Settings > UI scale, percent (`ui_scale::STEPS`); absent means 100.
-    #[serde(default)]
     ui_scale: Option<u16>,
     /// What the web catalogue installed, so an uninstall removes exactly those files.
-    #[serde(default)]
     web_installed: Vec<Record>,
     /// The vendor licence the user accepted per free closed-source catalogue entry
     /// (`catalog_id` to the licence URL read); a changed URL asks again.
-    #[serde(default)]
     accepted_licences: std::collections::BTreeMap<String, String>,
     /// Plugins the user hid from the Browser's lists (`PluginKey` strings).
-    #[serde(default)]
     hidden_plugins: Vec<String>,
     /// Plugins the Editor's catalogue list hides that the user brought back.
-    #[serde(default)]
     unhidden_plugins: Vec<String>,
     /// The user's own category per plugin (`PluginKey` string to `PluginCategory` id).
-    #[serde(default)]
     plugin_categories: std::collections::BTreeMap<String, String>,
     /// The user's own Effects-tab group per effect (`PluginKey` string to `EffectGroup` id).
-    #[serde(default)]
     plugin_effect_categories: std::collections::BTreeMap<String, String>,
     /// The user's native-GUI scale per plugin (`PluginKey` string to percent); a plugin
     /// without a row follows the display scale.
-    #[serde(default)]
     plugin_gui_scales: std::collections::BTreeMap<String, u16>,
     /// Plugins whose wrapper hands letters, digits and Space to the plugin's own GUI
     /// (`PluginKey` strings); every other plugin's go to the DAW.
-    #[serde(default)]
     plugin_keys_to_plugin: Vec<String>,
     /// Plugins whose wrapper's "May be put to sleep when silent" is off (`PluginKey`
     /// strings); every other plugin may sleep.
-    #[serde(default)]
     plugin_never_sleep: Vec<String>,
     /// Plugins whose wrapper's "Keep on one core" the user checked (`PluginKey` strings):
     /// every instance renders on the audio callback's own thread.
-    #[serde(default)]
     plugin_keep_on_one_core: Vec<String>,
     /// Plugins the user runs in a child process of their own (`PluginKey` strings), so a crash
     /// in one takes down only that child (`plugin_sandbox::hosting_for`).
-    #[serde(default)]
     plugin_sandboxed: Vec<String>,
     /// The Slicer's method and knobs as the user last set them in any Sampler; a new Sampler
     /// starts from them (never its Mode or points). Missing means the plugin's defaults.
-    #[serde(default)]
     sampler_slicing: Option<SlicingSetting>,
     /// The Audio popup's Threads choice (`Threads::id`); missing means Off.
-    #[serde(default)]
     threads: Option<String>,
     /// The Audio popup's Backend choice (`BackendSetting::id`); missing means Auto.
-    #[serde(default)]
     backend: Option<String>,
     /// The low-latency driver the user picked, by its installed name; missing means none.
-    #[serde(default)]
     audio_driver: Option<String>,
     /// Each driver's buffer size in frames; a driver without one runs at its preferred size.
-    #[serde(default)]
     audio_driver_buffers: std::collections::BTreeMap<String, u32>,
     /// The Samples tab's Preview gain in dB; missing means the default.
-    #[serde(default)]
     preview_gain_db: Option<f32>,
     /// The Export dialog's remembered choices.
-    #[serde(default)]
     export: ExportSettings,
     /// Each input source's gain in dB relative to its neutral point, keyed by the source's
     /// description (the text every audio backend shares), re-applied at every connect.
-    #[serde(default)]
     input_gains: std::collections::BTreeMap<String, f32>,
     /// The Manage plugins dialog's star toggle (editor's picks only); missing means on.
-    #[serde(default)]
     plugin_picks_only: Option<bool>,
     /// The welcome screen at start; missing means on.
-    #[serde(default)]
     show_welcome: Option<bool>,
     /// The webcam and microphone picked in the Tutorial mode dialog; the mode is never saved.
-    #[serde(default)]
     tutorial_camera: Option<crate::platform::camera::CameraInfo>,
-    #[serde(default)]
     tutorial_mic: Option<crate::app_state::MicChoice>,
 }
 
