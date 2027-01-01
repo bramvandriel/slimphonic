@@ -267,10 +267,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// The ranked hits as one flat list in the shared ScrollArea. Every hit joins the keyboard
-    /// `order`, but only the rows in view are laid out (a `show_rows` by hand: this list shares
-    /// its ScrollArea with the other libraries, so it cannot own one). Row 0 is measured for the
-    /// height; the rows above and below the viewport become one gap each.
+    /// The ranked hits as one flat list; every hit joins the keyboard `order`.
     fn draw_search_hits(
         &mut self,
         ui: &mut egui::Ui,
@@ -282,39 +279,9 @@ impl SlimphonicApp {
             hits.iter()
                 .map(|hit| NavRow::new(hit.path.clone(), 0, None)),
         );
-        let Some(first) = hits.first() else { return };
-        let top = ui.cursor().top();
-        let text = &first.display;
-        self.draw_sample_file_row(ui, &first.path, 0.0, text, text, None, false);
-        let row_height = (ui.cursor().top() - top).max(1.0);
-        let gap = |ui: &mut egui::Ui, rows: usize| {
-            if rows > 0 {
-                ui.add_space(rows as f32 * row_height - ui.spacing().item_spacing.y);
-            }
-        };
-        let clip = ui.clip_rect();
-        let end =
-            (((clip.bottom() - top) / row_height).ceil().max(1.0) as usize + 1).min(hits.len());
-        let start = (((clip.top() - top) / row_height).floor().max(1.0) as usize).min(end);
-        gap(ui, start - 1);
-        for hit in &hits[start..end] {
+        for hit in hits {
             let text = &hit.display;
-            self.draw_sample_file_row(ui, &hit.path, 0.0, text, text, None, false);
-        }
-        gap(ui, hits.len() - end.max(start));
-        if scroll_to_selection {
-            // The selected row may be unlaid: scroll by its place in the list.
-            let selected = self.browser_selection.sample.as_deref();
-            if let Some(index) = hits
-                .iter()
-                .position(|hit| Some(hit.path.as_path()) == selected)
-            {
-                let min = egui::pos2(ui.min_rect().left(), top + index as f32 * row_height);
-                ui.scroll_to_rect(
-                    egui::Rect::from_min_size(min, egui::vec2(ui.available_width(), row_height)),
-                    None,
-                );
-            }
+            self.draw_sample_file_row(ui, &hit.path, 0.0, text, text, None, scroll_to_selection);
         }
     }
 
@@ -566,6 +533,18 @@ impl SlimphonicApp {
         open: Option<bool>,
         scroll_to_selection: bool,
     ) -> bool {
+        // Out of view a row only takes its space, so a list costs what is seen.
+        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+        if scroll_to_selection && self.browser_selection.sample.as_deref() == Some(wav) {
+            // Keyboard Up/Down pulls the new selection into view, only if it isn't already.
+            ui.scroll_to_rect(rect, None);
+        }
+        let renamed = self.renames.sample_rename.target().map(PathBuf::as_path) == Some(wav);
+        if !renamed && !ui.is_rect_visible(rect) {
+            ui.allocate_space(size);
+            return false;
+        }
         let mut fold = false;
         ui.horizontal(|ui| {
             ui.add_space(indent);
@@ -628,13 +607,6 @@ impl SlimphonicApp {
                 })
                 .inner
             });
-            if is_selected {
-                // Keyboard Up/Down pulls the new selection into view, only
-                // if it isn't already; see `draw_sample_tree_node`.
-                if scroll_to_selection {
-                    response.scroll_to_me(None);
-                }
-            }
             if row_drag_started(&response) {
                 self.dragging = Some(if sound_font {
                     DragPayload::SoundFont(wav.to_path_buf())

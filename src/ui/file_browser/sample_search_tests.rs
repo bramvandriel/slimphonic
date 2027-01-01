@@ -206,21 +206,29 @@ fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     assert_eq!(files.len(), 1, "the looped folder is walked once");
 }
 
-/// A hit list costs what is in view, not what matched (Samples search, review U2).
+/// A file list costs what is in view, not what matched or what the folder holds.
 #[test]
-fn a_search_with_twenty_thousand_hits_lays_out_only_the_visible_rows() {
+fn twenty_thousand_hits_or_files_lay_out_only_the_visible_rows() {
     let rig = Rig::new("many_hits");
     for i in 0..20_000 {
         std::fs::File::create(rig.0.join(format!("kick_{i:05}.wav"))).unwrap();
     }
     let ctx = crate::fonts::context();
     let mut app = app_with_library(&rig, &ctx);
-    let texts = search_for(&mut app, &ctx, "kick");
-    let drawn = texts.iter().filter(|(t, _)| t.contains("kick_")).count();
-    assert!(
-        (10..100).contains(&drawn),
-        "only the rows in a 700 px window are laid out, got {drawn}"
-    );
+    // A label out of view paints nothing but is still laid out: count the laid-out texts.
+    let laid_out = |what: &str, texts: Vec<(String, egui::Rect)>| {
+        assert!(lists(&texts, "kick_00000"), "{what}: {texts:?}");
+        let galleys = ctx.fonts(|fonts| fonts.num_galleys_in_cache());
+        assert!(
+            galleys < 500,
+            "only the rows in view, got {galleys} ({what})"
+        );
+    };
+    laid_out("search", search_for(&mut app, &ctx, "kick"));
+    app.browser_filters.get_mut(LeftTab::Samples).clear();
+    app.browser_filters.settle_samples(&ctx, 0.0, true);
+    frame(&mut app, &ctx, Vec::new());
+    laid_out("folder", frame(&mut app, &ctx, Vec::new()));
 }
 
 /// The keyboard order holds every hit, laid out or not, and the view follows the selection.
