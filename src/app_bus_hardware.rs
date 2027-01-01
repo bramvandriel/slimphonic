@@ -1681,9 +1681,7 @@ impl SlimphonicApp {
     /// the takes instead of the live input, so the Bus drains the input it would mix, adds no
     /// return latency and silences the Output Bus it returns from (`publish_returns`).
     fn on_take_track_mute_changed(&mut self, bus_id: u64) {
-        let drains = self
-            .take_track_idx(bus_id)
-            .is_some_and(|take| !self.tracks[take].muted);
+        let drains = self.plays_takes(bus_id);
         if let Some(bus) = self.tracks.iter().find(|t| t.id == bus_id) {
             bus.track.set_drain_monitor(drains);
         }

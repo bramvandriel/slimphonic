@@ -2267,6 +2267,9 @@ fn recording_silences_the_take_track_without_touching_its_mute() {
     assert!(!rig.track(take).muted, "the user's Mute is not touched");
     rig.advance(2);
     assert!(rig.track(take).effective_muted(), "and kept so");
+    // The input's monitor fills again after the drain.
+    rig.advance(6);
+    assert!(rig.output_peak() > 0.0, "and the Bus passes the live input");
     rig.stop();
     let _ = rig.take(take);
     rig.app.push_mutes_to_engine();
