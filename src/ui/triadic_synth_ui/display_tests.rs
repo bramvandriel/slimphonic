@@ -717,11 +717,11 @@ fn the_left_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
     }
 }
 
-/// The four shape pills are one width and fill the pane's content width; below them Free, Sync
-/// and Retrig stack at one width, each on the line of its row's label (rate, phase, jitter) and
-/// knob, the knobs flush right on the pane's content edge.
+/// The four shape pills are one width and fill the pane's content width; below them one line:
+/// Sync and Retrig at one width from the left, then "rate" and its knob, flush right on the
+/// pane's content edge.
 #[test]
-fn the_shape_pills_fill_the_pane_and_the_clock_block_is_three_rows_of_two() {
+fn the_shape_pills_fill_the_pane_and_the_clock_row_is_one_line() {
     let mut h = Harness::new();
     h.frame(vec![]);
     let out = h.frame(vec![]);
@@ -733,36 +733,24 @@ fn the_shape_pills_fill_the_pane_and_the_clock_block_is_three_rows_of_two() {
         .iter()
         .all(|r| (r.width() - shapes[0].width()).abs() < 0.01));
     let content = shapes[3].right();
-    let buttons = ["Free", "Sync", "Retrig"];
-    let faces = buttons.map(face);
-    assert!(faces
-        .iter()
-        .all(|r| (r.width() - faces[0].width()).abs() < 0.01));
+    let [sync, retrig] = ["Sync", "Retrig"].map(face);
+    assert!((sync.width() - retrig.width()).abs() < 0.01);
+    assert!((sync.left() - shapes[0].left()).abs() < 0.5, "flush left");
+    assert!(sync.right() < retrig.left(), "{sync:?} before {retrig:?}");
+    let label = at("rate");
+    let knob = knob_on_line(&d, label, 0);
+    let middle = (retrig.right() + knob.left()) / 2.0;
     assert!(
-        (faces[0].left() - shapes[0].left()).abs() < 0.5,
-        "flush left"
+        (label.center().x - middle).abs() <= 1.0,
+        "{label:?} centred between {retrig:?} and {knob:?}"
     );
-    for (button, label) in buttons.iter().zip(["rate", "phase", "jitter"]) {
-        let (button_face, label) = (face(button), at(label));
-        let button = at(button);
-        let knob = knob_on_line(&d, label, 0);
-        let middle = (button_face.right() + knob.left()) / 2.0;
-        assert!(
-            (label.center().x - middle).abs() <= 1.0,
-            "{label:?} centred between {button_face:?} and {knob:?}"
-        );
-        let line = button.center().y;
-        assert!(
-            (label.center().y - line).abs() <= 0.5,
-            "{label:?} on {button:?}"
-        );
-        // The knob's drawn face sits a pixel under its allocation's middle in every row.
-        assert!(
-            (knob.center().y - line).abs() <= 1.0,
-            "{knob:?} on {button:?}"
-        );
-        assert!((knob.right() - content).abs() <= 1.0, "knob at the edge");
-    }
+    assert!(label.left() > retrig.right() && label.right() < knob.left());
+    let line = at("Retrig").center().y;
+    assert!((at("Sync").center().y - line).abs() <= 0.5, "one line");
+    assert!((label.center().y - line).abs() <= 0.5, "{label:?}");
+    // The knob's drawn face sits a pixel under its allocation's middle.
+    assert!((knob.center().y - line).abs() <= 1.0, "{knob:?}");
+    assert!((knob.right() - content).abs() <= 1.0, "knob at the edge");
 }
 
 /// The Voice Mode pill reads Legato in the off look (0), Legato lit (2) and Mono bright (1) in

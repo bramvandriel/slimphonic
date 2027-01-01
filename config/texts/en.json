@@ -796,11 +796,8 @@
         "row": "Where the LFO goes on this oscillator"
       },
       "depth": "Depth: right raises the target from its setting, left lowers it",
-      "free": "The rate in Hz, whatever the song's tempo",
-      "sync": "The rate a note division of the song tempo",
-      "retrig": "On: each note starts the LFO from its beginning. Off: every note joins one running LFO",
-      "phase": "Phase: where in its cycle the LFO starts, up to half a cycle either way",
-      "jitter": "Jitter: gives each voice its own LFO, so a chord's notes move apart."
+      "sync": "On: the rate is a note length of the song's tempo. Off: a number of Hz",
+      "retrig": "On: each note starts the LFO from its beginning. Off: every note joins one running LFO"
     }
   },
   "piano": {

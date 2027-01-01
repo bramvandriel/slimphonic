@@ -2,7 +2,7 @@
 //! buffer size, replayed after a reset, a zero depth bit-identical to no
 //! row, and each destination heard, moved up from its setting by a
 //! positive depth and down by a negative one; the Filter LFO untouched by
-//! the rows' start and Phase.
+//! the rows' start.
 
 use super::plugin_tests::{new_synth, param};
 use super::*;
@@ -260,23 +260,21 @@ fn a_level_row_raises_a_silent_oscillator() {
     assert!(render(-100.0).iter().all(|&v| v == 0.0));
 }
 
-/// A negative depth is not the Phase knob at 50 %: from Level 0.5 the
-/// negative row only ever plays under the setting and the positive one,
-/// read half a cycle on, only over it.
+/// From Level 0.5 a negative row only ever plays under the setting and a
+/// positive one only over it.
 #[test]
-fn a_negative_depth_is_not_the_lfo_half_a_cycle_on() {
-    let render = |depth: f64, phase: f64| {
+fn a_negative_depth_plays_under_the_setting_and_a_positive_one_over_it() {
+    let render = |depth: f64| {
         let mut patch = one_row(OscTarget::Level, depth, true);
         patch.insert(0, param(osc_level(0), 0.5));
-        patch.insert(0, param(PARAM_OSC_LFO_PHASE, phase));
         let (l, _) = new_synth().render(&patch, 48_000, 256);
         window_rms(&l[9600..])
     };
     // The setting's own windows wobble a little (10 ms is not a whole
     // number of periods): compare against its lowest and highest.
-    let (set_lo, setting) = span_of(&render(0.0, 0.0));
-    let (down_lo, down_hi) = span_of(&render(-100.0, 0.0));
-    let (up_lo, up_hi) = span_of(&render(100.0, 50.0));
+    let (set_lo, setting) = span_of(&render(0.0));
+    let (down_lo, down_hi) = span_of(&render(-100.0));
+    let (up_lo, up_hi) = span_of(&render(100.0));
     assert!(
         down_hi <= setting * 1.001 && down_lo < 0.5 * setting,
         "down {down_lo:.4}..{down_hi:.4} from {setting:.4}"
@@ -449,26 +447,6 @@ fn a_stopped_song_runs_the_synced_lfo_at_the_division_s_rate() {
     assert!(difference_db(&free, &synced) < -80.0);
 }
 
-/// Phase +50 % reads the LFO half a cycle on: a Level row's tremolo
-/// runs opposite to the one at 0 (where one is loud the other is quiet).
-#[test]
-fn the_phase_knob_moves_the_lfo_half_a_cycle() {
-    let render = |phase: f64| {
-        let mut patch = one_row(OscTarget::Level, -100.0, true);
-        patch.insert(0, param(PARAM_OSC_LFO_PHASE, phase));
-        let (l, _) = new_synth().render(&patch, 48_000, 256);
-        window_rms(&l[4800..])
-    };
-    let (a, b) = (render(0.0), render(50.0));
-    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
-    let (ma, mb) = (mean(&a), mean(&b));
-    let covariance: f64 = a.iter().zip(&b).map(|(x, y)| (x - ma) * (y - mb)).sum();
-    assert!(
-        covariance < 0.0,
-        "the two tremolos move together: {covariance}"
-    );
-}
-
 /// The Division param indexes `LFO_DIVISIONS`: 1/4 is one beat, the
 /// default, and out-of-range values clamp to the ends.
 #[test]
@@ -487,12 +465,10 @@ fn the_division_param_indexes_the_division_table() {
 }
 
 /// The Filter LFO alone (vibrato, a low-pass swept, tremolo) over a held
-/// A3, with the LFO -> Osc's Shape and Phase at `shape` and `phase` but no
-/// row heard.
-fn filter_lfo_only(shape: f64, phase: f64) -> StereoBlock {
+/// A3, with the LFO -> Osc's Shape at `shape` but no row heard.
+fn filter_lfo_only(shape: f64) -> StereoBlock {
     let patch = vec![
         param(PARAM_OSC_LFO_SHAPE, shape),
-        param(PARAM_OSC_LFO_PHASE, phase),
         param(PARAM_FILTER_TYPE, 1.0),
         param(PARAM_FILTER_CUTOFF, 1200.0),
         param(PARAM_LFO_RATE, 5.0),
@@ -504,15 +480,12 @@ fn filter_lfo_only(shape: f64, phase: f64) -> StereoBlock {
     new_synth().render(&patch, 24_000, 256)
 }
 
-/// The LFO -> Osc's start and Phase are its own: the Filter LFO renders
-/// bit for bit the same whatever they are.
+/// The LFO -> Osc's start is its own: the Filter LFO renders bit for bit
+/// the same whatever its Shape.
 #[test]
-fn the_filter_lfo_ignores_the_osc_lfo_s_start_and_phase() {
-    let reference = filter_lfo_only(0.0, 0.0);
-    for (shape, phase) in [(1.0, 0.0), (2.0, 30.0), (3.0, -50.0)] {
-        assert!(
-            filter_lfo_only(shape, phase) == reference,
-            "shape {shape}, phase {phase}"
-        );
+fn the_filter_lfo_ignores_the_osc_lfo_s_start() {
+    let reference = filter_lfo_only(0.0);
+    for shape in [1.0, 2.0, 3.0] {
+        assert!(filter_lfo_only(shape) == reference, "shape {shape}");
     }
 }

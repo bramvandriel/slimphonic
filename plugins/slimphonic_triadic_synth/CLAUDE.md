@@ -159,15 +159,14 @@ Preset management"). The design, from its record (plan A and later):
   One rule for every target (2026-11-14, Bram; `OscTarget::applied`): the
   LFO is read as 0..1 (`lfo::unipolar`) from the wave's bottom
   (2026-11-14, Bram: "start at the setting"; `LfoShape::osc_row_start`,
-  added to the Phase knob where the rows read the cursor: Sine and
+  where the rows read the cursor: Sine and
   Triangle from their trough, Saw from the foot of its ramp, Square low
   for the first half cycle, the noise shapes as they are), so a Retrig row
   begins at its setting and a Saw is a clean ramp away from it (a negative
   depth plays the falling ramp), and the target
   moves to `clamp(base + d · u · span)`, `base` its own setting
   (`OscLfoSettings::base`, read from the knob `OscTarget::knob` names), so
-  a positive depth only raises it and a negative one only lowers it; the
-  sign is no longer the Phase knob at 50 %. Level, Mod amount, Chaos,
+  a positive depth only raises it and a negative one only lowers it. Level, Mod amount, Chaos,
   Detune and Width span their knob's whole range (`OscTarget::reach`, from
   `PARAM_SPECS`) and act as that knob turned: the row is an offset added
   to the Level (times the waveform's balance gain) or to the Amount
@@ -233,11 +232,10 @@ Preset management"). The design, from its record (plan A and later):
   cycle pill reading Legato (off look, Poly), Legato (lit) and Mono (bright), values 0, 2, 1, with the unlabelled Glide knob
   right-aligned on its row, then the "bend in" and "bend out" rows of the pitch time and
   semitone knobs), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
-  equal pills filling the width; Free / Sync / Retrig stacked beside the rows
-  rate (the labels centred between the button and the knob; Hz or the division through `widgets::rate_control`, no value line,
-  `DIVISION_LABELS` mirroring the plugin), phase ("Osc LFO Phase", -50..50 % of
-  a cycle from the shape's start, so ±50 % starts at the far end,
-  `OscLfoSettings::phase`) and jitter, their knobs flush right; a plain "Targets"
+  equal pills filling the width; one line with the Sync pill (lit: a note length, off: Hz),
+  the Retrig pill, then "rate" (the label centred between Retrig and the knob; Hz or the division
+  through `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the plugin) with its
+  knob flush right ("Osc LFO Jitter" is on the Generic tab only); a plain "Targets"
   label: Osc 1-3, each its name, a target
   dropdown (its label lit in the accent while the row does something,
   `DropdownOpts::lit`) and a signed depth knob at the right (right raises

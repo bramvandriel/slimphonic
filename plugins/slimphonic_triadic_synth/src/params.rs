@@ -117,17 +117,15 @@ pub(crate) const PARAM_OSC_LFO_DIVISION: usize = 71;
 /// Filter Chaos (0..1): the filter's analog imperfections
 /// (`filter_chaos.rs`), 0 the clean filter.
 pub(crate) const PARAM_FILTER_CHAOS: usize = 72;
-/// The LFO -> Osc's phase offset, -50..50 % of a cycle.
-pub(crate) const PARAM_OSC_LFO_PHASE: usize = 73;
 /// The Pitch module: a note's pitch starts `Start Semitones` off the note and lands on it
 /// over `Start Time`; from the note-off it moves `End Semitones` away over `End Time`.
-pub(crate) const PARAM_PITCH_START_TIME: usize = 74;
-pub(crate) const PARAM_PITCH_START_SEMITONES: usize = 75;
-pub(crate) const PARAM_PITCH_END_TIME: usize = 76;
-pub(crate) const PARAM_PITCH_END_SEMITONES: usize = 77;
+pub(crate) const PARAM_PITCH_START_TIME: usize = 73;
+pub(crate) const PARAM_PITCH_START_SEMITONES: usize = 74;
+pub(crate) const PARAM_PITCH_END_TIME: usize = 75;
+pub(crate) const PARAM_PITCH_END_SEMITONES: usize = 76;
 /// Drive, 0..100 %: a per-voice soft clip between the oscillators and the filter.
-pub(crate) const PARAM_DRIVE: usize = 78;
-pub(crate) const PARAM_COUNT: usize = 79;
+pub(crate) const PARAM_DRIVE: usize = 77;
+pub(crate) const PARAM_COUNT: usize = 78;
 
 /// The LFO -> Osc's Sync divisions: (label, beats per LFO cycle), long to
 /// short, straight, dotted and triplet. The panel's division control lists
@@ -462,7 +460,6 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         DEFAULT_LFO_DIVISION,
     ),
     ParamSpec::in_module("Filter", "Filter Chaos", 0.0, 1.0, 0.0),
-    ParamSpec::in_module("LFO→Osc", "Osc LFO Phase", -50.0, 50.0, 0.0),
     ParamSpec::in_module("Pitch", "Pitch Start Time", 0.0, MAX_STAGE_MS, 30.0),
     ParamSpec::in_module("Pitch", "Pitch Start Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::in_module("Pitch", "Pitch End Time", 0.0, MAX_STAGE_MS, 200.0),

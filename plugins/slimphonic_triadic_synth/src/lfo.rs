@@ -71,9 +71,9 @@ impl LfoShape {
         Self::OSC_ROW[(value.round().max(0.0) as usize).min(Self::OSC_ROW.len() - 1)]
     }
 
-    /// How far into its cycle an LFO -> Osc row reads this shape at its
-    /// phase 0, so that it starts at the wave's bottom ([`unipolar`] 0, the
-    /// target at its setting) and rises: Sine and Triangle from their
+    /// How far into its cycle an LFO -> Osc row reads this shape, so that
+    /// it starts at the wave's bottom ([`unipolar`] 0, the target at its
+    /// setting) and rises: Sine and Triangle from their
     /// trough, Saw from the foot of its ramp, Square in its low half. The
     /// noise shapes have no start to move to.
     pub(crate) fn osc_row_start(self) -> f64 {
@@ -283,9 +283,6 @@ pub(crate) struct OscLfoSettings {
     /// with the mod wheel's share; 0 for Fine), which the row moves
     /// from.
     pub(crate) base: [f64; NUM_OSC],
-    /// Where in its cycle the LFO is read, in cycles (-0.5..0.5) from the
-    /// shape's start ([`LfoShape::osc_row_start`]).
-    pub(crate) phase: f64,
     /// Sync while the song plays: the song clock the LFO follows.
     pub(crate) sync: Option<SyncClock>,
     /// 0..1: how far each voice's rows run apart (see [`VoiceLfo`]).
@@ -533,9 +530,8 @@ impl VoiceLfo {
                 (set.step * grid, cursor)
             }
         };
-        // Read from the shape's start, so a row begins at its setting, and
-        // the Phase knob that much earlier or later.
-        let offset = set.shape.osc_row_start() + set.phase;
+        // Read from the shape's start, so a row begins at its setting.
+        let offset = set.shape.osc_row_start();
         let cursor = if offset != 0.0 {
             cursor.shifted(offset)
         } else {
@@ -851,7 +847,6 @@ mod tests {
             target: [target; NUM_OSC],
             depth: [depth; NUM_OSC],
             base: [0.0; NUM_OSC],
-            phase: 0.0,
             sync: None,
             jitter: 0.0,
             wobble_step: 0.0,
@@ -878,11 +873,10 @@ mod tests {
 
     /// A Level row's offsets over `frames` from note-on (Retrig, from Level
     /// 1 at `depth` on `shape`, 3 Hz at 48 kHz: a cycle in 16 000 frames).
-    fn level_row(shape: LfoShape, depth: f64, phase: f64, frames: usize) -> Vec<f64> {
+    fn level_row(shape: LfoShape, depth: f64, frames: usize) -> Vec<f64> {
         let mut set = settings(true, OscTarget::Level, depth);
         set.shape = shape;
         set.base = [1.0; NUM_OSC];
-        set.phase = phase;
         let mut lfo = VoiceLfo::start(1, 0);
         (0..frames)
             .map(|f| {
@@ -897,7 +891,7 @@ mod tests {
     /// jumps back to it at the cycle's end and falls again.
     #[test]
     fn a_negative_depth_on_a_saw_falls_from_the_setting() {
-        let offsets = level_row(LfoShape::Saw, -1.0, 0.0, 32_000);
+        let offsets = level_row(LfoShape::Saw, -1.0, 32_000);
         assert!(offsets.iter().all(|&x| x <= 0.0), "never above the setting");
         // The note's first frame is 1/64 of the way to the first grid point.
         assert!(offsets[0] > -1e-4, "starts at the setting: {}", offsets[0]);
@@ -928,7 +922,7 @@ mod tests {
             LfoShape::Saw,
             LfoShape::Square,
         ] {
-            let offsets = level_row(shape, -1.0, 0.0, LFO_GRID as usize);
+            let offsets = level_row(shape, -1.0, LFO_GRID as usize);
             assert!(offsets[0] > -1e-3, "{shape:?}: {}", offsets[0]);
             assert!(
                 offsets.iter().all(|&x| x > -0.02),
@@ -954,17 +948,6 @@ mod tests {
         assert!(ratios[LFO_GRID as usize] - 1.0 < 1e-4);
         assert!(ratios.windows(2).all(|w| w[1] >= w[0]), "rises");
         assert!(ratios[3999] > 1.01);
-    }
-
-    /// Phase +50 % starts a sine row at its far end: the first grid point
-    /// already stands a whole depth from the setting.
-    #[test]
-    fn phase_plus_50_starts_a_sine_row_at_its_far_end() {
-        let offsets = level_row(LfoShape::Sine, -1.0, 0.5, 2 * LFO_GRID as usize);
-        let grid = LFO_GRID as usize;
-        assert!(offsets[grid] < -0.99, "{}", offsets[grid]);
-        let at_0 = level_row(LfoShape::Sine, -1.0, 0.0, 2 * grid);
-        assert!(at_0[grid] > -0.01, "{}", at_0[grid]);
     }
 
     /// Two voices' Level rows (from 0) over a second on the Free cursor at `jitter`.

@@ -319,7 +319,6 @@ impl AudioState {
                 OscTarget::ModAmount => self.wheeled_mod_amount(o),
                 t => t.knob(o).map_or(0.0, |k| p[k]),
             }),
-            phase: p[PARAM_OSC_LFO_PHASE] / 100.0,
             sync,
             jitter: p[PARAM_OSC_LFO_JITTER],
             wobble_step: JITTER_WOBBLE_HZ * LFO_GRID as f64 / sr,

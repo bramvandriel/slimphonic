@@ -2,8 +2,8 @@
 //! and as wide as the Output pane: the Pitch block (`pitch_contents`), then
 //! LFO -> Osc (Bram's layout, 2026-11-03): the heading;
 //! the shape row (TRI SAW SQR RND, four equal pills filling the width); a
-//! separator; the clock block (Free / Sync / Retrig stacked beside rate / phase / jitter
-//! rows, knobs flush right); a separator; a plain "Targets" label (no heading rule), then one row per
+//! separator; the clock row (Sync and Retrig, then "rate" and its knob flush right); a
+//! separator; a plain "Targets" label (no heading rule), then one row per
 //! oscillator: its name, the target dropdown and the depth knob, evenly
 //! apart. A level line across the gap joins each row that does something
 //! to the middle of its Osc pane ([`ropes`]), display only.
@@ -92,7 +92,7 @@ pub(super) fn left_column(
             pane_heading(ui, lfo_heading()).finish(ui, ui.max_rect().right());
             shape_row(ui, c);
             ui.separator();
-            clock_block(ui, c, salt);
+            clock_row(ui, c, salt);
             ui.separator();
             ui.label("Targets");
             for (o, heard) in heard.iter_mut().enumerate() {
@@ -165,96 +165,39 @@ fn shape_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     });
 }
 
-/// The clock block, two columns of three rows: Free, Sync and Retrig stacked at one width, each
-/// centred on the line of its row to the right: a label with its knob flush right (rate, phase,
-/// jitter).
-fn clock_block(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+/// The clock row: Sync and Retrig at one width, then "rate" with its knob flush right.
+fn clock_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    let pill = pill_width_padded(
-        ui,
-        &["Free", "Sync", "Retrig"],
-        &font,
-        2.0 * MOD_PILL_PAD,
-        0.0,
-    )
-    .ceil();
+    let pill = pill_width_padded(ui, &["Sync", "Retrig"], &font, 2.0 * MOD_PILL_PAD, 0.0).ceil();
     let row_height = KnobSize::M.px().max(ui.spacing().interact_size.y);
-    let row = |ui: &mut egui::Ui,
-               button: &mut dyn FnMut(&mut egui::Ui),
-               label: &str,
-               knob: &mut dyn FnMut(&mut egui::Ui)| {
-        ui.horizontal(|ui| {
-            let centred = egui::Layout::left_to_right(egui::Align::Center);
-            let button_right = ui
-                .allocate_ui_with_layout(egui::vec2(pill, row_height), centred, button)
-                .response
-                .rect
-                .right();
-            let size = egui::vec2(ui.available_width(), row_height);
-            let knobs = ui.allocate_ui_with_layout(
-                size,
-                egui::Layout::right_to_left(egui::Align::Center),
-                knob,
-            );
-            // The label centred between the button's right edge and the knob's left edge.
-            let knob_left = knobs.response.rect.left();
-            ui.painter().text(
-                egui::pos2(
-                    (button_right + knob_left) / 2.0,
-                    knobs.response.rect.center().y,
-                ),
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::TextStyle::Body.resolve(ui.style()),
-                ui.visuals().text_color(),
-            );
-        });
-    };
-    let sync = find(c, "Osc LFO Sync");
-    let choice = |ui: &mut egui::Ui, value: usize, label: &str, hover: &str| {
-        if let Some(sync) = sync {
-            control_choice_pill(ui, sync, value, label, pill).on_hover_text(texts::text(hover));
+    ui.horizontal(|ui| {
+        let centred = egui::Layout::left_to_right(egui::Align::Center);
+        let mut buttons_right = ui.cursor().left();
+        for (name, label, hover) in [
+            ("Osc LFO Sync", "Sync", "triadic.lfo.sync"),
+            ("Osc LFO Retrig", "Retrig", "triadic.lfo.retrig"),
+        ] {
+            let size = egui::vec2(pill, row_height);
+            let cell = ui.allocate_ui_with_layout(size, centred, |ui| {
+                if let Some(control) = find(c, name) {
+                    toggle_pill(ui, control, label, pill).on_hover_text(texts::text(hover));
+                }
+            });
+            buttons_right = cell.response.rect.right();
         }
-    };
-    row(
-        ui,
-        &mut |ui| choice(ui, 0, "Free", "triadic.lfo.free"),
-        "rate",
-        &mut |ui| rate_knob(ui, c, salt),
-    );
-    row(
-        ui,
-        &mut |ui| choice(ui, 1, "Sync", "triadic.lfo.sync"),
-        "phase",
-        &mut |ui| {
-            if let Some(phase) = find(c, "Osc LFO Phase") {
-                let format = KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: " %",
-                };
-                let id = egui::Id::new((salt, "lfo_phase"));
-                pan_knob_control_ui(ui, id, phase, KnobSize::M, format)
-                    .on_hover_text(texts::text("triadic.lfo.phase"));
-            }
-        },
-    );
-    row(
-        ui,
-        &mut |ui| {
-            if let Some(retrig) = find(c, "Osc LFO Retrig") {
-                toggle_pill(ui, retrig, "Retrig", pill)
-                    .on_hover_text(texts::text("triadic.lfo.retrig"));
-            }
-        },
-        "jitter",
-        &mut |ui| {
-            if let Some(jitter) = find(c, "Osc LFO Jitter") {
-                let id = egui::Id::new((salt, "lfo_jitter"));
-                knob_control_ui(ui, id, jitter, KnobSize::M, percent_of_control(jitter))
-                    .on_hover_text(texts::text("triadic.lfo.jitter"));
-            }
-        },
-    );
+        let size = egui::vec2(ui.available_width(), row_height);
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let knob = ui.allocate_ui_with_layout(size, right, |ui| rate_knob(ui, c, salt));
+        // The label centred between Retrig's right edge and the knob's left edge.
+        let knob = knob.response.rect;
+        ui.painter().text(
+            egui::pos2((buttons_right + knob.left()) / 2.0, knob.center().y),
+            egui::Align2::CENTER_CENTER,
+            "rate",
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+    });
 }
 
 /// The rate knob without a value line: Hz while free, the division while synced, through the one
