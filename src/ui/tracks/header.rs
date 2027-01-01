@@ -906,236 +906,16 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
             row.track_rename.finish();
         }
-    } else if track.kind == crate::TrackKind::Automation {
-        // An Automation track's name is its button
-        // (via `draw_track_name_button`); clicking it
-        // opens the "connect" picker directly.
-        // The name reads as the targets: one shown by
-        // name, several as a count.
-        let popup_id = egui::Id::new(("automation_targets_popup", track.id));
-        let highlight = track_color(track);
-        let name_response = draw_track_name_button(
-            ui,
-            row.visual(track.id) == RowVisual::Selected,
-            highlight,
-            &truncate_label(&track.name, NAME_MAX_CHARS),
-            track
-                .freeze_hover()
-                .map(|hover| (hover, track.is_frozen_stale())),
-            None,
-        );
-        let name_response = name_drag(i, track.id, track.kind, name_response, row);
-        // Same select-then-open shape as every other
-        // track kind's name button, via the shared
-        // `select_or_open` helper -- a double-click
-        // always lands the popup open (never toggles
-        // it closed), a click-again-once-selected
-        // toggles it, same as before.
-        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
-        if rename_click(ui, click, &name_response) {
-            row.track_rename.start(track.id, track.name.clone());
-            row.track_rename_group.clear();
-        } else if !modified_click(ui, i, &name_response, row) {
-            match select_or_open(click, row.selection.is_sole(track.id)) {
-                SelectOpen::Open => {
-                    row.actions.focus_track_idx = Some(i);
-                    if click.is_double() {
-                        egui::Popup::open_id(ui.ctx(), popup_id);
-                    } else {
-                        egui::Popup::toggle_id(ui.ctx(), popup_id);
-                    }
-                }
-                SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
-                SelectOpen::None => {}
-            }
-        }
-        if draw_lost_targets_glyph(ui, track, row.target_whys, &name_response) {
-            row.actions.focus_track_idx = Some(i);
-            egui::Popup::open_id(ui.ctx(), popup_id);
-        }
-        let targets = menu_targets(&name_response, i, track, row);
-        let target_count = targets.len();
-        if track.linked_to.is_some() {
-            // A Linked Automation Track never moves, recolors or ungroups
-            // on its own: Delete is all its menu offers (plan 1.8).
-            draw_linked_automation_menu(&name_response, target_count, || {
-                row.actions.remove_track_idx = Some(i)
-            });
-        } else {
-            let grouping = group_menu_for(track, row);
-            let group_targets = targets.clone();
-            draw_track_context_menu(
-                &name_response,
-                || selection_line(target_count).into_iter().collect(),
-                track_color_menu(track),
-                |pick| row.actions.set_track_color = Some((i, pick)),
-                |_| {},
-                || {
-                    row.track_rename.start(track.id, track.name.clone());
-                    *row.track_rename_group = targets;
-                },
-                || row.actions.remove_track_idx = Some(i),
-                grouping,
-                |action| row.actions.group_action = Some((action, group_targets)),
-                None,
-                |_| {},
-                |ui| add_track_below_entry(ui, track, &mut row.actions.add_track_below),
-            );
-        }
-        // Its picker and hover text list parameters of every track: drawn after the rows.
-        row.actions.target_names.push((track.id, name_response));
-    } else if track.kind == crate::TrackKind::Recording {
-        // A Recording track's name button opens the
-        // input dialog once selected -- the same
-        // "select first, open once already selected"
-        // rule as an Instrument track's own editor.
-        // A plain Samples track (`TrackKind::Sample`)
-        // never reaches this branch -- it falls
-        // through to the generic Instrument/Bus
-        // "else" below, whose "click just selects"
-        // path is exactly what a Samples track needs.
-        let highlight = track_color(track);
-        let name_response = draw_track_name_button(
-            ui,
-            row.visual(track.id) == RowVisual::Selected,
-            highlight,
-            &truncate_label(&track.name, NAME_MAX_CHARS),
-            track
-                .freeze_hover()
-                .map(|hover| (hover, track.is_frozen_stale())),
-            None,
-        );
-        let name_response = name_drag(i, track.id, track.kind, name_response, row);
-        let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
-        // Same select-then-open shape as every other
-        // track kind's name button, via the shared
-        // `select_or_open` helper.
-        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
-        if rename_click(ui, click, &name_response) {
-            row.track_rename.start(track.id, track.name.clone());
-            row.track_rename_group.clear();
-        } else if !modified_click(ui, i, &name_response, row) {
-            match select_or_open(click, row.selection.is_sole(track.id)) {
-                // A take track's input is its Bus's: no dialog of its own.
-                SelectOpen::Open if track.is_take_track() => {}
-                SelectOpen::Open => {
-                    row.actions.focus_track_idx = Some(i);
-                    row.actions.refresh_sources_requested = true;
-                    if click.is_double() {
-                        egui::Popup::open_id(ui.ctx(), input_popup_id);
-                    } else {
-                        egui::Popup::toggle_id(ui.ctx(), input_popup_id);
-                    }
-                }
-                SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
-                SelectOpen::None => {}
-            }
-        }
-        let no_offers = Default::default();
-        let capture = track.track.input_capture();
-        let action = (!track.is_take_track())
-            .then(|| {
-                audio_input_ui::draw_input_dialog_popup(
-                    ui,
-                    input_popup_id,
-                    &name_response,
-                    &audio_input_ui::InputDialogView {
-                        sources: row.input_sources,
-                        bound: row.bound_input_picks,
-                        offers: row.input_offers.get(&track.id).unwrap_or(&no_offers),
-                        gain: track
-                            .audio_input
-                            .as_ref()
-                            .and_then(|b| b.device_source_id())
-                            .and_then(|id| row.input_gains.get(id)),
-                    },
-                    track.id,
-                    track.audio_input.as_ref(),
-                    super::super::input_source_ui::LevelInputs {
-                        row: row.input_level,
-                        capture: capture.as_deref(),
-                    },
-                )
-            })
-            .flatten();
-        match action {
-            Some(InputDialogAction::Connect {
-                source,
-                channel_label,
-                channels,
-            }) => {
-                row.actions.connect_input_action = Some((i, source, channel_label, channels));
-            }
-            Some(InputDialogAction::ConnectTrack {
-                source_track_id,
-                channels,
-            }) => {
-                row.actions.connect_track_input_action = Some((i, source_track_id, channels));
-            }
-            Some(InputDialogAction::Disconnect) => {
-                row.actions.disconnect_input_for = Some(i);
-            }
-            Some(InputDialogAction::SetArm(arm)) => {
-                row.actions.set_arm_action = Some((i, arm));
-            }
-            Some(InputDialogAction::SetGain(db)) => {
-                row.actions.set_input_gain = Some((i, db));
-            }
-            Some(InputDialogAction::RecordNow) => {
-                row.actions.record_now_for = Some(i);
-            }
-            Some(InputDialogAction::StopRecording) => {
-                row.actions.stop_recording_requested = true;
-            }
-            None => {}
-        }
-        let targets = menu_targets(&name_response, i, track, row);
-        let target_count = targets.len();
-        let grouping = group_menu_for(track, row);
-        let group_targets = targets.clone();
-        let freeze_targets = targets.clone();
-        draw_track_context_menu(
-            &name_response,
-            || selection_line(target_count).into_iter().collect(),
-            track_color_menu(track),
-            |pick| row.actions.set_track_color = Some((i, pick)),
-            |_| {},
-            || {
-                row.track_rename.start(track.id, track.name.clone());
-                *row.track_rename_group = targets;
-            },
-            || row.actions.remove_track_idx = Some(i),
-            grouping,
-            |action| row.actions.group_action = Some((action, group_targets)),
-            freeze_menu_for(track),
-            |action| row.actions.freeze_action = Some((freeze_targets, action)),
-            |ui| add_track_below_entry(ui, track, &mut row.actions.add_track_below),
-        );
-        name_response.on_hover_text(match &track.audio_input {
-            Some(binding) => {
-                let losses = track
-                    .track
-                    .input_capture()
-                    .and_then(|c| c.losses().describe(c.sample_rate()));
-                match losses {
-                    Some(losses) => format!(
-                        "{}\n{}",
-                        texts::fill("tracks.input_name", &[("name", &binding.display_name)]),
-                        texts::fill("tracks.input_losses", &[("losses", &losses)])
-                    ),
-                    None => texts::fill("tracks.input_name", &[("name", &binding.display_name)]),
-                }
-            }
-            None => texts::text("tracks.input_unconnected").to_string(),
-        });
     } else {
-        // Instrument, Midi and Bus share the name button;
-        // only an empty Instrument slot's highlight
-        // falls back to neutral grey.
-        let highlight = track_color(track);
-        // A take or send track takes no instrument: where the picker would be, it names the
-        // port it records or plays to.
-        let label = if track.is_take_track() {
+        // An Automation or Recording track reads as its name. Any other take or send track
+        // takes no instrument: where the picker would be, it names the port it records or
+        // plays to.
+        let kind = track.kind;
+        let recording = kind == crate::TrackKind::Recording;
+        let named = recording || kind == crate::TrackKind::Automation;
+        let label = if named {
+            track.name.clone()
+        } else if track.is_take_track() {
             let port = match track.midi_claims.first() {
                 Some(claim) => claim.short_label().to_string(),
                 None => "no port".to_string(),
@@ -1149,19 +929,28 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let name_response = draw_track_name_button(
             ui,
             row.visual(track.id) == RowVisual::Selected,
-            highlight,
+            track_color(track),
             &truncate_label(&label, NAME_MAX_CHARS),
             track
                 .freeze_hover()
                 .map(|hover| (hover, track.is_frozen_stale())),
             instrument_trouble(track),
         );
-        let name_response = name_drag(i, track.id, track.kind, name_response, row);
+        let name_response = name_drag(i, track.id, kind, name_response, row);
         // An empty Instrument track's name button picks a
         // plugin through a combo-box-style popup.
-        let is_empty_instrument = track.kind == crate::TrackKind::Instrument
-            && matches!(track.slot, InstrumentSlot::Empty);
+        let is_empty_instrument =
+            kind == crate::TrackKind::Instrument && matches!(track.slot, InstrumentSlot::Empty);
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
+        // A popup of the row's own, where Open shows that and not a window.
+        let popup = named.then(|| {
+            let name = if recording {
+                "input_dialog_popup"
+            } else {
+                "automation_targets_popup"
+            };
+            egui::Id::new((name, track.id))
+        });
         let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
         if rename_click(ui, click, &name_response) {
             row.track_rename.start(track.id, track.name.clone());
@@ -1173,23 +962,27 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
                 egui::Popup::open_id(ui.ctx(), instrument_popup_id);
             }
-        } else if !matches!(
-            track.kind,
-            crate::TrackKind::Instrument | crate::TrackKind::Bus
-        ) {
-            // Only an Instrument and a Bus have a window to open: any other click just
-            // selects.
+        } else if !named && !matches!(kind, crate::TrackKind::Instrument | crate::TrackKind::Bus) {
+            // Nothing else has anything to open: any other click just selects.
             if name_response.clicked() {
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
             }
             fold_on_double_click(click, track, row);
         } else {
-            // The select-then-open shape of the Instrument's editor, and of
-            // a Bus's window.
+            // The select-then-open shape: the Instrument's editor, a Bus's window, an
+            // Automation track's targets, a Recording track's input.
             match select_or_open(click, row.selection.is_sole(track.id)) {
+                // A take track's input is its Bus's: no dialog of its own.
+                SelectOpen::Open if recording && track.is_take_track() => {}
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);
-                    row.actions.open_and_focus = Some(i);
+                    row.actions.refresh_sources_requested |= recording;
+                    match popup {
+                        // A double-click always lands it open, a second click toggles.
+                        Some(id) if click.is_double() => egui::Popup::open_id(ui.ctx(), id),
+                        Some(id) => egui::Popup::toggle_id(ui.ctx(), id),
+                        None => row.actions.open_and_focus = Some(i),
+                    }
                 }
                 SelectOpen::Select => row.actions.click_track_idx = Some((i, ClickMods::Plain)),
                 SelectOpen::None => {}
@@ -1202,58 +995,156 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 });
             });
         }
+        if let Some(popup_id) = popup {
+            if !recording {
+                if draw_lost_targets_glyph(ui, track, row.target_whys, &name_response) {
+                    row.actions.focus_track_idx = Some(i);
+                    egui::Popup::open_id(ui.ctx(), popup_id);
+                }
+            } else if !track.is_take_track() {
+                draw_input_popup(ui, i, track, row, popup_id, &name_response);
+            }
+        }
         let targets = menu_targets(&name_response, i, track, row);
         let target_count = targets.len();
-        let grouping = group_menu_for(track, row);
-        let group_targets = targets.clone();
-        let freeze_targets = targets.clone();
-        draw_track_context_menu(
-            &name_response,
-            || selection_line(target_count).into_iter().collect(),
-            track_color_menu(track),
-            |pick| row.actions.set_track_color = Some((i, pick)),
-            |ui| {
-                if track.kind == crate::TrackKind::Instrument {
-                    crate::ui::widgets::submenu(ui, "Change Instrument", |ui| {
-                        instrument_picker_ui(ui, row.instrument_plugins, |slot| {
-                            row.actions.change_instrument_action = Some((i, slot))
+        if kind == crate::TrackKind::Automation && track.linked_to.is_some() {
+            // A Linked Automation Track never moves, recolors or ungroups
+            // on its own: Delete is all its menu offers (plan 1.8).
+            draw_linked_automation_menu(&name_response, target_count, || {
+                row.actions.remove_track_idx = Some(i)
+            });
+        } else {
+            let grouping = group_menu_for(track, row);
+            let group_targets = targets.clone();
+            let freeze_targets = targets.clone();
+            draw_track_context_menu(
+                &name_response,
+                || selection_line(target_count).into_iter().collect(),
+                track_color_menu(track),
+                |pick| row.actions.set_track_color = Some((i, pick)),
+                |ui| {
+                    if kind == crate::TrackKind::Instrument {
+                        crate::ui::widgets::submenu(ui, "Change Instrument", |ui| {
+                            instrument_picker_ui(ui, row.instrument_plugins, |slot| {
+                                row.actions.change_instrument_action = Some((i, slot))
+                            });
                         });
-                    });
-                }
-            },
-            || {
-                row.track_rename.start(track.id, track.name.clone());
-                *row.track_rename_group = targets;
-            },
-            || row.actions.remove_track_idx = Some(i),
-            grouping,
-            |action| row.actions.group_action = Some((action, group_targets)),
-            freeze_menu_for(track),
-            |action| row.actions.freeze_action = Some((freeze_targets, action)),
-            |ui| {
-                if track.kind.is_bus_like() {
-                    ui.separator();
-                    if ui
+                    }
+                },
+                || {
+                    row.track_rename.start(track.id, track.name.clone());
+                    *row.track_rename_group = targets;
+                },
+                || row.actions.remove_track_idx = Some(i),
+                grouping,
+                |action| row.actions.group_action = Some((action, group_targets)),
+                freeze_menu_for(track),
+                |action| row.actions.freeze_action = Some((freeze_targets, action)),
+                |ui| {
+                    if kind.is_bus_like() {
+                        ui.separator();
+                        if ui
+                            // not a pill: menu entry
+                            .button("Clear incoming connections")
+                            .on_hover_text(texts::text("track_menu.clear_incoming"))
+                            .clicked()
+                        {
+                            row.actions.clear_incoming_connections_for = Some(track.id);
+                            ui.close();
+                        }
+                    }
+                    add_track_below_entry(ui, track, &mut row.actions.add_track_below);
+                    sound_font_entries(ui, track, row.collect_anyway, &mut row.actions.sound_font);
+                    if let Some(hover) = crate::app_grouping::add_automation_hover(kind) {
                         // not a pill: menu entry
-                        .button("Clear incoming connections")
-                        .on_hover_text(texts::text("track_menu.clear_incoming"))
-                        .clicked()
-                    {
-                        row.actions.clear_incoming_connections_for = Some(track.id);
-                        ui.close();
+                        if ui.button("Add Automation").on_hover_text(hover).clicked() {
+                            row.actions.add_automation_for = Some(track.id);
+                            ui.close();
+                        }
                     }
-                }
-                add_track_below_entry(ui, track, &mut row.actions.add_track_below);
-                sound_font_entries(ui, track, row.collect_anyway, &mut row.actions.sound_font);
-                if let Some(hover) = crate::app_grouping::add_automation_hover(track.kind) {
-                    // not a pill: menu entry
-                    if ui.button("Add Automation").on_hover_text(hover).clicked() {
-                        row.actions.add_automation_for = Some(track.id);
-                        ui.close();
-                    }
-                }
-            },
-        );
+                },
+            );
+        }
+        if recording {
+            name_response.on_hover_text(input_hover(track));
+        } else if named {
+            // Its picker and hover text list parameters of every track: drawn after the rows.
+            row.actions.target_names.push((track.id, name_response));
+        }
+    }
+}
+
+/// A Recording track's input dialog.
+fn draw_input_popup(
+    ui: &mut egui::Ui,
+    i: usize,
+    track: &Track,
+    row: &mut RowCtx<'_>,
+    popup_id: egui::Id,
+    name: &egui::Response,
+) {
+    let no_offers = Default::default();
+    let capture = track.track.input_capture();
+    let action = audio_input_ui::draw_input_dialog_popup(
+        ui,
+        popup_id,
+        name,
+        &audio_input_ui::InputDialogView {
+            sources: row.input_sources,
+            bound: row.bound_input_picks,
+            offers: row.input_offers.get(&track.id).unwrap_or(&no_offers),
+            gain: track
+                .audio_input
+                .as_ref()
+                .and_then(|b| b.device_source_id())
+                .and_then(|id| row.input_gains.get(id)),
+        },
+        track.id,
+        track.audio_input.as_ref(),
+        super::super::input_source_ui::LevelInputs {
+            row: row.input_level,
+            capture: capture.as_deref(),
+        },
+    );
+    match action {
+        Some(InputDialogAction::Connect {
+            source,
+            channel_label,
+            channels,
+        }) => {
+            row.actions.connect_input_action = Some((i, source, channel_label, channels));
+        }
+        Some(InputDialogAction::ConnectTrack {
+            source_track_id,
+            channels,
+        }) => {
+            row.actions.connect_track_input_action = Some((i, source_track_id, channels));
+        }
+        Some(InputDialogAction::Disconnect) => row.actions.disconnect_input_for = Some(i),
+        Some(InputDialogAction::SetArm(arm)) => row.actions.set_arm_action = Some((i, arm)),
+        Some(InputDialogAction::SetGain(db)) => row.actions.set_input_gain = Some((i, db)),
+        Some(InputDialogAction::RecordNow) => row.actions.record_now_for = Some(i),
+        Some(InputDialogAction::StopRecording) => row.actions.stop_recording_requested = true,
+        None => {}
+    }
+}
+
+/// The input a Recording track is bound to, with what it lost.
+fn input_hover(track: &Track) -> String {
+    let Some(binding) = &track.audio_input else {
+        return texts::text("tracks.input_unconnected").to_string();
+    };
+    let name = texts::fill("tracks.input_name", &[("name", &binding.display_name)]);
+    let losses = track
+        .track
+        .input_capture()
+        .and_then(|c| c.losses().describe(c.sample_rate()));
+    match losses {
+        Some(losses) => format!(
+            "{name}\n{}",
+            texts::fill("tracks.input_losses", &[("losses", &losses)])
+        ),
+        None => name,
     }
 }
 
