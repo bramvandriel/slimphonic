@@ -540,7 +540,9 @@ fn the_scope_animates_only_while_the_editor_has_focus() {
     h.frame(vec![]);
     let remade = snapshot(&h);
     assert_ne!(remade.1, held.1);
-    h.frame(vec![]);
+    // The synth's LFO moves the slider's picture only.
+    h.control("Osc 1 Freedom").cell().stamp_motion(9, 0.1);
+    crate::atomic_value::with_shown_block(9, || h.frame(vec![]));
     assert_eq!(snapshot(&h), remade);
     let held = remade;
 

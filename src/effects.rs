@@ -715,10 +715,14 @@ impl EffectControl {
     /// the heard value while an adjustment lane does (as of the GUI's clock,
     /// `atomic_value::shown_block`), else the base. Edits keep starting from `value`.
     pub fn shown_value(&self) -> f32 {
-        self.motion_value().unwrap_or_else(|| {
-            self.heard
-                .delivered_near(&self.value, crate::atomic_value::shown_block())
-        })
+        self.motion_value()
+            .unwrap_or_else(|| self.automated_value())
+    }
+
+    /// The heard value or the base, without the plugin's own modulation.
+    pub fn automated_value(&self) -> f32 {
+        self.heard
+            .delivered_near(&self.value, crate::atomic_value::shown_block())
     }
 
     /// The plugin's modulated value, if current. It is stamped after `process`, so while the

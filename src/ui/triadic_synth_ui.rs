@@ -476,15 +476,9 @@ fn reaches_chaos(waveform: &effects::EffectControl) -> bool {
     waveform.max() > (waveform::waveforms(false).len() - 1) as f32 + 0.5
 }
 
-/// The base or automated value, not the drawn one, which an LFO would move.
-fn automated(k: &effects::EffectControl) -> f32 {
-    k.heard
-        .delivered_near(&k.value, crate::atomic_value::shown_block())
-}
-
 /// Whether oscillator `o` (1-3) can be heard; the wheel opens a Mod Amount from 0.
 fn osc_used(c: &[effects::EffectControl], o: usize) -> bool {
-    let value = |name: String| find(c, &name).map_or(0.0, automated);
+    let value = |name: String| find(c, &name).map_or(0.0, |k| k.automated_value());
     let target = value(format!("Osc {o} LFO Target")).round() as usize;
     let lfo_level = lfo_pane::row_targets(o - 1)
         .get(target)
@@ -560,7 +554,7 @@ fn osc_display_block(
         if used {
             heard_shown(ui, f)
         } else {
-            automated(f)
+            f.automated_value()
         }
     });
     match shape {
@@ -586,6 +580,11 @@ fn osc_display_block(
                 let focused = i.viewport().focused == Some(true);
                 (i.time, i.predicted_dt, used && focused)
             });
+            // Held, it is made anew when the slider moves it, not with every step of an LFO.
+            let freedom_value = match freedom {
+                Some(f) if !live => f.automated_value(),
+                _ => freedom_value,
+            };
             scope::with_chaos_scope(&cell, kind, freedom_value, live.then_some(now), |scope| {
                 paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
             });
