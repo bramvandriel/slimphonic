@@ -27,11 +27,6 @@ pub enum Family {
     Trombone,
 }
 
-/// Per family: false plays the plain slur, so a family whose transition does not convince is
-/// switched off here.
-const SAXOPHONE_ON: bool = true;
-const BRASS_ON: bool = true;
-
 /// Tags the seed, so these draws are not another module's.
 const TAG: u64 = 0x5749_4e44_5452_414e;
 /// The most partials that can pass (the horn's open series has ten, eight lie between its ends).
@@ -160,15 +155,10 @@ pub(crate) struct Transition {
 
 impl Transition {
     /// The transition of a slur from key `from` to `to` at frame `at`; none (the plain slur)
-    /// for a family that is off or a key it knows nothing of. Its length is `clamp(natural,
+    /// for `Family::Plain` or a key it knows nothing of. Its length is `clamp(natural,
     /// min, max(glide, min))`; passing partials that do not fit shorten to their minimum, then
     /// the ones nearest the start note drop, and with none left it is the flip.
     pub(crate) fn new(family: Family, from: u8, to: u8, strikes: u32, at: u64, law: &Law) -> Self {
-        let on = match family {
-            Family::Plain => false,
-            Family::Saxophone => SAXOPHONE_ON,
-            Family::Trumpet | Family::Horn | Family::Tuba | Family::Trombone => BRASS_ON,
-        };
         let mut rng = XorShift64Star::new(seed(&[TAG, from.into(), to.into(), strikes.into()]));
         let (spread, depth) = (
             f64::from(rng.next_f32()),
@@ -179,7 +169,7 @@ impl Transition {
             law.frames(natural)
                 .clamp(law.frames(min), glide.max(law.frames(min)))
         };
-        if !on || from == to {
+        if family == Family::Plain || from == to {
             return Self::default();
         }
         let this = Self {

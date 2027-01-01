@@ -193,7 +193,7 @@ Preset management"). The design, from its record (plan A and later):
   the heaviest patch with every row heard 1829 µs against 1792 without.
   Tests: `lfo.rs`'s and `lfo_tests.rs` (buffer sizes, reset, depth 0, each
   destination heard).
-  Jitter (U3c, param 63 "Osc LFO Jitter", 0..1, Aparillo's idea): each
+  Jitter (U3c, param 74 "Osc LFO Jitter", 0..1, Aparillo's idea): each
   row of each voice reads the LFO apart, a random rate share (up to 10 %)
   and phase (up to half a cycle) per note up to 0.5, the phases moving to
   an even spread over voices (note-on count mod 16) and rows (a third of a
@@ -203,7 +203,7 @@ Preset management"). The design, from its record (plan A and later):
   (`without_jitter_every_voice_reads_the_same_free_value`). The note's
   draws come from its seed salted with `LFO_SEED_SALT`; a Mono/Legato
   retrigger keeps them (`VoiceLfo::restart`).
-  Sync (U3d, params 64 "Osc LFO Sync" and 65 "Osc LFO Division", the
+  Sync (U3d, params 75 "Osc LFO Sync" and 76 "Osc LFO Division", the
   table `params::LFO_DIVISIONS`, 4/1 to 1/32T, default 1/4): while the song
   plays the LFO follows the song clock (`lfo::SyncClock` over
   `clap_plugin_support::HostTransport::beat_at`, read per grid point at
@@ -215,7 +215,7 @@ Preset management"). The design, from its record (plan A and later):
   tempo (120 BPM whenever the host sends none). Under a ramp the host's per-block positions differ
   in the last bits with the buffer size, so the synced tests hold within
   -100 dB (`lfo_tests.rs`); unsynced stays bit for bit.
-  Filter Chaos (U5, param 66, `filter_chaos.rs`, plan section 8, Bram:
+  Filter Chaos (U5, param 77, `filter_chaos.rs`, plan section 8, Bram:
   no ladder, no circuit models): per-note cutoff slop and a slow drift
   (LP/HP/BP and a comb's low-pass, from the note's seed salted with
   `FILTER_SEED_SALT`, drawn at every note-on), a soft clip x/√(1 + (d·x)²)

@@ -476,8 +476,7 @@ fn the_picker_fits_the_synth_panel() {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
-        let panel =
-            crate::ui::triadic_synth_ui::measure_panel_size(&handle, &app.tracks[idx].track);
+        let panel = crate::ui::triadic_synth_ui::measure_panel_size(&handle);
         let target = triadic();
         let w = Window::new(&target);
         w.click("No preset");

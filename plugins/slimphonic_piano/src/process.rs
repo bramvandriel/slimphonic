@@ -1,9 +1,8 @@
 //! The audio half: the engine, and `process`'s walk over a block's events.
 //!
-//! Events reach the engine on their own frame: they are collected, put in frame order (a host
-//! may interleave them) and the block is rendered up to each one before it applies, so a block
-//! renders as the same block cut at its events (`mid_block_events_match_a_block_split_at_
-//! their_frames`). The engine takes every event at frame 0 of the render that follows it.
+//! Events reach the engine on their own frame: `event_walk` merges them as it reads and the
+//! block is rendered up to each one before it applies, so a block renders as the same block cut
+//! at its events (`mid_block_events_match_a_block_split_at_their_frames`). The engine takes every event at frame 0 of the render that follows it.
 //!
 //! What a parameter does to the engine, and whether it needs a glide:
 //! - Tone, Dynamics and Mechanics only shape notes and noises that start afterwards: applied at

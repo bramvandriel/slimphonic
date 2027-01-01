@@ -84,10 +84,10 @@ pub(crate) struct Voice {
     pub(crate) phases: [[f64; MAX_UNISON]; NUM_OSC],
     /// Per target oscillator and unison voice, the phases of its own
     /// detuned copies of Osc 1 and Osc 2 (index 0, 1), for cross-mod into
-    /// a stack (see the top of this file).
+    /// a stack (see the top of `lib.rs`).
     pub(crate) mod_phases: [[[f64; 2]; MAX_UNISON]; NUM_OSC],
     /// Per oscillator playing a chaos waveform (Osc 1 and 2 only), its
-    /// generator (see the top of this file).
+    /// generator (see the top of `lib.rs`).
     pub(crate) chaos: [Option<AnyChaos>; NUM_CHAOS_OSC],
     /// Per chaos oscillator, the two one-poles following the mean of its
     /// FM bend (`render::Voice::chaos_osc_sample`), 1 at note-on.
@@ -446,7 +446,7 @@ impl AudioState {
             .poly_glide_from
             .filter(|_| frames > 0 && anything_sounds)
             .map(|from| (from, frames));
-        // One held voice per key (see the top of this file).
+        // One held voice per key (see the top of `lib.rs`).
         for idx in 0..VOICE_SLOTS {
             let v = &self.voices[idx];
             if v.is_sounding() && v.note == key && !v.released {

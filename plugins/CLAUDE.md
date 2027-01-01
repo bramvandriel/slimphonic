@@ -170,9 +170,8 @@ Known limits, for a maintainer not to rediscover:
   `piano.clap` plays all four sounds). **Open: the catalogue.** `web_catalog::manifest`'s
   `the_vendored_catalogue_files_every_bundled_instrument` still skips `slimphonic_piano` until
   `clap:com.slimphonic.piano` is filed in the catalogue repo's overlay and `catalog/linux.json`
-  regenerated (the root `CLAUDE.md` has the steps). Release velocity is not passed to the
-  engine: `clap_plugin_support`'s `NoteEvent::Off` carries none, so every note-off plays as
-  "not sensed" (64).
+  regenerated (the root `CLAUDE.md` has the steps). Release velocity reaches the engine
+  (`NoteEvent::Off`); a note-off without one plays as "not sensed" (64).
 
 ## Events land on their own frame; `reset` restores the start-up state
 

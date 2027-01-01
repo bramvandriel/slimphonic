@@ -5,8 +5,9 @@
 //! keytracking and a per-voice cutoff fade in/out, or a comb tuned to the
 //! note that cleans up chaos (C1 every harmonic, C2 the odd ones, once or
 //! twice in series; `comb`), with a Filter Mix from dry to filtered for
-//! every type; one free-running LFO (vibrato, filter,
-//! tremolo); an AHDSR with tension. Raw MIDI pitch bend (±2 semitones)
+//! every type; one free-running Filter LFO (vibrato, filter,
+//! tremolo) and an LFO -> Osc per voice; an ADSR with tension per
+//! oscillator; a Pitch module and Drive. Raw MIDI pitch bend (±2 semitones)
 //! and mod wheel (CC 1, optionally scaling each cross-mod Amount) arrive
 //! as `CLAP_EVENT_MIDI`. `clap.state` saves every param (the app saves them
 //! by name itself). No native GUI; `ui/triadic_synth_ui.rs` draws the panel.
@@ -647,8 +648,8 @@ static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
 
 // Descriptor, factory, entry point
 
-/// Still the old "TriWave" id: a saved project finds its instrument by
-/// this id, so a rename must never change it.
+/// A saved project finds its instrument by this id, so a rename must
+/// never change it.
 const PLUGIN_ID: &CStr = c"com.slimphonic.triadic_synth";
 
 static PLUGIN_INFO: PluginInfo = PluginInfo {

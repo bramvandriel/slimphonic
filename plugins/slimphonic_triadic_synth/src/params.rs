@@ -87,7 +87,7 @@ pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 56;
 /// Freedom per oscillator: the chaos generators' tuning, the basic five's
 /// analog character (Chaos), Noise's spectral slope (white, pink at 0.5, brown at 1).
 pub(crate) const PARAM_OSC1_FREEDOM: usize = 57;
-/// How many voices may sound at once (see the top of this file).
+/// How many voices may sound at once (see the top of `lib.rs`).
 pub(crate) const PARAM_VOICES: usize = 60;
 /// Dry (0) to filtered (100 %), for every filter type.
 pub(crate) const PARAM_FILTER_MIX: usize = 61;

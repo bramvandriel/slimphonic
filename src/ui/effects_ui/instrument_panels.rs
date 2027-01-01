@@ -246,13 +246,7 @@ pub(super) fn draw_instrument_panel(
     let mut held_key = None;
     match kind {
         Some(BundledInstrumentKind::TriadicSynth) => {
-            super::super::triadic_synth_ui::draw_triadic_synth_panel(
-                ui,
-                handle,
-                track,
-                test_note_held,
-                Some(preset_host),
-            );
+            super::super::triadic_synth_ui::draw_triadic_synth_panel(ui, handle, Some(preset_host));
         }
         Some(BundledInstrumentKind::Sampler) => {
             *sampler_out = super::super::sampler_ui::draw_sampler_panel(

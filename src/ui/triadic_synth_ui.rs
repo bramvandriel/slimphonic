@@ -180,8 +180,6 @@ fn mod_content_width(ui: &egui::Ui) -> f32 {
 pub(crate) fn draw_triadic_synth_panel(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
-    _track: &Arc<crate::audio::TrackHandle>,
-    _test_note_held: &mut bool,
     preset_host: Option<&dyn PresetHost>,
 ) -> egui::Vec2 {
     let c = &handle.controls;
@@ -384,15 +382,9 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 
 /// This panel's real content size, laid out once headlessly and cached;
 /// the layout depends only on which named controls exist.
-pub(crate) fn measure_panel_size(
-    handle: &Arc<InstrumentHandle>,
-    track: &Arc<crate::audio::TrackHandle>,
-) -> egui::Vec2 {
+pub(crate) fn measure_panel_size(handle: &Arc<InstrumentHandle>) -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
-    MEASURED.measure(|ui| {
-        let mut test_note_held = false;
-        draw_triadic_synth_panel(ui, handle, track, &mut test_note_held, None)
-    })
+    MEASURED.measure(|ui| draw_triadic_synth_panel(ui, handle, None))
 }
 
 /// The oscillator's own name, stacked one letter per line ("O"/"S"/"C"/
@@ -1536,9 +1528,8 @@ mod measure_panel_size_regression {
         let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
-        let track = app.tracks[idx].track.clone();
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
+            super::draw_triadic_synth_panel(ui, handle, None);
         });
         // Pitch, LFO -> Osc, Mod -> Osc 2, Mod -> Osc 3, Unison, Filter, Out.
         assert_eq!(rules, 7);
@@ -1562,9 +1553,8 @@ mod measure_panel_size_regression {
         let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
-        let track = app.tracks[idx].track.clone();
         let texts = crate::ui::preset_ui::painted_texts(|ui| {
-            super::draw_triadic_synth_panel(ui, handle, &track, &mut false, None);
+            super::draw_triadic_synth_panel(ui, handle, None);
         });
         assert!(crate::ui::preset_ui::shows_preset_bar(&texts), "{texts:?}");
     }
@@ -1578,8 +1568,7 @@ mod measure_panel_size_regression {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
-        let track_handle = app.tracks[idx].track.clone();
-        let size = super::measure_panel_size(&handle, &track_handle);
+        let size = super::measure_panel_size(&handle);
         assert!(
             size.x.is_finite() && size.y.is_finite(),
             "measured size is not finite: {size:?}"

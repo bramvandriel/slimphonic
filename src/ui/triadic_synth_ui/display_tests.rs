@@ -83,7 +83,6 @@ fn drawn(out: &egui::FullOutput) -> Drawn {
 struct Harness {
     _app: SlimphonicApp,
     handle: Arc<InstrumentHandle>,
-    track: Arc<crate::audio::TrackHandle>,
     ctx: egui::Context,
     time: f64,
     undo: ParamUndo,
@@ -99,13 +98,11 @@ impl Harness {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
-        let track = app.tracks[idx].track.clone();
         let mut undo = ParamUndo::default();
         undo.bind(&handle.controls);
         Self {
             _app: app,
             handle,
-            track,
             ctx: crate::fonts::context(),
             time: 0.0,
             undo,
@@ -140,10 +137,10 @@ impl Harness {
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let scope = EditScope::enter();
         let input = self.input(events);
-        let (handle, track) = (&self.handle, &self.track);
+        let handle = &self.handle;
         let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_triadic_synth_panel(ui, handle, track, &mut false, None);
+                draw_triadic_synth_panel(ui, handle, None);
             });
         });
         self.undo.absorb(
@@ -271,7 +268,7 @@ fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
 #[test]
 fn everything_drawn_fits_the_measured_panel_size() {
     let mut h = Harness::new();
-    let size = measure_panel_size(&h.handle, &h.track);
+    let size = measure_panel_size(&h.handle);
     let d = h.settled();
     // The panel starts at the central panel's margin; `size` is net of it.
     let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size + egui::Vec2::splat(8.0));

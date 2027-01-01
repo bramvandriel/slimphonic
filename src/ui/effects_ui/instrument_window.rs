@@ -222,10 +222,7 @@ fn draw_instrument_window(
             let (content, resize) = match kind {
                 // Sized from `measure_panel_size`'s real layout pass.
                 BundledInstrumentKind::TriadicSynth => (
-                    Some(super::super::triadic_synth_ui::measure_panel_size(
-                        handle,
-                        &track.track,
-                    )),
+                    Some(super::super::triadic_synth_ui::measure_panel_size(handle)),
                     Fixed,
                 ),
                 BundledInstrumentKind::Sampler => {
