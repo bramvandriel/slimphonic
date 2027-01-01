@@ -26,7 +26,7 @@ struct Drawn {
     freedom_bars: Vec<egui::Rect>,
     /// Knob faces, as their allocated `KnobSize::M` squares.
     knobs: Vec<egui::Rect>,
-    /// The same for the `KnobSize::L` faces (the Osc rows' two lines of four).
+    /// The same for the `KnobSize::L` faces (the Osc rows' level).
     large: Vec<egui::Rect>,
     /// Each Osc pane's heading label's top-left.
     headings: Vec<egui::Pos2>,
@@ -240,7 +240,7 @@ fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
             d.headings[row].y
         );
         let column: Vec<egui::Rect> = d
-            .large
+            .knobs
             .iter()
             .copied()
             .filter(|k| {
@@ -250,7 +250,7 @@ fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
                     && k.bottom() <= wf.bottom() + 2.0
             })
             .collect();
-        assert_eq!(column.len(), 7, "row {row}: level .. fine over atk .. rel");
+        assert_eq!(column.len(), 6, "row {row}: step, fine, atk .. rel");
         let floor = column.iter().map(|k| k.bottom()).fold(f32::MIN, f32::max);
         assert!(
             (floor - wf.bottom()).abs() <= 1.0,
@@ -278,6 +278,7 @@ fn everything_drawn_fits_the_measured_panel_size() {
         .chain(&d.waveform_bars)
         .chain(&d.freedom_bars)
         .chain(&d.knobs)
+        .chain(&d.large)
     {
         assert!(panel.contains_rect(*rect), "{rect:?} outside {panel:?}");
     }
@@ -1510,19 +1511,23 @@ fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
     found
 }
 
-/// Each oscillator row's knobs are two lines (level, step, fine over atk, dec, sus, rel), in one
-/// set of columns, all large, at the same columns in every row at one row pitch; each knob edits
-/// its own oscillator's parameter alone (no tension is on it), as one undo step.
+/// Each oscillator row reads left to right: a large level, the display, step over fine, then
+/// atk dec over sus rel, mid knobs on two lines shared by both grids, at the same columns in every
+/// row at one row pitch; each envelope knob edits its own oscillator's parameter alone (no
+/// tension is on it), as one undo step.
 #[test]
-fn each_osc_row_has_two_lines_of_large_knobs_in_one_set_of_columns() {
+fn each_osc_row_reads_level_display_step_over_fine_then_a_two_by_two_envelope() {
     let mut h = Harness::new();
     let out = {
         h.frame(vec![]);
         h.frame(vec![])
     };
-    let [atk, dec, sus, rel] = ["atk", "dec", "sus", "rel"].map(|l| text_rects(&out, l));
-    let tops = ["level", "step", "fine"].map(|l| text_rects(&out, l));
-    for labels in tops.iter().chain([&atk, &dec, &sus, &rel]) {
+    let screens = drawn(&out).screens;
+    let level = text_rects(&out, "level");
+    let [step, atk, dec] = ["step", "atk", "dec"].map(|l| text_rects(&out, l));
+    let [fine, sus, rel] = ["fine", "sus", "rel"].map(|l| text_rects(&out, l));
+    let (upper, lower) = ([&step, &atk, &dec], [&fine, &sus, &rel]);
+    for labels in upper.into_iter().chain(lower).chain([&level]) {
         assert_eq!(labels.len(), 3, "one label per oscillator row");
     }
     let circles: Vec<(egui::Pos2, f32)> = {
@@ -1539,41 +1544,37 @@ fn each_osc_row_has_two_lines_of_large_knobs_in_one_set_of_columns() {
         }
         found
     };
-    let envelope = [&atk, &dec, &sus, &rel];
+    // Text snaps to whole pixels, so label centres differ by up to a pixel.
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+    // The face nearest under a label (a knob is several circles: the biggest).
+    let face = |label: egui::Rect| {
+        circles
+            .iter()
+            .copied()
+            .filter(|(c, _)| near(c.x, label.center().x) && c.y > label.bottom())
+            .min_by(|a, b| a.0.y.total_cmp(&b.0.y).then(b.1.total_cmp(&a.1)))
+            .expect("a knob under its label")
+    };
     for row in 0..3 {
-        // Text snaps to whole pixels, so label centres differ by up to a pixel.
-        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
-        for (col, (top, bottom)) in tops.iter().zip(envelope).enumerate() {
+        let screen = screens[row];
+        assert!(level[row].right() < screen.left(), "left of the display");
+        let (centre, radius) = face(level[row]);
+        assert!((radius - KnobSize::L.px() / 2.0).abs() < 2.0, "{radius}");
+        let middle = (level[row].top() + centre.y + radius) / 2.0;
+        assert!((middle - screen.center().y).abs() < 10.0, "centred");
+        for (col, (top, bottom)) in upper.iter().zip(lower).enumerate() {
             let (top, bottom) = (top[row], bottom[row]);
             assert!(
                 near(top.center().x, bottom.center().x),
                 "column {col} aligned"
             );
+            assert!(bottom.top() > top.bottom(), "two lines");
             assert!(
-                bottom.top() > top.bottom(),
-                "the envelope under the tuning row"
-            );
-            assert!(
-                near(top.center().x, tops[col][0].center().x),
+                near(top.center().x, upper[col][0].center().x),
                 "same column in every row"
             );
-            // The biggest face under each label is a large knob.
-            for label in [top, bottom] {
-                let radius = circles
-                    .iter()
-                    .filter(|(c, _)| near(c.x, label.center().x) && c.y > label.bottom())
-                    .map(|(_, r)| *r)
-                    .fold(0.0, f32::max);
-                assert!(
-                    (radius - KnobSize::L.px() / 2.0).abs() < 2.0,
-                    "a large knob under its label, radius {radius}"
-                );
-            }
         }
-        for line in [
-            tops.each_ref().map(|t| t[row]).to_vec(),
-            envelope.map(|e| e[row]).to_vec(),
-        ] {
+        for line in [upper.map(|t| t[row]), lower.map(|e| e[row])] {
             assert!(
                 line.iter().all(|l| near(l.center().y, line[0].center().y)),
                 "one line"
@@ -1614,13 +1615,7 @@ fn each_osc_row_has_two_lines_of_large_knobs_in_one_set_of_columns() {
     for (row, n) in (1..=3).enumerate() {
         for (labels, param) in knobs {
             let label = labels[row];
-            // The biggest black face under the label, in its column.
-            let (centre, _) = circles
-                .iter()
-                .copied()
-                .filter(|(c, _)| (c.x - label.center().x).abs() < 1.0 && c.y > label.bottom())
-                .min_by(|a, b| a.0.y.total_cmp(&b.0.y).then(b.1.total_cmp(&a.1)))
-                .expect("a knob under its label");
+            let (centre, _) = face(label);
             let name = format!("Osc {n} {param}");
             let control = h.control(&name);
             let up = control.value.get() < (control.min() + control.max()) / 2.0;
@@ -1644,4 +1639,56 @@ fn each_osc_row_has_two_lines_of_large_knobs_in_one_set_of_columns() {
             );
         }
     }
+}
+
+/// `osc_used`, with Osc 1's own level down in every case.
+#[test]
+fn an_oscillator_is_used_when_its_level_its_lfo_row_or_its_mod_chain_can_be_heard() {
+    let h = Harness::new();
+    let (osc_3, lfo) = (("Osc 3 Level", 1.0), ("Osc 3 LFO Target", 2.0));
+    let (fm, am) = (
+        ("Mod Osc 1 -> Osc 2 Type", 1.0),
+        ("Mod Osc 2 -> Osc 3 Type", 2.0),
+    );
+    type Case<'a> = (&'a [(&'a str, f32)], [bool; 3]);
+    let cases: [Case; 6] = [
+        (&[], [false, false, false]),
+        (&[("Osc 2 Level", 0.5)], [false, true, false]),
+        (&[lfo, ("Osc 3 LFO Depth", 10.0)], [false, false, true]),
+        (&[lfo, ("Osc 3 LFO Depth", -10.0)], [false, false, false]),
+        (&[osc_3, fm, am], [true, true, true]),
+        (&[osc_3, fm], [false, false, true]),
+    ];
+    for (settings, expected) in cases {
+        for control in &h.handle.controls {
+            control.value.set(control.default());
+        }
+        for &(name, value) in [("Osc 1 Level", 0.0)].iter().chain(settings) {
+            h.control(name).value.set(value);
+        }
+        let used = [1, 2, 3].map(|o| osc_used(&h.handle.controls, o));
+        assert_eq!(used, expected, "{settings:?}");
+    }
+}
+
+/// An unused chaos display asks for no frames and steps no generator, yet shows a muted trace.
+#[test]
+fn an_unused_chaos_display_is_muted_and_still() {
+    let mut h = Harness::new();
+    h.control("Osc 1 Waveform").value.set(5.0); // Rössler
+    h.control("Osc 1 Level").value.set(0.0);
+    let screen = h.settled().screens[0];
+    let cell = h.scope_cell(1);
+    let points = || cell.lock().unwrap().as_ref().map(ChaosScope::points_made);
+    let made = points().expect("run once");
+    let out = h.frame(vec![]);
+    let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay > std::time::Duration::from_secs(1), "{delay:?}");
+    assert_eq!(points(), Some(made));
+    // The newest segment of the trace is drawn in the trace's own colour.
+    let muted = h.ctx.global_style().visuals.weak_text_color();
+    assert!(out.shapes.iter().any(|c| {
+        matches!(&c.shape, egui::Shape::LineSegment { points, stroke }
+            if stroke.color == muted && points.iter().all(|p| screen.contains(*p)))
+    }));
 }

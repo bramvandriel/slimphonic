@@ -79,7 +79,8 @@ Preset management"). The design, from its record (plan A and later):
   are the whole app's), 10 fps while the audio engine is busy (the CPU
   light's reading from 70 % until it falls under 50 %, `ui/audio_load.rs`,
   which the light publishes each frame); unfocused it holds its last
-  frame. The panes'
+  frame. An oscillator that cannot be heard (`osc_used`: Level 0, no LFO row raising it, not
+  modulating a used one) is drawn in the weak text colour and held still. The panes'
   shared sizes are measured once per panel (`panel_layout`). A basic waveform
   is one still cycle (clean at Chaos 0; with Chaos, a fixed note's
   `AnalogOsc` settled at 220 Hz, so a Block's sag and moved edge show), Noise a still stretch with its slope
@@ -243,16 +244,16 @@ Preset management"). The design, from its record (plan A and later):
   as far from both; a level line across the gap from each heard row's
   pane edge to the middle of its Osc row, none at depth 0. The three
   columns (left pane, Osc rows, Output) are one `COLUMN_GAP` (18) apart;
-  the panel is 848 x 377 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
+  the panel is 859 x 374 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
   column is Filter (a "drive" knob row under the heading, a separator, then the filter's own
   rows), Filter LFO, a separator, then an "Out" heading over the Gain knob ("Output Gain"). The
   Filter pane's LFO row reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
-  since presets store them by name. Each Osc row is two lines of large knobs between the
-  display block and the Mod/Unison section: level, step, fine over its own envelope (no
-  Hold: atk, dec, sus, rel; the tensions are on the Generic tab only; `tuning_row`,
-  `envelope_row`).
+  since presets store them by name. Each Osc row reads in working
+  order: a large level knob, the display block, step over fine, a separator, its own envelope
+  as a 2x2 (atk dec over sus rel, no Hold; the tensions are on the Generic tab only; both are
+  `knob_grid`, mid knobs), a separator, Mod or Unison.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

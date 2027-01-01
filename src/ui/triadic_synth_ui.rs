@@ -4,8 +4,8 @@
 //! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
 //! (`osc_display_block`: an XY scope of the waveform, the Waveform
 //! scrollbar under it, the Freedom/Chaos scrollbar beside it), the
-//! two lines of four large knobs (level/pan/step/fine over the envelope), a vertical separator,
-//! then that row's own "extra" section inline in the same pane: Osc 1
+//! level knob left of it, step over fine and the envelope as a 2x2 right of it, then a separator
+//! and that row's own "extra" section inline in the same pane: Osc 1
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
 //! same pane, since they belong to that oscillator. Right column: one
 //! Output pane with the Filter
@@ -106,8 +106,8 @@ const COLUMN_GAP: f32 = 18.0;
 /// spacing is untouched.
 const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
 
-/// Extra room between the name strip and the display block in an Osc
-/// row; `KNOB_SPACING` alone read as cramped.
+/// Extra room either side of an Osc row's level knob, between the name
+/// strip and the display block; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
 /// Extra room between the display block and the knob grid: the knob
 /// labels need the clearance to read as their own column.
@@ -479,13 +479,31 @@ fn reaches_chaos(waveform: &effects::EffectControl) -> bool {
     waveform.max() > (waveform::waveforms(false).len() - 1) as f32 + 0.5
 }
 
+/// Whether oscillator `o` (1-3) can be heard (the Mod Amount does not count: the wheel opens
+/// it from 0). Reads automation, not the drawn value, which an LFO would make flicker.
+fn osc_used(c: &[effects::EffectControl], o: usize) -> bool {
+    let block = crate::atomic_value::shown_block();
+    let value =
+        |name: String| find(c, &name).map_or(0.0, |k| k.heard.delivered_near(&k.value, block));
+    let target = value(format!("Osc {o} LFO Target")).round() as usize;
+    let lfo_level = lfo_pane::row_targets(o - 1)
+        .get(target)
+        .is_some_and(|t| t.0 == "Level");
+    value(format!("Osc {o} Level")) > 0.0
+        || (lfo_level && value(format!("Osc {o} LFO Depth")) > 0.0)
+        || (o < 3
+            && value(format!("Mod Osc {o} -> Osc {} Type", o + 1)).round() != 0.0
+            && osc_used(c, o + 1))
+}
+
 /// One oscillator's display block, `side` square: the scope of what the
 /// Waveform param plays at the Freedom param's setting, the Waveform
 /// scrollbar under it (one step per waveform), the Freedom scrollbar on
 /// its right (0 at the bottom), which also sets the block off from the
 /// knobs. A chaos generator animates (`scope::ChaosScope`) and asks for
 /// frames at about 30 fps while drawn in the focused editor window, and
-/// holds its last frame otherwise; a basic waveform is one static cycle. Returns the block's rect.
+/// holds its last frame otherwise; a basic waveform is one static cycle.
+/// Not `osc_used`: muted and still. Returns the block's rect.
 fn osc_display_block(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -532,7 +550,12 @@ fn osc_display_block(
     if !ui.is_visible() {
         return block;
     }
-    let accent = ui.visuals().selection.bg_fill;
+    let used = osc_used(c, osc_num);
+    let accent = if used {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().weak_text_color()
+    };
     let painter = scope_screen(ui, rects.screen, accent);
     let freedom_value = freedom.map_or(0.0, |f| heard_shown(ui, f));
     match shape {
@@ -554,18 +577,14 @@ fn osc_display_block(
             // an immediate viewport repaints its parent too, so a running
             // scope would keep the whole app drawing at 30 fps. Unfocused,
             // the last frame stays up and no frame is asked for.
-            let (now, predicted_dt, focused) =
-                ui.input(|i| (i.time, i.predicted_dt, i.viewport().focused == Some(true)));
-            scope::with_chaos_scope(
-                &cell,
-                kind,
-                freedom_value,
-                focused.then_some(now),
-                |scope| {
-                    paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
-                },
-            );
-            if focused {
+            let (now, predicted_dt, live) = ui.input(|i| {
+                let focused = i.viewport().focused == Some(true);
+                (i.time, i.predicted_dt, used && focused)
+            });
+            scope::with_chaos_scope(&cell, kind, freedom_value, live.then_some(now), |scope| {
+                paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
+            });
+            if live {
                 let frame = if super::audio_load::is_busy(ui.ctx()) {
                     SCOPE_FRAME_BUSY
                 } else {
@@ -579,10 +598,10 @@ fn osc_display_block(
     block
 }
 
-/// One oscillator's row: the display block, two lines of four large
-/// knobs (level, pan, step, fine; the envelope) on its floor, a vertical separator, then
-/// that row's own "extra" section inline in the same pane -- Mod for
-/// oscillators 1 and 2, Unison for oscillator 3 (see `osc_row_contents`).
+/// One oscillator's row, in working order: level, the display block, step
+/// over fine, the envelope, then that row's own "extra" section inline in
+/// the same pane -- Mod for oscillators 1 and 2, Unison for oscillator 3
+/// (see `osc_row_contents`).
 /// `fixed_width`: forced to `osc_row_width` at every real call site;
 /// `None` only from the width-measuring probe itself, which needs the
 /// row's own natural (unforced) width. `block_side`: `osc_block_side`.
@@ -602,8 +621,8 @@ fn draw_osc_row(
 
 /// Split out so the width/height probes measure this exact content.
 /// Oscillators 1 and 2 get "Mod -> Osc {osc_num + 1}" as their own extra
-/// section; oscillator 3 gets Unison instead, past a vertical separator.
-/// The display block sits on the row's floor, like the knobs.
+/// section; oscillator 3 gets Unison instead.
+/// The display block sits on the row's floor, like the knob grids.
 fn osc_row_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -614,6 +633,14 @@ fn osc_row_contents(
     ui.horizontal(|ui| {
         let strip = reserve_osc_name(ui, osc_num, block_side);
         ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
+        // Level, centred in height against the display block.
+        ui.vertical(|ui| {
+            let label = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+            ui.add_space(((block_side - label - KnobSize::L.px()) / 2.0).max(0.0));
+            let level = ("level", "Level", None, false);
+            osc_knob(ui, c, osc_num, salt, level, KnobSize::L);
+        });
+        ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
         let mut block = egui::Rect::NOTHING;
         ui.vertical(|ui| {
             push_to_floor(ui, block_side, |ui| {
@@ -622,19 +649,22 @@ fn osc_row_contents(
         });
         // The name starts level with the display's top.
         paint_osc_name(ui, strip, block.top(), osc_num);
-        // Top the ambient 4px spacing up to `OSC_KNOB_GAP` -- wider than
-        // the name-strip/display gap, so the knob column (spelled-out
-        // labels now) reads as clearly its own column.
         ui.add_space((OSC_KNOB_GAP - KNOB_SPACING).max(0.0));
-        // The two knob lines end on the display block's floor (not `Layout::bottom_up`: it
-        // over-reports its height).
-        ui.vertical(|ui| {
-            ui.set_max_height(block_side);
-            on_floor(ui, salt, |ui, salt| {
-                tuning_row(ui, c, osc_num, salt);
-                envelope_row(ui, c, osc_num, salt);
-            });
-        });
+        let tuning = [
+            ("step", "Coarse", Some(STEP_FORMAT), true),
+            ("fine", "Fine", Some(FINE_FORMAT), true),
+        ];
+        knob_grid(ui, c, osc_num, salt, block_side, &tuning);
+        ui.separator();
+        // The oscillator's own envelope (no Hold); its tensions are on the Generic tab only.
+        let time = Some(KnobFormat::SecondsFromMs);
+        let envelope = [
+            ("atk", "Attack", time, false),
+            ("dec", "Decay", time, false),
+            ("sus", "Sustain", None, false),
+            ("rel", "Release", time, false),
+        ];
+        knob_grid(ui, c, osc_num, salt, block_side, &envelope);
         // Perpendicular to this horizontal row, so a plain vertical
         // line spanning the row's height -- the boundary between
         // this row's own osc content and its Mod/Unison section.
@@ -647,55 +677,55 @@ fn osc_row_contents(
     });
 }
 
-/// Level, step and fine, in the first three of the envelope row's columns.
-fn tuning_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
-    let knobs = [
-        ("level", "Level", None, false),
-        ("step", "Coarse", Some(STEP_FORMAT), true),
-        ("fine", "Fine", Some(FINE_FORMAT), true),
-    ];
-    large_knob_row(ui, c, osc_num, salt, &knobs);
-}
+/// An Osc row's knob: (label, parameter, format or percent, drawn from the centre).
+type OscKnob<'a> = (&'a str, &'a str, Option<KnobFormat>, bool);
 
-/// The oscillator's own envelope (no Hold); its tensions are on the Generic tab only.
-fn envelope_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
-    let time = Some(KnobFormat::SecondsFromMs);
-    let knobs = [
-        ("atk", "Attack", time, false),
-        ("dec", "Decay", time, false),
-        ("sus", "Sustain", None, false),
-        ("rel", "Release", time, false),
-    ];
-    large_knob_row(ui, c, osc_num, salt, &knobs);
-}
-
-/// One oscillator's row of large knobs, in columns both rows share: each (label, parameter,
-/// format or percent, drawn from the centre).
-fn large_knob_row(
+/// Two rows of mid knobs ending on the display block's floor (not `Layout::bottom_up`: it
+/// over-reports its height). Every such grid is as tall, so their rows line up.
+fn knob_grid(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     osc_num: usize,
     salt: usize,
-    knobs: &[(&str, &str, Option<KnobFormat>, bool)],
+    block_side: f32,
+    knobs: &[OscKnob],
 ) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
-        let width = labeled_knob_width(KnobSize::L);
-        for &(label, name, format, centered) in knobs {
-            let Some(ctrl) = find(c, &format!("Osc {osc_num} {name}")) else {
-                continue;
-            };
-            let format = format.unwrap_or_else(|| percent_of_control(ctrl));
-            let id = egui::Id::new((salt, label, osc_num));
-            knob_column(ui, label, width, |ui| {
-                let knob = if centered {
-                    pan_knob_control_ui(ui, id, ctrl, KnobSize::L, format)
-                } else {
-                    knob_control_ui(ui, id, ctrl, KnobSize::L, format)
-                };
-                with_full_name(knob, label);
-            });
-        }
+    ui.vertical(|ui| {
+        ui.set_max_height(block_side);
+        on_floor(ui, salt, |ui, salt| {
+            for row in knobs.chunks(knobs.len() / 2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+                    for &knob in row {
+                        osc_knob(ui, c, osc_num, salt, knob, KnobSize::M);
+                    }
+                });
+            }
+        });
+    });
+}
+
+/// One of oscillator `osc_num`'s knobs under its label.
+fn osc_knob(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    osc_num: usize,
+    salt: usize,
+    (label, name, format, centered): OscKnob,
+    size: KnobSize,
+) {
+    let Some(ctrl) = find(c, &format!("Osc {osc_num} {name}")) else {
+        return;
+    };
+    let format = format.unwrap_or_else(|| percent_of_control(ctrl));
+    let id = egui::Id::new((salt, label, osc_num));
+    knob_column(ui, label, labeled_knob_width(size), |ui| {
+        let knob = if centered {
+            pan_knob_control_ui(ui, id, ctrl, size, format)
+        } else {
+            knob_control_ui(ui, id, ctrl, size, format)
+        };
+        with_full_name(knob, label);
     });
 }
 
