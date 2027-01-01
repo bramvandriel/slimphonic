@@ -347,14 +347,14 @@ fn a_recording_input_connects_again_when_its_source_arrives() {
 
         std::fs::write(rig.join(project::pieces::lane_file(ids[0])), healthy).unwrap();
         let mut back = open(&rig);
-        back.sync_track_inputs();
+        back.keep_inputs_open();
         assert_eq!(
             input_of(&back, ids[1]),
             (Some(ids[0]), true),
             "no edit needed"
         );
         assert!(reasons(&back, ids[1]).is_empty());
-        waiting.sync_track_inputs();
+        waiting.keep_inputs_open();
         assert!(!input_of(&waiting, ids[1]).1, "still waiting");
     });
 }

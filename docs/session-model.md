@@ -1476,7 +1476,7 @@ delta, drift or record offset. The audio arrives `incoming_max_latency` frames l
 song, so the take's stop is that much later and its clip is placed with `trim_start` = that
 delay (`ActiveTake::trim_frames`, read from the feed at start): the first audible frame sits on
 the punch beat. A routing change that moves the delay mid-take is one Status-bar line; the take
-is kept. **The rope is the route** (as for MIDI picks): `sync_track_inputs`, once a frame in
+is kept. **The rope is the route** (as for MIDI picks): `keep_inputs_open`, once a frame in
 `update_recording`, lets go of the input whose source no longer routes into the track (rope erased,
 source deleted), finishing its take, and connects it again when the rope or the track is back. The
 pick stays stored, never cleared: the resolver's `Reference::RecordingInput` says why it is not in

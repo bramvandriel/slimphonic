@@ -47,7 +47,7 @@ pub(crate) struct Takes {
     /// collect_input_losses`).
     pub(crate) input_losses_seen: std::collections::HashMap<u64, (usize, audio_input::InputLosses)>,
     /// The "Recording stopped: ..." note of the last stop nobody asked for, until the next
-    /// backend check (`app_inputs::reconcile_input_backend`) carries it into its own notice.
+    /// backend check (`app_inputs::keep_inputs_open`) carries it into its own notice.
     pub(crate) stopped_note: Option<String>,
 }
 

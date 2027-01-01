@@ -300,7 +300,7 @@ pub trait InputCapture: Send + Sync {
     fn want_level_meter(&self) {}
     /// The rate this capture delivers, fixed when it was opened: a take's
     /// WAV header and length use it, and a capture at another rate than
-    /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).
+    /// the engine's is reconnected (`app_inputs::keep_inputs_open`).
     fn sample_rate(&self) -> u32;
     /// Audio thread, for a muted track: drops the queued monitor audio, so
     /// the ring neither overflows meanwhile nor plays stale audio on

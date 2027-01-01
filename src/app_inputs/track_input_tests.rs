@@ -270,6 +270,29 @@ fn erasing_the_rope_says_that_the_input_was_released() {
 }
 
 #[test]
+fn a_take_running_when_its_rope_is_erased_is_placed() {
+    let mut rig = Rig::new("erase take");
+    let source = rig.source("Source", 0);
+    let rec = rig.recording();
+    rig.bind(rec, source, InputChannels::Mono(0));
+    rig.advance(4);
+    rig.app.recording = true;
+    rig.app.toggle_playback();
+    rig.advance(20);
+    assert!(!rig.app.takes.active_takes.is_empty());
+    let target = RouteTarget::Track(rig.app.tracks[rec].id);
+    assert!(rig.app.remove_route(source, target));
+    for _ in 0..2500 {
+        rig.advance(1);
+        if rig.app.takes.active_takes.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!rig.take(rec).1.is_empty(), "the take so far is kept");
+}
+
+#[test]
 fn a_recording_input_of_a_deleted_track_reads_removed_and_returns_with_undo() {
     let mut rig = Rig::new("delete source");
     let source = rig.source("Source", 0);

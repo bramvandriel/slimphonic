@@ -39,7 +39,7 @@ pub(crate) struct InputState {
     /// The engine's backend name as `update_recording` last saw it.
     pub(crate) last_backend: String,
     /// `ui_time` of the last look for bound inputs without a live capture
-    /// (`app_inputs::revive_dead_inputs`).
+    /// (`app_inputs::keep_inputs_open`).
     pub(crate) revive_checked_at: f64,
     /// A listing was asked for because a capture is missing; its result decides the reconnects.
     pub(crate) revive_listing: bool,

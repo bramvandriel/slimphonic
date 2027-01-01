@@ -2654,6 +2654,22 @@ fn a_capture_that_dies_and_whose_source_is_listed_again_reconnects_without_a_reb
 }
 
 #[test]
+fn a_take_on_a_capture_that_dies_is_placed_when_the_input_is_opened_again() {
+    let mut rig = Rig::new("revive take", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(20);
+    assert!(rig.inputs.kill("m4"));
+    rig.app.ui_time = 10.0;
+    frames_until_listing_settles(&mut rig);
+    rig.stop();
+    // The one cut off, from where it began.
+    let (start, samples) = rig.take(track);
+    assert!(start < 0.1 && !samples.is_empty(), "{start}");
+}
+
+#[test]
 fn a_dead_capture_whose_source_stays_absent_is_left_alone_and_listing_is_throttled() {
     let mut rig = Rig::new("absent", vec![m4()]);
     let track = rig.add_track("m4", 0);
@@ -2743,11 +2759,12 @@ fn a_track_with_a_pending_connect_is_not_revived_twice() {
     let track = rig.add_track("m4", 0);
     let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
     assert!(rig.inputs.kill("m4"));
-    assert_eq!(rig.app.dead_input_tracks().len(), 1);
+    let waiting = |rig: &Rig| rig.app.waiting_source(&rig.app.tracks[idx]);
+    assert!(waiting(&rig).is_some());
     rig.app.reconnect_track_input(idx);
     assert!(!rig.app.pending_input_connects.is_empty());
     assert!(
-        rig.app.dead_input_tracks().is_empty(),
+        waiting(&rig).is_none(),
         "the connect in flight is the revival"
     );
     assert!(wait_for_capture(&mut rig, idx));

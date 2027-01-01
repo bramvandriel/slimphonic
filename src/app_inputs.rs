@@ -590,29 +590,108 @@ impl SlimphonicApp {
         takes.then_some(track_idx)
     }
 
-    /// The rope is the route: a Recording track's input from another track is connected while
-    /// that track routes into it, and let go (a take in progress finished) while it does not
-    /// (the rope erased, the track deleted). The pick stays stored and connects again by itself
-    /// when the rope or the track is back (`RoutingView` says why it is not in effect). Once a
-    /// frame, before the takes are served.
-    pub(crate) fn sync_track_inputs(&mut self) {
+    /// Once a frame, before the takes are served: every bound track has its chosen input open,
+    /// on the engine's backend and at its rate. A capture that no longer is that is let go (a
+    /// take on it finishes first, at its own rate) and opened again:
+    ///
+    /// - another backend (a fallback, a retry): every bound track;
+    /// - another rate (it would monitor at the wrong speed and write a wrong header);
+    /// - a dead or never opened one (a replugged USB mic, a restarted server, a device absent
+    ///   when the song opened), once a listing, asked for every couple of seconds, names it.
+    ///
+    /// The rope is the route: an input from another track is connected while that track routes
+    /// into this one and released while it does not; the pick stays stored (`RoutingView` says
+    /// why it is not in effect).
+    pub(crate) fn keep_inputs_open(&mut self) {
+        let rate = self.input_rate();
+        let backend = self.audio.as_ref().map(|a| a.backend_name());
+        let mut moved = None;
+        if let Some(name) = &backend {
+            let earlier_note = self.takes.stopped_note.take();
+            if *name != self.input_state.last_backend {
+                self.input_state.last_backend = name.clone();
+                // The watchdog may have ended the takes in an earlier frame.
+                let note = self.finish_all_takes("the audio backend changed");
+                moved = Some((name, note.or(earlier_note)));
+                // A listing still in flight asked the old backend.
+                self.input_sources_rx = None;
+                self.refresh_input_sources();
+            } else if self.input_sources_rx.is_none() && self.input_backend().sources_changed() {
+                // A device came or went (JACK ports): list again, once the last listing is in.
+                self.refresh_input_sources();
+            }
+        }
+        // Whether the listing a missing input asked for has landed.
+        let answered =
+            backend.is_some() && self.input_state.revive_listing && self.input_sources_rx.is_none();
+        self.input_state.revive_listing &= !answered;
+
+        let (mut bound, mut stale, mut back) = (0, 0, 0);
         for idx in 0..self.tracks.len() {
             let track = &self.tracks[idx];
-            let Some(source) =
-                (track.audio_input.as_ref()).and_then(AudioInputBinding::source_track_id)
-            else {
+            let Some(binding) = &track.audio_input else {
                 continue;
             };
-            let in_effect = self.routes_between(source, RouteTarget::Track(track.id));
-            let connected = track.track.input_capture().is_some();
-            if in_effect && !connected {
-                self.reconnect_track_input(idx);
-            } else if !in_effect && connected {
-                // Releasing makes `connected` false, so the line comes once, at the transition.
-                let name = track.name.clone();
-                self.release_track_input(track.id);
-                self.status
-                    .warn(format!("{name}: input released, its rope is gone"));
+            bound += 1;
+            let (id, capture) = (track.id, track.track.input_capture());
+            let source = binding.source_track_id();
+            if source.is_some_and(|s| !self.routes_between(s, RouteTarget::Track(id))) {
+                // Releasing leaves no capture, so the line comes once, at the transition.
+                if capture.is_some() {
+                    let name = track.name.clone();
+                    self.release_track_input(id);
+                    self.status
+                        .warn(format!("{name}: input released, its rope is gone"));
+                }
+                continue;
+            }
+            let rope_back = source.is_some() && capture.is_none();
+            if moved.is_none() && !rope_back {
+                if self.pending_input_connects.iter().any(|p| p.track_id == id) {
+                    continue;
+                }
+                if capture.is_some_and(|c| c.sample_rate() != rate) {
+                    stale += 1;
+                } else if answered
+                    && (self.waiting_source(track))
+                        .is_some_and(|w| self.input_sources.iter().any(|s| s.id == w))
+                {
+                    // A device that only refused before comes back without a word.
+                    back += usize::from(!self.input_state.refused.contains(&id));
+                } else {
+                    continue;
+                }
+            }
+            self.release_track_input(id);
+            self.reconnect_track_input(idx);
+        }
+
+        if let Some((name, note)) = moved {
+            let reconnecting =
+                format!("Audio backend is now {name}: reconnecting {bound} input(s)…");
+            match note {
+                Some(note) => self.status.warn(format!("{note} {reconnecting}")),
+                None => self.status.info(reconnecting),
+            }
+        }
+        if stale > 0 {
+            self.status
+                .info(format!("Reconnecting {stale} input(s) at {rate} Hz…"));
+        }
+        if back > 0 {
+            self.status
+                .info(format!("{back} input(s) back: reconnecting…"));
+        }
+        // Without an engine there is nothing to open a missing input for.
+        if backend.is_some()
+            && !answered
+            && !self.input_state.revive_listing
+            && self.ui_time - self.input_state.revive_checked_at >= PORT_LIST_LIFETIME
+        {
+            self.input_state.revive_checked_at = self.ui_time;
+            if self.tracks.iter().any(|t| self.waiting_source(t).is_some()) {
+                self.refresh_input_sources();
+                self.input_state.revive_listing = self.input_sources_rx.is_some();
             }
         }
     }
@@ -641,7 +720,7 @@ impl SlimphonicApp {
     /// Re-opens an already-known binding (project load, undo/redo): the
     /// name/color/binding are already in place, only the live capture is
     /// missing. A device that has vanished since leaves the binding unconnected with a
-    /// status message; `revive_dead_inputs` opens it again once it is listed.
+    /// status message; `keep_inputs_open` opens it again once it is listed.
     pub(crate) fn reconnect_track_input(&mut self, track_idx: usize) {
         let Some(track) = self.tracks.get(track_idx) else {
             return;
@@ -652,7 +731,7 @@ impl SlimphonicApp {
         let track_id = track.id;
         if let InputOrigin::Track { source_track_id } = binding.origin {
             // Nothing to open: the feed is the engine's own, made at once. A source that does
-            // not route here has no feed (`sync_track_inputs` connects it when it does).
+            // not route here has no feed (`keep_inputs_open` connects it when it does).
             if !self.routes_between(source_track_id, RouteTarget::Track(track_id)) {
                 return;
             }
@@ -727,144 +806,13 @@ impl SlimphonicApp {
         self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100)
     }
 
-    /// Reconnects every input whose capture runs at another rate than the
-    /// engine now does (a sample-rate change, a stream rebuilt at another
-    /// rate, a connect that landed after one): such a capture would
-    /// monitor at the wrong speed and record takes with a wrong header.
-    /// A take on it finishes first, at its own rate. Called once per
-    /// frame from `update_recording`; a track whose connect is still in
-    /// flight waits for it.
-    fn reconcile_input_rates(&mut self) {
-        let rate = self.input_rate();
-        let stale: Vec<usize> = self
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                t.audio_input.is_some()
-                    && t.track
-                        .input_capture()
-                        .is_some_and(|c| c.sample_rate() != rate)
-                    && !self
-                        .pending_input_connects
-                        .iter()
-                        .any(|p| p.track_id == t.id)
-            })
-            .map(|(idx, _)| idx)
-            .collect();
-        if stale.is_empty() {
-            return;
-        }
-        self.reconnect_inputs(&stale);
-        self.status.info(format!(
-            "Reconnecting {} input(s) at {rate} Hz…",
-            stale.len()
-        ));
-    }
-
-    /// Every couple of seconds: a bound input without a live capture (a replugged USB mic, a
-    /// restarted JACK or Pulse server, a device absent when the song opened) asks for a fresh listing, and is reconnected once that
-    /// listing names its source again. Called once per frame from `update_recording`.
-    fn revive_dead_inputs(&mut self) {
-        // Without an engine there is nothing to open an input for.
-        if self.audio.is_none() {
-            return;
-        }
-        if self.input_state.revive_listing {
-            if self.input_sources_rx.is_some() {
-                return;
-            }
-            self.input_state.revive_listing = false;
-            let back: Vec<usize> = self
-                .dead_input_tracks()
-                .into_iter()
-                .filter(|(_, source)| self.input_sources.iter().any(|s| s.id == *source))
-                .map(|(idx, _)| idx)
-                .collect();
-            let news = back
-                .iter()
-                .filter(|&&idx| !self.input_state.refused.contains(&self.tracks[idx].id))
-                .count();
-            self.reconnect_inputs(&back);
-            if news > 0 {
-                self.status
-                    .info(format!("{news} input(s) back: reconnecting…"));
-            }
-            return;
-        }
-        if self.ui_time - self.input_state.revive_checked_at < PORT_LIST_LIFETIME {
-            return;
-        }
-        self.input_state.revive_checked_at = self.ui_time;
-        if !self.dead_input_tracks().is_empty() {
-            self.refresh_input_sources();
-            self.input_state.revive_listing = self.input_sources_rx.is_some();
-        }
-    }
-
-    /// The bound tracks with no live capture and no connect in flight,
-    /// with the source each records from.
-    fn dead_input_tracks(&self) -> Vec<(usize, String)> {
-        self.tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                !t.track.input_capture().is_some_and(|c| c.is_alive())
-                    && !self
-                        .pending_input_connects
-                        .iter()
-                        .any(|p| p.track_id == t.id)
-            })
-            .filter_map(|(idx, t)| Some((idx, self.bound_device(t)?.0)))
-            .collect()
-    }
-
-    /// Ends the takes on the tracks at `indices`, drops their captures and
-    /// opens each input again on the current backend and rate.
-    fn reconnect_inputs(&mut self, indices: &[usize]) {
-        for &idx in indices {
-            let track_id = self.tracks[idx].id;
-            self.release_track_input(track_id);
-            self.reconnect_track_input(idx);
-        }
-    }
-
-    /// When the engine's backend is another one than the inputs were last
-    /// connected on (a fallback, a retry): ends the running takes, lists the
-    /// new backend's sources and reconnects every bound track on it. Called
-    /// once per frame from `update_recording`.
-    fn reconcile_input_backend(&mut self) {
-        let Some(name) = self.audio.as_ref().map(|a| a.backend_name()) else {
-            return;
-        };
-        let earlier_note = self.takes.stopped_note.take();
-        if name == self.input_state.last_backend {
-            // A device came or went (JACK ports): list again, once the last listing is in.
-            if self.input_sources_rx.is_none() && self.input_backend().sources_changed() {
-                self.refresh_input_sources();
-            }
-            return;
-        }
-        self.input_state.last_backend = name.clone();
-        // The watchdog may have ended the takes in an earlier frame.
-        let recording_note = self
-            .finish_all_takes("the audio backend changed")
-            .or(earlier_note);
-        // A listing still in flight asked the old backend.
-        self.input_sources_rx = None;
-        self.refresh_input_sources();
-        let bound: Vec<usize> = (0..self.tracks.len())
-            .filter(|&i| self.tracks[i].audio_input.is_some())
-            .collect();
-        self.reconnect_inputs(&bound);
-        let reconnecting = format!(
-            "Audio backend is now {name}: reconnecting {} input(s)…",
-            bound.len()
-        );
-        match recording_note {
-            Some(note) => self.status.warn(format!("{note} {reconnecting}")),
-            None => self.status.info(reconnecting),
-        }
+    /// The source a bound track with no live capture and no connect in flight records from.
+    fn waiting_source(&self, track: &Track) -> Option<String> {
+        let live = track.track.input_capture().is_some_and(|c| c.is_alive());
+        let opening = (self.pending_input_connects.iter()).any(|p| p.track_id == track.id);
+        (!live && !opening)
+            .then(|| self.bound_device(track))?
+            .map(|d| d.0)
     }
 
     /// Opens `pick` on a worker. A source the backend does not list (a project saved on the
@@ -1178,10 +1126,7 @@ impl SlimphonicApp {
         // First: a count-in that ended must have started the transport before the arms
         // are settled, or a Record-now arm would read as spent for one frame.
         self.poll_count_in_finished();
-        self.sync_track_inputs();
-        self.reconcile_input_backend();
-        self.reconcile_input_rates();
-        self.revive_dead_inputs();
+        self.keep_inputs_open();
         let playing = self.playing;
         let recording_button = self.recording;
 
@@ -1389,7 +1334,7 @@ impl SlimphonicApp {
         };
         // The capture's own rate, not the engine's: the file holds what the
         // capture delivers. The two only differ until
-        // `reconcile_input_rates` has reconnected it.
+        // `keep_inputs_open` has reconnected it.
         let sample_rate = capture.sample_rate().max(1);
         let Some(binding) = track.audio_input.as_ref() else {
             return;
