@@ -66,14 +66,19 @@ impl Loader {
     /// Main thread: loads `request`, cancelling the load before it. `reduce` has a parsed
     /// `.sfz` first: what it takes out is not read, decoded or missed. `edit` has the
     /// regions, the single files' the last and in their order, before they are indexed, and
-    /// that `.sfz`. `done` runs on the loading thread once there is news.
-    pub fn start(
+    /// that `.sfz`. Once there is news, `host` (null: none) is asked for a block and a
+    /// callback.
+    ///
+    /// # Safety
+    /// The plugin's `destroy` joins the loader, so `host` still has the plugin.
+    pub unsafe fn start(
         self: &Arc<Self>,
         request: Request,
         reduce: impl FnOnce(&mut sfz::SfzInstrument) + Send + 'static,
         edit: impl FnOnce(&mut Vec<Region>, Option<&sfz::SfzInstrument>) + Send + 'static,
-        done: impl FnOnce() + Send + 'static,
+        host: *const ClapHost,
     ) {
+        let host = host as usize;
         let job = Job::default();
         let (cancel, progress) = (job.cancel.clone(), job.progress.clone());
         std::mem::replace(&mut *self.job(), job)
@@ -114,7 +119,14 @@ impl Loader {
                 }));
             }
             loader.finished.store(seq, Ordering::SeqCst);
-            done();
+            let host = host as *const ClapHost;
+            // SAFETY: as the caller promised.
+            unsafe {
+                if !host.is_null() {
+                    ((*host).request_process)(host);
+                }
+                clap_plugin_support::request_callback(host);
+            }
         });
         if let Err(e) = spawned {
             *lock(&self.found) = Some((seq, Err(format!("no loading thread: {e}"))));
@@ -157,25 +169,6 @@ impl Loader {
             .is_err()
         {
             self.install.collect_retired();
-        }
-    }
-
-    /// A `done` for [`Loader::start`] in a plugin: asks `host` (null: none) for a block and a
-    /// callback.
-    ///
-    /// # Safety
-    /// The plugin's `destroy` joins the loader, so the host still has the plugin.
-    pub unsafe fn wake_host(host: *const ClapHost) -> impl FnOnce() + Send + 'static {
-        let host = host as usize;
-        move || {
-            let host = host as *const ClapHost;
-            // SAFETY: as the caller promised.
-            unsafe {
-                if !host.is_null() {
-                    ((*host).request_process)(host);
-                }
-                clap_plugin_support::request_callback(host);
-            }
         }
     }
 

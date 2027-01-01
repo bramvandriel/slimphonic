@@ -731,7 +731,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend(l.into_iter().chain(r));
     }
     assert!(peak(&out) > 0.001, "the blocks sound");
-    assert_eq!(hash_bits(&out), 0x140e_c8a6_4cf6_5b38);
+    assert_eq!(hash_bits(&out), 0x3df2_d999_9330_ff20);
 }
 
 // The bus
@@ -809,7 +809,7 @@ fn the_playback_bus_renders_as_pinned() {
     let pinned = if cfg!(windows) {
         0x742b_257e_b509_6f6f
     } else {
-        0x9afb_ad6c_d995_b5cf
+        0x1740_f15e_27c4_b1c9
     };
     assert_eq!(hash_bits(&out), pinned);
 }

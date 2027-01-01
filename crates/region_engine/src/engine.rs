@@ -15,7 +15,7 @@ use crate::routes::NOTE_SOURCES;
 use crate::voice::{Birth, Extra, Origin, Voice, HALF_WIDTH};
 use crate::{
     Bank, Chooser, LoopMode, Part, Playback, Region, SoundData, Start, Starts, Trigger,
-    MAX_OWED_RELEASES, NO_LIMIT,
+    MAX_OWED_RELEASES, NO_LIMIT, POLY_PRESSURE,
 };
 
 /// Voices that sound at once. As many again may be fading out.
@@ -38,6 +38,12 @@ pub enum Event {
     /// [`PRESSURE`](crate::PRESSURE).
     Controller {
         number: u16,
+        value: f32,
+    },
+    /// A key of `None` is any. A `lopolyaft` condition reads the hit's own key's, a route
+    /// on [`POLY_PRESSURE`](crate::POLY_PRESSURE) the latest of any.
+    PolyPressure {
+        key: Option<u8>,
         value: f32,
     },
     /// CC 121. A release sample that waited for a pedal is usually lost,
@@ -287,12 +293,26 @@ impl Engine {
                 self.chooser.note_off(key, now, &mut self.starts);
                 // The release samples first: they ask for the note's voice.
                 self.play_starts();
+                let regions = self.chooser.bank().regions();
                 for voice in &mut self.voices {
-                    if voice.origin == Origin::Note && voice.key == key && id_fits(voice, id) {
+                    let held = voice.origin == Origin::Note && voice.key_down;
+                    if held && voice.key == key && id_fits(voice, id) {
                         voice.key_down = false;
+                        let region = &regions[voice.region as usize];
+                        let part = &self.parts[usize::from(region.part)];
+                        voice.one_shot = plays_out(region, part);
+                        if part.run {
+                            // A loop it was born with ends, or it would ring for ever.
+                            voice.play_once();
+                        }
                     }
                 }
                 self.release_let_go();
+            }
+            Event::PolyPressure { key, value } => {
+                self.chooser.poly_pressure(key, value);
+                let number = POLY_PRESSURE;
+                self.event(Event::Controller { number, value });
             }
             Event::Controller { number, value } => {
                 self.chooser
@@ -422,7 +442,7 @@ impl Engine {
             voice.key_down = false;
             let region = &regions[voice.region as usize];
             let part = &self.parts[usize::from(region.part)];
-            if one_shots || !plays_out(region, part) {
+            if one_shots || !(voice.one_shot || plays_out(region, part)) {
                 voice.release(region, part);
             }
         }
@@ -433,7 +453,7 @@ impl Engine {
     fn release_let_go(&mut self) {
         let regions = self.chooser.bank().regions();
         for voice in &mut self.voices {
-            let waits = voice.origin == Origin::Note && !voice.key_down;
+            let waits = voice.origin == Origin::Note && !voice.key_down && !voice.one_shot;
             if waits
                 && voice.off.is_none()
                 && !self
@@ -443,7 +463,6 @@ impl Engine {
                 let region = &regions[voice.region as usize];
                 let part = &self.parts[usize::from(region.part)];
                 if part.run {
-                    // A loop it was born with ends, or it would ring for ever.
                     voice.play_once();
                 } else if !plays_out(region, part) {
                     voice.release(region, part);

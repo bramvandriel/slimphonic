@@ -32,7 +32,15 @@ fn start(loader: &Arc<Loader>, sfz: Option<&Path>, files: &[PathBuf]) {
         ..Request::default()
     };
     let edit = on_keys_from_62(files.len());
-    loader.start(request, |_| {}, move |regions, _| edit(regions), || {});
+    // SAFETY: there is no host.
+    unsafe {
+        loader.start(
+            request,
+            |_| {},
+            move |regions, _| edit(regions),
+            std::ptr::null(),
+        )
+    };
 }
 
 fn wait(loader: &Loader) {
@@ -229,7 +237,8 @@ fn kit_load(
     request: Request,
 ) -> Result<Description, String> {
     let key_60 = |sfz: &mut sfz::SfzInstrument| sfz.regions.retain(|r| r.lokey == Some(60));
-    loader.start(request, key_60, |_, _| {}, || {});
+    // SAFETY: there is no host.
+    unsafe { loader.start(request, key_60, |_, _| {}, std::ptr::null()) };
     wait(loader);
     block(side, loader, &mut [0.0; 512]);
     loader.take_found().expect("a report")

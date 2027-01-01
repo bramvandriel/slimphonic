@@ -1430,7 +1430,14 @@ fn note(e: &mut region_engine::Engine, key: u8, velocity: u8) {
 
 fn controller(e: &mut region_engine::Engine, number: u16, value: u8) {
     let value = f32::from(value) / 127.0;
-    e.event(region_engine::Event::Controller { number, value });
+    e.event(match number {
+        // A hit's condition reads its own key's.
+        region_engine::POLY_PRESSURE => region_engine::Event::PolyPressure {
+            key: Some(60),
+            value,
+        },
+        _ => region_engine::Event::Controller { number, value },
+    });
 }
 
 /// The left channel of the next `frames`.

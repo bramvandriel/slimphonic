@@ -9,7 +9,7 @@ use crate::voice::Voice;
 use crate::{
     builtin_curve, AdsrParams, Bank, Curve, Eg, Engine, Event, Filter, FilterKind, Frames, Lfo,
     LoopMode, OffMode, Part, Region, Route, Sound, SoundData, Source, Stages, Target, Trigger,
-    Wave, MAX_VOICES, NO_LIMIT,
+    Wave, MAX_VOICES, NO_LIMIT, POLY_PRESSURE,
 };
 
 const RATE: f32 = 48_000.0;
@@ -1739,11 +1739,36 @@ fn a_parts_run_and_envelope_say_what_a_note_off_and_a_loop_do() {
         render(&mut e, 100);
         e.set_part(0, then);
         off(&mut e, 900, 60, 1);
-        render(&mut e, 4_000);
+        render(&mut e, 1_000);
+        // What the part says later, and a controller, leave a hit let go in Run alone.
+        e.set_part(0, own);
+        let (number, value) = (1, 1.0);
+        e.event(0, Event::Controller { number, value });
+        render(&mut e, 3_000);
         assert_eq!(!e.silent(), rings, "born in Run: {}", born.run);
         render(&mut e, 20_000);
         assert!(e.silent(), "no loop goes on for ever");
     }
+}
+
+#[test]
+fn a_poly_pressure_condition_reads_the_hits_own_key() {
+    // A cymbal's choke copy on each of two pads.
+    let mut e = parts(2, flat(0.5), |r| {
+        r.conditions = vec![(POLY_PRESSURE, 0.5..=1.0)];
+    });
+    let (key, value) = (Some(60), 1.0);
+    e.event(0, Event::PolyPressure { key, value });
+    on(&mut e, 0, 61, 1);
+    on(&mut e, 0, 60, 2);
+    render(&mut e, 100);
+    assert_eq!(live(&e).iter().map(|v| v.key).collect::<Vec<_>>(), [60]);
+    // Forgotten with the controllers.
+    e.event(0, Event::AllSoundOff);
+    e.event(0, Event::ResetControllers);
+    on(&mut e, 0, 60, 3);
+    render(&mut e, 600);
+    assert!(e.voices.is_empty());
 }
 
 #[test]

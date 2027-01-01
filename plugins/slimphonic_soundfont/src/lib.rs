@@ -138,17 +138,13 @@ impl Shared {
             instrument: (!path.is_empty()).then(|| (path.into(), preset)),
             ..Request::default()
         };
-        self.loader.start(
-            request,
-            |_| {},
-            |regions, instrument| {
-                if let Some(i) = instrument {
-                    sfz::add_player_mix(regions, !i.owns_cc7, !i.owns_cc10);
-                }
-            },
-            // SAFETY: `destroy` joins the loader.
-            unsafe { Loader::wake_host(host) },
-        );
+        let mix = |regions: &mut Vec<_>, instrument: Option<&sfz::SfzInstrument>| {
+            if let Some(i) = instrument {
+                sfz::add_player_mix(regions, !i.owns_cc7, !i.owns_cc10);
+            }
+        };
+        // SAFETY: `destroy` joins the loader.
+        unsafe { self.loader.start(request, |_| {}, mix, host) };
     }
 }
 

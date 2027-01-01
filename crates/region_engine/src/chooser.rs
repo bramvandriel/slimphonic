@@ -1,7 +1,7 @@
 use xorshift::XorShift64Star;
 
 use crate::bank::Bank;
-use crate::region::{Region, Trigger, CONTROLLERS, PEDAL_DOWN, SOSTENUTO};
+use crate::region::{Region, Trigger, CONTROLLERS, PEDAL_DOWN, POLY_PRESSURE, SOSTENUTO};
 use crate::routes::Live;
 
 /// The releases that can wait for a pedal at once, and the starts the engine
@@ -86,6 +86,8 @@ pub struct Chooser {
     /// When each last changed, for the voices' routes.
     moved: [u64; CONTROLLERS],
     stamp: u64,
+    /// Each key's own poly pressure, for the conditions of its hits.
+    poly: [f32; 128],
     /// Note-ons not yet released, per key, key switches included.
     held: [u32; 128],
     /// The keys that were down when the sostenuto pedal went down.
@@ -111,6 +113,7 @@ impl Chooser {
             owed: Vec::with_capacity(MAX_OWED_RELEASES),
             controllers: bank.initial,
             moved: [0; CONTROLLERS],
+            poly: [0.0; 128],
             stamp: 0,
             switch: bank.default_switch,
             bank,
@@ -212,7 +215,7 @@ impl Chooser {
                 Trigger::Legato => !first,
                 _ => true,
             };
-            if trigger && self.note_fits(i, tested, random) {
+            if trigger && self.note_fits(i, k, tested, random) {
                 out.push(self.start(i, Some(key), velocity, random, 0.0));
             }
         }
@@ -241,7 +244,7 @@ impl Chooser {
         }
         let random = self.draw();
         for &i in &self.bank.release[k] {
-            if !self.note_fits(i, velocity, random) {
+            if !self.note_fits(i, k, velocity, random) {
                 continue;
             }
             // `release_key` plays at the key's release, pedal or not.
@@ -273,8 +276,17 @@ impl Chooser {
     /// As CC 121 asks. A release a pedal held waits for that pedal's next
     /// message, as in sfizz.
     pub fn reset_controllers(&mut self) {
+        self.poly = [0.0; 128];
         for n in 0..CONTROLLERS {
             self.set(n, self.bank.initial[n]);
+        }
+    }
+
+    /// A key of `None` is any. The controller of the same name is the caller's to set.
+    pub(crate) fn poly_pressure(&mut self, key: Option<u8>, value: f32) {
+        match key {
+            Some(key) => self.poly[usize::from(key & 127)] = value,
+            None => self.poly = [value; 128],
         }
     }
 
@@ -311,7 +323,7 @@ impl Chooser {
             }
             self.counters[i as usize] = self.counters[i as usize].wrapping_add(1);
             // Every change inside the range starts it again, a repeat does not.
-            if value != old && self.switched(i) {
+            if value != old && self.switched(i, None) {
                 out.push(self.start(i, None, value, random, 0.0));
             }
         }
@@ -350,13 +362,16 @@ impl Chooser {
         sostenuto || sustain
     }
 
-    fn note_fits(&self, i: u32, velocity: f32, random: f32) -> bool {
+    fn note_fits(&self, i: u32, key: usize, velocity: f32, random: f32) -> bool {
         let region = &self.bank.regions[i as usize];
-        region.velocity.contains(&velocity) && region.random.contains(&random) && self.switched(i)
+        region.velocity.contains(&velocity)
+            && region.random.contains(&random)
+            && self.switched(i, Some(key))
     }
 
-    /// The conditions every start shares, round robin included.
-    fn switched(&self, i: u32) -> bool {
+    /// The conditions every start shares, round robin included; `key`: the hit's, whose own
+    /// poly pressure counts.
+    fn switched(&self, i: u32, key: Option<usize>) -> bool {
         let region: &Region = &self.bank.regions[i as usize];
         let switches = &region.switches;
         let turn = self.counters[i as usize].wrapping_sub(1) % region.sequence_length.max(1);
@@ -370,10 +385,10 @@ impl Chooser {
                 .is_none_or(|key| self.previous_key == Some(key))
             && turn == region.sequence_position.wrapping_sub(1)
             && region.program.contains(&self.program)
-            && region
-                .conditions
-                .iter()
-                .all(|(c, range)| range.contains(&self.controllers[*c as usize]))
+            && region.conditions.iter().all(|(c, range)| {
+                let own = key.filter(|_| *c == POLY_PRESSURE).map(|k| &self.poly[k]);
+                range.contains(own.unwrap_or(&self.controllers[*c as usize]))
+            })
     }
 
     /// The next event and its random number.

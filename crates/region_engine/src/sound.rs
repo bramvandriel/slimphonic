@@ -150,15 +150,10 @@ impl Playback {
         }
     }
 
-    /// Without its loop: the frames once through.
+    /// Without its loop: the frames once through, or from where a head is to the end.
     pub(crate) fn once(mut self) -> Self {
         self.looped = None;
         self
-    }
-
-    /// Lets go of the loop under `head`: it runs on to the end.
-    pub(crate) fn leave(&mut self, head: &mut Playhead) {
-        (self.looped, head.looping) = (None, false);
     }
 
     /// A `head` put before the region's start plays from there, not silence.
@@ -186,7 +181,8 @@ impl Playback {
 
     /// True once the playhead has run off the region's end, or is no number.
     pub fn ended(&self, head: &Playhead) -> bool {
-        !head.looping && (head.position >= self.end as f64 || head.position.is_nan())
+        let looping = head.looping && self.looped.is_some();
+        !looping && (head.position >= self.end as f64 || head.position.is_nan())
     }
 
     /// Writes the frames a voice at `head` hears, from `before` frames ahead

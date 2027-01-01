@@ -109,6 +109,8 @@ pub(crate) struct Voice {
     pub origin: Origin,
     /// Until the note-off, whatever the pedals do after it.
     pub key_down: bool,
+    /// Let go where a note-off leaves it alone: it plays out, whatever its part says later.
+    pub one_shot: bool,
     sound: u32,
     playback: Playback,
     head: Playhead,
@@ -412,6 +414,7 @@ impl Voice {
             age: birth.age,
             origin,
             key_down: origin == Origin::Note,
+            one_shot: false,
             sound: region.sound.index,
             playback,
             head,
@@ -592,9 +595,9 @@ impl Voice {
         secs
     }
 
-    /// Without its loop from here on.
+    /// Without its loop from here on, and let go for good.
     pub fn play_once(&mut self) {
-        self.playback.leave(&mut self.head);
+        (self.playback, self.one_shot) = (self.playback.once(), true);
     }
 
     pub fn express(&mut self, kind: Kind, value: f64) {
@@ -769,9 +772,10 @@ impl Voice {
                     let (a, b, t) = table.weights(between);
                     let weights = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
                     let l = convolve(&source_l[k..k + TAPS], &weights);
-                    let r = match stereo {
-                        true => convolve(&source_r[k..k + TAPS], &weights),
-                        false => l,
+                    let r = if stereo {
+                        convolve(&source_r[k..k + TAPS], &weights)
+                    } else {
+                        l
                     };
                     (l, r)
                 };

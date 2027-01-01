@@ -5,7 +5,7 @@
 
 use crate::worker::{Loader, Swap};
 use clap_plugin_support::{ExpressionKind, NoteEvent, NoteMatch};
-use region_engine::{Engine, Event, BEND, POLY_PRESSURE, PRESSURE};
+use region_engine::{Engine, Event, BEND, PRESSURE};
 use std::sync::atomic::Ordering;
 
 const CC_SOUND_OFF: u8 = 120;
@@ -89,7 +89,8 @@ impl AudioSide {
             NoteEvent::Choke(_) => {}
             NoteEvent::Expression { note, kind, value } => {
                 if kind == ExpressionKind::Pressure {
-                    self.controller(POLY_PRESSURE, value as f32);
+                    let (key, value) = (note.key, value as f32);
+                    self.send(Event::PolyPressure { key, value });
                 }
                 if let Some(kind) = kind.known() {
                     self.send(Event::Expression {
@@ -121,7 +122,11 @@ impl AudioSide {
     }
 
     pub fn send(&mut self, event: Event) {
-        let starts = matches!(event, Event::NoteOn { .. } | Event::Controller { .. });
+        use Event::{Controller, NoteOn, PolyPressure};
+        let starts = matches!(
+            event,
+            NoteOn { .. } | Controller { .. } | PolyPressure { .. }
+        );
         if let Some(engine) = self.engine.as_mut().filter(|_| !(self.fading && starts)) {
             engine.event(event);
         }
@@ -145,7 +150,8 @@ impl AudioSide {
                 (self.bend, self.pressure) = (0.0, 0.0);
                 self.controller(BEND, 0.0);
                 self.controller(PRESSURE, 0.0);
-                self.controller(POLY_PRESSURE, 0.0);
+                let (key, value) = (None, 0.0);
+                self.send(Event::PolyPressure { key, value });
                 return true;
             }
             (0xB0, CC_NOTES_OFF) => self.send(Event::AllNotesOff),
@@ -155,7 +161,10 @@ impl AudioSide {
                 self.midi_values[usize::from(cc)] = value;
                 self.controller(u16::from(cc), value);
             }
-            (0xA0, _) => self.controller(POLY_PRESSURE, f32::from(b) / 127.0),
+            (0xA0, _) => {
+                let (key, value) = (Some(a), f32::from(b) / 127.0);
+                self.send(Event::PolyPressure { key, value });
+            }
             (0xC0, program) => {
                 self.program = Some(program);
                 self.send(Event::Program(program));

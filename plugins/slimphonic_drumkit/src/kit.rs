@@ -118,19 +118,15 @@ impl Kit {
         }
     }
 
-    /// Drops the `.sfz` when no pad plays it.
-    fn drop_unused(&mut self) {
+    /// After a change of pads: what the latest load found is old news, and an `.sfz` no pad
+    /// plays is dropped.
+    pub(crate) fn edited(&mut self) {
         if self.pads.iter().all(|p| p.source != Source::Kit) {
             self.sfz.clear();
             self.known = Default::default();
             self.needs = None;
             self.error.clear();
         }
-    }
-
-    /// After a change of pads: what the latest load found is old news.
-    pub(crate) fn edited(&mut self) {
-        self.drop_unused();
         self.unread.clear();
         self.revision = self.revision.wrapping_add(1);
         self.index();
@@ -146,17 +142,15 @@ impl Kit {
             self.pads[at] = pad;
             self.take_key(at, key);
         }
-        let sounds =
-            |pads: &[Pad]| -> Vec<_> { pads.iter().map(|p| (p.key, p.source.clone())).collect() };
         old_sfz == self.sfz
-            && sounds(&old) == sounds(&self.pads)
+            && (old.iter().map(|p| (p.key, &p.source)))
+                .eq(self.pads.iter().map(|p| (p.key, &p.source)))
             && self.error.is_empty()
             && self.found.iter().all(|found| found.missing.is_none())
     }
 
     /// Reads the `.sfz` anew.
     pub(crate) fn read(&mut self) {
-        self.drop_unused();
         self.error.clear();
         self.needs = None;
         if !self.sfz.is_empty() {
@@ -281,13 +275,9 @@ impl Shared {
                 (region.sustain, region.sostenuto) = (false, false);
             }
         };
-        self.loader.start(
-            request,
-            move |instrument| sfz::keep_kit_keys(instrument, &keys),
-            edit,
-            // SAFETY: `destroy` joins the loader.
-            unsafe { Loader::wake_host(host) },
-        );
+        let reduce = move |sfz: &mut sfz::SfzInstrument| sfz::keep_kit_keys(sfz, &keys);
+        // SAFETY: `destroy` joins the loader.
+        unsafe { self.loader.start(request, reduce, edit, host) };
     }
 }
 
