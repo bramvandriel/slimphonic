@@ -565,6 +565,14 @@ impl NativeGui for SandboxedGui {
         }
     }
 
+    fn follow_sample_rate(&mut self, rate: u32) -> bool {
+        // A child that does not answer counts as a refusal.
+        matches!(
+            self.host.request(&Request::SampleRate(rate), SYNC_TIMEOUT),
+            Ok(Reply::SampleRateFollowed(true))
+        )
+    }
+
     fn next_dirty_param(&mut self) -> Option<usize> {
         self.queue.pop_front()
     }

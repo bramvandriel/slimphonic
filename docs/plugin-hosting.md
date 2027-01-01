@@ -944,8 +944,10 @@ kernel when the GUI thread that spawned it ends. The plan is `plans/20261112.Plu
 - **Not forwarded yet:** a VST3 plugin's output events (the hosts pass no output event list,
   so a sandboxed VST3 sends no notes back), a cleared
   parameter's automation, `cpu_load`, the plugin's own `mark_dirty` (the child's readouts count
-  it, the slot's do not), `reactivate` (a sample-rate change voids and resets, but keeps the child at
-  its load rate), and an instrument's sample.
+  it, the slot's do not), and an instrument's sample.
+- **A sample-rate change** voids what is in flight and re-activates the plugin in the child
+  (`NativeGui::follow_sample_rate`, `Request::SampleRate`), which also reports its latency at
+  the new rate; playback and exports then run it there.
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault
 

@@ -2395,7 +2395,10 @@ impl EffectChain {
             });
             refused += usize::from(!ok);
             slot.restarts.fetch_add(1, Ordering::Relaxed);
-            if let Some(latency) = slot.with_native_gui_mut(|gui| gui.query_latency()) {
+            if let Some((followed, latency)) =
+                slot.with_native_gui_mut(|gui| (gui.follow_sample_rate(rate), gui.query_latency()))
+            {
+                refused += usize::from(!followed);
                 slot.store_latency(crate::audio::clamp_plugin_latency(
                     latency,
                     &slot.display_name,

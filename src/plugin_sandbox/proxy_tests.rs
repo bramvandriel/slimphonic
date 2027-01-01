@@ -402,6 +402,43 @@ fn a_longer_call_grows_the_delay_with_one_uncounted_gap_then_plays_exactly_at_th
     assert_eq!((proxy.late_frames(), proxy.skipped_calls()), (0, 0));
 }
 
+/// The Compressor's attack and release are times, so the child left at the load rate sounds
+/// different from the in-process plugin.
+#[test]
+fn a_sandboxed_plugin_follows_a_sample_rate_change() {
+    const DELAY: usize = 256;
+    let source = bundled(
+        "slimphonic_compressor",
+        "compressor.clap",
+        crate::BUNDLED_COMPRESSOR_ID,
+    );
+    let input = signal(40_000);
+    let mut reference = in_process_of(&source, None);
+    let mut loaded = sandboxed_of(&source, DELAY as u32, None);
+    for instance in [&mut reference, &mut loaded] {
+        assert!(crate::lock::as_audio_thread(|| instance
+            .plugin
+            .reactivate(96_000)));
+        let gui = instance.native_gui.as_mut().expect("a main-thread half");
+        assert!(gui.follow_sample_rate(96_000));
+    }
+    let expected = assert_exact(
+        &mut reference,
+        &mut loaded,
+        DELAY,
+        &input,
+        None,
+        |_, _, _| {},
+    );
+    let at_the_old_rate = render(
+        &mut in_process_of(&source, None).plugin,
+        &input,
+        &RAGGED,
+        |_, _, _| {},
+    );
+    assert_ne!(expected, at_the_old_rate, "the rate is audible");
+}
+
 #[test]
 fn a_vst3_fakes_controls_survive_the_trip_unchanged() {
     let (_effect, controls, _log) =

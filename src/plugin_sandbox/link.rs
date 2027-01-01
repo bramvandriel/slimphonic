@@ -28,6 +28,9 @@ pub(crate) enum Request {
     /// Switch the plugin to its offline render mode or back (`NativeGui::set_render_offline`);
     /// answered by `Reply::RenderSwitched`.
     RenderOffline(bool),
+    /// The stream's rate changed (`NativeGui::follow_sample_rate`): re-activate the plugin at
+    /// it; answered by `Reply::SampleRateFollowed`.
+    SampleRate(u32),
     /// The track the plugin sits on changed (`NativeGui::set_track_info`); no reply.
     TrackInfo(TrackInfo),
     /// Put `SavedPluginState::encode`'s bytes into the plugin once job `after` is done, so no
@@ -104,6 +107,8 @@ pub(crate) enum Reply {
     RenderSwitched {
         hard_realtime: bool,
     },
+    /// Whether the plugin took the new rate; its latency at it is in the block's facts.
+    SampleRateFollowed(bool),
     /// Every control's value after the load, so the app's controls take them as an in-process
     /// load resyncs its mirror; `None` when the plugin refused the state.
     StateLoaded(Option<Vec<f32>>),

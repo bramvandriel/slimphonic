@@ -262,6 +262,23 @@ fn serve(
             }
             Reply::RenderSwitched { hard_realtime }
         }
+        Request::SampleRate(rate) => {
+            // No job runs meanwhile: the app asks with its stream stopped.
+            let followed = audio_half.lock_structural().as_mut().is_some_and(|hosted| {
+                hosted.sample_rate = rate;
+                crate::lock::as_audio_thread(|| match &mut hosted.plugin {
+                    Plugin::Effect(effect) => effect.reactivate(rate),
+                    Plugin::Instrument(instrument) => instrument.reactivate(rate),
+                })
+            });
+            if let Some(kept) = kept.as_mut() {
+                if let Some(gui) = kept.native_gui.as_mut() {
+                    kept.facts.latency = gui.query_latency();
+                    block.publish_facts(&kept.facts);
+                }
+            }
+            Reply::SampleRateFollowed(followed)
+        }
         Request::Controls => Reply::Controls(
             kept.iter()
                 .flat_map(|kept| kept.controls.controls.iter().map(ControlSpec::of))

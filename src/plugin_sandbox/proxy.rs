@@ -748,7 +748,8 @@ impl Effect for SandboxedEffect {
     }
 
     /// A sample-rate change: what is in flight was made at the old rate, so it is voided and
-    /// the plugin reset as by `reset`. The child keeps the plugin at its load rate.
+    /// reset as by `reset`. The child's plugin is re-activated through the GUI half
+    /// (`NativeGui::follow_sample_rate`).
     fn reactivate(&mut self, _sample_rate: u32) -> bool {
         self.reset();
         true
@@ -929,8 +930,8 @@ impl Instrument for SandboxedInstrument {
         self.pipeline.flush_params_offline();
     }
 
-    /// A sample-rate change voids and resets as `reset`; the child keeps the plugin at its
-    /// load rate.
+    /// A sample-rate change voids and resets as `reset`; the child's plugin follows through
+    /// the GUI half, as the effect's does.
     fn reactivate(&mut self, _sample_rate: u32) -> bool {
         self.reset();
         true

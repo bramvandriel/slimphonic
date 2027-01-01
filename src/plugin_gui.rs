@@ -304,6 +304,12 @@ pub(crate) trait NativeGui: Send {
         false
     }
 
+    /// The stream's rate changed, for a plugin the audio half's `reactivate` does not reach
+    /// (a sandboxed one); `false` if it refused. No stream runs.
+    fn follow_sample_rate(&mut self, _rate: u32) -> bool {
+        true
+    }
+
     /// Whether the plugin runs in a host child (`plugin_sandbox::SandboxedGui`).
     fn sandboxed(&self) -> bool {
         false

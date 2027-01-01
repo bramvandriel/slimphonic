@@ -1430,13 +1430,16 @@ impl TrackHandle {
             slot.as_mut()
                 .is_none_or(|instrument| instrument.reactivate(rate))
         });
+        let followed = self
+            .host
+            .with_native_gui_mut(|gui| gui.follow_sample_rate(rate));
         if let Some(latency) = self.host.query_latency() {
             self.instrument_latency.store(
                 clamp_plugin_latency(latency, "Instrument"),
                 Ordering::Relaxed,
             );
         }
-        ok
+        ok && followed.unwrap_or(true)
     }
 
     /// Main thread: the instrument's restart, as `EffectSlot::
