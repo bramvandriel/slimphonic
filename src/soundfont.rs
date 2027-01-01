@@ -252,16 +252,13 @@ pub(crate) fn lands_here(track: &Track, drum: bool) -> bool {
 }
 
 /// The SoundFont `track`'s player or Drum Kit holds, which "Open in" takes along: the file
-/// the player was asked for, or the one the kit was imported from.
+/// the player was asked for, or the kit's `.sfz`.
 pub(crate) fn sound_font_of(track: &Track) -> Option<PathBuf> {
-    let path = match instrument_id(track) {
-        crate::BUNDLED_SOUNDFONT_ID => info(&track.track)?.path.clone(),
-        crate::BUNDLED_DRUMKIT_ID => {
-            let bar = track.slot.handle()?.bar.lock_ignore_poison().clone();
-            bar.path()?.to_path_buf()
-        }
-        _ => return None,
-    };
+    let ids = [crate::BUNDLED_SOUNDFONT_ID, crate::BUNDLED_DRUMKIT_ID];
+    if !ids.contains(&instrument_id(track)) {
+        return None;
+    }
+    let path = info(&track.track)?.path.clone();
     (is_sound_font(&path) && sound_font_file(&path).is_file()).then_some(path)
 }
 
@@ -491,11 +488,21 @@ impl SlimphonicApp {
             if let Some(news) = news.flatten() {
                 self.status.warn(news);
             }
+            let unreadable = track.track.with_clap_main_thread(|kit| {
+                let sfz = kit.soundfont_info()?.path.clone();
+                Some((sfz, kit.drum_unreadable()?.len()))
+            });
+            if let Some((sfz, n)) = unreadable.flatten() {
+                let kit = sfz.file_stem().map(|s| s.to_string_lossy().into_owned());
+                let kit = kit.unwrap_or_else(|| track.name.clone());
+                if let Some(line) = crate::ui::drumkit_ui::unreadable_sounds(&kit, n) {
+                    self.status.warn(line);
+                }
+            }
         }
     }
 
-    /// Whether a player or a Drum Kit is still loading: a render waits. A kit loads before its
-    /// call returns, so it never is.
+    /// Whether a player or a Drum Kit is still loading: a render waits.
     pub(crate) fn sounds_loading(&self) -> bool {
         self.tracks
             .iter()

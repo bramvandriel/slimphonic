@@ -3156,29 +3156,28 @@ impl SlimphonicApp {
 }
 
 impl SlimphonicApp {
-    /// A Drum Kit's pad samples live only in its `clap.state`, so a pad
-    /// whose file is gone loads empty with nothing in the song to
-    /// check; the plugin reports which state paths it couldn't load. A file that is gone is
-    /// named; those on disk that do not decode are counted in one line.
+    /// A Drum Kit's pad samples live only in its `clap.state`, so a pad whose file is gone
+    /// is silent with nothing in the song to check; the plugin reports which files are not
+    /// there. A lost `.sfz` is looked for as the SoundFont Player's is, and a file that does
+    /// not decode is told once the kit has loaded (`report_soundfonts`).
     fn warn_unloaded_drum_pads(&self, track_id: u64, warnings: &mut LoadWarnings) {
         let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };
-        let unloaded = (self.tracks[idx].track)
-            .with_clap_main_thread(|main| main.unloaded_drum_pads())
+        let (kit, unloaded) = (self.tracks[idx].track)
+            .with_clap_main_thread(|main| {
+                let kit = main.soundfont_info().map(|info| info.path.clone());
+                (kit.unwrap_or_default(), main.unloaded_drum_pads())
+            })
             .unwrap_or_default();
-        let (there, gone): (Vec<_>, Vec<_>) =
-            (unloaded.into_iter()).partition(|(_, path)| Path::new(path).exists());
+        let gone = (unloaded.into_iter())
+            .filter(|(_, path)| !Path::new(path).exists() && Path::new(path) != kit);
         for (pad, path) in gone {
             warnings.push(format!(
                 "track {}: Drum Kit pad {} sample not found, pad left empty: {path}",
                 idx + 1,
                 pad + 1
             ));
-        }
-        let kit = &self.tracks[idx].name;
-        if let Some(line) = crate::ui::drumkit_ui::unreadable_sounds(kit, there.len()) {
-            warnings.push(line);
         }
     }
 }

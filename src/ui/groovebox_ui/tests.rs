@@ -937,7 +937,13 @@ fn row_i_plays_pad_i_on_the_key_the_kit_put_it() {
     let mut w = Window::new();
     let track = w.app.tracks[w.idx].track.clone();
     let moved = track
-        .with_clap_main_thread(|main| main.set_drum_pad_key(0, Some(26)))
+        .with_clap_main_thread(|main| {
+            let moved = crate::clap_host::DrumPad {
+                key: Some(26),
+                ..main.drum_pad(0)
+            };
+            main.set_drum_pad(0, &moved)
+        })
         .unwrap_or(false);
     assert!(moved, "the Groovebox's kit moves its pad");
     assert_eq!(pad_keys(&track)[..2], [26, FIRST_PAD_NOTE + 1]);

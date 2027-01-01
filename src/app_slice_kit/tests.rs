@@ -176,6 +176,7 @@ impl Rig {
     /// slice let ring out.
     fn hit(&self, key: u8) -> (f32, usize) {
         let idx = self.kit_idx();
+        crate::ui::drumkit_ui::wait_for_kit(&self.kit());
         self.app.tracks[idx].track.note_on(key, 127);
         self.render(idx, 1);
         let block: Vec<f32> = (0..3).flat_map(|_| self.render(idx, 1)).collect();
@@ -275,15 +276,16 @@ fn forty_slices_land_on_forty_pads_with_keys_and_each_slices_gain_and_pitch() {
         // The kit written beside the slices says it all: imported again, the same pads.
         let [sfz] = rig.kit_files().try_into().expect("one kit file");
         crate::ui::drumkit_ui::import_kit(&rig.kit(), &sfz).expect("the kit imports again");
-        let pads = crate::ui::drumkit_ui::running_kit_pads(&rig.kit());
-        assert_eq!(pads.len(), 40);
+        let regions = sfz::parse_file(&sfz).expect("the kit parses").regions;
+        assert_eq!(regions.len(), 40);
+        let names = rig.kit().note_names_cached();
         for (pad, gain, cents) in [(0, 0.0, 0.0), (20, 6.0, 0.0), (39, 0.0, 1200.0)] {
-            let (_, kit_pad) = &pads[pad];
-            let (_, layer) = &kit_pad.layers[0];
-            assert_eq!((layer.gain_db, layer.tune_cents), (gain, cents), "{pad}");
-            assert_eq!(kit_pad.key, keys[pad], "{pad}");
-            let name = format!("Slice {:02}", pad + 1);
-            assert_eq!(kit_pad.label.as_deref(), Some(name.as_str()));
+            let region = &regions[pad];
+            assert_eq!((region.volume_db, region.tune), (gain, cents), "{pad}");
+            assert_eq!(region.lokey, Some(keys[pad].into()), "{pad}");
+            let named = names.iter().find(|e| e.key == i16::from(keys[pad]));
+            let want = format!("Slice {:02}", pad + 1);
+            assert_eq!(named.map(|e| &e.name), Some(&want));
         }
     });
 }

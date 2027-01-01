@@ -77,15 +77,17 @@ fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) ->
                 SAMPLER_ID => assert!(plugin.load(&sampler_raw_pcm(round)), "sample load"),
                 DRUMKIT_ID => unsafe {
                     let ext = plugin
-                        .extension::<ClapPluginDrumkitPad>(CLAP_EXT_DRUMKIT_PAD)
-                        .expect("drum-pad extension");
-                    let loaded = (ext.load_pad)(
-                        plugin.ptr(),
-                        round % 16,
-                        pad_path.as_ptr(),
-                        pad_path.len() as u32,
-                    );
-                    assert!(loaded, "pad load");
+                        .extension::<ClapPluginDrumkit>(CLAP_EXT_DRUMKIT)
+                        .expect("kit extension");
+                    let pad = ClapDrumkitPadData {
+                        key: -1,
+                        source: CLAP_DRUMKIT_SOURCE_FILE,
+                        path: pad_path.as_ptr(),
+                        path_len: pad_path.len() as u32,
+                        name: std::ptr::null(),
+                        name_len: 0,
+                    };
+                    assert!((ext.set_pad)(plugin.ptr(), round % 16, &pad), "pad load");
                 },
                 _ => {}
             },

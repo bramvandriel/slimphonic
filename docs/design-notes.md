@@ -4846,3 +4846,15 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
   for), the wider Mixer with the picture over Master that fades from the pointer, and the Settings
   dialog with the voice-over track.
 - **Not proven:** the Mac, which also has no microphone input yet.
+
+## Drum Kit and Groovebox on the shared engine (`plans/20270101.DrumKitOnEngine.md`, 2026-12-31)
+
+- **The ask** (Bram): "upgrade Drum Kit and Groovebox to use the same engine. If their sounds
+  change slightly in the process, but improve in general, that is OK", with maximum code reuse.
+- **Decided:** a kit is at most one `.sfz` plus single files; `sfz::regions` is the one reading
+  of an SFZ and `crates/region_loader` the one loader; each pad is a part of one engine; a pad
+  change swaps the engine, the other pads fading too; no old state is read.
+- **Shipped:** the kit plays what the player plays of its `.sfz` (pan at constant power, choke
+  copies chosen by poly pressure), loads in the background, and a lost `.sfz` is looked for.
+- **Not built (nobody asked):** reverse, mute and solo per pad, an output per pad, the file's
+  own SFZ knobs on the panel.

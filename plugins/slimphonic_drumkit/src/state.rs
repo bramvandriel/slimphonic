@@ -3,8 +3,9 @@
 
 use super::*;
 
-// clap.state: magic + version + every param's f64 in id order + the kit's `.sfz` + the pad
-// count + per pad its key (255: none), its source (`CLAP_DRUMKIT_SOURCE_*`), its file (empty
+// clap.state: magic + version + every param's f64 in id order + the kit's `.sfz`, its
+// fingerprint, size on disk and `source.json`'s text (what a lost one is looked for by) + the
+// pad count + per pad its key (255: none), its source (`CLAP_DRUMKIT_SOURCE_*`), its file (empty
 // but for a file pad) and its own name. Strings are a u32 length + bytes, empty = none. Every
 // path goes through the host's `com.slimphonic.state-paths` both ways (as is without it), so a
 // project can hold the files. Any other version is refused.
@@ -40,7 +41,13 @@ pub(crate) unsafe extern "C" fn state_save(
             }
         };
         let kit = shared.kit();
-        if !write_str(stream, &stored(&kit.sfz)) || !write_u32(stream, kit.pads.len() as u32) {
+        let (fingerprint, size, note) = &kit.known;
+        if !(write_str(stream, &stored(&kit.sfz))
+            && write_str(stream, fingerprint)
+            && stream_write_all(stream, &size.to_le_bytes())
+            && write_str(stream, note)
+            && write_u32(stream, kit.pads.len() as u32))
+        {
             return false;
         }
         kit.pads.iter().all(|pad| {
@@ -61,6 +68,7 @@ pub(crate) unsafe extern "C" fn state_save(
 struct State {
     params: Vec<f64>,
     sfz: String,
+    known: (String, u64, String),
     pads: Vec<Pad>,
 }
 
@@ -90,6 +98,12 @@ unsafe fn read_state(stream: *const ClapIStream, host: *const ClapHost) -> Optio
         }
     };
     let sfz = path(read_str(stream)?);
+    let fingerprint = read_str(stream)?;
+    let mut size = [0u8; 8];
+    if !stream_read_exact(stream, &mut size) {
+        return None;
+    }
+    let known = (fingerprint, u64::from_le_bytes(size), read_str(stream)?);
     let count = read_u32(stream)? as usize;
     if count > MAX_PADS {
         return None;
@@ -114,7 +128,12 @@ unsafe fn read_state(stream: *const ClapIStream, host: *const ClapHost) -> Optio
             name: read_str(stream)?,
         });
     }
-    Some(State { params, sfz, pads })
+    Some(State {
+        params,
+        sfz,
+        known,
+        pads,
+    })
 }
 
 /// The `.sfz` is parsed here, so names and missing files are known at once; the sounds follow.
@@ -132,6 +151,7 @@ pub(crate) unsafe extern "C" fn state_load(
         apply_f64_values(shared, &state.params);
         let mut kit = shared.kit();
         kit.sfz = state.sfz;
+        kit.known = state.known;
         kit.pads = vec![Pad::default(); MAX_PADS];
         // As saved: a pad without a key stays without.
         for (slot, pad) in kit.pads.iter_mut().zip(state.pads) {

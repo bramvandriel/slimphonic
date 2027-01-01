@@ -6,10 +6,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap_abi::ClapDrumkitLayer;
-
 use crate::audio::TrackHandle;
-use crate::clap_host::ClapMainThread;
+use crate::clap_host::{ClapMainThread, DrumPad};
 use crate::ui::drumkit_ui;
 use crate::SlimphonicApp;
 use test_tmp::TestDir;
@@ -105,15 +103,15 @@ fn every_pad_edit_marks_the_plugin_state_changed() {
     let rig = Rig::new("edits");
     let track = rig.track();
     let wav = rig.wav();
-    let layer = (wav.clone(), ClapDrumkitLayer::default());
-    let edits: [(&str, PadEdit); 6] = [
+    let keyed = DrumPad {
+        key: Some(40),
+        ..DrumPad::default()
+    };
+    let edits: [(&str, PadEdit); 5] = [
         ("load", &|main| main.load_drum_pad(0, &wav)),
         ("clear", &|main| main.clear_drum_pad(0)),
-        ("layers", &|main| {
-            main.load_drum_pad_layers(0, std::slice::from_ref(&layer))
-        }),
-        ("key", &|main| main.set_drum_pad_key(0, Some(40))),
-        ("cc", &|main| main.set_drum_cc_default(7, 100)),
+        ("pad", &|main| main.set_drum_pad(0, &keyed)),
+        ("kit", &|main| main.set_drum_kit("", &[])),
         ("name", &|main| main.set_drum_pad_name(0, "Boom")),
     ];
     for (what, edit) in edits {

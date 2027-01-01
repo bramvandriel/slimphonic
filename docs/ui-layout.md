@@ -192,7 +192,7 @@ conversation, not ad hoc descriptions like "the left panel":
   takes nothing. Its row menu has Add as Drum Kit, Add as SoundFont Player, Rename and Open
   Folder, no Delete. A Drum Kit's and a player's track menu has "Open in" the other of the two:
   same track and name, one undo step, pad changes not carried over, greyed with no SoundFont
-  file; the player's also "Collect anyway ({size})" while the song collects and the SoundFont is
+  file; both also have "Collect anyway ({size})" while the song collects and the SoundFont is
   over 20 MB.
   `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
@@ -1387,8 +1387,11 @@ name, else the first, names the pads; a dropped `.idf` takes the `.sfz` the same
 `ui/drumkit_ui.rs`: the preset bar, the 4x4 grid of pads, the Pad settings.
 The panel shows pads 1-16 only (the owner, 2026-11-20: a kit holds any number of pads, its
 interface exposes 16; the pages of 2026-11-17 are gone). The plugin keeps up to 128: pads past
-16 keep their samples, keys and layers and play from their keys and from MIDI clips, a kit
-import loads them all. The panel shows no message text (the pinned size is 688 x 296.4, the preset bar's width).
+16 keep their sounds and keys and play from their keys and from MIDI clips, a kit
+import loads them all. The sounds load in the background: the preset bar's name box fills as the
+SoundFont Player's does, Export and freeze wait, a file that cannot be read is one Status line
+afterwards, and a kit whose `.sfz` is gone is looked for as the player's is. The panel shows no
+message text (the pinned size is 688 x 296.4, the preset bar's width).
 A load's result is split in two (`drumkit_ui/kit_report.rs`, `KitOutcome`): what was done goes to
 the app's Status bar as an Info, with, after a kit import or drop, "This window shows 16 pads: the
 other 8 play but are not shown." (`hidden_pads_line`, the one home of the count and the sentence,

@@ -93,7 +93,7 @@ fn sfz_kit(plugin: &TestPlugin, path: &Path, keys: &[i32]) {
 fn wait(plugin: &TestPlugin) {
     let started = std::time::Instant::now();
     loop {
-        let mut status: ClapDrumkitStatus = unsafe { std::mem::zeroed() };
+        let mut status: ClapSoundfontStatus = unsafe { std::mem::zeroed() };
         assert!(unsafe { (kit(plugin).status)(plugin.ptr(), &mut status) });
         if !status.loading {
             return;
@@ -206,10 +206,16 @@ fn pad_of(plugin: &TestPlugin, pad: u32) -> (i32, u32, Option<String>, Option<St
     (key, source, path, missing)
 }
 
-fn kit_path(plugin: &TestPlugin) -> Option<String> {
+fn said(plugin: &TestPlugin) -> String {
     let mut buf = vec![0u8; 4096];
-    let n = unsafe { (kit(plugin).get_kit_path)(plugin.ptr(), buf.as_mut_ptr(), 4096) };
-    (n > 0).then(|| String::from_utf8(buf[..n as usize].to_vec()).unwrap())
+    let n = unsafe { (kit(plugin).describe)(plugin.ptr(), buf.as_mut_ptr(), 4096) };
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+}
+
+fn kit_path(plugin: &TestPlugin) -> Option<String> {
+    let said = said(plugin);
+    let path = said.lines().find_map(|line| line.strip_prefix("p "))?;
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 const EMPTY: u32 = CLAP_DRUMKIT_SOURCE_EMPTY;
@@ -504,6 +510,7 @@ fn a_state_brings_the_kit_back_and_keeps_what_is_missing() {
         "kit.sfz",
         "<region> sample=a.wav key=36\n<region> sample=gone.wav key=38\n",
     );
+    let sfz_needs = sfz::needs(&sfz, None, audio_decode::AUDIO_EXTENSIONS).unwrap();
     let plugin = new();
     sfz_kit(&plugin, &sfz, &[36, 38]);
     file(&plugin, 2, &dir.join("own.wav"));
@@ -528,17 +535,30 @@ fn a_state_brings_the_kit_back_and_keeps_what_is_missing() {
     assert_eq!(again.save(), Some(state.clone()));
     assert!(peak(&render(&again, &[(0, On(0, 36, 1.0))], 4)) > 0.1);
 
-    std::fs::remove_file(&sfz).unwrap();
+    let moved = dir.join("moved.sfz");
+    std::fs::rename(&sfz, &moved).unwrap();
     let lost = new();
     assert!(lost.load(&state));
     let at = Some(sfz.display().to_string());
     assert_eq!(pad_of(&lost, 0), (36, KIT, None, at.clone()));
     assert_eq!(pad_of(&lost, 1).3, at);
+    // What a lost `.sfz` is looked for by comes from the state, and it moves with its pads.
+    let print = sfz_needs.fingerprint;
+    assert!(
+        said(&lost).contains(&format!("i {print} ")),
+        "{}",
+        said(&lost)
+    );
     ready(&lost);
     assert_eq!(peak(&render(&lost, &[(0, On(0, 36, 1.0))], 4)), 0.0);
     lost.reset();
     assert!(peak(&render(&lost, &[(0, On(0, 39, 1.0))], 4)) > 0.1);
     assert_eq!(lost.save(), Some(state.clone()));
+    let path = moved.to_str().unwrap();
+    assert!(unsafe { (kit(&lost).set_kit_path)(lost.ptr(), path.as_ptr(), path.len() as u32) });
+    ready(&lost);
+    assert_eq!(pad_of(&lost, 0).3, None);
+    assert!(peak(&render(&lost, &[(0, On(0, 36, 1.0))], 4)) > 0.1);
 
     // Another version or a blob cut short is refused and changes nothing.
     let mut old = state.clone();

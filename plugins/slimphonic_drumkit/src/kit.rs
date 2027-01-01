@@ -37,6 +37,11 @@ struct Found {
 pub(crate) struct Kit {
     /// Empty: none.
     pub(crate) sfz: String,
+    /// What the `.sfz` is known by when it is gone, as it was last read: its fingerprint,
+    /// size on disk and `source.json`'s text.
+    pub(crate) known: (String, u64, String),
+    /// Counts the changes of what `describe` says.
+    revision: u32,
     pub(crate) pads: Vec<Pad>, // len == MAX_PADS
     /// The `.sfz` as last read; `None` without one, or when it is lost or cannot be parsed.
     needs: Option<sfz::Needs>,
@@ -57,6 +62,8 @@ impl Default for Kit {
         });
         Kit {
             sfz: String::new(),
+            known: (String::new(), 0, String::new()),
+            revision: 0,
             pads: pads.collect(),
             needs: None,
             unread: Vec::new(),
@@ -114,13 +121,25 @@ impl Kit {
     pub(crate) fn read(&mut self) {
         if self.pads.iter().all(|p| p.source != Source::Kit) {
             self.sfz.clear();
+            self.known = Default::default();
         }
-        let extensions = audio_decode::AUDIO_EXTENSIONS;
-        self.needs = (!self.sfz.is_empty())
-            .then(|| sfz::needs(Path::new(&self.sfz), None, extensions).ok())
-            .flatten();
         self.unread.clear();
         self.error.clear();
+        self.needs = None;
+        if !self.sfz.is_empty() {
+            let path = Path::new(&self.sfz);
+            match sfz::needs(path, None, audio_decode::AUDIO_EXTENSIONS) {
+                Ok(needs) => {
+                    let files = needs.texts.iter().chain(&needs.sounds);
+                    let size = files.map(|f| f.size).sum();
+                    let note = sfz::source_note(path).unwrap_or_default();
+                    self.known = (needs.fingerprint.clone(), size, note);
+                    self.needs = Some(needs);
+                }
+                Err(why) => self.error = why,
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
         self.index();
     }
 
@@ -252,18 +271,21 @@ impl Shared {
 /// Takes in what the latest load found, once its sounds are in (a failed load at once).
 pub(crate) unsafe fn settle(plugin: *const ClapPlugin) {
     let shared = Plugin::shared_of(plugin);
-    let Some(report) = shared.loader.take_found() else {
-        return;
-    };
+    // What cannot be read is known as soon as the worker has, a block taking the sounds or not.
+    let mut found = shared.loader.found_latest();
     let mut kit = shared.kit();
-    match report {
-        Ok(found) => kit.unread = found.missing,
-        Err(why) => {
+    match shared.loader.take_found() {
+        Some(Ok(taken)) => found = Some(taken),
+        Some(Err(why)) => {
             eprintln!("Drum Kit: the sounds could not be loaded: {why}");
             kit.error = why;
         }
+        None => {}
     }
-    kit.index();
+    if let Some(found) = found.filter(|found| found.missing != kit.unread) {
+        kit.unread = found.missing;
+        kit.index();
+    }
 }
 
 /// After a change: the `.sfz` read, the sounds asked for and the host told of the names.
@@ -429,13 +451,19 @@ unsafe extern "C" fn get_unloaded_path(
     })
 }
 
-unsafe extern "C" fn get_kit_path(plugin: *const ClapPlugin, out: *mut u8, capacity: u32) -> u32 {
-    clap_abi::ffi_guard(0, || {
-        copy_out(Some(&Plugin::shared_of(plugin).kit().sfz), out, capacity)
+unsafe extern "C" fn set_kit_path(plugin: *const ClapPlugin, sfz: *const u8, len: u32) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let Some(sfz) = text(sfz, len).filter(|p| !p.is_empty()) else {
+            return false;
+        };
+        let mut kit = Plugin::shared_of(plugin).kit();
+        kit.sfz = sfz.to_string();
+        changed(plugin, kit);
+        true
     })
 }
 
-unsafe extern "C" fn status(plugin: *const ClapPlugin, out: *mut ClapDrumkitStatus) -> bool {
+unsafe extern "C" fn status(plugin: *const ClapPlugin, out: *mut ClapSoundfontStatus) -> bool {
     clap_abi::ffi_guard(false, || {
         let Some(out) = out.as_mut() else {
             return false;
@@ -446,8 +474,28 @@ unsafe extern "C" fn status(plugin: *const ClapPlugin, out: *mut ClapDrumkitStat
         let job = shared.loader.job();
         out.done = job.progress.done.load(Ordering::Relaxed);
         out.total = job.progress.total.load(Ordering::Relaxed);
-        write_c_string(&mut out.error, &shared.kit().error);
+        (out.memory, out.pending, out.switch) = (0, false, -1);
+        let kit = shared.kit();
+        out.revision = kit.revision;
+        write_c_string(&mut out.error, &kit.error);
         true
+    })
+}
+
+unsafe extern "C" fn describe(plugin: *const ClapPlugin, out: *mut u8, capacity: u32) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        let kit = Plugin::shared_of(plugin).kit();
+        let line = |s: &str| s.replace(['\n', '\r'], " ");
+        let (fingerprint, size, note) = &kit.known;
+        let text = format!(
+            "p {}\ni {fingerprint} {size}\no {}\n",
+            line(&kit.sfz),
+            line(note)
+        );
+        if !out.is_null() && text.len() <= capacity as usize {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+        }
+        text.len() as u32
     })
 }
 
@@ -459,6 +507,7 @@ pub(crate) static DRUMKIT_EXT: ClapPluginDrumkit = ClapPluginDrumkit {
     get_pad_source,
     get_pad_path,
     get_unloaded_path,
-    get_kit_path,
+    set_kit_path,
     status,
+    describe,
 };

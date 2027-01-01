@@ -9,7 +9,7 @@ use eframe::egui;
 
 use super::super::file_browser::{queue_sample_library_edits, FileTest};
 use super::super::library_dialog::LibraryEdit;
-use super::super::preset_picker::{Details, Libraries, More, PickerSource, Place};
+use super::super::preset_picker::{BarStatus, Details, Libraries, More, PickerSource, Place};
 use super::super::preset_ui::{
     library_places, own_places, sample_libraries, show_loaded, sound_font_test, PresetTarget,
 };
@@ -77,6 +77,14 @@ impl PickerSource for KitSource<'_> {
     }
 
     /// A kit that was imported (picked or dropped): one undo step, and its name.
+    /// The name box fills while the kit's sounds load, as the player's does.
+    fn status(&self, _ui: &egui::Ui) -> BarStatus {
+        BarStatus {
+            loading: crate::soundfont::info(self.track).and_then(|info| info.loading),
+            ..BarStatus::default()
+        }
+    }
+
     fn settle(&self, ui: &egui::Ui) {
         let Some((path, before)) = self.window.take_imported(ui.ctx()) else {
             return;

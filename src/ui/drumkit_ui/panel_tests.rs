@@ -160,6 +160,7 @@ impl Rig {
             ..Default::default()
         });
         self.frame(Vec::new());
+        wait_for_kit(&self.track());
     }
 
     /// The sample on `pad`, if it holds one.
@@ -185,6 +186,7 @@ impl Rig {
     /// The peak of a hit on `key`, rendered through the track.
     fn peak_of_key(&self, key: u8) -> f32 {
         let track = self.track();
+        wait_for_kit(&track);
         track.note_on(key, 127);
         let mut peak = 0.0f32;
         for _ in 0..8 {
@@ -212,15 +214,15 @@ fn a_kit_with_pads_past_16_round_trips_through_save_and_reopen() {
         let kick = rig.wav("kick.wav");
         let snare = rig.wav("snare.wav");
         let track = rig.track();
-        assert_eq!(
-            load_pad(&track, 20, &kick.display().to_string()),
-            Some(true)
-        );
-        assert_eq!(
-            load_pad(&track, 40, &snare.display().to_string()),
-            Some(true)
-        );
-        set_pad_key(&track, 40, None);
+        assert!(load_pad(&track, 20, &kick.display().to_string()));
+        assert!(load_pad(&track, 40, &snare.display().to_string()));
+        // Another pad takes pad 40's key, so it has none.
+        let taken = DrumPad {
+            key: pad_key(&track, 40),
+            source: DrumSource::File(kick.display().to_string()),
+            ..DrumPad::default()
+        };
+        track.with_clap_main_thread(|main| main.set_drum_pad(41, &taken));
         let project = rig.dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
         rig.app.save_project_as(project.clone()).expect("save");
@@ -338,9 +340,8 @@ fn a_kit_dropped_with_audio_files_wins() {
 fn kit_of(rig: &mut Rig, pads: usize) {
     for pad in 0..pads {
         let wav = rig.wav(&format!("p{}.wav", pad + 1));
-        assert_eq!(
+        assert!(
             load_pad(&rig.track(), pad, &wav.display().to_string()),
-            Some(true),
             "pad {pad}"
         );
     }
@@ -478,62 +479,6 @@ fn a_failed_kit_import_shows_the_mark_and_a_warning_status() {
     assert!(line.contains("1 problem"), "{line}");
 }
 
-/// A kit with layers, imported from SFZ text, reads back from the running plugin as the pads
-/// the import loaded.
-#[test]
-fn the_running_kit_reads_back_as_the_pads_the_import_loaded() {
-    let mut rig = Rig::new("read_back");
-    rig.wav("a.wav");
-    rig.wav("b.wav");
-    let path = rig.dir.join("full_kit.sfz");
-    std::fs::write(
-        &path,
-        "<group> group_label=Snare key=38 <region> sample=a.wav hivel=63 volume=-3 pan=50 \
-         ampeg_release=0.25 group=2 off_by=3 lorand=0.5\n\
-         <region> sample=b.wav lovel=64 seq_length=2 seq_position=2 trigger=release\n\
-         <region> sample=*silence group=3 key=38\n\
-         <region> sample=a.wav key=40 fil_type=lpf_2p cutoff=900 eq1_gain=2\n",
-    )
-    .unwrap();
-    let parsed = sfz::parse_file(&path).unwrap();
-    let wanted = sfz_import::kit_pads(&parsed, &rig.dir, &Default::default()).pads;
-    rig.drop_files(&[path]);
-    let got = running_kit_pads(&rig.track());
-    assert_eq!(got.len(), wanted.len());
-    for ((_, got), wanted) in got.iter().zip(&wanted) {
-        assert_eq!((got.key, &got.layers), (wanted.key, &wanted.layers));
-    }
-    assert_eq!(got[0].1.label.as_deref(), Some("Snare"));
-    assert_eq!(got[0].1.layers.len(), 3);
-}
-
-/// A pad nothing was loaded on reports no layers, and a pad that holds the most layers it can
-/// reports them all.
-#[test]
-fn an_empty_pad_has_no_layers_and_a_full_pad_reads_back_whole() {
-    let rig = Rig::new("layer_limit");
-    let wav = rig.wav("a.wav").display().to_string();
-    let track = rig.track();
-    let layers_of = |pad: u32| {
-        track
-            .with_clap_main_thread(|main| main.drum_pad_layers(pad))
-            .unwrap()
-    };
-    assert!(layers_of(100).is_empty());
-    let layers: Vec<(String, ClapDrumkitLayer)> = (0..CLAP_DRUMKIT_MAX_LAYERS)
-        .map(|i| {
-            let rules = ClapDrumkitLayer {
-                seq_length: CLAP_DRUMKIT_MAX_LAYERS,
-                seq_position: i + 1,
-                ..ClapDrumkitLayer::default()
-            };
-            (wav.clone(), rules)
-        })
-        .collect();
-    assert!(load_pad_layers(&track, 100, &layers));
-    assert_eq!(layers_of(100), layers);
-}
-
 /// A clean kit import: no mark, the outcome on the Status bar.
 #[test]
 fn a_clean_kit_import_has_no_mark_and_reports_to_the_status_bar() {
@@ -585,26 +530,26 @@ fn a_dropped_sample_that_fails_shows_the_mark_and_one_that_loads_does_not() {
     assert!(!rig.has("Could not load bad.wav."));
 }
 
-/// A file whose header reads takes the pad at once; that its sound cannot be decoded is said
-/// in one line after the load, for a dropped file and for a kit alike.
+/// A file that is there and cannot be read takes its pad at once; that is said in one Status
+/// line after the load, once.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_sound_only_decoding_finds_bad_is_said_in_one_line() {
+fn a_sound_only_the_load_finds_bad_is_said_in_one_line() {
+    use std::os::unix::fs::PermissionsExt;
     let mut rig = Rig::new("unreadable");
-    let empty = rig.dir.join("empty.wav");
-    wav_writer::write_wav_f32(&empty, 1, 48_000, &[]).unwrap();
+    let locked = rig.wav("locked.wav");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sfz = rig.dir.join("kit.sfz");
-    std::fs::write(&sfz, "<region> sample=empty.wav key=36\n").unwrap();
-    for (file, loaded, kit) in [
-        (empty, "Loaded empty.wav onto pad 1.", "Kit"),
-        (sfz, "Loaded 1 pad(s)", "kit"),
-    ] {
-        rig.drop_files(&[file]);
-        let (_, line) = rig.status().expect("the outcome");
-        assert!(line.starts_with(loaded), "{line}");
-        let problems = kit_window(&rig.handle()).problems(&rig.ctx);
-        let said = format!("{kit}: 1 sound could not be read");
-        assert_eq!(problems, [said]);
-    }
+    std::fs::write(&sfz, "<region> sample=locked.wav key=36\n").unwrap();
+    rig.drop_files(&[sfz]);
+    rig.app.report_soundfonts();
+    assert_eq!(
+        rig.app.status.text(),
+        Some("kit: 1 sound could not be read")
+    );
+    let track = rig.track();
+    let again = track.with_clap_main_thread(|main| main.drum_unreadable());
+    assert_eq!(again, Some(None), "told once");
 }
 
 /// A kit with none of its sounds on disk is refused before any pad is touched.
@@ -774,6 +719,7 @@ impl Rig {
 
 /// One hit on `key`, eight blocks of the track's stereo output.
 fn render_hit(track: &Arc<crate::audio::TrackHandle>, key: u8) -> Vec<f32> {
+    wait_for_kit(track);
     track.note_on(key, 127);
     let mut all = Vec::new();
     for _ in 0..8 {
@@ -785,45 +731,59 @@ fn render_hit(track: &Arc<crate::audio::TrackHandle>, key: u8) -> Vec<f32> {
     all
 }
 
-/// An exported kit read back through the SFZ import.
-fn reimported(folder: &Path, name: &str) -> Vec<sfz_import::KitPad> {
+/// The regions of an exported kit.
+fn reimported(folder: &Path, name: &str) -> Vec<sfz::SfzRegion> {
     let sfz = sfz::parse_file(&folder.join(name).join(format!("{name}.sfz"))).unwrap();
-    sfz_import::kit_pads(&sfz, &folder.join(name), &Default::default()).pads
+    sfz.regions
 }
 
 /// The pill opens the dialog, Export writes the folder, and importing that folder gives the
-/// running kit's pads with their samples inside it.
+/// running kit's pads with their samples inside it, sounding the same.
 #[test]
 fn an_exported_kit_imports_as_the_running_kit_with_its_samples_in_the_folder() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("export_whole");
+        // Pad 3 selected, its press's preview note played out on the still empty kit.
+        rig.click("3");
+        rig.peak_of_key(0);
         let kit = rig.layered_kit();
         rig.drop_files(&[kit]);
+        let own = rig.wav("own.wav");
+        rig.drop_files(&[own]);
+        rig.status();
         let out = rig.out();
-        let before = running_kit_pads(&rig.track());
         rig.export();
         let folder = out.join("Kit");
-        assert!(folder.join("Kit.sfz").is_file());
-        assert!(folder.join("samples/a.wav").is_file());
-        assert!(folder.join("samples/b.wav").is_file());
-        let after = reimported(&out, "Kit");
-        assert_eq!(after.len(), before.len());
-        for (after, (_, before)) in after.iter().zip(&before) {
-            assert_eq!(after.key, before.key);
-            assert_eq!(after.layers.len(), before.layers.len());
-            for ((path, rules), (_, wanted)) in after.layers.iter().zip(&before.layers) {
-                assert!(
-                    Path::new(path).starts_with(folder.join("samples")),
-                    "{path}"
-                );
-                assert_eq!(rules, wanted);
-            }
+        for name in ["samples/a.wav", "samples/b.wav", "samples/own.wav"] {
+            assert!(folder.join(name).is_file(), "{name}");
+        }
+        for region in reimported(&out, "Kit") {
+            assert!(region.sample.starts_with("samples/"), "{}", region.sample);
+        }
+        let mut fresh = Rig::new("export_whole_fresh");
+        fresh.drop_files(&[folder.join("Kit.sfz")]);
+        // The pads come in key order again.
+        let names = |rig: &Rig| {
+            let mut names = rig.track().note_names_cached();
+            names.sort_by_key(|entry| entry.key);
+            names
+        };
+        assert_eq!(names(&fresh), names(&rig));
+        for key in [36, 38, 40] {
+            let (was, now) = (
+                render_hit(&rig.track(), key),
+                render_hit(&fresh.track(), key),
+            );
+            assert!(was.iter().any(|s| s.abs() > 0.01), "{key} sounds");
+            let apart = was.iter().zip(&now).map(|(a, b)| (a - b).abs());
+            let worst = apart.fold(0.0, f32::max);
+            assert!(worst < 1e-3, "{key}: {worst}");
         }
         let (severity, line) = rig.status().expect("a Status line");
         assert_eq!(severity, Severity::Info);
         assert_eq!(
             line,
-            format!("Exported Kit: 2 samples to {}.", out.display())
+            format!("Exported Kit: 3 samples to {}.", out.display())
         );
         assert_eq!(rig.mark(), None);
     });
@@ -845,10 +805,15 @@ fn the_pad_knobs_come_out_in_the_layers_and_the_export_sounds_like_the_kit() {
         }
         let out = rig.out();
         rig.export();
-        let layer = &reimported(&out, "Kit")[0].layers[0].1;
-        assert!((layer.gain_db - -6.0).abs() < 0.01, "{}", layer.gain_db);
-        assert!((layer.pan - 0.5).abs() < 0.01, "{}", layer.pan);
-        assert_eq!(layer.tune_cents, 300.0);
+        // The Volume, and what the Pan's balance makes of a centred region at constant power.
+        let region = &reimported(&out, "Kit")[0];
+        assert!(
+            (region.volume_db - -8.04).abs() < 0.01,
+            "{}",
+            region.volume_db
+        );
+        assert!((region.pan - 40.97).abs() < 0.01, "{}", region.pan);
+        assert_eq!(region.tune, 300.0);
 
         let mut fresh = Rig::new("export_knobs_fresh");
         fresh.drop_files(&[out.join("Kit/Kit.sfz")]);
@@ -884,19 +849,19 @@ fn a_pad_in_envelope_mode_exports_its_envelope_over_its_layers_own() {
         std::fs::write(&sfz, "<region> sample=a.wav key=36 ampeg_release=0.25\n").unwrap();
         rig.drop_files(&[sfz]);
         let handle = rig.handle();
-        let pad = running_kit_pads(&rig.track())[0].0;
-        crate::parameters::apply_user_edit(pad_mode_control(&handle, pad).unwrap(), 2.0);
+        crate::parameters::apply_user_edit(pad_mode_control(&handle, 0).unwrap(), 2.0);
         // Release, in milliseconds.
-        crate::parameters::apply_user_edit(&handle.controls[envelope_indices(pad)[6]], 500.0);
+        crate::parameters::apply_user_edit(&handle.controls[envelope_indices(0)[6]], 500.0);
         let out = rig.out();
         rig.export();
-        let release = reimported(&out, "Kit")[0].layers[0].1.envelope[4];
+        let release = reimported(&out, "Kit")[0].ampeg[5].expect("a release");
         assert!((release - 0.5).abs() < 1e-3, "{release}");
     });
 }
 
 /// Plays `keys` in turn, four blocks apart, and returns the blocks after the last one.
 fn play(track: &Arc<crate::audio::TrackHandle>, keys: &[u8]) -> Vec<f32> {
+    wait_for_kit(track);
     let mut last = Vec::new();
     for (i, key) in keys.iter().enumerate() {
         track.note_on(*key, 127);
@@ -931,7 +896,7 @@ fn a_two_pad_choke_group_cuts_the_other_pad_and_never_its_own() {
         .unwrap();
         rig.drop_files(&[sfz]);
         let handle = rig.handle();
-        for (pad, _) in running_kit_pads(&rig.track()) {
+        for pad in [0, 1] {
             crate::parameters::apply_user_edit(
                 pad_control(&handle, pad, SLOT_CHOKE_GROUP).unwrap(),
                 1.0,
@@ -1064,8 +1029,7 @@ fn glue_off_default_adds_the_not_exported_sentence() {
             "{line}"
         );
         crate::parameters::apply_user_edit(&rig.handle().controls[GLUE_PARAM_ID], 0.0);
-        let pad = running_kit_pads(&rig.track())[0].0;
-        let mode = pad_mode_control(&rig.handle(), pad).unwrap().clone();
+        let mode = pad_mode_control(&rig.handle(), 0).unwrap().clone();
         for (value, said) in [(2.0, false), (1.0, true)] {
             crate::parameters::apply_user_edit(&mode, value);
             std::fs::remove_dir_all(out.join("Kit")).unwrap();

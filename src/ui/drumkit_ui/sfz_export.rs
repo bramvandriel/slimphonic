@@ -1,12 +1,13 @@
 //! "Export kit...": the running kit written as `<name>/<name>.sfz` plus its samples in
-//! `<name>/samples/`, with the pad knobs folded into the layers so another SFZ player (or this
+//! `<name>/samples/`, with the pad knobs folded into the regions so another SFZ player (or this
 //! one, importing it) sounds as the kit does. The writing touches no UI: it takes pads and a
 //! destination, so the rules are tested without a window.
 
-use super::sfz_import::{kit_instrument, KitPad};
 use super::*;
 use crate::platform::fs::{write_atomic, Durability};
+use sfz::{LoopMode, ModTarget, SfzInstrument, SfzRegion, Trigger};
 use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 
 /// The Mode value of Gate: not exported (Run is the default, Envelope is folded).
 const MODE_GATE: usize = 1;
@@ -14,71 +15,122 @@ const MODE_GATE: usize = 1;
 /// numbers a kit writes by hand.
 const CHOKE_GROUP_BASE: u32 = 1000;
 
-/// A pad's left and right balance gains: `note_expression::balance_gains`, which the plugin
-/// plays with.
-pub(super) fn combine_pan(layer: f32, pad: f32) -> (f32, f32) {
-    let (a_l, a_r) = note_expression::balance_gains(layer);
-    let (b_l, b_r) = note_expression::balance_gains(pad);
-    let (left, right) = (a_l * b_l, a_r * b_r);
-    let loud = left.max(right);
-    if loud <= 0.0 {
-        return (0.0, LAYER_SILENT_DB);
-    }
-    let pan = if left < right {
-        1.0 - left / right
-    } else {
-        -(1.0 - right / left)
-    };
-    (pan, decibel::gain_to_db(loud))
+/// A pad that sounds, as the export needs it.
+#[derive(Clone, Debug)]
+pub(super) struct ExportPad {
+    pub(super) index: usize,
+    pub(super) key: u8,
+    pub(super) source: DrumSource,
+    pub(super) name: String,
 }
 
-/// The gain that is silence for a layer: the plugin's own limit.
-pub(super) const LAYER_SILENT_DB: f32 = -96.0;
+/// The running kit's `.sfz` ("" without one) and its pads that sound.
+pub(super) fn export_pads(track: &Arc<crate::audio::TrackHandle>) -> (PathBuf, Vec<ExportPad>) {
+    let names = track.note_names_cached();
+    track
+        .with_clap_main_thread(|main| {
+            let pads = (0..CLAP_DRUMKIT_MAX_PADS).filter_map(|pad| {
+                let at = main.drum_pad(pad);
+                let key = at.key.filter(|_| at.source != DrumSource::Empty)?;
+                let name = names.iter().find(|e| e.key == i16::from(key));
+                Some(ExportPad {
+                    index: pad as usize,
+                    key,
+                    source: at.source,
+                    name: name.map(|e| e.name.clone()).unwrap_or_default(),
+                })
+            });
+            let pads = pads.collect();
+            let sfz = main.soundfont_info().map(|i| i.path.clone());
+            (sfz.unwrap_or_default(), pads)
+        })
+        .unwrap_or_default()
+}
 
-/// Folds pad `pad`'s knobs into `layer` the way the plugin combines them when a pad plays
-/// (`plugins/slimphonic_drumkit/src/lib.rs` `render_pads`, `pad.rs` `start_picked`). `choke` is
-/// the `(group, off_by)` its choke group becomes.
+/// A region's pan (-100..=100) under a pad's balance: the pan and the gain in dB that place it
+/// the same. The engine pans at constant power, the pad's balance comes on top.
+pub(super) fn balanced(pan: f32, knob: f32) -> (f32, f32) {
+    let at = ((pan / 100.0 + 1.0) * 0.5).clamp(0.0, 1.0) * FRAC_PI_2;
+    let (left, right) = note_expression::balance_gains(knob);
+    let (left, right) = (at.cos() * left, at.sin() * right);
+    let gain = left.hypot(right);
+    if gain <= 1e-6 {
+        return (pan, SILENT_DB);
+    }
+    let pan = (right.atan2(left) / FRAC_PI_2 * 2.0 - 1.0) * 100.0;
+    (pan, decibel::gain_to_db(gain))
+}
+
+/// The gain that is silence for a region.
+const SILENT_DB: f32 = -96.0;
+
+/// An SFZ envelope shape as the envelope crate's tension, backwards: ARIA bends a stage by
+/// `x^(1 + s)`, the crate by `2^(3 |tension|)`.
+fn shape_for_tension(tension: f32) -> f32 {
+    ((3.0 * tension.abs()).exp2() - 1.0) * tension.signum()
+}
+
+/// Folds pad `pad`'s knobs into `region` the way the plugin's part does. `choke` is the
+/// `(group, off_by)` its choke group becomes.
 fn fold_knobs(
-    layer: &mut ClapDrumkitLayer,
+    region: &mut SfzRegion,
     handle: &Arc<InstrumentHandle>,
     pad: usize,
     choke: Option<(u32, u32)>,
 ) {
     let knob = |slot| pad_control(handle, pad, slot).map_or(0.0, |c| c.value.get());
-    // Volume multiplies the pad's output: dB add (`render_pads`' `db_to_gain`).
-    layer.gain_db += knob(SLOT_VOLUME_DB);
-    // Tune is rounded to whole semitones and added to the layer's cents (`start_picked`).
-    layer.tune_cents += knob(SLOT_TUNE).round() * 100.0;
+    region.volume_db += knob(SLOT_VOLUME_DB);
+    region.tune += knob(SLOT_TUNE).round() * 100.0;
     if knob(SLOT_PAN) != 0.0 {
-        // The pad's balance multiplies the layer's (`render_pads` after `pad.rs` `placed`): the
-        // product of two linear balances is a balance times one overall gain. Exact for a layer
-        // of width 1; a width of its own mixes the sides between the two stages.
-        let (pan, db) = combine_pan(layer.pan, knob(SLOT_PAN));
-        (layer.pan, layer.gain_db) = (pan, layer.gain_db + db);
+        let (pan, db) = balanced(region.pan, knob(SLOT_PAN));
+        (region.pan, region.volume_db) = (pan, region.volume_db + db);
     }
-    layer.gain_db = layer.gain_db.max(LAYER_SILENT_DB);
     if let Some((group, off_by)) = choke {
-        layer.group = if layer.group == 0 { group } else { layer.group };
-        layer.off_by = if layer.off_by == 0 {
+        region.group = if region.group == 0 {
+            group
+        } else {
+            region.group
+        };
+        region.off_by = if region.off_by == 0 {
             off_by
         } else {
-            layer.off_by
+            region.off_by
         };
     }
-    // In Envelope mode every layer plays the pad's envelope, its own ignored (`start_picked`).
-    if pad_mode(handle, pad) == MODE_ENVELOPE {
-        let e =
-            envelope_indices(pad).map(|id| handle.controls.get(id).map_or(0.0, |c| c.value.get()));
-        layer.envelope = [
-            e[0] / 1000.0,
-            e[2] / 1000.0,
-            e[3] / 1000.0,
-            e[5],
-            e[6] / 1000.0,
-        ];
-        layer.envelope_tensions = [e[1], e[4], e[7]];
-        layer.envelope_shaped = layer.envelope_tensions.iter().any(|t| *t != 0.0) as u32;
-        layer.envelope_delay_secs = 0.0;
+    // In Envelope mode every region plays the pad's envelope, its own ignored, and is
+    // released by the note's end.
+    if pad_mode(handle, pad) != MODE_ENVELOPE {
+        return;
+    }
+    let e = envelope_indices(pad).map(|id| handle.controls.get(id).map_or(0.0, |c| c.value.get()));
+    let [attack, attack_tension, hold, decay, decay_tension, sustain, release, release_tension] = e;
+    let decay = resampling::stage_secs_to_sfz_decay(decay / 1000.0, sustain, decay_tension);
+    region.ampeg = [
+        0.0,
+        attack / 1000.0,
+        hold / 1000.0,
+        decay,
+        sustain * 100.0,
+        release / 1000.0,
+    ]
+    .map(Some);
+    let tensions = [attack_tension, decay_tension, release_tension];
+    region.ampeg_shape = match tensions.iter().any(|t| *t != 0.0) {
+        true => tensions.map(|t| Some(shape_for_tension(t))),
+        false => [None; 3],
+    };
+    region.ampeg_vel2 = Default::default();
+    region.ampeg_dynamic = false;
+    region
+        .mods
+        .retain(|m| !matches!(m.target, ModTarget::Ampeg(_)));
+    let one_shot = match region.loop_mode {
+        Some(LoopMode::OneShot) => true,
+        None => matches!(region.trigger, Trigger::Release | Trigger::ReleaseKey),
+        _ => false,
+    };
+    if one_shot {
+        region.loop_mode = Some(LoopMode::NoLoop);
     }
 }
 
@@ -102,6 +154,26 @@ fn choke_ids(handle: &Arc<InstrumentHandle>, pads: &[usize], pad: usize) -> Opti
     }
 }
 
+/// A single file as the region the plugin plays it by: at its own pitch on its key, the gain
+/// in step with the velocity, the whole file once, deaf to the pedals.
+fn file_region(path: &str, key: u8) -> SfzRegion {
+    let key = i32::from(key);
+    SfzRegion {
+        sample: path.to_string(),
+        lokey: Some(key),
+        hikey: Some(key),
+        pitch_keycenter: Some(key),
+        pitch_keytrack: 0.0,
+        bend_up: 0.0,
+        bend_down: 0.0,
+        amp_velcurve: vec![(0, 0.0), (127, 1.0)],
+        loop_mode: Some(LoopMode::NoLoop),
+        sustain_sw: false,
+        sostenuto_sw: false,
+        ..SfzRegion::default()
+    }
+}
+
 /// What an export wrote.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Exported {
@@ -116,11 +188,60 @@ pub(crate) struct Exported {
     pub(crate) left_out: bool,
 }
 
-/// Writes `pads` (each with its pad index, its knobs in `handle` folded in) as
+/// The kit's regions: the `.sfz` read again and cut down to the pads that play it, then the
+/// single files, each region's `sample` the file it plays. With the region, its pad's index.
+fn kit_regions(
+    sfz: &Path,
+    pads: &[ExportPad],
+) -> Result<(SfzInstrument, Vec<(usize, SfzRegion)>), String> {
+    let keys: Vec<u8> = (pads.iter())
+        .filter(|p| p.source == DrumSource::Kit)
+        .map(|p| p.key)
+        .collect();
+    let mut instrument = SfzInstrument::default();
+    let mut found = Default::default();
+    if !keys.is_empty() {
+        let needs = sfz::needs(sfz, None, audio_decode::AUDIO_EXTENSIONS)
+            .map_err(|e| format!("Couldn't read {}: {e}", sfz.display()))?;
+        (instrument, found) = (needs.instrument, needs.files);
+        sfz::keep_kit_keys(&mut instrument, &keys);
+    }
+    let of_key = |key: Option<i32>| {
+        pads.iter()
+            .find(|p| p.source == DrumSource::Kit && key == Some(i32::from(p.key)))
+    };
+    let mut regions: Vec<(usize, SfzRegion)> = std::mem::take(&mut instrument.regions)
+        .into_iter()
+        .filter_map(|mut region| {
+            let pad = of_key(region.lokey)?;
+            if !region.sample.is_empty() && !region.sample.starts_with('*') {
+                let beside = || sfz.with_file_name(&region.sample);
+                let file = found.get(&region.sample).cloned().unwrap_or_else(beside);
+                region.sample = file.display().to_string();
+            }
+            Some((pad.index, region))
+        })
+        .collect();
+    for pad in pads {
+        if let DrumSource::File(path) = &pad.source {
+            regions.push((pad.index, file_region(path, pad.key)));
+        }
+    }
+    for (index, region) in &mut regions {
+        let name = pads.iter().find(|p| p.index == *index).map(|p| &p.name);
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            region.group_label = Some(name.clone());
+        }
+    }
+    Ok((instrument, regions))
+}
+
+/// Writes the kit of `sfz` and `pads` (their knobs in `handle` folded in) as
 /// `<dir>/<name>/<name>.sfz` and the samples beside it. Refuses a folder that already holds
 /// something and leaves nothing behind on a failure.
-pub(crate) fn export_kit(
-    pads: Vec<(usize, KitPad)>,
+pub(super) fn export_kit(
+    sfz: &Path,
+    pads: &[ExportPad],
     handle: Option<&Arc<InstrumentHandle>>,
     dir: &Path,
     name: &str,
@@ -136,9 +257,10 @@ pub(crate) fn export_kit(
             folder.display()
         ));
     }
+    let kit = kit_regions(sfz, pads)?;
     std::fs::create_dir_all(folder.join("samples"))
         .map_err(|e| format!("Could not make {}: {e}.", folder.display()))?;
-    let result = write_kit(pads, handle, &folder, &name);
+    let result = write_kit(kit, pads, handle, &folder, &name);
     if result.is_err() {
         // Nothing was in the folder before, so nothing of the user's goes with it.
         let _ = std::fs::remove_dir_all(&folder);
@@ -147,7 +269,8 @@ pub(crate) fn export_kit(
 }
 
 fn write_kit(
-    mut pads: Vec<(usize, KitPad)>,
+    (mut instrument, mut regions): (SfzInstrument, Vec<(usize, SfzRegion)>),
+    pads: &[ExportPad],
     handle: Option<&Arc<InstrumentHandle>>,
     folder: &Path,
     name: &str,
@@ -156,56 +279,55 @@ fn write_kit(
     let mut copies: HashMap<String, Option<String>> = HashMap::new();
     let mut missing = Vec::new();
     let mut notes: Vec<String> = Vec::new();
-    let indices: Vec<usize> = pads.iter().map(|(p, _)| *p).collect();
-    for (index, pad) in pads.iter_mut() {
+    let indices: Vec<usize> = pads.iter().map(|p| p.index).collect();
+    for index in &indices {
         let choke = handle.and_then(|h| choke_ids(h, &indices, *index));
-        if let Some((group, off_by)) = choke {
-            let own = pad
-                .layers
-                .iter()
-                .any(|(_, l)| l.group != 0 || l.off_by != 0);
-            let note = if own {
-                format!(
-                    "Pad {} keeps its own SFZ groups: its choke group was not written.",
-                    *index + 1
-                )
-            } else if group == off_by {
-                format!("Choke group {group} holds three or more pads: other players also cut a pad's own tail when it is hit again.")
+        let Some((group, off_by)) = choke else {
+            continue;
+        };
+        let own = regions
+            .iter()
+            .any(|(at, r)| at == index && (r.group != 0 || r.off_by != 0));
+        let note = if own {
+            format!(
+                "Pad {} keeps its own SFZ groups: its choke group was not written.",
+                *index + 1
+            )
+        } else if group == off_by {
+            format!("Choke group {group} holds three or more pads: other players also cut a pad's own tail when it is hit again.")
+        } else {
+            continue;
+        };
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    for (index, region) in &mut regions {
+        if let Some(handle) = handle {
+            fold_knobs(region, handle, *index, choke_ids(handle, &indices, *index));
+        }
+        if region.sample.is_empty() || region.sample.starts_with('*') {
+            continue;
+        }
+        if !copies.contains_key(&region.sample) {
+            let source = Path::new(&region.sample);
+            let copy = if source.is_file() {
+                let file = source.file_name().unwrap_or_default().to_string_lossy();
+                let file =
+                    crate::names::unique_name(&file, |n| copies.values().flatten().any(|c| c == n));
+                std::fs::copy(source, folder.join("samples").join(&file))
+                    .map_err(|e| format!("Could not copy {}: {e}.", source.display()))?;
+                Some(file)
             } else {
-                String::new()
+                missing.push(region.sample.clone());
+                None
             };
-            if !note.is_empty() && !notes.contains(&note) {
-                notes.push(note);
-            }
+            copies.insert(region.sample.clone(), copy);
         }
-        for (path, layer) in &mut pad.layers {
-            if let Some(handle) = handle {
-                fold_knobs(layer, handle, *index, choke);
-            }
-            if path.is_empty() {
-                continue;
-            }
-            if !copies.contains_key(path.as_str()) {
-                let source = Path::new(path.as_str());
-                let copy = if source.is_file() {
-                    let file = source.file_name().unwrap_or_default().to_string_lossy();
-                    let file = crate::names::unique_name(&file, |n| {
-                        copies.values().flatten().any(|c| c == n)
-                    });
-                    std::fs::copy(source, folder.join("samples").join(&file))
-                        .map_err(|e| format!("Could not copy {}: {e}.", source.display()))?;
-                    Some(file)
-                } else {
-                    missing.push(path.clone());
-                    None
-                };
-                copies.insert(path.clone(), copy);
-            }
-            match &copies[path.as_str()] {
-                Some(file) => *path = format!("samples/{file}"),
-                None => path.clear(),
-            }
-        }
+        region.sample = match &copies[&region.sample] {
+            Some(file) => format!("samples/{file}"),
+            None => "*silence".to_string(),
+        };
     }
     // The folder is fresh and goes whole on an error, so the samples need one sync, not one
     // temp file each.
@@ -213,8 +335,8 @@ fn write_kit(
         crate::platform::fs::sync_file(&folder.join("samples").join(file))
             .map_err(|e| format!("Could not write {file}: {e}."))?;
     }
-    let kit: Vec<KitPad> = pads.into_iter().map(|(_, pad)| pad).collect();
-    let text = sfz::write(&kit_instrument(&kit));
+    instrument.regions = regions.into_iter().map(|(_, region)| region).collect();
+    let text = sfz::write(&instrument);
     write_atomic(
         &folder.join(format!("{name}.sfz")),
         text.as_bytes(),

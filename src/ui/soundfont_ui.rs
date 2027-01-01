@@ -358,6 +358,18 @@ fn missing_line(count: usize) -> String {
     }
 }
 
+/// The opcodes not played, each with how many regions use it.
+pub(crate) fn not_played_line<N: std::fmt::Display>(
+    unsupported: impl IntoIterator<Item = (impl std::fmt::Display, N)>,
+) -> String {
+    let names: Vec<String> = unsupported
+        .into_iter()
+        .map(|(name, regions)| format!("{name} ({regions})"))
+        .collect();
+    let names = names.join(", ");
+    texts::fill("soundfont.not_played", &[("names", &names)])
+}
+
 /// What the (i) mark says of the loaded file.
 fn about(info: &SoundfontInfo) -> String {
     let size = format_size(info.memory);
@@ -368,13 +380,8 @@ fn about(info: &SoundfontInfo) -> String {
     if info.unsupported.is_empty() {
         lines.push(texts::text("soundfont.all_supported").to_string());
     } else {
-        let names: Vec<String> = info
-            .unsupported
-            .iter()
-            .map(|(name, regions)| format!("{name} ({regions})"))
-            .collect();
-        let names = names.join(", ");
-        lines.push(texts::fill("soundfont.not_played", &[("names", &names)]));
+        let unsupported = info.unsupported.iter().map(|(name, n)| (name, n));
+        lines.push(not_played_line(unsupported));
     }
     if !info.missing.is_empty() {
         lines.push(missing_line(info.missing.len()));

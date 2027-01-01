@@ -14,7 +14,6 @@
 use crate::texts;
 #[cfg(test)]
 use crate::ui::icons;
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,11 +35,10 @@ use super::widgets::{
     titled_pane, warmth_knob, widget_state_scope, InlineRename, KnobFormat, KnobSize, RenameEvent,
     WidgetState, ADSR_KNOB_SPACING,
 };
+use crate::clap_host::{DrumPad, DrumSource};
 use crate::file_kind::{has_extension, FileKind};
 use crate::load_safety::LoadWarnings;
-use clap_abi::{
-    ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES, CLAP_DRUMKIT_MAX_LAYERS, CLAP_DRUMKIT_MAX_PADS,
-};
+use clap_abi::CLAP_DRUMKIT_MAX_PADS;
 
 mod kit_report;
 mod kit_source;
@@ -49,7 +47,6 @@ mod panel_tests;
 mod sfz_export;
 #[cfg(test)]
 mod sfz_export_tests;
-mod sfz_import;
 use crate::{name_color, truncate_label, InstrumentHandle};
 pub(crate) use kit_report::{kit_window, unreadable_sounds, KitOutcome, KitWindow};
 pub(crate) use kit_source::KitSource;
@@ -178,61 +175,13 @@ fn choke_group_of(handle: &Arc<InstrumentHandle>, pad: usize) -> u8 {
         .map_or(0, |c| c.value.get().round().clamp(0.0, 255.0) as u8)
 }
 
-/// Puts the sound file at `path` on `pad` if its header reads: `None` if not (the pad is
-/// left alone), else whether the plugin could also decode it, which only the load can tell.
-fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> Option<bool> {
-    audio_decode::AudioFileDecoder::open(Path::new(path)).ok()?;
-    let read = track.with_clap_main_thread(|main| main.load_drum_pad(pad as u32, path));
-    Some(read.unwrap_or(false))
-}
-
-/// Loads an SFZ key's `layers` onto `pad` (the plugin's
-/// `load_pad_layers`).
-fn load_pad_layers(
-    track: &Arc<crate::audio::TrackHandle>,
-    pad: usize,
-    layers: &[(String, ClapDrumkitLayer)],
-) -> bool {
-    track
-        .with_clap_main_thread(|main| main.load_drum_pad_layers(pad as u32, layers))
-        .unwrap_or(false)
-}
-
-/// The running kit's pads that hold layers, in pad order: each with its pad index, its key,
-/// its name as the plugin reports it and its layers (the plugin's `get_pad_layers`).
-pub(crate) fn running_kit_pads(
-    track: &Arc<crate::audio::TrackHandle>,
-) -> Vec<(usize, sfz_import::KitPad)> {
-    let names = track.note_names_cached();
-    track
-        .with_clap_main_thread(|main| {
-            (0..CLAP_DRUMKIT_MAX_PADS)
-                .filter_map(|pad| {
-                    let layers = main.drum_pad_layers(pad);
-                    let key = main.drum_pad_key(pad).filter(|_| !layers.is_empty())?;
-                    let label = names
-                        .iter()
-                        .find(|e| e.key == i16::from(key))
-                        .map(|e| e.name.clone());
-                    Some((pad as usize, sfz_import::KitPad { key, label, layers }))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Puts `pad` on MIDI key `key` (`None`: none).
-fn set_pad_key(track: &Arc<crate::audio::TrackHandle>, pad: usize, key: Option<u8>) -> bool {
-    track
-        .with_clap_main_thread(|main| main.set_drum_pad_key(pad as u32, key))
-        .unwrap_or(false)
-}
-
-/// Sets controller `cc`'s starting value (an SFZ `set_ccN`).
-fn set_cc_default(track: &Arc<crate::audio::TrackHandle>, cc: u8, value: u8) -> bool {
-    track
-        .with_clap_main_thread(|main| main.set_drum_cc_default(cc, value))
-        .unwrap_or(false)
+/// Puts the sound file at `path` on `pad` if its header reads; if not, the pad is left
+/// alone. The sound loads in the background.
+fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
+    audio_decode::AudioFileDecoder::open(Path::new(path)).is_ok()
+        && track
+            .with_clap_main_thread(|main| main.load_drum_pad(pad as u32, path))
+            .unwrap_or(false)
 }
 
 /// The kit's note names keyed by panel pad (`FIRST_PAD_NOTE + pad`), whatever key each pad
@@ -268,6 +217,12 @@ pub(crate) fn pad_key(track: &crate::audio::TrackHandle, pad: usize) -> Option<u
         .with_clap_main_thread(|main| main.drum_pad_key(pad as u32))
         .flatten()
         .or_else(|| (pad < PAD_COUNT).then(|| FIRST_PAD_NOTE + pad as u8))
+}
+
+/// Waits until the kit's sounds are read; the next block takes them.
+#[cfg(test)]
+pub(crate) fn wait_for_kit(track: &crate::audio::TrackHandle) {
+    track.with_clap_main_thread(|main| main.wait_for_sounds());
 }
 
 /// The key one of the first 16 pads plays on, 36 + pad when it has none.
@@ -414,8 +369,8 @@ impl KitJob {
             .flatten();
         let (mut outcome, shows) = match self.work {
             KitWork::Export { dir, name, handle } => {
-                let pads = running_kit_pads(&self.track);
-                let result = sfz_export::export_kit(pads, Some(&handle), &dir, &name);
+                let (sfz, pads) = sfz_export::export_pads(&self.track);
+                let result = sfz_export::export_kit(&sfz, &pads, Some(&handle), &dir, &name);
                 self.window.post(ctx, sfz_export::outcome(result));
                 return;
             }
@@ -424,8 +379,7 @@ impl KitJob {
                 (outcome, shows)
             }
             KitWork::Drop { files, pads, shows } => {
-                let kit = &self.window.name;
-                (drop_files_on_pads(&self.track, kit, &files, pads), shows)
+                (drop_files_on_pads(&self.track, &files, pads), shows)
             }
         };
         // A kit that loaded says which of its pads the window leaves out.
@@ -477,7 +431,6 @@ fn kit_won<'a>(ignored: impl Iterator<Item = &'a PathBuf>) -> String {
 /// changed but are no undo steps of their own.
 pub(crate) fn drop_files_on_pads(
     track: &Arc<crate::audio::TrackHandle>,
-    kit_name: &str,
     files: &[PathBuf],
     pads: std::ops::Range<usize>,
 ) -> KitOutcome {
@@ -502,14 +455,12 @@ pub(crate) fn drop_files_on_pads(
     let mut loaded = Vec::new();
     let mut failed = Vec::new();
     let mut left = 0usize;
-    let mut unreadable = 0usize;
     let started = std::time::Instant::now();
     for path in of_kind(FileKind::Audio) {
         if next >= pads.end {
             left += 1;
-        } else if let Some(read) = load_pad(track, next, &path.display().to_string()) {
+        } else if load_pad(track, next, &path.display().to_string()) {
             loaded.push(name(path));
-            unreadable += usize::from(!read);
             next += 1;
         } else {
             failed.push(name(path));
@@ -546,30 +497,77 @@ pub(crate) fn drop_files_on_pads(
             .push(format!("Could not load {}.", join(failed)));
     }
     outcome
-        .problems
-        .extend(unreadable_sounds(kit_name, unreadable));
-    outcome
 }
 
 /// What a kit file says before any sound is decoded.
 struct KitPlan {
     sfz: PathBuf,
-    /// In key order, a pad's `label` its final name (the `.idf`'s over the kit's own).
-    pads: Vec<sfz_import::KitPad>,
-    /// Each controller's starting value.
-    cc_defaults: [u8; 128],
+    /// In key order.
+    pads: Vec<PlanPad>,
     idf: bool,
     /// What is missing or left out.
     notes: LoadWarnings,
 }
 
-/// Whether a layer of `path` has what it plays: nothing (a silent one) or a file on disk.
-fn on_disk(path: &str) -> bool {
-    path.is_empty() || Path::new(path).is_file()
+/// One key of a kit.
+#[derive(Debug, Default, PartialEq)]
+struct PlanPad {
+    key: u8,
+    /// The `.idf`'s name for the key, else the kit's own label; "" leaves the sample's name.
+    name: String,
+    idf_named: bool,
+    /// The regions it plays.
+    layers: usize,
+    /// Whether one of them has a sound on disk.
+    sounds: bool,
 }
 
-fn has_sound(pad: &sfz_import::KitPad) -> bool {
-    pad.layers.iter().any(|(path, _)| on_disk(path))
+/// What `kit_pads` read and left out.
+#[derive(Default)]
+struct KitKeys {
+    /// In key order.
+    pads: Vec<PlanPad>,
+    without_sample: bool,
+    without_key: bool,
+    missing: bool,
+}
+
+/// The keys of `needs`' instrument that stand for a pad: a region needs a sample, a key (one
+/// bound means that key) and to play at the starting key switch.
+fn kit_pads(needs: &sfz::Needs) -> KitKeys {
+    let mut kit = KitKeys::default();
+    let mut by_key = std::collections::BTreeMap::<u8, PlanPad>::new();
+    for region in (needs.instrument.regions.iter()).filter(|r| r.plays_at_start()) {
+        if region.sample.is_empty() {
+            kit.without_sample = true;
+            continue;
+        }
+        let (Some(lo), Some(hi)) = (region.lokey.or(region.hikey), region.hikey.or(region.lokey))
+        else {
+            kit.without_key = true;
+            continue;
+        };
+        let there = region.sample.starts_with('*') || needs.files.contains_key(&region.sample);
+        kit.missing |= !there;
+        // A label with a letter in it: DrumGizmo numbers its velocity layers.
+        let wordy = |l: &&String| l.chars().any(char::is_alphabetic);
+        let label = (region.group_label.as_ref().filter(wordy))
+            .or(region.region_label.as_ref().filter(wordy));
+        for key in lo.max(0)..=hi.min(127) {
+            let key = key as u8;
+            let pad = by_key.entry(key).or_insert_with(|| PlanPad {
+                key,
+                ..PlanPad::default()
+            });
+            pad.layers += 1;
+            pad.sounds |= there;
+            if pad.name.is_empty() {
+                pad.name = label.cloned().unwrap_or_default();
+            }
+        }
+    }
+    kit.pads = by_key.into_values().collect();
+    kit
 }
 
 /// The plan of the kit `picked` names. `Err` when it cannot be parsed or none of its sounds is
@@ -613,67 +611,33 @@ fn plan_kit(picked: &Path) -> Result<KitPlan, KitOutcome> {
     // Resolves `#include`/`#define` and looks for every sound file, decoding none.
     let needs = sfz::needs(&sfz_path, None, audio_decode::AUDIO_EXTENSIONS)
         .map_err(|e| KitOutcome::problem(format!("Couldn't read {}: {e}", sfz_path.display())))?;
-    let mut kit = sfz_import::kit_pads(&needs.instrument, dir, &needs.files);
-    let instrument = &needs.instrument;
-    // A skipped region is never named one by one, only counted, one
-    // warning per kind.
-    if kit.regions_without_sample > 0 {
+    let mut kit = kit_pads(&needs);
+    // A skipped region is never named one by one, one warning per kind.
+    if kit.without_sample {
         warnings.push("one or more regions had no sample assigned");
     }
-    if kit.regions_without_key > 0 {
+    if kit.without_key {
         warnings.push("one or more regions had no key assigned, so couldn't be placed on a pad");
-    }
-    if kit.generator_regions > 0 {
-        warnings.push("one or more regions use a built-in generator (only *silence plays)");
-    }
-    if kit.layers_over_limit > 0 {
-        warnings.push(format!(
-            "a key had more than {CLAP_DRUMKIT_MAX_LAYERS} regions; the rest were left out"
-        ));
-    }
-    if kit.unbuilt_filters > 0 {
-        warnings.push(
-            "one or more regions use a filter type the Drum Kit can't build; played unfiltered",
-        );
-    }
-    if kit.cc_ranges_over_limit > 0 {
-        warnings.push(format!(
-            "a region needed more than {CLAP_DRUMKIT_LAYER_CC_RANGES} controller ranges; \
-             the first {CLAP_DRUMKIT_LAYER_CC_RANGES} are kept"
-        ));
     }
     if kit.pads.len() > CLAP_DRUMKIT_MAX_PADS as usize {
         warnings.push("kit uses more keys than the Drum Kit has pads; extras were not imported");
     }
-    let unsupported = instrument.unsupported.iter().map(|(k, n)| (k.as_str(), *n));
-    let ignored = kit.ignored.iter().map(|(k, n)| (*k, *n));
-    let mut opcodes: Vec<(&str, usize)> = unsupported.chain(ignored).collect();
-    if !opcodes.is_empty() {
-        opcodes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-        let names: Vec<&str> = opcodes.iter().take(6).map(|(k, _)| *k).collect();
-        let more = opcodes.len().saturating_sub(names.len());
-        let more = if more > 0 {
-            format!(" and {more} more")
-        } else {
-            String::new()
-        };
-        warnings.push(format!(
-            "plays without what the Drum Kit doesn't do yet: {}{more}",
-            names.join(", ")
-        ));
+    let unsupported = sfz::regions(&needs.instrument).unsupported;
+    if !unsupported.is_empty() {
+        warnings.push(super::soundfont_ui::not_played_line(&unsupported));
     }
 
     kit.pads.truncate(CLAP_DRUMKIT_MAX_PADS as usize);
     // A `.idf` name for a note overrides the kit's own label.
     for pad in &mut kit.pads {
         if let Some(named) = names.iter().find(|e| e.note == i32::from(pad.key)) {
-            pad.label = Some(named.name.clone());
+            (pad.name, pad.idf_named) = (named.name.clone(), true);
         }
     }
-    if (kit.pads.iter()).any(|pad| pad.layers.iter().any(|(path, _)| !on_disk(path))) {
+    if kit.missing {
         warnings.push("one or more sample files were not found");
     }
-    if !kit.pads.iter().any(has_sound) {
+    if !kit.pads.iter().any(|pad| pad.sounds) {
         let mut problems = warnings.into_list();
         if problems.is_empty() {
             problems.push("it has no playable sound".to_string());
@@ -685,66 +649,46 @@ fn plan_kit(picked: &Path) -> Result<KitPlan, KitOutcome> {
     }
     Ok(KitPlan {
         pads: kit.pads,
-        cc_defaults: std::array::from_fn(|cc| instrument.cc_default(cc as u16)),
         idf: idf_path.is_some(),
         notes: warnings,
         sfz: sfz_path,
     })
 }
 
-/// Puts the kit `picked` names on the pads. `Err` when it is refused (`plan_kit`), the pads
-/// left as they were; either way the outcome keeps what was done apart from what went wrong.
+/// Puts the kit `picked` names on the pads, its sounds loading in the background. `Err` when
+/// it is refused (`plan_kit`), the pads left as they were; either way the outcome keeps what was
+/// done apart from what went wrong.
 fn import_kit_from_dir_impl(
     track: &Arc<crate::audio::TrackHandle>,
     picked: &Path,
 ) -> Result<KitOutcome, KitOutcome> {
     let plan = plan_kit(picked)?;
-    let mut loaded = 0usize;
-    let mut loaded_layers = 0usize;
-    let mut named = 0;
-    let mut used_keys = Vec::new();
-    // Sound files on disk that turned out not to decode.
-    let mut unreadable = BTreeSet::new();
-    for (pad, kit_pad) in plan.pads.iter().enumerate() {
-        if !has_sound(kit_pad) {
-            clear_pad(track, pad);
-            set_pad_key(track, pad, None);
-            continue;
-        }
-        loaded += 1;
-        loaded_layers += kit_pad.layers.len();
-        if !load_pad_layers(track, pad, &kit_pad.layers) {
-            clear_pad(track, pad);
-            unreadable.extend(kit_pad.layers.iter().map(|(path, _)| path.clone()));
-        }
-        set_pad_key(track, pad, Some(kit_pad.key));
-        used_keys.push(kit_pad.key);
-        if let Some(name) = &kit_pad.label {
-            if set_pad_name(track, pad, name) && plan.idf {
-                named += 1;
-            }
-        }
+    // The pads the kit leaves over are empty, the panel's on the lowest keys from 36 the kit
+    // doesn't use.
+    let mut pads: Vec<DrumPad> = (plan.pads.iter())
+        .map(|pad| DrumPad {
+            key: Some(pad.key),
+            source: DrumSource::Kit,
+            name: pad.name.clone(),
+        })
+        .collect();
+    let mut free_keys =
+        (FIRST_PAD_NOTE..=127).filter(|k| plan.pads.iter().all(|pad| pad.key != *k));
+    pads.extend((pads.len()..PAD_COUNT).map(|_| DrumPad {
+        key: free_keys.next(),
+        ..DrumPad::default()
+    }));
+    let sfz = plan.sfz.to_string_lossy();
+    let set = track.with_clap_main_thread(|main| main.set_drum_kit(&sfz, &pads));
+    if set != Some(true) {
+        return Err(KitOutcome::problem("the Drum Kit did not load"));
     }
-    // The pads the kit leaves over: emptied, the panel's on the lowest keys
-    // from 36 the kit doesn't use, the rest on none.
-    let mut free_keys = (FIRST_PAD_NOTE..=127).filter(|k| !used_keys.contains(k));
-    for pad in plan.pads.len()..CLAP_DRUMKIT_MAX_PADS as usize {
-        clear_pad(track, pad);
-        let key = if pad < PAD_COUNT {
-            free_keys.next()
-        } else {
-            None
-        };
-        set_pad_key(track, pad, key);
-    }
-    for (cc, value) in (0..128u8).zip(plan.cc_defaults) {
-        set_cc_default(track, cc, value);
-    }
-    let half_read = track.with_clap_main_thread(|main| main.unloaded_drum_pads());
-    unreadable.extend(half_read.into_iter().flatten().map(|(_, path)| path));
-    unreadable.retain(|path| Path::new(path).is_file());
 
+    let sounding = plan.pads.iter().filter(|pad| pad.sounds);
+    let loaded = sounding.clone().count();
+    let layers: usize = sounding.map(|pad| pad.layers).sum();
     let idf_note = if plan.idf {
+        let named = plan.pads.iter().filter(|pad| pad.idf_named).count();
         format!(", {named} named from the .idf")
     } else {
         String::new()
@@ -755,15 +699,12 @@ fn import_kit_from_dir_impl(
     } else {
         String::new()
     };
-    let mut problems = plan.notes.into_list();
-    let kit = plan.sfz.file_stem().unwrap_or_default().to_string_lossy();
-    problems.extend(unreadable_sounds(&kit, unreadable.len()));
     Ok(KitOutcome {
         info: Some(format!(
-            "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{hidden_note}{idf_note}.",
+            "Loaded {loaded} pad(s), {layers} layer(s) from {}{hidden_note}{idf_note}.",
             plan.sfz.file_name().unwrap_or_default().to_string_lossy()
         )),
-        problems,
+        problems: plan.notes.into_list(),
         imported: Some(plan.sfz),
     })
 }
@@ -780,40 +721,6 @@ mod import_kit_warning_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    /// A bare `TrackHandle` (no drum kit plugin actually loaded) makes
-    /// `load_pad` fail for every region -- exercising the "sample not
-    /// found" category alongside the two purely-parse-level categories
-    /// in one pass, without needing a real CLAP instrument or WAV file.
-    #[test]
-    fn reports_one_category_warning_per_kind_of_skipped_region() {
-        let dir = temp_kit_dir("categories");
-        std::fs::write(
-            dir.join("full_kit.sfz"),
-            "<region> sample=kick.wav key=36\n\
-             <region> key=38\n\
-             <region> sample=snare.wav\n",
-        )
-        .unwrap();
-        let track = crate::audio::TrackHandle::new(1);
-
-        let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
-
-        assert!(
-            msg.contains("no sample assigned"),
-            "expected a warning for the region missing sample=, got: {msg:?}"
-        );
-        assert!(
-            msg.contains("no key assigned"),
-            "expected a warning for the region missing key=/lokey=, got: {msg:?}"
-        );
-        assert!(
-            msg.contains("sample files were not found"),
-            "expected a warning for the region that failed to load (no plugin on this bare track), got: {msg:?}"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Removes its folder on drop, also when an assert fails.
@@ -863,7 +770,7 @@ mod import_kit_warning_tests {
                 wav_writer::write_wav_f32(&dir.join(&file), 1, 48_000, &tone).unwrap();
                 sfz.push_str(&format!(
                     "<region> group_label=Drum{key} sample={file} key={key} \
-                     seq_length=2 seq_position={} pitcheg_attack=0.1 pitcheg_depth=100\n",
+                     seq_length=2 seq_position={} reverb_send=100\n",
                     layer + 1
                 ));
             }
@@ -881,7 +788,7 @@ mod import_kit_warning_tests {
 
         assert!(msg.starts_with("Loaded 20 pad(s), 40 layer(s)"), "{msg}");
         assert!(msg.contains("4 beyond the panel's 16"), "{msg}");
-        assert!(msg.contains("pitcheg"), "{msg}");
+        assert!(msg.contains("Not played: reverb_send (40)"), "{msg}");
         let names = track.note_names_cached();
         let keys: Vec<i16> = names.iter().map(|e| e.key).collect();
         assert_eq!(keys, (30..50).collect::<Vec<i16>>());
@@ -894,30 +801,6 @@ mod import_kit_warning_tests {
         let panel = pad_names(&track);
         assert_eq!(panel.len(), PAD_COUNT);
         assert_eq!(pad_name(15, &panel), Some("Drum45"));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_well_formed_kit_with_no_issues_produces_no_warning_category() {
-        // Every region here is missing a sample file and a real
-        // instrument (same bare-track limitation as above), so this
-        // still can't reach "loaded N pad(s)" > 0 -- it only proves the
-        // two purely-parse-level categories (no sample / no key) stay
-        // silent when every region is well-formed at the parse level.
-        let dir = temp_kit_dir("clean");
-        std::fs::write(
-            dir.join("full_kit.sfz"),
-            "<region> sample=kick.wav key=36\n<region> sample=snare.wav key=38\n",
-        )
-        .unwrap();
-        let track = crate::audio::TrackHandle::new(1);
-
-        let msg = import_kit_from_dir(&track, &dir.join("full_kit.sfz"));
-
-        assert!(!msg.contains("no sample assigned"), "{msg:?}");
-        assert!(!msg.contains("no key assigned"), "{msg:?}");
-        assert!(!msg.contains("more than 16 pads"), "{msg:?}");
-
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -935,12 +818,13 @@ mod import_kit_warning_tests {
             ),
             ("<region> sample=gone.wav key=36\n", None, MISSING),
             ("<region> key=36\n", None, "no sample assigned"),
+            ("<region> sample=a.wav\n", None, "no key assigned"),
             ("", None, "it has no playable sound"),
         ] {
             let sfz = dir.file("kit.sfz", text);
             let (taken, lines) = match plan_kit(&sfz) {
                 Ok(plan) => (
-                    Some(plan.pads.iter().filter(|p| has_sound(p)).count()),
+                    Some(plan.pads.iter().filter(|p| p.sounds).count()),
                     plan.notes.into_list(),
                 ),
                 Err(outcome) => (None, outcome.problems),
@@ -1692,7 +1576,7 @@ pub(crate) fn drop_on_pad(
     path: &Path,
 ) {
     let files = [path.to_path_buf()];
-    let outcome = drop_files_on_pads(track, &window.name, &files, pad..pad + 1);
+    let outcome = drop_files_on_pads(track, &files, pad..pad + 1);
     window.post(ctx, outcome);
 }
 
@@ -3321,7 +3205,7 @@ mod wilco_w15_tests {
         let wav = std::env::temp_dir().join(format!("slimphonic_w15_{}.wav", std::process::id()));
         let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
-        assert_eq!(load_pad(&track, 0, &wav.display().to_string()), Some(true));
+        assert!(load_pad(&track, 0, &wav.display().to_string()));
         assert!(set_pad_name(&track, 0, "Boom"));
         assert!(pad_name(0, &track.note_names_cached()).is_some());
 

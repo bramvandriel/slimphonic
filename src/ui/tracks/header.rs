@@ -783,7 +783,7 @@ fn sound_font_entries(
         *action = Some((track.id, TrackEntry::OpenIn));
         ui.close();
     }
-    let (true, Some(anyway), Some(path)) = (player, collect_anyway, path) else {
+    let (Some(anyway), Some(path)) = (collect_anyway, path) else {
         return;
     };
     let Some((size, fingerprint)) = facts_once_per_opening(ui, &path) else {

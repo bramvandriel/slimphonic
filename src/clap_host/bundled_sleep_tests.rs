@@ -160,6 +160,7 @@ fn give_something_to_play(instrument: &mut Box<dyn Instrument>, file: &str) {
                 main.load_drum_pad(0, &wav.to_string_lossy()),
                 "the pad loads"
             );
+            main.wait_for_sounds();
             let _ = std::fs::remove_dir_all(&dir);
         }
         _ => {}

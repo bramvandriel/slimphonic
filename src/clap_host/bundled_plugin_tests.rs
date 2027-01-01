@@ -557,10 +557,9 @@ mod drumkit_hosting_tests {
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
             .expect("the Drum Kit hosts through ClapInstrument");
-        assert!(clap_instrument
-            .main_thread_mut()
-            .unwrap()
-            .load_drum_pad(0, &wav.display().to_string()));
+        let main = clap_instrument.main_thread_mut().unwrap();
+        assert!(main.load_drum_pad(0, &wav.display().to_string()));
+        main.wait_for_sounds();
         for (name, value) in params {
             controls
                 .iter()

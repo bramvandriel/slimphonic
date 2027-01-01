@@ -542,6 +542,10 @@ const CLAP_DOWNCAST_FILES: &[(&str, &str)] = &[
     ("app_groovebox.rs", "bundled: the Drum Kit's pads"),
     ("app_project_io.rs", "bundled: the Drum Kit's unloaded pads"),
     ("ui/drumkit_ui.rs", "bundled: the Drum Kit's panel"),
+    (
+        "ui/drumkit_ui/sfz_export.rs",
+        "bundled: the Drum Kit's pads, for Export",
+    ),
     ("ui/groovebox_ui.rs", "bundled: the Groovebox's pads"),
     (
         "ui/effects_ui.rs",

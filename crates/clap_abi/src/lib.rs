@@ -827,6 +827,12 @@ pub struct ClapPluginKeyRange {
 
 pub const CLAP_EXT_DRUMKIT: &[u8] = b"com.slimphonic.drumkit.kit\0";
 
+/// The Drum Kit's pads with parameters of their own, the first ones.
+pub const CLAP_DRUMKIT_PAD_COUNT: u32 = 16;
+/// Pads the Drum Kit holds in all: the rest play at the default parameters, so a kit can use
+/// every key. The panel shows them 16 to a bank.
+pub const CLAP_DRUMKIT_MAX_PADS: u32 = 128;
+
 /// `ClapDrumkitPadData::source`: nothing, the `.sfz`'s regions of the pad's key, or one file.
 pub const CLAP_DRUMKIT_SOURCE_EMPTY: u32 = 0;
 pub const CLAP_DRUMKIT_SOURCE_KIT: u32 = 1;
@@ -848,19 +854,6 @@ pub struct ClapDrumkitPadData {
     /// UTF-8: the pad's own name; empty shows its first sound's.
     pub name: *const u8,
     pub name_len: u32,
-}
-
-/// How far the latest load is.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ClapDrumkitStatus {
-    /// The sounds are still being read; after it, `process` takes them.
-    pub loading: bool,
-    /// Bytes of the sound files read, of `total`.
-    pub done: u64,
-    pub total: u64,
-    /// Why it did not load; empty otherwise.
-    pub error: [c_char; CLAP_NAME_SIZE],
 }
 
 /// Every call is `[main-thread]`. A path copied out takes up to `capacity` bytes (UTF-8) into
@@ -890,273 +883,14 @@ pub struct ClapPluginDrumkit {
     /// The first of the pad's files that is not there or cannot be read; the `.sfz` itself
     /// when that is.
     pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
-    /// The kit's `.sfz`.
-    pub get_kit_path: unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32,
-    pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapDrumkitStatus) -> bool,
-}
-
-// com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
-// implements, to target one pad (a WAV dropped onto pad 7) without
-// resending the whole `clap.state`. What a pad holds is read back
-// through the standard `clap.note-name` (the loaded sample's stem).
-
-pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphonic.drumkit.pad\0";
-/// The Drum Kit's pads with parameters of their own, the first ones; every call below takes
-/// any `pad_index` in `0..CLAP_DRUMKIT_MAX_PADS`.
-pub const CLAP_DRUMKIT_PAD_COUNT: u32 = 16;
-
-#[repr(C)]
-pub struct ClapPluginDrumkitPad {
-    /// Loads the audio file at `path` (UTF-8, `path_len` bytes) onto pad
-    /// `pad_index` (`0..CLAP_DRUMKIT_MAX_PADS`); `false` for a bad index or decode failure.
-    /// A pad with no key gets one, so it plays: 36 + its index when no pad holds that key,
-    /// else the next free key above (the nearest free one below past the top). Main thread
-    /// only (real file I/O).
-    pub load_pad: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
-    /// Overrides pad `pad_index`'s display name (what `clap.note-name`
-    /// reports), replacing the file-stem default; used for a co-located
-    /// `.idf`'s names. `false` for a bad index. Main thread only.
-    pub set_pad_name: unsafe extern "C" fn(*const ClapPlugin, u32, *const u8, u32) -> bool,
-    /// The sample path the last `clap.state` load named for pad
-    /// `pad_index` but couldn't load (a missing or undecodable file), so
-    /// the host can report it: copies up to `capacity` bytes of it (UTF-8)
-    /// into `out` and returns its full length, or 0 when that pad loaded,
-    /// was empty in the state, or was loaded or cleared since. Main thread
-    /// only.
-    pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
-    /// Returns pad `pad_index` to its fresh state: no sample, no name
-    /// override (so `clap.note-name` drops it). `false` for a bad index.
-    /// Main thread only.
-    pub clear_pad: unsafe extern "C" fn(*const ClapPlugin, u32) -> bool,
-    /// The path of the sample loaded on pad `pad_index`, as
-    /// `get_unloaded_path` copies one: up to `capacity` bytes (UTF-8) into
-    /// `out`, returning its full length, 0 for an empty pad. Main thread only.
-    pub get_pad_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
-    /// Loads `count` layers onto pad `pad_index` (an SFZ kit's regions for
-    /// one key), replacing what it held; the pad's name goes back to its
-    /// first sample's. Every layer whose conditions a hit meets plays.
-    /// A pad with no key gets one, as `load_pad` gives it.
-    /// `false` for a bad index, no layers, or no layer that decodes (the
-    /// pad is then untouched). Main thread only (real file I/O).
-    pub load_pad_layers:
-        unsafe extern "C" fn(*const ClapPlugin, u32, *const ClapDrumkitLayer, u32) -> bool,
-    /// Sets controller `cc`'s starting value (an SFZ `set_ccN`): what a
-    /// layer's controller range is checked against until the controller
-    /// moves, and again after a reset. `false` for a controller past 127.
-    /// Main thread only.
-    pub set_cc_default: unsafe extern "C" fn(*const ClapPlugin, u32, u32) -> bool,
-    /// Sets the MIDI key pad `pad_index` plays on (`0..=127`, `-1`: none);
-    /// a key another pad had moves to this one. Pads `0..16` start on keys
-    /// 36..=51, the rest on none. `false` for a bad index or key. Main
-    /// thread only.
-    pub set_pad_key: unsafe extern "C" fn(*const ClapPlugin, u32, i32) -> bool,
-    /// The key pad `pad_index` plays on, `-1` for none or a bad index.
-    /// Main thread only.
-    pub get_pad_key: unsafe extern "C" fn(*const ClapPlugin, u32) -> i32,
-}
-
-// com.slimphonic.drumkit.layers: reads back what `load_pad_layers` took. A separate
-// extension, so a host never calls through a pointer an older Drum Kit build lacks.
-
-pub const CLAP_EXT_DRUMKIT_LAYERS: &[u8] = b"com.slimphonic.drumkit.layers\0";
-
-#[repr(C)]
-pub struct ClapPluginDrumkitLayers {
-    /// Pad `pad_index`'s layers, the mirror of `load_pad_layers`: up to `capacity` of
-    /// them into `out` (each with `path` null and `path_len` its path's length), their
-    /// paths one after another into `paths` (`paths_capacity` bytes) when all fit, the
-    /// bytes they need in `*paths_len`. Returns how many layers the pad holds (0: empty
-    /// or a bad index), which may exceed `capacity`. Main thread only.
-    pub get_pad_layers: unsafe extern "C" fn(
-        *const ClapPlugin,
-        u32,
-        *mut ClapDrumkitLayer,
-        u32,
-        *mut u8,
-        u32,
-        *mut u32,
-    ) -> u32,
-}
-
-/// Pads the Drum Kit holds in all: the first `CLAP_DRUMKIT_PAD_COUNT`
-/// have their own parameters; the rest play at the defaults on their layers' own settings,
-/// so a kit can use every key. The panel shows them 16 to a bank.
-pub const CLAP_DRUMKIT_MAX_PADS: u32 = 128;
-
-/// Layers a pad holds at most; `load_pad_layers` keeps the first ones.
-pub const CLAP_DRUMKIT_MAX_LAYERS: u32 = 256;
-/// Controller ranges a layer can need at once.
-pub const CLAP_DRUMKIT_LAYER_CC_RANGES: usize = 4;
-
-/// `ClapDrumkitFilter::kind`: none, then the biquad responses a layer's
-/// filter can take (the 4- and 6-pole ones are two and three sections).
-pub const CLAP_DRUMKIT_FILTER_NONE: u32 = 0;
-pub const CLAP_DRUMKIT_FILTER_LP1: u32 = 1;
-pub const CLAP_DRUMKIT_FILTER_HP1: u32 = 2;
-pub const CLAP_DRUMKIT_FILTER_LP2: u32 = 3;
-pub const CLAP_DRUMKIT_FILTER_HP2: u32 = 4;
-pub const CLAP_DRUMKIT_FILTER_BP2: u32 = 5;
-pub const CLAP_DRUMKIT_FILTER_BR2: u32 = 6;
-pub const CLAP_DRUMKIT_FILTER_LP4: u32 = 7;
-pub const CLAP_DRUMKIT_FILTER_HP4: u32 = 8;
-pub const CLAP_DRUMKIT_FILTER_LP6: u32 = 9;
-pub const CLAP_DRUMKIT_FILTER_HP6: u32 = 10;
-pub const CLAP_DRUMKIT_FILTER_PEAK: u32 = 11;
-pub const CLAP_DRUMKIT_FILTER_LOW_SHELF: u32 = 12;
-pub const CLAP_DRUMKIT_FILTER_HIGH_SHELF: u32 = 13;
-
-/// One of a layer's two filters (SFZ `fil_*`/`fil2_*`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ClapDrumkitFilter {
-    /// `CLAP_DRUMKIT_FILTER_*`.
-    pub kind: u32,
-    /// The cutoff for this layer's key, before velocity tracking.
-    pub cutoff_hz: f32,
-    /// dB of peak at the cutoff; the peaking and shelving types' gain.
-    pub resonance_db: f32,
-    pub gain_db: f32,
-    /// Cents the cutoff moves at full velocity.
-    pub veltrack_cents: f32,
-}
-
-/// One of a layer's three EQ bands (SFZ `eqN_*`): a peak at `freq_hz`,
-/// `bw_octaves` wide; off while the gain at every velocity is 0.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ClapDrumkitEq {
-    pub freq_hz: f32,
-    pub bw_octaves: f32,
-    pub gain_db: f32,
-    /// What full velocity adds to the gain and the frequency.
-    pub vel2gain_db: f32,
-    pub vel2freq_hz: f32,
-}
-
-/// A controller range a layer needs: CC `cc` in `lo..=hi`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ClapDrumkitCcRange {
-    pub cc: u8,
-    pub lo: u8,
-    pub hi: u8,
-    pub _reserved: u8,
-}
-
-/// One sample of a drum pad and the hits it plays on: an SFZ region
-/// resolved for its key. `path` must stay valid for the call only.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClapDrumkitLayer {
-    /// UTF-8, `path_len` bytes; empty is silence: a layer that plays
-    /// nothing but still silences what its `group` turns off.
-    pub path: *const u8,
-    pub path_len: u32,
-    /// The velocities it plays on, `0..=127` inclusive.
-    pub lovel: u8,
-    pub hivel: u8,
-    /// 1: plays on the note-off, at the note-on's velocity.
-    pub trigger_release: u8,
-    /// How many of `cc` are used.
-    pub cc_count: u8,
-    pub cc: [ClapDrumkitCcRange; CLAP_DRUMKIT_LAYER_CC_RANGES],
-    /// Round robin: of every `seq_length` hits whose other conditions it
-    /// meets, it plays the `seq_position`th (both from 1).
-    pub seq_length: u32,
-    pub seq_position: u32,
-    /// Plays when the hit's random number in `0..1` is in
-    /// `lorand..hirand` (`hirand` 1 included).
-    pub lorand: f32,
-    pub hirand: f32,
-    pub gain_db: f32,
-    /// `-1..=1`.
-    pub pan: f32,
-    /// Stereo width, `-1..=1`: 1 as recorded, 0 mono, -1 swapped.
-    pub width: f32,
-    pub tune_cents: f32,
-    /// The gain (`0..=1`) a hit at each velocity plays at; a negative
-    /// first entry plays at the note's own velocity (`load_pad`'s).
-    pub velocity_gain: [f32; 128],
-    /// Sample frames: where a hit starts, plus up to `offset_random`
-    /// more, and the last frame played (`u32::MAX`: the sample's end).
-    pub offset: u32,
-    pub offset_random: u32,
-    pub end: u32,
-    /// The exclusive group it belongs to and the one whose hits silence
-    /// it (0: none).
-    pub group: u32,
-    pub off_by: u32,
-    /// How an `off_by` silences it: `< 0` through its envelope's release,
-    /// else a fade of that many seconds (0 cuts).
-    pub off_fade_secs: f32,
-    /// Its own envelope, seconds (sustain `0..=1`): attack, hold, decay,
-    /// sustain, release; `envelope[0] < 0` keeps the pad's.
-    pub envelope: [f32; 5],
-    /// How many hits of its pad may sound at once once it plays (SFZ
-    /// `note_polyphony`; 0: no limit): the oldest fade out, all the layers
-    /// one hit started together.
-    pub polyphony: u32,
-    /// Seconds before a hit starts at all (SFZ `delay`), plus up to
-    /// `start_delay_random_secs` more.
-    pub start_delay_secs: f32,
-    pub start_delay_random_secs: f32,
-    /// Seconds of silence its own envelope waits before the Attack (SFZ
-    /// `ampeg_delay`), the sample already running; with `envelope`.
-    pub envelope_delay_secs: f32,
-    /// The same limit counting only hits of this layer, or of every layer
-    /// of its `group` on the pad when it has one (SFZ `polyphony`).
-    pub region_polyphony: u32,
-    /// How its own envelope (`envelope`) curves: 0 SFZ 1's (a linear attack,
-    /// decay and release falling linearly in dB); 1 every stage linear,
-    /// bent by `envelope_tensions` (attack, decay, release, the envelope
-    /// crate's tension, an SFZ shape mapped onto it).
-    pub envelope_shaped: u32,
-    pub envelope_tensions: [f32; 3],
-    /// Its filters and EQ bands, in that order on its sound; none of either
-    /// runs no filter code at all.
-    pub filters: [ClapDrumkitFilter; 2],
-    pub eq: [ClapDrumkitEq; 3],
-}
-
-impl Default for ClapDrumkitLayer {
-    /// A whole sample on every hit at the note's velocity: what
-    /// `load_pad` loads.
-    fn default() -> Self {
-        Self {
-            path: std::ptr::null(),
-            path_len: 0,
-            lovel: 0,
-            hivel: 127,
-            trigger_release: 0,
-            cc_count: 0,
-            cc: [ClapDrumkitCcRange::default(); CLAP_DRUMKIT_LAYER_CC_RANGES],
-            seq_length: 1,
-            seq_position: 1,
-            lorand: 0.0,
-            hirand: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            width: 1.0,
-            tune_cents: 0.0,
-            velocity_gain: [-1.0; 128],
-            offset: 0,
-            offset_random: 0,
-            end: u32::MAX,
-            group: 0,
-            off_by: 0,
-            off_fade_secs: 0.0,
-            envelope: [-1.0, 0.0, 0.0, 1.0, 0.0],
-            polyphony: 0,
-            start_delay_secs: 0.0,
-            start_delay_random_secs: 0.0,
-            envelope_delay_secs: 0.0,
-            region_polyphony: 0,
-            envelope_shaped: 0,
-            envelope_tensions: [0.0; 3],
-            filters: [ClapDrumkitFilter::default(); 2],
-            eq: [ClapDrumkitEq::default(); 3],
-        }
-    }
+    /// The kit's `.sfz` found at another place (UTF-8): the pads stay.
+    pub set_kit_path: unsafe extern "C" fn(*const ClapPlugin, *const u8, u32) -> bool,
+    /// As the player's: `loading`, `done`, `total`, `error` (also an `.sfz` that is lost or
+    /// cannot be parsed) and `revision`.
+    pub status: unsafe extern "C" fn(*const ClapPlugin, *mut ClapSoundfontStatus) -> bool,
+    /// As the player's: `p <sfz path>`, `i <fingerprint> <size>` and `o <source.json>`, the
+    /// last two as the `.sfz` was last read, so a lost one is known by them.
+    pub describe: unsafe extern "C" fn(*const ClapPlugin, out: *mut u8, capacity: u32) -> u32,
 }
 
 // com.slimphonic.state-paths: a custom host extension (LV2's

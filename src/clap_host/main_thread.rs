@@ -35,6 +35,10 @@ pub struct ClapMainThread {
     soundfont: Option<(SoundfontChanges, Arc<SoundfontInfo>)>,
     /// What the Status bar has said of its load.
     pub(crate) soundfont_said: crate::soundfont::Said,
+    /// A Drum Kit load was asked for whose unreadable files nobody has heard of yet, and
+    /// those already told.
+    drum_unheard: bool,
+    drum_told: std::collections::HashSet<String>,
     /// The params the plugin's own param events named, read back first
     /// (`NativeGui::next_dirty_param`), and the param index by CLAP id.
     dirty_params: crate::plugin_readouts::DirtyParamCursor,
@@ -109,6 +113,8 @@ impl ClapMainThread {
             note_names: None,
             soundfont: None,
             soundfont_said: Default::default(),
+            drum_unheard: false,
+            drum_told: Default::default(),
             last_latency_query: None,
             voice_info,
             sent_indications: std::collections::HashMap::new(),
@@ -719,6 +725,7 @@ impl ClapMainThread {
             }
         }
         self.note_names = None;
+        self.drum_unheard = self.core.drumkit_ext.is_some();
         // A sleeping plugin runs a block, to act on what it loaded before a note arrives.
         let wake = &self.core.host_data.process_requested;
         wake.store(true, std::sync::atomic::Ordering::Release);
@@ -778,32 +785,31 @@ impl ClapMainThread {
         u128::from(words[0]) | u128::from(words[1]) << 64
     }
 
-    /// The SoundFont Player's status; asking takes in a load that has just finished. `None`
-    /// for other plugins.
+    /// The status of the SoundFont Player's or Drum Kit's load; asking takes in a load that
+    /// has just finished. `None` for other plugins.
     fn soundfont_status(&self) -> Option<ClapSoundfontStatus> {
-        // The extension table lives as long as the plugin.
-        let ext = unsafe { &*self.core.soundfont_ext? };
+        let (read, _) = self.sound_font_calls()?;
         let mut status: ClapSoundfontStatus = unsafe { std::mem::zeroed() };
-        unsafe { (ext.status)(self.core.plugin_ptr, &mut status) }.then_some(status)
+        unsafe { read(self.core.plugin_ptr, &mut status) }.then_some(status)
     }
 
     /// For a SoundFont Player, whose names and values change with its file: reads them anew,
     /// after a state load and before they are saved beside a state. `false` while the file
     /// asked for is not taken in, as they are still the last file's.
     pub fn current_params(&mut self, controls: &[EffectControl]) -> bool {
-        let Some(status) = self.soundfont_status() else {
+        let player = self.core.soundfont_ext.is_some();
+        let Some(status) = self.soundfont_status().filter(|_| player) else {
             return true;
         };
         self.reread_after_state_load(controls);
         !status.pending
     }
 
-    /// What the SoundFont Player says about itself (`com.slimphonic.soundfont`), built anew
-    /// only when that changed; `None` for other plugins.
+    /// What the SoundFont Player or Drum Kit says about its SoundFont, built anew only when
+    /// that changed; `None` for other plugins.
     pub fn soundfont_info(&mut self) -> Option<Arc<SoundfontInfo>> {
         let status = self.soundfont_status()?;
-        // As above.
-        let ext = unsafe { &*self.core.soundfont_ext? };
+        let (_, describe) = self.sound_font_calls()?;
         let plugin = self.core.plugin_ptr;
         let changes = SoundfontChanges {
             revision: status.revision,
@@ -815,7 +821,7 @@ impl ClapMainThread {
             return Some(info.clone());
         }
         let text = read_grown(1024, |buf: &mut [u8]| unsafe {
-            Some((ext.describe)(plugin, buf.as_mut_ptr(), buf.len() as u32) as usize)
+            Some(describe(plugin, buf.as_mut_ptr(), buf.len() as u32) as usize)
         })?;
         let text = String::from_utf8_lossy(&text);
         let info = Arc::new(SoundfontInfo::read(&status, &text));
@@ -824,8 +830,19 @@ impl ClapMainThread {
     }
 
     /// Picks a file for the SoundFont Player; it loads in the background. With `moved` it is
-    /// the one asked for at another place, and the knobs keep their values.
+    /// the one asked for at another place, and the knobs keep their values. A Drum Kit takes
+    /// only that: its `.sfz` found again.
     pub fn load_soundfont(&mut self, path: &std::path::Path, moved: bool) -> Result<(), String> {
+        if moved && self.core.drumkit_ext.is_some() {
+            let path = path.to_str().ok_or("the path is not valid UTF-8")?;
+            let found = self.drum_edit(|ext, plugin| unsafe {
+                (ext.set_kit_path)(plugin, path.as_ptr(), path.len() as u32)
+            });
+            return match found {
+                true => Ok(()),
+                false => Err("the plugin refused the file".to_string()),
+            };
+        }
         let Some(ext) = self.core.soundfont_ext else {
             return Err("the plugin is no SoundFont Player".to_string());
         };
@@ -867,190 +884,214 @@ impl ClapMainThread {
         }
     }
 
-    /// Loads the file at `path` onto pad `pad_index` via Slimphonic's
-    /// drum-pad extension (`false` for other plugins). Real file I/O; the
-    /// plugin hands the decoded pad to `process` itself.
+    /// Replaces the Drum Kit's whole kit: the `.sfz` ("" none) and the pads from the first
+    /// on. It loads in the background; `false` for other plugins.
+    pub fn set_drum_kit(&mut self, sfz: &str, pads: &[DrumPad]) -> bool {
+        let data: Vec<_> = pads.iter().map(DrumPad::data).collect();
+        self.drum_edit(|ext, plugin| unsafe {
+            let (sfz_len, count) = (sfz.len() as u32, data.len() as u32);
+            (ext.set_kit)(plugin, sfz.as_ptr(), sfz_len, data.as_ptr(), count)
+        })
+    }
+
+    /// Sets one pad; `false` for other plugins or a bad index.
+    pub fn set_drum_pad(&mut self, pad_index: u32, pad: &DrumPad) -> bool {
+        self.drum_edit(|ext, plugin| unsafe { (ext.set_pad)(plugin, pad_index, &pad.data()) })
+    }
+
+    /// Puts the file at `path` on a pad.
     pub fn load_drum_pad(&mut self, pad_index: u32, path: &str) -> bool {
-        self.drum_pad_edit(true, |ext, plugin| unsafe {
-            (ext.load_pad)(plugin, pad_index, path.as_ptr(), path.len() as u32)
-        })
+        let pad = DrumPad {
+            source: DrumSource::File(path.to_string()),
+            ..DrumPad::default()
+        };
+        self.set_drum_pad(pad_index, &pad)
     }
 
-    /// Empties a pad: no sample, no name (the drum-pad extension; `false`
-    /// for other plugins).
+    /// Empties a pad: no sound, no name.
     pub fn clear_drum_pad(&mut self, pad_index: u32) -> bool {
-        self.drum_pad_edit(true, |ext, plugin| unsafe {
-            (ext.clear_pad)(plugin, pad_index)
+        self.set_drum_pad(pad_index, &DrumPad::default())
+    }
+
+    /// Overrides a pad's display name.
+    pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
+        self.drum_edit(|ext, plugin| unsafe {
+            (ext.set_pad_name)(plugin, pad_index, name.as_ptr(), name.len() as u32)
         })
     }
 
-    /// One pad edit through the drum-pad extension (`false` for other plugins): the cached
-    /// note names dropped first when `drops_names` (the edit can change a key's name), and a
-    /// change marked here, once, so no edit leaves the project reading saved.
-    fn drum_pad_edit(
+    /// One edit through the Drum Kit's extension (`false` for other plugins): the cached
+    /// note names dropped and a change marked here, once, so no edit leaves the project
+    /// reading saved.
+    fn drum_edit(
         &mut self,
-        drops_names: bool,
-        edit: impl FnOnce(&ClapPluginDrumkitPad, *const ClapPlugin) -> bool,
+        edit: impl FnOnce(&ClapPluginDrumkit, *const ClapPlugin) -> bool,
     ) -> bool {
-        let Some(ext) = self.core.drumkit_pad_ext else {
+        let Some(ext) = self.core.drumkit_ext else {
             return false;
         };
-        if drops_names {
-            self.note_names = None;
-        }
+        self.note_names = None;
         // The extension table lives as long as the plugin.
         let changed = edit(unsafe { &*ext }, self.core.plugin_ptr);
         if changed {
+            self.drum_unheard = true;
             self.core.host_changed_state();
         }
         changed
     }
 
-    /// The pads whose sample the last `load_state` couldn't load (a
-    /// missing or undecodable file), with the path the state named, via
-    /// the drum-pad extension; empty for other plugins.
-    pub fn unloaded_drum_pads(&self) -> Vec<(u32, String)> {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return Vec::new();
-        };
-        let plugin = self.core.plugin_ptr;
-        (0..CLAP_DRUMKIT_MAX_PADS)
-            .filter_map(|pad| {
-                let path = read_grown(1024, |buf: &mut [u8]| unsafe {
-                    Some(
-                        ((*ext).get_unloaded_path)(plugin, pad, buf.as_mut_ptr(), buf.len() as u32)
-                            as usize,
-                    )
-                })?;
-                (!path.is_empty()).then(|| (pad, String::from_utf8_lossy(&path).into_owned()))
-            })
-            .collect()
+    /// The MIDI key pad `pad_index` plays on; `None` for none or another plugin.
+    pub fn drum_pad_key(&self, pad_index: u32) -> Option<u8> {
+        let ext = unsafe { &*self.core.drumkit_ext? };
+        u8::try_from(unsafe { (ext.get_pad_key)(self.core.plugin_ptr, pad_index) }).ok()
     }
 
-    /// The file loaded on pad `pad_index`, via the drum-pad extension; `None` for an
-    /// empty pad or another plugin.
-    pub fn drum_pad_path(&self, pad_index: u32) -> Option<String> {
-        let ext = self.core.drumkit_pad_ext?;
-        let plugin = self.core.plugin_ptr;
-        let path = read_grown(1024, |buf: &mut [u8]| unsafe {
-            Some(
-                ((*ext).get_pad_path)(plugin, pad_index, buf.as_mut_ptr(), buf.len() as u32)
-                    as usize,
-            )
-        })?;
-        (!path.is_empty()).then(|| String::from_utf8_lossy(&path).into_owned())
-    }
-
-    /// Loads `layers` (each a sample path, empty for a silent layer, and
-    /// its rules; the rules' own path fields are ignored) onto pad
-    /// `pad_index` via the drum-pad extension: an SFZ key's regions.
-    /// `false` for other plugins, a bad index or nothing that decodes.
-    pub fn load_drum_pad_layers(
-        &mut self,
-        pad_index: u32,
-        layers: &[(String, ClapDrumkitLayer)],
-    ) -> bool {
-        let raw: Vec<ClapDrumkitLayer> = layers
-            .iter()
-            .map(|(path, rules)| ClapDrumkitLayer {
-                path: path.as_ptr(),
-                path_len: path.len() as u32,
-                ..*rules
-            })
-            .collect();
-        // `raw` borrows `layers`' paths, alive for the call.
-        self.drum_pad_edit(true, |ext, plugin| unsafe {
-            (ext.load_pad_layers)(plugin, pad_index, raw.as_ptr(), raw.len() as u32)
-        })
-    }
-
-    /// What `load_drum_pad_layers` took for pad `pad_index`: each layer's sample path
-    /// (empty for a silent one) and rules. Empty for an empty pad, a bad index, other
-    /// plugins and a Drum Kit build that cannot report layers.
-    pub fn drum_pad_layers(&self, pad_index: u32) -> Vec<(String, ClapDrumkitLayer)> {
-        let Some(ext) = self.core.drumkit_layers_ext else {
-            return Vec::new();
-        };
-        let mut layers = vec![ClapDrumkitLayer::default(); CLAP_DRUMKIT_MAX_LAYERS as usize];
-        let mut paths = vec![0u8; 4096];
-        // The layers and the bytes their paths need.
-        let mut read = |paths: &mut Vec<u8>| unsafe {
-            let mut paths_len = 0u32;
-            let count = ((*ext).get_pad_layers)(
-                self.core.plugin_ptr,
-                pad_index,
-                layers.as_mut_ptr(),
-                layers.len() as u32,
-                paths.as_mut_ptr(),
-                paths.len() as u32,
-                &mut paths_len,
-            );
-            (count, paths_len as usize)
-        };
-        let (mut count, needed) = read(&mut paths);
-        if needed > paths.len() {
-            paths.resize(needed, 0);
-            count = read(&mut paths).0;
-        }
-        let mut rest = paths.as_slice();
-        layers
-            .into_iter()
-            .take(count as usize)
-            .map(|layer| {
-                let (path, tail) = rest.split_at((layer.path_len as usize).min(rest.len()));
-                rest = tail;
-                let path = String::from_utf8_lossy(path).into_owned();
-                (
-                    path,
-                    ClapDrumkitLayer {
-                        path_len: 0,
-                        ..layer
-                    },
-                )
-            })
-            .collect()
-    }
-
-    /// Puts pad `pad_index` on MIDI key `key` (`None`: none) via the
-    /// drum-pad extension; `false` for other plugins or a bad index.
-    pub fn set_drum_pad_key(&mut self, pad_index: u32, key: Option<u8>) -> bool {
-        let key = key.map_or(-1, i32::from);
-        self.drum_pad_edit(true, |ext, plugin| unsafe {
-            (ext.set_pad_key)(plugin, pad_index, key)
-        })
-    }
-
-    /// The MIDI key each of the first `count` pads plays on, `None` for
-    /// none; empty for other plugins.
+    /// The MIDI key each of the first `count` pads plays on, `None` for none; empty for
+    /// other plugins.
     pub fn drum_pad_keys(&self, count: u32) -> Vec<Option<u8>> {
-        if self.core.drumkit_pad_ext.is_none() {
+        if self.core.drumkit_ext.is_none() {
             return Vec::new();
         }
         (0..count).map(|pad| self.drum_pad_key(pad)).collect()
     }
 
-    /// The MIDI key pad `pad_index` plays on; `None` for none or another
-    /// plugin.
-    pub fn drum_pad_key(&self, pad_index: u32) -> Option<u8> {
-        let ext = self.core.drumkit_pad_ext?;
-        let key = unsafe { ((*ext).get_pad_key)(self.core.plugin_ptr, pad_index) };
-        u8::try_from(key).ok()
+    /// The path one of the extension's per-pad getters gives, `None` for none.
+    fn drum_path(
+        &self,
+        pad_index: u32,
+        get: impl Fn(&ClapPluginDrumkit) -> DrumPathGetter,
+    ) -> Option<String> {
+        let get = get(unsafe { &*self.core.drumkit_ext? });
+        let path = read_grown(1024, |buf: &mut [u8]| unsafe {
+            Some(get(
+                self.core.plugin_ptr,
+                pad_index,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            ) as usize)
+        })?;
+        (!path.is_empty()).then(|| String::from_utf8_lossy(&path).into_owned())
     }
 
-    /// Sets controller `cc`'s starting value (an SFZ `set_ccN`) via the
-    /// drum-pad extension; `false` for other plugins.
-    pub fn set_drum_cc_default(&mut self, cc: u8, value: u8) -> bool {
-        // A controller's start names no key.
-        self.drum_pad_edit(false, |ext, plugin| unsafe {
-            (ext.set_cc_default)(plugin, u32::from(cc), u32::from(value))
-        })
+    /// The sound file pad `pad_index` plays first; `None` for an empty pad or another plugin.
+    pub fn drum_pad_path(&self, pad_index: u32) -> Option<String> {
+        self.drum_path(pad_index, |ext| ext.get_pad_path)
     }
 
-    /// Overrides a pad's display name (the SFZ importer uses `.idf` names).
-    pub fn set_drum_pad_name(&mut self, pad_index: u32, name: &str) -> bool {
-        self.drum_pad_edit(true, |ext, plugin| unsafe {
-            (ext.set_pad_name)(plugin, pad_index, name.as_ptr(), name.len() as u32)
-        })
+    /// What pad `pad_index` plays, with its key; its name is left out.
+    pub fn drum_pad(&self, pad_index: u32) -> DrumPad {
+        let source = self.core.drumkit_ext.map_or(0, |ext| unsafe {
+            ((*ext).get_pad_source)(self.core.plugin_ptr, pad_index)
+        });
+        DrumPad {
+            key: self.drum_pad_key(pad_index),
+            source: match source {
+                CLAP_DRUMKIT_SOURCE_KIT => DrumSource::Kit,
+                CLAP_DRUMKIT_SOURCE_FILE => {
+                    DrumSource::File(self.drum_pad_path(pad_index).unwrap_or_default())
+                }
+                _ => DrumSource::Empty,
+            },
+            name: String::new(),
+        }
+    }
+
+    /// The files a pad names that are not there or cannot be read (the `.sfz` itself when
+    /// that is), each once with the first pad that does; empty for other plugins.
+    pub fn unloaded_drum_pads(&self) -> Vec<(u32, String)> {
+        let mut named = std::collections::HashSet::new();
+        (0..CLAP_DRUMKIT_MAX_PADS)
+            .filter_map(|pad| Some((pad, self.drum_path(pad, |ext| ext.get_unloaded_path)?)))
+            .filter(|(_, path)| named.insert(path.clone()))
+            .collect()
+    }
+
+    /// Waits until the sounds are read; the next block takes them.
+    #[cfg(test)]
+    pub(crate) fn wait_for_sounds(&mut self) {
+        let started = std::time::Instant::now();
+        while self.soundfont_status().is_some_and(|status| status.loading) {
+            assert!(
+                started.elapsed().as_secs() < 30,
+                "the sounds are still loading"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Once a load has finished: the files that are there and could not be read, those
+    /// already told left out. `None` while there is nothing to hear of.
+    pub(crate) fn drum_unreadable(&mut self) -> Option<Vec<String>> {
+        if !self.drum_unheard || self.soundfont_status()?.loading {
+            return None;
+        }
+        self.drum_unheard = false;
+        let kit = self.soundfont_info()?.path.clone();
+        let pads = self.unloaded_drum_pads().into_iter();
+        let bad = pads.map(|(_, path)| path).filter(|path| {
+            std::path::Path::new(path).exists() && std::path::Path::new(path) != kit
+        });
+        let bad: Vec<String> = bad.collect();
+        let new = bad.into_iter().filter(|p| self.drum_told.insert(p.clone()));
+        Some(new.collect())
+    }
+}
+
+/// What a Drum Kit pad plays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum DrumSource {
+    #[default]
+    Empty,
+    /// The kit's `.sfz`, its regions of the pad's key.
+    Kit,
+    /// One sound file.
+    File(String),
+}
+
+/// One Drum Kit pad as it is set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DrumPad {
+    /// `None` keeps the pad's key, or gives it one when it sounds.
+    pub key: Option<u8>,
+    pub source: DrumSource,
+    /// Empty shows the sound's.
+    pub name: String,
+}
+
+impl DrumPad {
+    /// As the extension takes it; it borrows `self`.
+    fn data(&self) -> ClapDrumkitPadData {
+        let (source, path) = match &self.source {
+            DrumSource::Empty => (CLAP_DRUMKIT_SOURCE_EMPTY, ""),
+            DrumSource::Kit => (CLAP_DRUMKIT_SOURCE_KIT, ""),
+            DrumSource::File(path) => (CLAP_DRUMKIT_SOURCE_FILE, path.as_str()),
+        };
+        ClapDrumkitPadData {
+            key: self.key.map_or(-1, i32::from),
+            source,
+            path: path.as_ptr(),
+            path_len: path.len() as u32,
+            name: self.name.as_ptr(),
+            name_len: self.name.len() as u32,
+        }
+    }
+}
+
+type DrumPathGetter = unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32;
+type DescribeFn = unsafe extern "C" fn(*const ClapPlugin, *mut u8, u32) -> u32;
+type StatusFn = unsafe extern "C" fn(*const ClapPlugin, *mut ClapSoundfontStatus) -> bool;
+
+impl ClapMainThread {
+    /// The status and description calls of whichever extension the plugin loads its
+    /// SoundFont by: the SoundFont Player's or the Drum Kit's.
+    fn sound_font_calls(&self) -> Option<(StatusFn, DescribeFn)> {
+        // The extension tables live as long as the plugin.
+        if let Some(ext) = self.core.soundfont_ext {
+            let ext = unsafe { &*ext };
+            return Some((ext.status, ext.describe));
+        }
+        let ext = unsafe { &*self.core.drumkit_ext? };
+        Some((ext.status, ext.describe))
     }
 }
 

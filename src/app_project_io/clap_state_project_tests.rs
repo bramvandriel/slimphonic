@@ -265,9 +265,12 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
             "expected the missing pad file to be reported, got: {msg:?}"
         );
         assert!(!msg.contains("pad 1 "), "only the missing pad: {msg:?}");
-        assert!(
-            msg.contains("Drum Kit: 1 sound could not be read"),
-            "{msg:?}"
+        // What only decoding finds bad is said once the kit has loaded.
+        crate::ui::drumkit_ui::wait_for_kit(&reopened.tracks[0].track);
+        reopened.report_soundfonts();
+        assert_eq!(
+            reopened.status.text(),
+            Some("Drum Kit: 1 sound could not be read")
         );
 
         // Saving before the file is back keeps the reference.
