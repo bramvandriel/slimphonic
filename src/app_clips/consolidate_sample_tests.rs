@@ -125,8 +125,16 @@ fn the_lane_gets_one_plain_clip_at_the_topmost_ones_place_and_one_undo_restores_
 #[test]
 fn a_silent_clip_first_in_the_span_does_not_pull_the_audio_earlier() {
     let mut rig = Rig::new(&[0.0, 8.0]);
-    rig.app.tracks[rig.track].sample_instances[0].plays = false;
     rig.select(&[0, 1]);
+    for clip in &mut rig.app.tracks[rig.track].sample_instances {
+        clip.plays = false;
+    }
+    assert!(!rig.app.consolidate_selected_clips());
+    assert_eq!(
+        rig.app.status.text(),
+        Some("Nothing to consolidate: the selected clips are silent")
+    );
+    rig.app.tracks[rig.track].sample_instances[1].plays = true;
     assert!(rig.app.consolidate_selected_clips());
     let lane = &rig.app.tracks[rig.track].sample_instances;
     assert_eq!((lane.len(), lane[0].placement.start_beat), (1, 8.0));

@@ -177,6 +177,7 @@
       "exporting": "Listen does not work while exporting"
     },
     "consolidate_select_all": "Consolidate: select every clip inside the span",
+    "consolidate_silent": "Nothing to consolidate: the selected clips are silent",
     "add_group": "An empty group; or select tracks and press Ctrl+G",
     "add_reference": "A finished song to compare your mix against: outside the mix",
     "empty_lanes_hint": "Drop instruments, samples or clips here",

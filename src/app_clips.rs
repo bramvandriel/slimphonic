@@ -1152,10 +1152,12 @@ impl SlimphonicApp {
             .cloned()
             .collect();
         // Named after the first clip that is heard.
-        let first = chosen
-            .iter()
-            .filter(|i| i.plays)
-            .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))?;
+        let heard = chosen.iter().filter(|i| i.plays);
+        let Some(first) = heard.min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)) else {
+            self.status
+                .warn(crate::texts::text("tracks.consolidate_silent").to_string());
+            return None;
+        };
         let name = self
             .sample_library
             .iter()
