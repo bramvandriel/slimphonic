@@ -759,7 +759,7 @@ new work against, and the questions to ask of it.
 | Build target | `target-cpu=x86-64-v2` for `x86_64-unknown-linux-gnu` only | `.cargo/config.toml` | per-target flags; macOS is ARM (no x86 intrinsics are used today) |
 
 How it stays true: `scripts/ritual.sh --windows-check` (`cargo check --all-targets` for
-`x86_64-pc-windows-gnu`, on demand and in CI) fails on any error (the known list is empty) and on
+`x86_64-pc-windows-gnu`, on demand and in CI) fails on any error and on
 any warning but dead code, so a Linux-only call that slips into shared code stops the build of a
 foreign target. `only_platform_names_os_scheduling_calls` (`src/platform/mod.rs`) greps every
 `.rs` under `src/` for `libc::`, `std::os::{unix,fd,linux}`, `libloading::os::`, `"/proc`,

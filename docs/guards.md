@@ -52,11 +52,10 @@ All paths are relative to the repo root; the tests are in the app crate unless s
 | `the_automation_points_and_the_clip_handles_use_one_painter` and its neighbours (`src/ui/tracks/fade_handles.rs`) | `include_str!` checks that fades and automation points share `paint_handle_dot`. | Reuse those painters instead of a second one. |
 | `the_shortcuts_help_file_has_the_f1_lists_groups_and_functions` (`src/piano_roll/tools_menu_tests.rs`) | `help/PianoRollShortcuts.md` and the piano roll's F1 list (`piano_roll::SHORTCUTS` plus `actions::ROLL`) differ in a group, a function text or the order. The keys are not compared. | Change the file's row with the list's, word for word; check its key by hand. |
 
-`scripts/ritual.sh --windows-check` (on demand and in CI, not in the full ritual) runs `cargo check --all-targets --target x86_64-pc-windows-gnu` and fails when a file with errors is not in `scripts/windows-check-known.txt` (empty: add a file only with a reason and the unit that removes it) and on any warning except dead code ("never used"), which the Linux-only features leave behind until a Windows arm exists. It needs `gcc-mingw-w64-x86-64`: the export encoders (`src/encoders.rs`) build C sources. Gate an import only one arm uses with that arm's `cfg`.
-Fix the file with a seam (`docs/windows-port.md`), then delete its line: the list only shrinks; a listed file with no errors is reported as clear.
+`scripts/ritual.sh --windows-check` (on demand and in CI, not in the full ritual) runs `cargo check --all-targets --target x86_64-pc-windows-gnu` and fails on any error and on any warning except dead code ("never used"), which the Linux-only features leave behind until a Windows arm exists. It needs `gcc-mingw-w64-x86-64`: the export encoders (`src/encoders.rs`) build C sources. Gate an import only one arm uses with that arm's `cfg`.
+Fix an error with a seam (`docs/windows-port.md`).
 A test that uses an OS call (`libc`, `/proc`, `std::os::unix`, a pipe) is gated `cfg(all(test, target_os = "linux"))` (a module) or `cfg(target_os = "linux")` (a function) so `cargo test` still builds on Windows.
 `every_windows_marker_is_in_the_handbook` (`src/source_audit.rs`) fails when a file with a `// WINDOWS:` marker is not named in the handbook's marker section (`docs/windows-port.md`).
-`windows_check_known_names_only_existing_files` (`src/source_audit.rs`) fails when the list names a file that is gone; rename the line with the file.
 
 Each audit skips test modules (`source_audit::production_lines`, `is_test_module_file`):
 a test file must be a `#[cfg(test)] mod x;` file (`cfg(all(test, ..))` counts too) or named `*tests*` / `tests.rs` to be skipped.
