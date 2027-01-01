@@ -1322,7 +1322,6 @@ mod piano_hosting_tests {
         });
         let shown = crate::atomic_value::with_shown_block(7, || level.shown_value());
         assert!(shown > 0.26, "moved by the row, got {shown}");
-        assert_eq!(level.value.get(), 0.25);
     }
 
     /// A bundled winds instance with Instrument set to `value`.

@@ -532,6 +532,8 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.params.discard(&mut self.in_flight);
         } else {
             self.params.commit(&mut self.in_flight);
+            // Not after a failed block: a crashed plugin would hold its knobs moved for ever.
+            self.poll_param_motion(transport.block_serial);
         }
         self.core.acknowledge_flush(flush_request);
         if self.core.sampler_playhead_ext.is_some() {
@@ -559,7 +561,6 @@ impl crate::instrument::Instrument for ClapInstrument {
                     rattle_impacts_per_s: r.rattle_impacts_per_s,
                 }));
         }
-        self.poll_param_motion(transport.block_serial);
         self.readouts.set_held_keys(self.held.keys_mask());
         let ports = &self.ports;
         self.sleep.after_block(

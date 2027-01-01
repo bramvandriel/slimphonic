@@ -152,6 +152,9 @@ pub(crate) fn control_pill_scrollbar(
     let before = ctrl.value.get();
     let mut after = before;
     let pill = pill_geometry(track, entries, t_of(ctrl, entries, before));
+    // Where the pill is drawn: it is what a press grabs, while the drag moves the set value.
+    let moved = heard_shown(ui, ctrl);
+    let seen = pill_geometry(track, entries, t_of(ctrl, entries, moved));
     let grab_id = id.with("grab");
 
     let pointer = response.interact_pointer_pos();
@@ -165,7 +168,7 @@ pub(crate) fn control_pill_scrollbar(
         // its pill from where it was grabbed, or jumps there, centred,
         // from a press in the gutter.
         let at = along(axis, rect, pos);
-        let on_pill = entries.is_none() && at >= pill.start && at <= pill.start + pill.length;
+        let on_pill = entries.is_none() && at >= seen.start && at <= seen.start + seen.length;
         let grab = if on_pill {
             at - pill.start
         } else {
@@ -233,7 +236,7 @@ pub(crate) fn control_pill_scrollbar(
     let drawn = if response.changed() || response.dragged() {
         ctrl.value.get()
     } else {
-        heard_shown(ui, ctrl)
+        moved
     };
     let shown = pill_geometry(track, entries, t_of(ctrl, entries, drawn));
     let rounding = SCROLLBAR_THICKNESS / 2.0;
@@ -321,23 +324,48 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_bar_draws_its_pill_at_the_moved_value() {
+    fn a_moved_bar_is_grabbed_where_it_is_drawn_and_drags_the_set_value() {
         let ctrl = EffectControl::new("T".into(), Arc::new(AtomicF32::new(0.0)), 0.0, 1.0, 0.0);
-        ctrl.cell().stamp_motion(10, 1.0);
+        ctrl.cell().stamp_motion(10, 0.5);
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 8.0));
         let ctx = egui::Context::default();
-        let out = crate::atomic_value::with_shown_block(10, || {
-            crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-                let (id, axis) = (egui::Id::new("bar"), ScrollAxis::Horizontal);
-                let steps = ScrollSteps::Continuous;
-                control_pill_scrollbar(ui, id, rect, &ctrl, axis, steps, |v| v.to_string());
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::atomic_value::with_shown_block(10, || {
+                crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    let (id, axis) = (egui::Id::new("bar"), ScrollAxis::Horizontal);
+                    let steps = ScrollSteps::Continuous;
+                    control_pill_scrollbar(ui, id, rect, &ctrl, axis, steps, |v| v.to_string());
+                })
             })
-        });
+        };
         // The pill is the last rect painted in the gutter.
-        let pill = out.shapes.iter().rev().find_map(|c| match &c.shape {
-            egui::Shape::Rect(r) if rect.contains_rect(r.rect) => Some(r.rect.left()),
-            _ => None,
-        });
-        assert_eq!(pill, Some(rect.right() - MIN_PILL_LENGTH));
+        let pill = frame(Vec::new())
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if rect.contains_rect(r.rect) => Some(r.rect.left()),
+                _ => None,
+            });
+        let half = (rect.width() - MIN_PILL_LENGTH) / 2.0;
+        assert_eq!(pill, Some(rect.left() + half));
+        let from = egui::pos2(rect.center().x, rect.center().y);
+        let press = egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(from)]);
+        frame(vec![press]);
+        assert_eq!(ctrl.value.get(), 0.0, "the press changes nothing");
+        frame(vec![egui::Event::PointerMoved(
+            from + egui::vec2(half, 0.0),
+        )]);
+        assert!((ctrl.value.get() - 0.5).abs() < 1e-5);
     }
 }

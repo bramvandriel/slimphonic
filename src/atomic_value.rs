@@ -134,11 +134,22 @@ impl StampedF32 {
             .then(|| f32::from_bits((packed >> 32) as u32))
     }
 
-    /// The value stamped for block `now` or the one after it: the GUI's read, whose `now` is
-    /// the newest block the audio half is known to have started.
-    pub fn near(&self, now: u64) -> Option<f32> {
-        self.at(now).or_else(|| self.at(now.wrapping_add(1)))
+    /// The GUI's read, whose `now` is the newest block known when its frame began: the value,
+    /// if stamped at most `older` blocks before it, or since.
+    pub fn near(&self, now: u64, older: i32) -> Option<f32> {
+        let packed = self.0.load(Ordering::Relaxed);
+        stamp_age(packed, now)
+            .is_some_and(|age| age <= older)
+            .then(|| f32::from_bits((packed >> 32) as u32))
     }
+}
+
+/// Blocks from `packed`'s stamp to `now`, negative for a newer stamp; `None` when never stamped,
+/// without a clock, or further ahead than a frame can lag (a new engine restarts its serials).
+fn stamp_age(packed: u64, now: u64) -> Option<i32> {
+    let stamped = packed as u32;
+    let age = (now as u32).wrapping_sub(stamped) as i32;
+    (stamped != 0 && now != 0 && age >= -64).then_some(age)
 }
 
 /// A control's *heard* slot, beside its value (`AtomicF32`): what an Add or Multiply
@@ -158,7 +169,7 @@ pub const LANE_ABSOLUTE: u32 = 1;
 pub const LANE_ADJUST: u32 = 2;
 
 /// A stamp within this many blocks of the newest block counts as an adjustment in progress.
-const ADJUSTED_WITHIN_BLOCKS: u64 = 2;
+const ADJUSTED_WITHIN_BLOCKS: i32 = 2;
 
 /// The newest audio block serial the GUI knows, set once per frame by the app: the clock
 /// every drawing read of a heard value uses, so no panel function is handed a `now`.
@@ -213,20 +224,18 @@ impl HeardSlot {
     }
 
     /// The GUI's read, which has no block of its own: `now` is the newest block the audio
-    /// half is known to have started; a heard value stamped for that block or the one after
-    /// it is current.
+    /// half is known to have started; a heard value stamped for that block or a later one is
+    /// current.
     pub fn delivered_near(&self, value: &AtomicF32, now: u64) -> f32 {
-        self.0.near(now).unwrap_or_else(|| value.get())
+        self.0.near(now, 0).unwrap_or_else(|| value.get())
     }
 
     /// Whether an adjustment lane stamped this control within the last
     /// `ADJUSTED_WITHIN_BLOCKS` blocks of `now` (the newest block started): the GUI's
     /// test for "the plugin's live value may be a heard sample, not the base".
     pub fn adjusted_near(&self, now: u64) -> bool {
-        let stamped = self.0 .0.load(Ordering::Relaxed) & 0xFFFF_FFFF;
-        // Serial 0 is "never stamped"; the stamp keeps the serial's low 32 bits only.
-        let age = (now & 0xFFFF_FFFF).wrapping_sub(stamped) & 0xFFFF_FFFF;
-        stamped != 0 && now != 0 && (age <= ADJUSTED_WITHIN_BLOCKS || age == 0xFFFF_FFFF)
+        stamp_age(self.0 .0.load(Ordering::Relaxed), now)
+            .is_some_and(|age| age <= ADJUSTED_WITHIN_BLOCKS)
     }
 
     /// The GUI's statement of which lanes cover this control (`LANE_*` bits).

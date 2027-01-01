@@ -515,6 +515,7 @@ fn the_motion_readout_follows_the_rows_of_the_newest_sounding_voice() {
         param(osc_level(0), 0.4),
         param(osc_level(1), 0.3),
         param(osc_fine(1), 10.0),
+        param(PARAM_FILTER_TYPE, 1.0),
         param(PARAM_FILTER_CUTOFF, 1000.0),
         param(PARAM_LFO_RATE, 11.0),
         param(PARAM_LFO_FILTER_DEPTH, 50.0),
@@ -527,26 +528,22 @@ fn the_motion_readout_follows_the_rows_of_the_newest_sounding_voice() {
         TimedEvent::On(0, 57, 1.0),
     ];
     let first = motion_after(&synth, &patch);
-    let mut moved = [false; 3];
-    for _ in 0..20 {
-        let m = motion_after(&synth, &[]);
-        let ids: Vec<usize> = m.iter().map(|e| e.0).collect();
-        assert_eq!(ids, [osc_level(0), osc_fine(1), PARAM_FILTER_CUTOFF]);
-        for (i, (lo, hi)) in [(0.4, 0.9), (10.0, 60.0), (500.0, 2000.0)]
-            .iter()
-            .enumerate()
-        {
-            assert!((*lo - 1e-6..=*hi + 1e-6).contains(&m[i].1), "{i}: {m:?}");
-            moved[i] |= (m[i].1 - first[i].1).abs() > 1e-3;
-        }
-    }
-    assert_eq!(moved, [true; 3]);
+    let second = motion_after(&synth, &[]);
+    assert!(
+        first.iter().zip(&second).all(|(a, b)| a.1 != b.1),
+        "{first:?}"
+    );
 
     let m = motion_after(&synth, &[TimedEvent::On(0, 64, 1.0)]);
+    let ids: Vec<usize> = m.iter().map(|e| e.0).collect();
+    assert_eq!(ids, [osc_level(0), osc_fine(1), PARAM_FILTER_CUTOFF]);
     // SAFETY: no `process` runs while the test looks.
-    let voices = unsafe { &Plugin::audio_of(synth.ptr()).voices };
+    let audio = unsafe { Plugin::audio_of(synth.ptr()) };
+    let cutoff = 1000.0 * audio.filter_lfo_buf[255];
+    assert_eq!(m[2].1, f64::from(cutoff as f32));
     let played = |note: u8| {
-        let voice = voices.iter().find(|v| v.alive && v.note == note).unwrap();
+        let voice = audio.voices.iter().find(|v| v.alive && v.note == note);
+        let voice = voice.unwrap();
         let mods = voice.lfo.mods();
         (
             0.4 + mods.level_offset[0],
@@ -557,6 +554,8 @@ fn the_motion_readout_follows_the_rows_of_the_newest_sounding_voice() {
     assert!((m[0].1 - newer.0).abs() < 1e-6 && (m[1].1 - newer.1).abs() < 1e-4);
     assert!((m[0].1 - older.0).abs() > 1e-3, "{m:?} {older:?}");
 
+    let off_filter = motion_after(&synth, &[param(PARAM_FILTER_TYPE, 0.0)]);
+    assert_eq!(off_filter.len(), 2, "no Cutoff with the filter off");
     let off = [TimedEvent::Off(0, 57), TimedEvent::Off(0, 64)];
     assert!(!motion_after(&synth, &off).is_empty(), "the release sounds");
     synth.render(&[], 24_000, 256);

@@ -603,6 +603,11 @@ mod tests {
         crate::atomic_value::with_shown_block(2, || assert!(!control.is_adjusted()));
         cell.stamp_motion(5, f32::NAN);
         assert_eq!(shown(5), 0.25);
+        // The GUI's clock may lag the audio by several blocks within a frame.
+        cell.stamp_motion(20, 0.5);
+        assert_eq!(shown(15), 0.5);
+        control.heard.stamp(&control.value, 40, 0.75);
+        assert_eq!(shown(35), 0.75);
     }
 
     /// A heard value equal to what was sent still arms the fall back: the stamp can lapse

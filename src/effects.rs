@@ -724,10 +724,7 @@ impl EffectControl {
     /// The plugin's modulated value, if current. It is stamped after `process`, so while the
     /// newest block is still rendering the one before counts too.
     pub fn motion_value(&self) -> Option<f32> {
-        let now = crate::atomic_value::shown_block();
-        self.motion
-            .near(now)
-            .or_else(|| self.motion.at(now.wrapping_sub(1)))
+        self.motion.near(crate::atomic_value::shown_block(), 1)
     }
 
     /// The set value moved by what a drag moved the drawn one (`shown` to `new`), clamped to the
