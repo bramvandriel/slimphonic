@@ -12,7 +12,7 @@ use super::web_inspector::{
     draw_buttons, draw_content, inspector_buttons, run_button, Clicks, InspectorButton,
 };
 use super::web_tab::{
-    answer_download, download_question, row_status, show_install_question, state_label,
+    answer_download, download_question, row_status, show_install_question, state_label, RowAction,
 };
 use super::widgets::dialog_viewport;
 use crate::app_web_catalog::{EntryStatus, WebCatalog};
@@ -579,7 +579,9 @@ impl SlimphonicApp {
             clicked_button = clicked_button.or(buttons.iter().copied().find(|b| {
                 matches!(
                     b,
-                    InspectorButton::Install | InspectorButton::Update | InspectorButton::OpenLink
+                    InspectorButton::Row(
+                        RowAction::Install | RowAction::Update | RowAction::OpenLink
+                    )
                 )
             }));
         }

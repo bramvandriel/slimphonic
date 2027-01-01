@@ -25,14 +25,8 @@ const IMAGE_SIDE: f32 = 96.0;
 /// One button of the inspector's bottom row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum InspectorButton {
-    Install,
-    Update,
-    Cancel,
-    Uninstall,
-    Dismiss,
-    Forget,
-    OpenLink,
-    Homepage,
+    /// One of the row menu's actions.
+    Row(RowAction),
     Source,
     Close,
 }
@@ -40,51 +34,20 @@ pub(super) enum InspectorButton {
 impl InspectorButton {
     fn label(self) -> &'static str {
         match self {
-            InspectorButton::Install => "Install",
-            InspectorButton::Update => "Update",
-            InspectorButton::Cancel => "Cancel",
-            InspectorButton::Uninstall => "Uninstall",
-            InspectorButton::Dismiss => "Dismiss",
-            InspectorButton::Forget => "Try again",
-            InspectorButton::OpenLink => "Open download page",
-            InspectorButton::Homepage => "Homepage",
+            // The row menu says "Open homepage".
+            InspectorButton::Row(RowAction::OpenHomepage) => "Homepage",
+            InspectorButton::Row(action) => action.label(),
             InspectorButton::Source => "Source",
             InspectorButton::Close => "Close",
         }
-    }
-
-    /// The row action behind it, for the buttons the row menu has too.
-    fn row_action(self) -> Option<RowAction> {
-        Some(match self {
-            InspectorButton::Install => RowAction::Install,
-            InspectorButton::Update => RowAction::Update,
-            InspectorButton::Cancel => RowAction::Cancel,
-            InspectorButton::Uninstall => RowAction::Uninstall,
-            InspectorButton::Dismiss => RowAction::Dismiss,
-            InspectorButton::Forget => RowAction::Forget,
-            InspectorButton::OpenLink => RowAction::OpenLink,
-            InspectorButton::Homepage => RowAction::OpenHomepage,
-            InspectorButton::Source | InspectorButton::Close => return None,
-        })
     }
 }
 
 /// The buttons for this state, in order: the row menu's actions (derived from the same
 /// function, so the two never disagree), then Source when there is source code, then Close.
 pub(super) fn inspector_buttons(status: &EntryStatus, has_source: bool) -> Vec<InspectorButton> {
-    let mut out: Vec<InspectorButton> = row_actions(status)
-        .into_iter()
-        .map(|a| match a {
-            RowAction::Install => InspectorButton::Install,
-            RowAction::Update => InspectorButton::Update,
-            RowAction::Cancel => InspectorButton::Cancel,
-            RowAction::Uninstall => InspectorButton::Uninstall,
-            RowAction::Dismiss => InspectorButton::Dismiss,
-            RowAction::Forget => InspectorButton::Forget,
-            RowAction::OpenLink => InspectorButton::OpenLink,
-            RowAction::OpenHomepage => InspectorButton::Homepage,
-        })
-        .collect();
+    let actions = row_actions(status).into_iter();
+    let mut out: Vec<InspectorButton> = actions.map(InspectorButton::Row).collect();
     if has_source {
         out.push(InspectorButton::Source);
     }
@@ -425,14 +388,16 @@ pub(super) fn draw_buttons(
     ui.horizontal_wrapped(|ui| {
         for &button in buttons {
             let label = match button {
-                InspectorButton::OpenLink => entry
+                InspectorButton::Row(RowAction::OpenLink) => entry
                     .host_install()
                     .and_then(|i| i.link_label.clone())
                     .unwrap_or_else(|| button.label().to_string()),
                 _ => button.label().to_string(),
             };
             let mut response = super::widgets::pill_button(ui, &label);
-            if let (InspectorButton::Uninstall, Some(note)) = (button, uninstall_note) {
+            if let (InspectorButton::Row(RowAction::Uninstall), Some(note)) =
+                (button, uninstall_note)
+            {
                 response = response.on_hover_text(note);
             }
             if response.clicked() {
@@ -462,11 +427,7 @@ pub(super) fn run_button(
                 app.status.error(message);
             }
         }
-        other => {
-            if let Some(action) = other.row_action() {
-                apply(ctx, app, id, action);
-            }
-        }
+        InspectorButton::Row(action) => apply(ctx, app, id, action),
     }
 }
 
@@ -570,7 +531,13 @@ mod tests {
     use super::*;
     use crate::settings::Record;
     use crate::web_catalog::tools::Tool;
-    use InspectorButton::*;
+    use InspectorButton::{Close, Source};
+    use RowAction::OpenHomepage as Homepage;
+    use RowAction::*;
+
+    fn row(actions: &[RowAction]) -> Vec<InspectorButton> {
+        actions.iter().copied().map(InspectorButton::Row).collect()
+    }
 
     fn record(version: &str) -> Record {
         Record {
@@ -614,12 +581,13 @@ mod tests {
             latest: "2",
         };
         let job = |j: &JobState| inspector_buttons(&EntryStatus::Busy(j), true);
-        let check = |status: &EntryStatus, head: &[InspectorButton]| {
+        let check = |status: &EntryStatus, head: &[RowAction]| {
             let got = inspector_buttons(status, true);
             let (body, end) = got.split_at(got.len() - 2);
             assert_eq!(end, [Source, Close], "{status:?}");
-            assert_eq!(body, head, "{status:?}");
+            assert_eq!(body, row(head), "{status:?}");
         };
+        let ended_with = |head: &[RowAction]| [row(head), vec![Source, Close]].concat();
         check(&EntryStatus::NotInstalled, &[Install, Homepage]);
         check(&EntryStatus::Installed(&r), &[Uninstall, Homepage]);
         check(&upd, &[Update, Uninstall, Homepage]);
@@ -646,11 +614,11 @@ mod tests {
             JobState::Probing,
             JobState::Placing,
         ] {
-            assert_eq!(job(&running), [Cancel, Homepage, Source, Close]);
+            assert_eq!(job(&running), ended_with(&[Cancel, Homepage]));
         }
-        assert_eq!(job(&JobState::Uninstalling), [Homepage, Source, Close]);
+        assert_eq!(job(&JobState::Uninstalling), ended_with(&[Homepage]));
         for ended in [JobState::Failed("x".into()), JobState::Cancelled] {
-            assert_eq!(job(&ended), [Install, Dismiss, Homepage, Source, Close]);
+            assert_eq!(job(&ended), ended_with(&[Install, Dismiss, Homepage]));
         }
     }
 
@@ -664,7 +632,7 @@ mod tests {
         );
         assert_eq!(closed_source_line(&first_entry()), None);
         let buttons = inspector_buttons(&EntryStatus::NotInstalled, tal.source.is_some());
-        assert_eq!(buttons, [Install, Homepage, Close]);
+        assert_eq!(buttons, [row(&[Install, Homepage]), vec![Close]].concat());
     }
 
     #[test]
@@ -749,7 +717,7 @@ mod tests {
         let (ctx, mut app) = app();
         let entry = first_entry();
         for (button, url) in [
-            (Homepage, entry.homepage.clone()),
+            (InspectorButton::Row(Homepage), entry.homepage.clone()),
             (Source, entry.source.clone().unwrap()),
         ] {
             let output = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
