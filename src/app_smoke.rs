@@ -339,7 +339,6 @@ fn parse_secs(value: Option<&str>) -> f64 {
 /// an eighth-note arpeggio, so voices start, overlap and release.
 pub(crate) fn smoke_clip(id: u64) -> midi_clip::MidiClip {
     let mut clip = midi_clip::MidiClip::new(id, "Smoke".to_string());
-    clip.show_piano_roll = false;
     let chords: [[u8; 3]; 2] = [[57, 60, 64], [53, 57, 60]];
     let mut notes = Vec::new();
     for (bar, chord) in chords.iter().enumerate() {

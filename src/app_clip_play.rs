@@ -6,7 +6,7 @@
 
 use eframe::egui;
 
-use crate::app_clip_preview::{AlonePlayer, AloneWindow, EPS};
+use crate::app_clip_preview::{just_before, AlonePlayer, AloneWindow};
 use crate::clip_time::ClipTime;
 use crate::SlimphonicApp;
 
@@ -407,9 +407,9 @@ impl SlimphonicApp {
         // it; its own notes play from there.
         let entry = audible.filter(|a| !wrapped && old < a.0 && new >= a.0 && new < a.1);
         let fire_to = if wrapped {
-            play.range.1 - EPS
+            just_before(play.range.1)
         } else if let Some(a) = entry {
-            a.0 - EPS
+            just_before(a.0)
         } else {
             new
         };

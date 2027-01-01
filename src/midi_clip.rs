@@ -623,7 +623,7 @@ impl MidiClip {
             id,
             name,
             notes: Default::default(),
-            show_piano_roll: true,
+            show_piano_roll: false,
             default_length: 1.0,
             default_velocity: 100,
             grid_division: 4, // until the first open seeds it from the main grid

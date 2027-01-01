@@ -673,8 +673,6 @@ impl SlimphonicApp {
         clip.next_note_id = notes.len() as u64 + 1;
         *clip.notes_mut() = notes;
         clip.automation_lanes = lanes;
-        // Closed until the caller opens it (the Browser's click does).
-        clip.show_piano_roll = false;
         self.midi_library.push(clip);
         id
     }
@@ -970,7 +968,6 @@ impl SlimphonicApp {
             .expect("an unbounded counter always finds a free name");
         let id = new_id();
         let mut clip = midi_clip::MidiClip::new(id, name);
-        clip.show_piano_roll = false;
         clip.generator = Some(generator);
         clip.rerender_generator(self.time_sig());
         self.midi_library.push(clip);

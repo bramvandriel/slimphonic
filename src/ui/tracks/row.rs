@@ -717,17 +717,17 @@ fn draw_lane_tags(painter: &egui::Painter, track_id: u64, lane_rect: egui::Rect,
     }
 }
 
-/// `all` without the clips being dragged; borrowed while nothing is.
+/// `all` without the clips being dragged; borrowed when none of them is here.
 fn not_dragged<'a, T: PlacedClip + Clone>(
     all: &'a [T],
     kind: ClipKind,
     hidden: &HashSet<(ClipKind, u64)>,
 ) -> Cow<'a, [T]> {
-    if hidden.is_empty() {
+    let dragged = |c: &T| hidden.contains(&(kind, c.id()));
+    if !all.iter().any(dragged) {
         return Cow::Borrowed(all);
     }
-    let shown = all.iter().filter(|c| !hidden.contains(&(kind, c.id())));
-    Cow::Owned(shown.cloned().collect())
+    Cow::Owned(all.iter().filter(|c| !dragged(c)).cloned().collect())
 }
 
 /// The lane's painted content: its clips (a dragged one hidden in its old

@@ -443,30 +443,33 @@ fn a_midi_clip_pressed_on_its_second_track_sounds_there_and_not_on_the_first() {
 
 #[test]
 fn a_midi_note_held_at_the_press_sounds_from_it_to_its_own_end_and_one_that_ended_does_not() {
-    // The clip starts at beat 4: note 60 spans 4..4.5, 61 spans 5..6.5 (made longer), 62 6..6.5.
-    let (mut app, _) = press_midi(&[(0, 4.0)], 0, 4.0);
-    app.midi_library[0].notes[1].length_beats = 1.5;
-    app.tracks_view.listening = None;
-    let id = app.tracks[0].midi_instances[0].id;
-    app.start_listening(ListenPress {
-        beat: 5.25,
-        clip: Some((0, crate::ClipKind::Midi, id)),
-    });
-    let held = app.clip_preview.as_ref().unwrap().player.notes.notes.iter();
-    let held: Vec<_> = held
-        .map(|n| (n.note.note, n.note.start_beat, n.note.length_beats))
-        .collect();
-    assert!(held.contains(&(61, 5.25, 1.25)), "{held:?}");
-    let ctx = egui::Context::default();
-    for dt in [0.1, 1.0, 1.0] {
-        app.ui_time += dt;
-        app.step_clip_preview(&ctx);
+    // The clip starts at beat `at`: note 60 spans at..+0.5, 61 +1..+2.5 (made longer), 62
+    // +2..+2.5. Past beat 2048 a small fraction of a beat rounds away in `f32`.
+    for at in [4.0, 4096.0] {
+        let (mut app, _) = press_midi(&[(0, at)], 0, at);
+        app.midi_library[0].notes[1].length_beats = 1.5;
+        app.tracks_view.listening = None;
+        let id = app.tracks[0].midi_instances[0].id;
+        app.start_listening(ListenPress {
+            beat: at + 1.25,
+            clip: Some((0, crate::ClipKind::Midi, id)),
+        });
+        let held = app.clip_preview.as_ref().unwrap().player.notes.notes.iter();
+        let held: Vec<_> = held
+            .map(|n| (n.note.note, n.note.start_beat, n.note.length_beats))
+            .collect();
+        assert!(held.contains(&(61, at + 1.25, 1.25)), "{held:?}");
+        let ctx = egui::Context::default();
+        for dt in [0.1, 1.0, 1.0] {
+            app.ui_time += dt;
+            app.step_clip_preview(&ctx);
+        }
+        let mut heard = heard(&app, 0);
+        heard.sort();
+        assert_eq!(
+            heard,
+            [(false, 61), (false, 62), (true, 61), (true, 62)],
+            "at {at}: 61 from the press and 60 never"
+        );
     }
-    let mut heard = heard(&app, 0);
-    heard.sort();
-    assert_eq!(
-        heard,
-        [(false, 61), (false, 62), (true, 61), (true, 62)],
-        "61 from the press and 60 never"
-    );
 }

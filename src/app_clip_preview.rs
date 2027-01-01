@@ -88,9 +88,11 @@ impl AloneNotes {
     }
 }
 
-/// A note a hair before the cursor still counts as at it, so one at the start (or at a
-/// range start after a wrap) fires.
-pub(crate) const EPS: f32 = 1e-4;
+/// The beat a hair before `beat`, so a note at `beat` is not yet past it. Late in a song
+/// the hair rounds away in `f32`, hence the step down.
+pub(crate) fn just_before(beat: f32) -> f32 {
+    (beat - 1e-4).min(beat.next_down())
+}
 /// Longest wall-clock step, so a stalled frame does not skip notes.
 const MAX_STEP_SECS: f64 = 0.5;
 
@@ -115,7 +117,7 @@ impl AlonePlayer {
             sounding: Vec::new(),
             notes: AloneNotes::default(),
             cursor,
-            fired_to: cursor - EPS,
+            fired_to: just_before(cursor),
             last_time: now,
         }
     }
@@ -124,7 +126,7 @@ impl AlonePlayer {
     pub(crate) fn jump(&mut self, at: f32, now: f64) {
         self.silence();
         self.cursor = at;
-        self.fired_to = at - EPS;
+        self.fired_to = just_before(at);
         self.last_time = now;
     }
 
@@ -432,7 +434,7 @@ impl SlimphonicApp {
             looped = region.map(|r| (r, axis));
             end
         });
-        player.play_to(new.min(end - EPS));
+        player.play_to(new.min(just_before(end)));
         if new >= end {
             let Some((region, axis)) = looped else {
                 player.silence();

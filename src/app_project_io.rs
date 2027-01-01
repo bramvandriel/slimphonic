@@ -1425,7 +1425,6 @@ impl SlimphonicApp {
                         None => {}
                     }
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
-                    clip.show_piano_roll = false;
                     let generator = project::generator_from_data(data, &mut warnings);
                     clip.bar = crate::ui::preset_ui::BarSnapshot::from_stored(
                         mld.preset.as_deref(),
@@ -1441,7 +1440,6 @@ impl SlimphonicApp {
                 (None, Some(Ok((contents, smf_warnings)))) => {
                     warnings.extend_from(smf_warnings, &shown);
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
-                    clip.show_piano_roll = false;
                     clip.set_loop_markers(
                         contents.loop_start_beat.unwrap_or(0.0),
                         contents.loop_end_beat.unwrap_or(0.0),

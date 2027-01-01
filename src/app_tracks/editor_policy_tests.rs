@@ -326,6 +326,42 @@ fn an_edited_note_rings_and_closing_the_editor_releases_it() {
 }
 
 #[test]
+fn cloning_or_consolidating_midi_clips_opens_no_editor() {
+    type Step = fn(&mut SlimphonicApp, usize, u64);
+    let steps: [(&str, Step); 3] = [
+        ("Clone in the Browser", |app, _, clip| {
+            app.clone_midi_clip(clip)
+        }),
+        ("Clone in the clip menu", |app, idx, _| {
+            let id = app.tracks[idx].midi_instances[0].id;
+            let owner = crate::lane_owner::LaneOwner::Track(idx);
+            app.clone_placed_clip(&owner, crate::ClipKind::Midi, id)
+        }),
+        ("Ctrl+J", |app, idx, _| {
+            let track = app.tracks[idx].id;
+            let picked = app.tracks[idx].midi_instances.iter().map(|i| {
+                let kind = crate::ClipKind::Midi;
+                crate::app_clips::SelectedClipInstance::on_track(track, kind, i.id)
+            });
+            let picked = picked.collect();
+            app.clip_selection.replace(picked);
+            assert!(app.consolidate_selected_clips());
+        }),
+    ];
+    for (name, step) in steps {
+        let (mut app, _ctx) = app_with_layout();
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = clip_with_a_note(&mut app, idx, 0.0);
+        app.create_midi_instance(idx, clip, 8.0);
+        app.close_editor();
+        let clips = app.midi_library.len();
+        step(&mut app, idx, clip);
+        assert_eq!(app.midi_library.len(), clips + 1, "{name}");
+        assert_eq!(app.open_editor_windows(), [], "{name}");
+    }
+}
+
+#[test]
 fn a_stray_second_piano_roll_flag_closes_when_the_editor_is_drawn() {
     let (mut app, ctx) = app_with_layout();
     let idx = app.add_track(InstrumentKind::TriadicSynth);
