@@ -2686,6 +2686,59 @@ fn a_dead_capture_whose_source_stays_absent_is_left_alone_and_listing_is_throttl
 }
 
 #[test]
+fn a_connect_overtaken_by_another_pick_or_a_disconnect_does_not_land() {
+    let mut rig = Rig::new("overtaken", vec![m4(), mic()]);
+    let (a, b) = (rig.devices[0].id, rig.devices[1].id);
+    for disconnect in [false, true] {
+        let idx = rig.app.add_track(crate::InstrumentKind::Recording);
+        for device in [a, b] {
+            let source = rig.inputs.source(device);
+            rig.app
+                .connect_track_input(idx, &source, "In", InputChannels::Mono(0));
+        }
+        if disconnect {
+            rig.app.disconnect_track_input(idx);
+        }
+        // The first pick lands last.
+        rig.app.pending_input_connects.reverse();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        frames_until_listing_settles(&mut rig);
+        let capture = rig.app.tracks[idx].track.input_capture();
+        if disconnect {
+            assert!(capture.is_none(), "nothing is bound, nothing is opened");
+        } else {
+            let capture = capture.expect("the second pick connected");
+            assert!(rig.inputs.kill(b));
+            assert!(!capture.is_alive(), "it records the device the track names");
+        }
+    }
+}
+
+#[test]
+fn a_bound_input_that_never_opened_connects_once_its_device_takes_it_and_says_so_once() {
+    let mut rig = Rig::new("never opened", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    // Listed but refusing, as a device not yet ready.
+    rig.inputs.set_refusing("m4", true);
+    rig.app.release_track_input(track);
+    rig.app.reconnect_track_input(idx);
+    rig.app.ui_time = 10.0;
+    frames_until_listing_settles(&mut rig);
+    // An error, as an info line would not replace the connect's error yet.
+    rig.app.status.error("quiet");
+    for round in 2..5 {
+        rig.app.ui_time = 10.0 * f64::from(round);
+        frames_until_listing_settles(&mut rig);
+        assert_eq!(rig.app.status.text(), Some("quiet"), "round {round}");
+    }
+    rig.inputs.set_refusing("m4", false);
+    rig.app.ui_time = 100.0;
+    frames_until_listing_settles(&mut rig);
+    assert!(wait_for_capture(&mut rig, idx));
+}
+
+#[test]
 fn a_track_with_a_pending_connect_is_not_revived_twice() {
     let mut rig = Rig::new("pending", vec![m4()]);
     let track = rig.add_track("m4", 0);

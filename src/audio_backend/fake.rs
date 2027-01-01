@@ -669,6 +669,8 @@ pub struct FakeInputBackend {
     system_gain: Mutex<Option<f32>>,
     /// Sources the backend does not list (and cannot open) right now: a device unplugged.
     unlisted: Mutex<HashSet<String>>,
+    /// Sources that are listed and refuse to open.
+    refusing: Mutex<HashSet<String>>,
     listings: AtomicU64,
 }
 
@@ -680,6 +682,16 @@ impl FakeInputBackend {
             unlisted.remove(source);
         } else {
             unlisted.insert(source.to_string());
+        }
+    }
+
+    /// Lists `source` still, but its next opens fail (a device that is not ready).
+    pub fn set_refusing(&self, source: &str, refusing: bool) {
+        let mut set = self.refusing.lock_ignore_poison();
+        if refusing {
+            set.insert(source.to_string());
+        } else {
+            set.remove(source);
         }
     }
 
@@ -721,6 +733,7 @@ impl FakeInputBackend {
             output_clock: Mutex::new(HashMap::new()),
             system_gain: Mutex::new(None),
             unlisted: Mutex::new(HashSet::new()),
+            refusing: Mutex::new(HashSet::new()),
             listings: AtomicU64::new(0),
         })
     }
@@ -832,6 +845,7 @@ impl AudioInputBackend for FakeInputBackend {
     fn open(&self, pick: &InputPick, output_rate: u32) -> Result<Arc<dyn InputCapture>, String> {
         if !self.sources.iter().any(|s| s.id == pick.source_id)
             || self.unlisted.lock_ignore_poison().contains(&pick.source_id)
+            || self.refusing.lock_ignore_poison().contains(&pick.source_id)
         {
             return Err(format!("no source \"{}\"", pick.source_id));
         }

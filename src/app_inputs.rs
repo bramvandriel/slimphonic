@@ -169,6 +169,8 @@ fn take_error_message(track_name: &str, error: &str) -> String {
 /// One in-flight `AudioInputBackend::open` call.
 pub(crate) struct PendingInputConnect {
     track_id: u64,
+    /// What was asked for: a landing the binding no longer names is dropped.
+    pick: InputPick,
     /// The capture, and a note for the status bar when the source was found by name.
     job: OneShot<ConnectResult>,
 }
@@ -507,6 +509,8 @@ impl SlimphonicApp {
         let unique = make_unique_name(&desired, |n| self.tracks.iter().any(|t| t.name == n))
             .unwrap_or(desired);
 
+        // A pick by hand is answered, refused before or not.
+        self.input_state.refused.remove(&track_id);
         let pick = InputPick {
             source_id: source.id.clone(),
             source_channels: source.channels,
@@ -774,10 +778,14 @@ impl SlimphonicApp {
         ));
     }
 
-    /// Every couple of seconds: a bound input whose capture died (a replugged USB mic, a
-    /// restarted JACK or Pulse server) asks for a fresh listing, and is reconnected once that
+    /// Every couple of seconds: a bound input without a live capture (a replugged USB mic, a
+    /// restarted JACK or Pulse server, a device absent when the song opened) asks for a fresh listing, and is reconnected once that
     /// listing names its source again. Called once per frame from `update_recording`.
     fn revive_dead_inputs(&mut self) {
+        // Without an engine there is nothing to open an input for.
+        if self.audio.is_none() {
+            return;
+        }
         if self.input_state.revive_listing {
             if self.input_sources_rx.is_some() {
                 return;
@@ -789,10 +797,14 @@ impl SlimphonicApp {
                 .filter(|(_, source)| self.input_sources.iter().any(|s| s.id == *source))
                 .map(|(idx, _)| idx)
                 .collect();
-            if !back.is_empty() {
-                self.reconnect_inputs(&back);
+            let news = back
+                .iter()
+                .filter(|&&idx| !self.input_state.refused.contains(&self.tracks[idx].id))
+                .count();
+            self.reconnect_inputs(&back);
+            if news > 0 {
                 self.status
-                    .info(format!("{} input(s) back: reconnecting…", back.len()));
+                    .info(format!("{news} input(s) back: reconnecting…"));
             }
             return;
         }
@@ -806,14 +818,14 @@ impl SlimphonicApp {
         }
     }
 
-    /// The bound tracks whose capture is no longer alive and that have no connect in flight,
+    /// The bound tracks with no live capture and no connect in flight,
     /// with the source each records from.
     fn dead_input_tracks(&self) -> Vec<(usize, String)> {
         self.tracks
             .iter()
             .enumerate()
             .filter(|(_, t)| {
-                t.track.input_capture().is_some_and(|c| !c.is_alive())
+                !t.track.input_capture().is_some_and(|c| c.is_alive())
                     && !self
                         .pending_input_connects
                         .iter()
@@ -883,6 +895,7 @@ impl SlimphonicApp {
     ) {
         let backend = self.input_backend();
         let backend_name = self.audio.as_ref().map(|a| a.backend_name());
+        let asked = pick.clone();
         let spawned = OneShot::spawn("audio-input-connect", move || {
             let mut result = backend.open(&pick, output_rate);
             let mut note = None;
@@ -914,9 +927,11 @@ impl SlimphonicApp {
             (result, note, opened_id)
         });
         match spawned {
-            Ok(job) => self
-                .pending_input_connects
-                .push(PendingInputConnect { track_id, job }),
+            Ok(job) => self.pending_input_connects.push(PendingInputConnect {
+                track_id,
+                pick: asked,
+                job,
+            }),
             Err(_) => self.status.error("Failed to start the input connection."),
         }
     }
@@ -937,11 +952,25 @@ impl SlimphonicApp {
                 // A connect that died answers like a connect error.
                 JobPoll::Lost => (Err(CONNECTION_LOST.to_string()), None, String::new()),
             };
-            landed.push((i, pending.track_id));
-            let track = self.tracks.iter_mut().find(|t| t.id == pending.track_id);
+            landed.push(i);
+            // Overtaken by another pick, a disconnect or an undo: nobody wants it any more.
+            let wanted = self.tracks.iter().any(|t| {
+                t.id == pending.track_id
+                    && t.audio_input
+                        .as_ref()
+                        .is_some_and(|b| b.channels == pending.pick.channels)
+                    && self
+                        .bound_device(t)
+                        .is_some_and(|(source, ..)| source == pending.pick.source_id)
+            });
+            let track = self
+                .tracks
+                .iter_mut()
+                .find(|t| wanted && t.id == pending.track_id);
             match (track, result) {
                 (Some(track), Ok(capture)) => {
                     track.track.set_input(Some(capture));
+                    self.input_state.refused.remove(&track.id);
                     self.status
                         .info(note.unwrap_or_else(|| format!("{} connected", track.name)));
                     if let Some(InputOrigin::Device { source_name, .. }) =
@@ -952,12 +981,15 @@ impl SlimphonicApp {
                     }
                 }
                 (Some(track), Err(e)) => {
-                    self.status.error(connect_error(&track.name, &e));
+                    // Said once: the retries of a device that keeps refusing are silent.
+                    if self.input_state.refused.insert(track.id) {
+                        self.status.error(connect_error(&track.name, &e));
+                    }
                 }
                 (None, _) => {}
             }
         }
-        for (i, _) in landed.into_iter().rev() {
+        for i in landed.into_iter().rev() {
             self.pending_input_connects.remove(i);
         }
         for (source_id, description) in gain_jobs {
