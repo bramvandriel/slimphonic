@@ -336,7 +336,7 @@ pub(crate) fn draw_face(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
     let square =
         |ui: &mut egui::Ui, side| draw_graph(ui, &slot.controls, salt, live_sweep(ui, slot), side);
     let knobs = [
-        rate_face_row(&slot.controls),
+        rate_face_row(ui, salt, &slot.controls),
         ("Depth", "DEP", PERCENT_FORMAT),
         ("Low cut", "LOW", LOW_CUT_FORMAT),
         ("Width", "WID", PERCENT_FORMAT),

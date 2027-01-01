@@ -204,6 +204,11 @@ fn a_rate_drag_keeps_its_mode_when_sync_flips_under_it() {
     frame(&ctx, vec![button(to(40.0), false)], &mut draw);
     assert!(c[0].value.get() > free && c[1].value.get() == division);
     assert!(!c[0].is_user_controlled() && !c[1].is_user_controlled());
+    // A linked hardware knob holds its control while a take runs: no drag of this knob.
+    c[0].set_user_controlled(true);
+    let held = picture(&mut draw);
+    c[0].set_user_controlled(false);
+    assert_eq!(held, picture(&mut draw), "Sync picks the mode");
 }
 
 /// The pair of time and tension, `c[0]` outer when `outer`; its rect.

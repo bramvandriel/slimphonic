@@ -217,6 +217,11 @@ fn slot_face(slot: &effects::EffectSlot) -> Option<effects::BundledEffectKind> {
 const FACE_TOP_EXTRA: f32 = 3.0;
 const FACE_GAP: f32 = 6.0;
 
+/// What the id of a face's knob over the parameter `name` is made from.
+pub(crate) fn face_knob_salt(salt: usize, name: &str) -> (usize, &'static str, &str) {
+    (salt, "face", name)
+}
+
 /// A face's body: `square` draws the graph (given its side, the body's height less the two
 /// gaps), then a column of knobs level with its top, each a
 /// three-letter label and a `KnobSize::S` knob at the standard rows' height; a pan, or a parameter
@@ -248,7 +253,7 @@ pub(crate) fn face_with_knobs<'a>(
                 let (drawn, _) = label_knob_row_with(
                     &mut row,
                     label,
-                    (salt, "face", name),
+                    face_knob_salt(salt, name),
                     control,
                     KnobSize::S,
                     format,

@@ -1297,17 +1297,24 @@ mod face_slot {
     /// The Rate row is the free Rate, or with Sync on the division the plugin hears.
     #[test]
     fn the_flanger_and_phaser_rate_row_follows_sync() {
+        let ctx = crate::fonts::context();
         for controls in [
             crate::ui::flanger_ui::probe_controls(),
             crate::ui::phaser_ui::probe_controls(),
         ] {
-            use crate::ui::chorus_ui::rate_face_row;
-            assert_eq!(rate_face_row(&controls).0, "Rate");
+            let row = || {
+                let mut name = "";
+                let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                    name = crate::ui::chorus_ui::rate_face_row(ui, 1, &controls).0;
+                });
+                name
+            };
+            assert_eq!(row(), "Rate");
             effects::find_control(&controls, "Sync")
                 .unwrap()
                 .value
                 .set(1.0);
-            assert_eq!(rate_face_row(&controls).0, "Rate Division");
+            assert_eq!(row(), "Rate Division");
         }
     }
 

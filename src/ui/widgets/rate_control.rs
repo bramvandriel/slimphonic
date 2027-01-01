@@ -244,6 +244,18 @@ pub(crate) struct ParamRateLook {
     pub(crate) readout: bool,
 }
 
+/// Whether a rate knob, its free and division modes drawn under `ids`, is on the division: as
+/// `sync` is shown, but a drag keeps the mode it began in, so its release reaches the control
+/// it took hold of.
+pub(crate) fn rate_synced(
+    ui: &egui::Ui,
+    sync: &effects::EffectControl,
+    [free, division]: [egui::Id; 2],
+) -> bool {
+    let held = |id| ui.ctx().is_being_dragged(id) || ui.ctx().drag_stopped_id() == Some(id);
+    !held(free) && (held(division) || heard_shown(ui, sync) >= 0.5)
+}
+
 /// A rate knob over two `EffectControl`s: the free one while `sync` is shown off, the stepped
 /// division one while on (as its pills are lit), each committed the way `knob_control_ui` commits (latch, taper, link
 /// marker). The knob's continuous raw position lives in `ui.memory()` (lesson 4 of
@@ -257,9 +269,9 @@ pub(crate) fn param_rate_control(
     sync: &effects::EffectControl,
     look: &ParamRateLook,
 ) -> egui::Response {
-    // A drag keeps the mode it began in, or its release would leave the other control latched.
-    let synced = !free_control.is_user_controlled()
-        && (division_control.is_user_controlled() || heard_shown(ui, sync) >= 0.5);
+    let free_id = egui::Id::new(salt);
+    let ids = [free_id, free_id.with("division")];
+    let synced = rate_synced(ui, sync, ids);
     let spec = RateSpec {
         labels: look.labels,
         division_default: division_control.default() as usize,
@@ -286,7 +298,14 @@ pub(crate) fn param_rate_control(
             division: *set as usize,
             free: *set,
         };
-        let out = rate_control_shown(ui, egui::Id::new(salt), label, state, Some(shown), &spec);
+        let out = rate_control_shown(
+            ui,
+            ids[usize::from(synced)],
+            label,
+            state,
+            Some(shown),
+            &spec,
+        );
         // A fractional division (a project load) comes back floored.
         *set = if synced {
             out.state.division as f32

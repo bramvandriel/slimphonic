@@ -12,12 +12,13 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 
+use super::effects_ui::face_knob_salt;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     control_pill_row, l_knob_column_width, label_knob_row_width, label_knob_row_with,
     large_param_knob, pane_horizontal_margins, panel_scroll_area, param_rate_control,
-    pill_width_tight, sync_pills, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    LabelKnobRow, ParamRateLook, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
+    pill_width_tight, rate_synced, sync_pills, titled_pane, titled_pane_inner_width, KnobFormat,
+    KnobSize, LabelKnobRow, ParamRateLook, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 use crate::texts;
@@ -52,9 +53,12 @@ pub(super) fn rate_look() -> ParamRateLook {
 /// A face's Rate row (parameter, label, format): the free Rate, or with Sync on the division
 /// the plugin hears instead, as `param_rate_control` shows them.
 pub(super) fn rate_face_row(
+    ui: &egui::Ui,
+    salt: usize,
     c: &[effects::EffectControl],
 ) -> (&'static str, &'static str, KnobFormat) {
-    if find(c, "Sync").is_some_and(|sync| sync.shown_value() >= 0.5) {
+    let ids = ["Rate", "Rate Division"].map(|name| egui::Id::new(face_knob_salt(salt, name)));
+    if find(c, "Sync").is_some_and(|sync| rate_synced(ui, sync, ids)) {
         (
             "Rate Division",
             "RAT",
