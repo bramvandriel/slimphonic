@@ -31,7 +31,7 @@ fn one_row(target: OscTarget, depth: f64, retrig: bool) -> Vec<TimedEvent> {
     ]
 }
 
-/// Every row busy: Osc 1 Level, Osc 2 Pan, Osc 3 Fine (a unison stack), a chord.
+/// Every row busy: Osc 1 Chaos, Osc 2 Level, Osc 3 Fine (a unison stack), a chord.
 fn every_row(retrig: bool, shape: f64) -> Vec<TimedEvent> {
     vec![
         param(PARAM_OSC_LFO_JITTER, if retrig { 0.0 } else { 0.9 }),
@@ -44,7 +44,7 @@ fn every_row(retrig: bool, shape: f64) -> Vec<TimedEvent> {
         param(PARAM_OSC_LFO_RETRIG, if retrig { 1.0 } else { 0.0 }),
         param(osc_lfo_target(0), target_value(OscTarget::Chaos)),
         param(osc_lfo_depth(0), 70.0),
-        param(osc_lfo_target(1), target_value(OscTarget::Pan)),
+        param(osc_lfo_target(1), target_value(OscTarget::Level)),
         param(osc_lfo_depth(1), -100.0),
         param(osc_lfo_target(2), target_value_on(OscTarget::Fine, 2)),
         param(osc_lfo_depth(2), 60.0),
@@ -285,22 +285,6 @@ fn a_negative_depth_is_not_the_lfo_half_a_cycle_on() {
         up_lo >= set_lo * 0.999 && up_hi > 1.5 * setting,
         "up {up_lo:.4}..{up_hi:.4} from {set_lo:.4}..{setting:.4}"
     );
-}
-
-/// A Pan row moves the sound to one side of where the oscillator sits:
-/// right for a positive depth, left for a negative one, and back.
-#[test]
-fn a_pan_row_moves_the_balance_to_one_side() {
-    let balance = |depth: f64| {
-        let (l, r) = new_synth().render(&one_row(OscTarget::Pan, depth, true), 48_000, 256);
-        let (rl, rr) = (window_rms(&l[9600..]), window_rms(&r[9600..]));
-        let b: Vec<f64> = rl.iter().zip(&rr).map(|(a, b)| a - b).collect();
-        span_of(&b)
-    };
-    let (lo, hi) = balance(100.0);
-    assert!(lo < -0.1 && hi < 0.01, "right: balance {lo:.4}..{hi:.4}");
-    let (lo, hi) = balance(-100.0);
-    assert!(lo > -0.01 && hi > 0.1, "left: balance {lo:.4}..{hi:.4}");
 }
 
 /// The pitch per 50 ms window of `x` at 48 kHz, in Hz, from its rising

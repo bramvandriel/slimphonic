@@ -789,7 +789,6 @@
         "none": "Not modulated",
         "chaos": "Moves the oscillator's Chaos (its Freedom on a chaos generator)",
         "level": "Moves the oscillator's level, up to its whole range",
-        "pan": "Moves the oscillator right (or left) from where it sits",
         "fine": "Bends the oscillator's pitch, up to 100 cents",
         "mod_amt": "Moves the cross-mod amount this oscillator sends to the next",
         "detune": "Moves the Unison Detune, up to its whole range",

@@ -1012,7 +1012,7 @@ impl Voice {
                 }
             }
             if gains_on {
-                // The balance law and pressure swell, on top of the oscillators' own pan.
+                // The note expressions' pan (the balance law) and pressure swell, on the mix.
                 let (gain_l, gain_r) = self.expressions.next_gains();
                 voice_l *= gain_l;
                 voice_r *= gain_r;
@@ -1296,9 +1296,8 @@ impl Voice {
         let (x, y) = (x as f64 * g, y as f64 * g);
         let lvl = (block.osc_levels[o] + chain.mods.level_offset[o]) * chain.env[o] as f64;
         if lvl > 0.0 {
-            let (bl, br) = chain.mods.balance[o];
-            out.0 += (x * lvl * block.centre_gains.0 * bl) as f32;
-            out.1 += (y * lvl * block.centre_gains.1 * br) as f32;
+            out.0 += (x * lvl * block.centre_gains.0) as f32;
+            out.1 += (y * lvl * block.centre_gains.1) as f32;
         }
         (0.5 * (x + y)) as f32
     }
@@ -1326,14 +1325,11 @@ impl Voice {
         }
         let lvl = (block.basic_out_gain[o] + block.wave_gain[o] * chain.mods.level_offset[o])
             * chain.env[o] as f64;
-        // The LFO's balance folded into the Level per channel: at rest both
-        // are the Level itself, bit for bit.
-        let (bl, br) = chain.mods.balance[o];
-        let (lvl_l, lvl_r) = ((lvl * bl) as f32, (lvl * br) as f32);
+        let level = lvl as f32;
         if block.unison_n[o] == 1 && !stacked {
             // One voice: no detune ratio, gain scale or per-voice pan to
-            // apply (each exactly 1 or the oscillator's own, so the same
-            // bits as the stack's loop gives).
+            // apply (each exactly 1 or the centre's, so the same bits as
+            // the stack's loop gives).
             let voice_dt = (chain.osc_dt[o] * vibrato_ratio).min(MAX_PHASE_STEP);
             if chain.analog_on(o) {
                 let analog = &mut self.analog[o][0];
@@ -1343,8 +1339,8 @@ impl Voice {
                 let scale = am_rm_scale as f32;
                 let (l, r) = (l * scale, r * scale);
                 if lvl > 0.0 {
-                    out.0 += l * lvl_l * chain.unison[o].gain_l[0] as f32;
-                    out.1 += r * lvl_r * chain.unison[o].gain_r[0] as f32;
+                    out.0 += l * level * chain.unison[o].gain_l[0] as f32;
+                    out.1 += r * level * chain.unison[o].gain_r[0] as f32;
                 }
                 self.phases[o][0] += voice_dt * analog.rate();
                 return 0.5 * (l + r);
@@ -1356,8 +1352,8 @@ impl Voice {
                 &mut self.noise[o],
             ) * am_rm_scale as f32;
             if lvl > 0.0 {
-                out.0 += raw * lvl_l * chain.unison[o].gain_l[0] as f32;
-                out.1 += raw * lvl_r * chain.unison[o].gain_r[0] as f32;
+                out.0 += raw * level * chain.unison[o].gain_l[0] as f32;
+                out.1 += raw * level * chain.unison[o].gain_r[0] as f32;
             }
             self.phases[o][0] += voice_dt;
             // As the loop's sum starting from 0 (a -0.0 comes out +0.0).
@@ -1389,8 +1385,8 @@ impl Voice {
                 let (l, r) = (l * scale, r * scale);
                 mono_sum += 0.5 * (l + r) * gain_scale;
                 if lvl > 0.0 {
-                    out.0 += l * (lvl_l * gain_scale) * chain.unison[o].gain_l[k] as f32;
-                    out.1 += r * (lvl_r * gain_scale) * chain.unison[o].gain_r[k] as f32;
+                    out.0 += l * (level * gain_scale) * chain.unison[o].gain_l[k] as f32;
+                    out.1 += r * (level * gain_scale) * chain.unison[o].gain_r[k] as f32;
                 }
                 self.phases[o][k] += voice_dt * analog.rate();
                 continue;
@@ -1405,8 +1401,8 @@ impl Voice {
             ) * am_rm_scale as f32;
             mono_sum += raw * gain_scale;
             if lvl > 0.0 {
-                out.0 += raw * (lvl_l * gain_scale) * chain.unison[o].gain_l[k] as f32;
-                out.1 += raw * (lvl_r * gain_scale) * chain.unison[o].gain_r[k] as f32;
+                out.0 += raw * (level * gain_scale) * chain.unison[o].gain_l[k] as f32;
+                out.1 += raw * (level * gain_scale) * chain.unison[o].gain_r[k] as f32;
             }
             self.phases[o][k] += voice_dt;
         }

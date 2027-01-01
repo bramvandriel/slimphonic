@@ -27,19 +27,17 @@ pub(super) fn shape_pills() -> [PillSpec<'static>; 4] {
 }
 /// The Target params' entries with their hover keys, by the plugin's values
 /// (`lfo::OscTarget::MOD_ROW` for Osc 1 and 2, `UNISON_ROW` for Osc 3).
-pub(super) const MOD_ROW_TARGETS: [(&str, &str); 6] = [
+pub(super) const MOD_ROW_TARGETS: [(&str, &str); 5] = [
     NO_TARGET,
     CHAOS_TARGET,
     LEVEL_TARGET,
-    PAN_TARGET,
     FINE_TARGET,
     ("Mod amt", "triadic.lfo.target.mod_amt"),
 ];
-pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
+pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 6] = [
     NO_TARGET,
     CHAOS_TARGET,
     LEVEL_TARGET,
-    PAN_TARGET,
     FINE_TARGET,
     ("Detune", "triadic.lfo.target.detune"),
     ("Width", "triadic.lfo.target.width"),
@@ -47,7 +45,6 @@ pub(super) const UNISON_ROW_TARGETS: [(&str, &str); 7] = [
 const NO_TARGET: (&str, &str) = ("None", "triadic.lfo.target.none");
 const CHAOS_TARGET: (&str, &str) = ("Chaos", "triadic.lfo.target.chaos");
 const LEVEL_TARGET: (&str, &str) = ("Level", "triadic.lfo.target.level");
-const PAN_TARGET: (&str, &str) = ("Pan", "triadic.lfo.target.pan");
 const FINE_TARGET: (&str, &str) = ("Fine", "triadic.lfo.target.fine");
 
 /// Oscillator `o`'s Target entries.
@@ -108,7 +105,7 @@ pub(super) fn left_column(
 
 /// Whether Osc `o`'s row (target `label`, signed `depth`) can move anything: the knob it moves
 /// has room in the depth's direction, and a Mod amt route has a type, a Detune or Width row a
-/// stack of 2 voices or more; Pan and Fine have no limit to meet. The row's light and its line.
+/// stack of 2 voices or more; Fine has no limit to meet. The row's light and its line.
 pub(super) fn row_moves(c: &[effects::EffectControl], o: usize, label: &str, depth: f32) -> bool {
     let value = |name: String| find(c, &name).map(|k| k.value.get());
     let osc = o + 1;

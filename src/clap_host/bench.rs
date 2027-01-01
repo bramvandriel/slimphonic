@@ -1054,10 +1054,10 @@ fn bench_triadic_synth_voices() {
         // stereo.
         ("+ FM 1>2>3, Chaos .8", stacked_fm_at(0.8), None, 16),
         ("+ FM 1>2>3, Chaos 1", stacked_fm_at(1.0), None, 16),
-        // The heaviest patch with every LFO -> Osc row heard: Osc 1 Level,
-        // Osc 2 Pan, Osc 3 (the 7-voice stack) Fine, Free.
+        // The heaviest patch with two LFO -> Osc rows heard: Osc 1 Level,
+        // Osc 3 (the 7-voice stack) Fine, Free.
         (
-            "+ LFO Level/Pan/Fine",
+            "+ LFO Level/Fine",
             [
                 stacked_fm_at(0.8),
                 vec![
@@ -1065,9 +1065,7 @@ fn bench_triadic_synth_voices() {
                     ("Osc LFO Retrig", 0.0),
                     ("Osc 1 LFO Target", 2.0),
                     ("Osc 1 LFO Depth", 80.0),
-                    ("Osc 2 LFO Target", 3.0),
-                    ("Osc 2 LFO Depth", 100.0),
-                    ("Osc 3 LFO Target", 4.0),
+                    ("Osc 3 LFO Target", 3.0),
                     ("Osc 3 LFO Depth", 60.0),
                 ],
             ]
@@ -1075,7 +1073,7 @@ fn bench_triadic_synth_voices() {
             None,
             16,
         ),
-        // Every row heard, synced to the song: the clock read per grid step.
+        // The same, synced to the song: the clock read per grid step.
         (
             "+ LFO Sync",
             [
@@ -1085,9 +1083,7 @@ fn bench_triadic_synth_voices() {
                     ("Osc LFO Retrig", 0.0),
                     ("Osc 1 LFO Target", 2.0),
                     ("Osc 1 LFO Depth", 80.0),
-                    ("Osc 2 LFO Target", 3.0),
-                    ("Osc 2 LFO Depth", 100.0),
-                    ("Osc 3 LFO Target", 4.0),
+                    ("Osc 3 LFO Target", 3.0),
                     ("Osc 3 LFO Depth", 60.0),
                 ],
             ]
@@ -1107,9 +1103,7 @@ fn bench_triadic_synth_voices() {
                     ("Osc LFO Jitter", 1.0),
                     ("Osc 1 LFO Target", 1.0),
                     ("Osc 1 LFO Depth", 50.0),
-                    ("Osc 2 LFO Target", 3.0),
-                    ("Osc 2 LFO Depth", 100.0),
-                    ("Osc 3 LFO Target", 4.0),
+                    ("Osc 3 LFO Target", 3.0),
                     ("Osc 3 LFO Depth", 60.0),
                 ],
             ]

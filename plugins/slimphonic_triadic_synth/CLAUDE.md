@@ -35,7 +35,7 @@ Preset management"). The design, from its record (plan A and later):
   Hénon and Noise last (Lorenz and Logistic followed Chua and the Standard map out in the Wilco feedback round, 2026-10-23: the list
   renumbered, saved songs shift). A chaos generator is one per voice, X left and Y right (levelled
   to the middle, Duffing's turned 45°: `crates/chaos_osc`), centred at
-  equal power (`dsp::pan_gains`; the LFO's Pan row is a balance on top), feeding cross-mod with its mid; Freedom is its tuned-to-free
+  equal power (`dsp::pan_gains`), feeding cross-mod with its mid; Freedom is its tuned-to-free
   blend, and a basic waveform's Chaos, its analog character (since
   2026-11-02, replacing the skew; `chaos_osc::analog`; 0 bit-identical):
   `Voice::analog` holds one state per oscillator and unison voice, drawn
@@ -174,9 +174,7 @@ Preset management"). The design, from its record (plan A and later):
   (the knob with the mod wheel's share, which is the row's `base`: the wheel
   adds up to 25 points to both routes, `render::WHEEL_AMOUNT`), so a row that
   may raise a Level or an Amount at 0 makes that oscillator or route run
-  (`OscLfoSettings::may_raise`). Pan is the balance law on top of where
-  the oscillator sits (the centre, or a unison stack's spread), one side
-  fully at 100 %; Fine a bend of up to 100 cents from the pitch, as a
+  (`OscLfoSettings::may_raise`). Fine is a bend of up to 100 cents from the pitch, as a
   ratio so no `pow2` runs per sample. Chaos on Noise moves its slope, a
   `NoiseSlope` remade per grid step and voice; the unison voices, `render::UnisonSpread`, are
   worked out at both ends of a grid step and interpolated per frame, so no

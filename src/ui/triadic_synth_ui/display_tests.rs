@@ -1337,7 +1337,7 @@ fn a_target_row_lights_only_when_something_can_move() {
         f32,
         bool,
     );
-    let table: [Case; 19] = [
+    let table: [Case; 17] = [
         (0, "Level", &[("Osc 1 Level", 1.0)], 50.0, false),
         (0, "Level", &[("Osc 1 Level", 1.0)], -50.0, true),
         (0, "Level", &[("Osc 1 Level", 0.5)], 50.0, true),
@@ -1358,8 +1358,6 @@ fn a_target_row_lights_only_when_something_can_move() {
             50.0,
             true,
         ),
-        (0, "Pan", &[], -50.0, true),
-        (2, "Pan", &[], 50.0, true),
         (
             0,
             "Mod amt",

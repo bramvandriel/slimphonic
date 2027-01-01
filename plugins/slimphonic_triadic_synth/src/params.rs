@@ -485,10 +485,9 @@ pub(crate) const VOICE_MODE_LABELS: [&str; 3] = ["Poly", "Mono", "Legato"];
 /// `lfo::LfoShape::OSC_ROW`'s shapes in order.
 pub(crate) const LFO_SHAPE_LABELS: [&str; 4] = ["TRI", "SAW", "SQR", "RND"];
 /// `lfo::OscTarget::MOD_ROW` (Osc 1 and 2) and `UNISON_ROW` (Osc 3).
-pub(crate) const MOD_ROW_TARGET_LABELS: [&str; 6] =
-    ["None", "Chaos", "Level", "Pan", "Fine", "Mod amt"];
-pub(crate) const UNISON_ROW_TARGET_LABELS: [&str; 7] =
-    ["None", "Chaos", "Level", "Pan", "Fine", "Detune", "Width"];
+pub(crate) const MOD_ROW_TARGET_LABELS: [&str; 5] = ["None", "Chaos", "Level", "Fine", "Mod amt"];
+pub(crate) const UNISON_ROW_TARGET_LABELS: [&str; 6] =
+    ["None", "Chaos", "Level", "Fine", "Detune", "Width"];
 
 /// The SVF's quality at Filter Resonance `resonance` (0..100): 0.5 to 8.
 pub(crate) fn filter_q(resonance: f64) -> f64 {

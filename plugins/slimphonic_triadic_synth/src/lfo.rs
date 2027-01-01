@@ -158,9 +158,6 @@ pub(crate) enum OscTarget {
     Chaos,
     /// Moves its Level.
     Level,
-    /// Moves its balance from where its pan (or a unison stack's spread)
-    /// puts it.
-    Pan,
     /// Bends it by up to [`FINE_CENTS`].
     Fine,
     /// Moves its outgoing cross-mod Amount (Osc 1 and 2 only).
@@ -173,31 +170,28 @@ pub(crate) enum OscTarget {
 
 impl OscTarget {
     /// Osc 1's and Osc 2's Target entries, in their params' order.
-    pub(crate) const MOD_ROW: [OscTarget; 6] = [
+    pub(crate) const MOD_ROW: [OscTarget; 5] = [
         OscTarget::None,
         OscTarget::Chaos,
         OscTarget::Level,
-        OscTarget::Pan,
         OscTarget::Fine,
         OscTarget::ModAmount,
     ];
     /// Osc 3's: it sends no cross-mod, and holds the unison.
-    pub(crate) const UNISON_ROW: [OscTarget; 7] = [
+    pub(crate) const UNISON_ROW: [OscTarget; 6] = [
         OscTarget::None,
         OscTarget::Chaos,
         OscTarget::Level,
-        OscTarget::Pan,
         OscTarget::Fine,
         OscTarget::Detune,
         OscTarget::Width,
     ];
     /// Every target, for tests that try each.
     #[cfg(test)]
-    pub(crate) const ALL: [OscTarget; 8] = [
+    pub(crate) const ALL: [OscTarget; 7] = [
         OscTarget::None,
         OscTarget::Chaos,
         OscTarget::Level,
-        OscTarget::Pan,
         OscTarget::Fine,
         OscTarget::ModAmount,
         OscTarget::Detune,
@@ -228,22 +222,20 @@ impl OscTarget {
             OscTarget::ModAmount => (o < UNISON_OSC).then(|| mod_amount(o)),
             OscTarget::Detune => Some(PARAM_UNISON_DETUNE),
             OscTarget::Width => Some(PARAM_UNISON_WIDTH),
-            OscTarget::None | OscTarget::Pan | OscTarget::Fine => None,
+            OscTarget::None | OscTarget::Fine => None,
         }
     }
 
     /// How far depth 100 % moves the target (`span`) and the range it is
     /// kept in. A knob's target spans the knob's whole range, so 100 %
-    /// from the bottom reaches the top. Pan is the balance offset from the
-    /// centre (0), one side fully at 100 %; Fine a
-    /// bend in cents from the pitch, which its Fine knob already holds.
+    /// from the bottom reaches the top. Fine is a bend in cents from the
+    /// pitch, which its Fine knob already holds.
     fn reach(self) -> (f64, f64, f64) {
         if let Some(knob) = self.knob(0) {
             let spec = &PARAM_SPECS[knob];
             return (spec.max - spec.min, spec.min, spec.max);
         }
         match self {
-            OscTarget::Pan => (1.0, -1.0, 1.0),
             OscTarget::Fine => (FINE_CENTS, -FINE_CENTS, FINE_CENTS),
             _ => (0.0, 0.0, 0.0),
         }
@@ -288,7 +280,7 @@ pub(crate) struct OscLfoSettings {
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
     /// Each row's target's own setting (its knob's value, a Mod amount's
-    /// with the mod wheel's share; 0 for Pan and Fine), which the row moves
+    /// with the mod wheel's share; 0 for Fine), which the row moves
     /// from.
     pub(crate) base: [f64; NUM_OSC],
     /// Where in its cycle the LFO is read, in cycles (-0.5..0.5) from the
@@ -364,8 +356,6 @@ impl SyncClock {
 pub(crate) struct OscMods {
     /// Added to each oscillator's Level knob.
     pub(crate) level_offset: [f64; NUM_OSC],
-    /// Left and right balance gains.
-    pub(crate) balance: [(f64, f64); NUM_OSC],
     pub(crate) ratio: [f64; NUM_OSC],
     /// Added to the Amount (knob plus wheel) of the cross-mod route out of
     /// each oscillator (into o + 1).
@@ -375,7 +365,6 @@ pub(crate) struct OscMods {
 impl OscMods {
     pub(crate) const IDENTITY: OscMods = OscMods {
         level_offset: [0.0; NUM_OSC],
-        balance: [(1.0, 1.0); NUM_OSC],
         ratio: [1.0; NUM_OSC],
         mod_amount_offset: [0.0; NUM_OSC],
     };
@@ -583,10 +572,6 @@ impl VoiceLfo {
             let x = self.from[o] + (self.to[o] - self.from[o]) * t;
             match self.target[o] {
                 OscTarget::Level => m.level_offset[o] = x,
-                OscTarget::Pan => {
-                    let (l, r) = stereo::balance(x as f32);
-                    m.balance[o] = (f64::from(l), f64::from(r));
-                }
                 OscTarget::Fine => m.ratio[o] = x,
                 OscTarget::ModAmount => m.mod_amount_offset[o] = x,
                 // Chaos steps per grid point; Detune and Width move the
@@ -764,7 +749,7 @@ mod tests {
             Some(_) => [0.0, 0.1, 0.5, 0.9, 1.0]
                 .map(|t| lo + (hi - lo) * t)
                 .to_vec(),
-            // Pan and Fine have no knob: they move from 0.
+            // Fine has no knob: it moves from 0.
             None => vec![0.0],
         }
     }
@@ -855,7 +840,6 @@ mod tests {
         );
         assert_eq!(OscTarget::Width.reach(), (100.0, 0.0, 100.0));
         assert_eq!(OscTarget::Fine.reach(), (100.0, -100.0, 100.0));
-        assert_eq!(OscTarget::Pan.reach(), (1.0, -1.0, 1.0));
         assert!((OscTarget::Fine.applied(1.0, 1.0, 0.0) - pow2(100.0 / 1200.0)).abs() < 1e-12);
     }
 
@@ -983,9 +967,9 @@ mod tests {
         assert!(at_0[grid] > -0.01, "{}", at_0[grid]);
     }
 
-    /// Two voices' Pan rows over a second on the Free cursor at `jitter`.
+    /// Two voices' Level rows (from 0) over a second on the Free cursor at `jitter`.
     fn two_voices(jitter: f64) -> (Vec<f64>, Vec<f64>) {
-        let mut set = settings(false, OscTarget::Pan, 1.0);
+        let mut set = settings(false, OscTarget::Level, 1.0);
         set.jitter = jitter;
         set.wobble_step = JITTER_WOBBLE_HZ * LFO_GRID as f64 / 48_000.0;
         let (mut a, mut b) = (VoiceLfo::start(11, 0), VoiceLfo::start(22, 8));
@@ -1012,7 +996,7 @@ mod tests {
     fn jitter_sets_voices_apart_and_spreads_them_evenly_at_one() {
         let (a, b) = two_voices(0.3);
         assert_ne!(a, b);
-        let mut set = settings(false, OscTarget::Pan, 1.0);
+        let mut set = settings(false, OscTarget::Level, 1.0);
         set.jitter = 1.0;
         let (mut x, mut y) = (VoiceLfo::start(5, 0), VoiceLfo::start(5, 8));
         for f in 0..LFO_GRID as usize + 1 {
@@ -1020,7 +1004,7 @@ mod tests {
             y.step(&set, f);
         }
         // Rate jitter has had one grid step to act, so nearly opposite:
-        // the two balance offsets add up to the depth.
+        // the two offsets add up to the depth.
         assert!(
             (x.to[0] + y.to[0] - 1.0).abs() < 0.05,
             "{} vs {}",

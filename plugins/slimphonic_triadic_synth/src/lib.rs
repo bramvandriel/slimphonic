@@ -50,8 +50,8 @@
 //! every oscillator), then on Osc 1 and 2 the chaos generators (Rössler,
 //! Duffing, Hénon) and Noise. Chaos: one generator per
 //! voice and oscillator, stereo, its X on the left and Y on the right
-//! (levelled to the middle, Duffing's turned 45°: `chaos_osc`), Pan
-//! as a balance (equal-power, as for a basic waveform). Freedom: 0 tuned
+//! (levelled to the middle, Duffing's turned 45°: `chaos_osc`), centred
+//! (equal-power, as for a basic waveform). Freedom: 0 tuned
 //! to the note, 1 free running. A chaos source feeds cross-mod with its
 //! mid, (L + R)/2, and a stacked Osc 3 then reads it as one signal for all
 //! its voices; FM into a chaos target (Osc 2) bends its pitch, +/-2

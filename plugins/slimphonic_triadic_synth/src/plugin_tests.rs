@@ -62,9 +62,9 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(PARAM_OSC_LFO_RETRIG, 0.0),
         param(osc_lfo_target(0), 1.0),
         param(osc_lfo_depth(0), 60.0),
-        param(osc_lfo_target(1), 3.0),
+        param(osc_lfo_target(1), 2.0),
         param(osc_lfo_depth(1), -80.0),
-        param(osc_lfo_target(2), 4.0),
+        param(osc_lfo_target(2), 3.0),
         param(osc_lfo_depth(2), 50.0),
         param(PARAM_OSC_LFO_JITTER, 0.8),
         param(PARAM_FILTER_CHAOS, 0.7),
@@ -138,7 +138,7 @@ fn every_choice_shows_a_name_not_a_number() {
     assert_eq!(text(PARAM_VOICE_MODE, 2.0), "Legato");
     assert_eq!(text(mod_type(1), MOD_RM as f64), "RM");
     assert_eq!(text(PARAM_OSC_LFO_DIVISION, 7.0), "1/4");
-    assert_eq!(text(osc_lfo_target(2), 6.0), "Width");
+    assert_eq!(text(osc_lfo_target(2), 5.0), "Width");
 
     // The words follow the enums they name.
     assert_eq!(MOD_ROW_TARGET_LABELS.len(), lfo::OscTarget::MOD_ROW.len());
@@ -433,7 +433,7 @@ fn the_top_key_at_every_pitch_maximum_renders_finite_on_every_waveform() {
                     param(osc_coarse(o), 24.0),
                     param(osc_fine(o), 100.0),
                     param(osc_freedom(o), chaos),
-                    param(osc_lfo_target(o), 4.0),
+                    param(osc_lfo_target(o), 3.0),
                     param(osc_lfo_depth(o), 100.0),
                 ]);
             }
