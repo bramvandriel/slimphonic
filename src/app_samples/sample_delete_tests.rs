@@ -122,13 +122,29 @@ fn a_wastebasket_that_cannot_be_written_leaves_the_file_and_the_history() {
 
 #[test]
 fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
-    for pad in [true, false] {
+    // A link in `samples/` is named by its own name, not by its target's.
+    let cases: &[&str] = if cfg!(unix) {
+        &["pad", "version", "link"]
+    } else {
+        &["pad", "version"]
+    };
+    for &case in cases {
         crate::settings::with_temp_config_home(|| {
             let mut r = rig("delete_named");
             let versions = r.file.parent().unwrap().parent().unwrap().join("versions");
             // Nothing in memory names the file; the pad or a version does.
             r.app.sample_library.clear();
-            if pad {
+            let mut file = r.file.clone();
+            #[cfg(unix)]
+            if case == "link" {
+                file.set_file_name("link.wav");
+                std::os::unix::fs::symlink(&r.wav, &file).unwrap();
+                let version = versions.join("20200101-000000-manual");
+                std::fs::create_dir_all(&version).unwrap();
+                let song = r#"{"path":"samples/link.wav"}"#;
+                std::fs::write(version.join("song.json"), song).unwrap();
+            }
+            if case == "pad" {
                 std::fs::remove_dir_all(versions).ok();
                 let kit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
                 let idx =
@@ -140,12 +156,12 @@ fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
                     .with_clap_main_thread(|main| main.load_drum_pad(0, &path));
                 assert_eq!(loaded, Some(true));
             }
-            let refused = r.app.delete_sample_file(&r.file).unwrap_err();
+            let refused = r.app.delete_sample_file(&file).unwrap_err();
             assert!(
                 refused.ends_with("is used in this song: not deleted"),
                 "{refused}"
             );
-            assert!(r.file.exists(), "pad: {pad}");
+            assert!(file.exists(), "{case}");
         });
     }
 }

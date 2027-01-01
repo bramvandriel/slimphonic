@@ -180,15 +180,64 @@ fn redo_leaves_a_file_a_pad_loaded_since_the_undo_plays() {
 }
 
 #[test]
-fn delete_keeps_a_file_a_missing_plugin_names() {
-    crate::settings::with_temp_config_home(|| {
-        let mut r = rig("delete_missing");
-        forget_versions(&r);
-        let name = r.kept.file_name().unwrap().to_owned();
-        add_missing(&mut r, None, Some(name.as_encoded_bytes()), None);
-        r.app.delete_sample_clip(r.app.sample_library[0].id);
-        assert!(r.app.sample_library.is_empty() && r.kept.exists());
-    });
+fn delete_keeps_a_file_a_missing_plugin_or_the_clipboard_names() {
+    for clipboard in [false, true] {
+        crate::settings::with_temp_config_home(|| {
+            let mut r = rig("delete_missing");
+            forget_versions(&r);
+            if clipboard {
+                let cut = r.app.tracks[0].sample_instances[0].clone();
+                hold_in_clipboard(&mut r, cut);
+            } else {
+                let name = r.kept.file_name().unwrap().to_owned();
+                add_missing(&mut r, None, Some(name.as_encoded_bytes()), None);
+            }
+            r.app.delete_sample_clip(r.app.sample_library[0].id);
+            assert!(
+                r.app.sample_library.is_empty() && r.kept.exists(),
+                "{clipboard}"
+            );
+        });
+    }
+}
+
+fn hold_in_clipboard(r: &mut Rig, cut: SampleClipInstance) {
+    r.app.clip_clipboard = vec![crate::app_clips::ClipboardClip {
+        kind: crate::ClipKind::Sample,
+        copy: crate::app_clips::ClipInstanceCopy::Sample(cut),
+        offset_beats: 0.0,
+        row_offset: 0,
+        top_track_id: None,
+    }];
+}
+
+#[test]
+fn a_wastebasket_that_cannot_be_written_says_which_files_stayed() {
+    for clean_up in [true, false] {
+        crate::settings::with_temp_config_home(|| {
+            let mut r = rig("unwritable");
+            forget_versions(&r);
+            // A file where the wastebasket's folder should be.
+            std::fs::write(crate::settings::trash_home().unwrap(), b"in the way").unwrap();
+            let named = if clean_up {
+                for n in 1..4 {
+                    let more = stray(&r).with_file_name(format!("more{n}.wav"));
+                    std::fs::write(more, [n]).unwrap();
+                }
+                r.app.clean_up_reporting();
+                " and 1 more (".to_string()
+            } else {
+                r.app.delete_sample_clip(r.app.sample_library[0].id);
+                r.kept.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            let said = r.app.status.text().unwrap_or_default();
+            assert!(
+                said.starts_with("Couldn't move ") && said.contains(&named),
+                "{said}"
+            );
+            assert!(stray(&r).exists() && r.kept.exists());
+        });
+    }
 }
 
 #[test]
@@ -215,6 +264,12 @@ fn undo_brings_back_what_it_can_and_names_the_files_it_could_not() {
             r.app.redo();
             assert!(!other.exists() && in_bin("other.wav").exists(), "{taken}");
             assert_eq!(stray(&r).exists(), taken, "what did not come back stays");
+            // The way clear, the next undo brings it after all.
+            if taken {
+                std::fs::remove_file(stray(&r)).unwrap();
+                r.app.undo();
+                assert_eq!(std::fs::read(stray(&r)).unwrap(), b"stray bytes");
+            }
         });
     }
 }
@@ -476,13 +531,7 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
         plant_version(&r, r#"{"clips": ["samples/versioned.wav"]}"#, None);
         let mut cut = r.app.tracks[0].sample_instances[0].clone();
         cut.sample_id = r.app.sample_library[8].id;
-        r.app.clip_clipboard = vec![crate::app_clips::ClipboardClip {
-            kind: crate::ClipKind::Sample,
-            copy: crate::app_clips::ClipInstanceCopy::Sample(cut),
-            offset_beats: 0.0,
-            row_offset: 0,
-            top_track_id: None,
-        }];
+        hold_in_clipboard(&mut r, cut);
         std::fs::write(r.dir.join("kit"), "samples/named.wav samples/stray.wav").unwrap();
         add_missing(&mut r, Some("kit"), None, Some(rows[8].1.clone())); // "loaded"
         add_missing(&mut r, None, Some(b"samples/memory.wav"), None);

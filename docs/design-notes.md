@@ -3531,7 +3531,7 @@ recording keeps its temporary name (B5: in this machine's folder, not `samples/`
 session's recovered take is moved into `samples/` under its content name (B5), and the Drum Kit's pad name shows
 the file stem including the suffix (the plugin reads the path).
 
-Review fixes (same day): one "may this file go?" check (`sample_file_may_go`) for Delete and an
+Review fixes (same day): one "may this file go?" check (`free_to_go`) for Delete and an
 export pass's discard; a finished take is renamed before the marker lists it as placed (recovery
 also follows a take renamed just before a crash); slice exports write through unique temporary
 names; a failed Save As gives back what the autosave knew (`take_files`/`restore_files`), a failed

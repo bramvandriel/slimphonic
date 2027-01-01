@@ -3,7 +3,7 @@
 //! Read-only is enforced where the song folder is written: `save_project`, `autosave_blocked`,
 //! Save As into the same folder, arming or recording a take, and every other user action that
 //! writes there (`writable_song_dir`: Clean Up, deleting or renaming a sample, bake, Send to
-//! Drum Kit, a version); the purge of `samples/.cleaned/` skips the folder silently.
+//! Drum Kit, a version).
 
 use crate::app_state::{ProjectHome, Severity, StatusAction};
 use crate::collab::folder_worker;

@@ -242,11 +242,15 @@ impl SlimphonicApp {
             self.status.warn(refusal);
             return;
         }
+        // What Ctrl+C or Ctrl+X holds may be pasted again: its file stays.
+        let held =
+            (self.clip_clipboard.iter()).any(|k| k.copy.clip_ref() == ClipRef::Sample(sample_id));
         self.push_app_undo();
         let Some(path) = self.remove_sample_clip_everywhere(sample_id) else {
             return;
         };
-        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
+        let saved = self.save.home.saved().filter(|_| !held);
+        let Some(dir) = saved.map(std::path::Path::to_path_buf) else {
             return;
         };
         // Moved only when nothing else names it: the filter also keeps a file outside `samples/`.

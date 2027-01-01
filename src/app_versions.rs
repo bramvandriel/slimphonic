@@ -194,7 +194,7 @@ fn list_dir(root: &Path) -> Vec<Version> {
 
 /// `unused` (files in `samples/`) without the ones any version under `<project_dir>/versions`
 /// that `counts` names, so Clean Up followed by Revert loses no sound. `Err` holds the name of the first
-/// version that could not be read (the caller then parks nothing).
+/// version that could not be read (the caller then moves nothing).
 pub(crate) fn without_files_versions_name(
     project_dir: &Path,
     unused: Vec<PathBuf>,

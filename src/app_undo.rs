@@ -1784,11 +1784,16 @@ impl SlimphonicApp {
     }
 
     /// Moves the `files` a removal leaves unused into the wastebasket, the way back on the
-    /// newest undo step; how many went. One that cannot go stays.
+    /// newest undo step; how many went. One that cannot go stays and is named.
     pub(crate) fn bin_removed_files(&mut self, files: Vec<PathBuf>) -> usize {
-        let moved: Vec<_> = (files.into_iter())
-            .filter_map(|file| Some((put_in_wastebasket(&file)?, file)))
-            .collect();
+        let (mut moved, mut failed) = (Vec::new(), Vec::new());
+        for file in files {
+            match put_in_wastebasket(&file) {
+                Some(binned) => moved.push((binned, file)),
+                None => failed.push(file),
+            }
+        }
+        self.say_unmoved(&failed);
         let count = moved.len();
         if let Some(step) = self.undo.undo_stack.last_mut() {
             step.removed_files = moved;
@@ -1798,15 +1803,33 @@ impl SlimphonicApp {
 
     /// Carries a removal's files across an undo or redo, after the restore, so one going into
     /// the wastebasket again is judged by the song that results: one used by now stays. A move
-    /// that fails is named; the way back holds what did go.
-    fn cross_removed_files(&mut self, files: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+    /// that fails is named; one an undo could not bring back is kept for the next undo.
+    fn cross_removed_files(
+        &mut self,
+        files: Vec<(PathBuf, PathBuf)>,
+        undo: bool,
+    ) -> Vec<(PathBuf, PathBuf)> {
         use crate::platform::trash;
-        let Some((_, to)) = files.first() else {
+        if files.is_empty() {
             return files;
-        };
+        }
         let (mut back, mut failed) = (Vec::new(), Vec::new());
-        if trash::is_in_wastebasket(to) {
-            let originals = (files.into_iter())
+        if undo {
+            for (binned, original) in files {
+                if crate::project::move_without_overwriting(&binned, &original).is_ok() {
+                    trash::release(&binned);
+                    back.push((original, binned));
+                } else {
+                    failed.push(original.clone());
+                    back.push((binned, original));
+                }
+            }
+        } else {
+            // What an undo could not bring back still lies in the wastebasket.
+            let (kept, going): (Vec<_>, Vec<_>) =
+                (files.into_iter()).partition(|(from, _)| trash::is_in_wastebasket(from));
+            back = kept;
+            let originals = (going.into_iter())
                 .map(|(original, _)| original)
                 .filter(|file| self.refuse_inside_a_read_only_song(file).is_ok())
                 .collect();
@@ -1816,28 +1839,28 @@ impl SlimphonicApp {
                     None => failed.push(original),
                 }
             }
-        } else {
-            for (binned, original) in files {
-                if crate::project::move_without_overwriting(&binned, &original).is_ok() {
-                    trash::release(&binned);
-                    back.push((original, binned));
-                } else {
-                    failed.push(original);
-                }
-            }
         }
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
-        if !failed.is_empty() {
-            let names: Vec<_> = (failed.iter())
-                .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
-                .collect();
-            self.status.error(format!(
-                "Couldn't move {} (a file is in the way or it is gone).",
-                names.join(", ")
-            ));
-        }
+        self.say_unmoved(&failed);
         back
+    }
+
+    /// Names the files of a removal, or of its way back, that stayed where they were.
+    fn say_unmoved(&mut self, failed: &[PathBuf]) {
+        if failed.is_empty() {
+            return;
+        }
+        let names: Vec<_> = (failed.iter().take(3))
+            .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
+            .collect();
+        let mut names = names.join(", ");
+        if failed.len() > 3 {
+            names = format!("{names} and {} more", failed.len() - 3);
+        }
+        self.status.error(format!(
+            "Couldn't move {names} (a file is in the way or it is gone)."
+        ));
     }
 
     /// Makes the folder `dir` as an undo step of its own: undo removes it while it is empty.
@@ -1917,7 +1940,7 @@ impl SlimphonicApp {
             self.status.info("Undo");
             let removed = std::mem::take(&mut snapshot.removed_files);
             self.restore_snapshot(snapshot, &mut current);
-            current.removed_files = self.cross_removed_files(removed);
+            current.removed_files = self.cross_removed_files(removed, true);
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();
@@ -1942,7 +1965,7 @@ impl SlimphonicApp {
             self.status.info("Redo");
             let removed = std::mem::take(&mut snapshot.removed_files);
             self.restore_snapshot(snapshot, &mut current);
-            current.removed_files = self.cross_removed_files(removed);
+            current.removed_files = self.cross_removed_files(removed, false);
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();

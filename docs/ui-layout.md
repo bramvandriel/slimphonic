@@ -150,7 +150,7 @@ conversation, not ad hoc descriptions like "the left panel":
   (removed 2026-10-31): the catalogue is the plugin tabs' From web section and the Manage
   plugins dialog. The Samples tab opens with a `Project` section (the
   project's sample clips, or "no project samples yet"; a row's right-click menu has
-  Rename and Delete (a clip has no colour of its own: its dot is its first placing track's, grey unplaced): Delete is one undo step that removes the clip and its placements and parks
+  Rename and Delete (a clip has no colour of its own: its dot is its first placing track's, grey unplaced): Delete is one undo step that removes the clip and its placements and moves
   its WAV to the wastebasket as the broom does, a file outside the project's `samples/`
   being left alone; clips named alike up to a final lowercase letter after a digit
   (`names::letter_group`, two or more: "Vox take 02a", "02b") are one foldable row of the stem at

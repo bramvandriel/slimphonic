@@ -2754,6 +2754,8 @@ impl SlimphonicApp {
         let names = |entry: &PathBuf| {
             let mut files = crate::app_sample_folders::real_files_under(entry);
             files.extend(real(entry));
+            // A link's own name too, not only its target's.
+            files.push(entry.clone());
             files
         };
         let all: Vec<PathBuf> = entries.iter().flat_map(names).collect();
