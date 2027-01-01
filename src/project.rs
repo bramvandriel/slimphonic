@@ -1449,9 +1449,9 @@ pub fn plan_sample(samples: &Path, stem: &str, source: &Path) -> io::Result<Samp
     let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("wav");
     for digits in [8, 16, 32, 64] {
         let name = sample_file_name_with(stem, &hash, ext, digits);
-        let suffix = format!("-{}.{ext}", &hash[..digits]);
+        let suffix = format!("-{}.{ext}", &hash[..digits]).to_ascii_lowercase();
         let same_hash = |entry: &std::fs::DirEntry| {
-            let file = entry.file_name().to_string_lossy().into_owned();
+            let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
             file.ends_with(&suffix)
                 && entry.path().is_file()
                 && std::fs::metadata(entry.path()).is_ok_and(|m| m.len() == len)
@@ -2289,6 +2289,12 @@ mod tests {
             copy(&dir, &b.join("kick.wav")),
             first,
             "the hash decides, not the stem"
+        );
+        std::fs::write(b.join("kick.WAV"), b"AAAA").unwrap();
+        assert_eq!(
+            copy(&dir, &b.join("kick.WAV")),
+            first,
+            "nor the extension's case"
         );
         // A copy of the copy (Save As) keeps its name instead of adding the hash again.
         let other = TestDir::new("copy_twice_other");
