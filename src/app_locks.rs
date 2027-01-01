@@ -16,9 +16,7 @@
 //! write over its lock entries; an edit in the first 0.25 s after a read-only open
 //! is part of the baseline; a hostile free entry at the generation cap ties with a capped take.
 
-use crate::app_state::{
-    AfterSave, ChangePair, ProjectHome, Severity, StatusAction, TakeOverQuestion,
-};
+use crate::app_state::{AfterSave, Asked, ChangePair, ProjectHome, Severity, StatusAction};
 use crate::collab::locks::{self, LockFile, Touched};
 use crate::editor_window::EditorWindow;
 use crate::load_safety::LoadWarnings;
@@ -174,33 +172,22 @@ impl SlimphonicApp {
     }
 
     /// What follows a save that leaves a song: a quit, New or Open goes on unless the save left
-    /// pieces unwritten, then it asks first (`draw_diverged_leave_question`).
+    /// pieces unwritten, then it asks first, with the pinned notice's text.
     pub(crate) fn leave_unless_diverged(&mut self, ctx: &egui::Context, then: AfterSave) {
         if self.save.locks.diverged.is_empty() {
-            self.finish_leaving(ctx, then);
-        } else {
-            self.dialogs.diverged_leave = Some(then);
+            return self.finish_leaving(ctx, then);
         }
-    }
-
-    /// The question of `leave_unless_diverged`, with the pinned notice's text.
-    pub(crate) fn draw_diverged_leave_question(&mut self, ctx: &egui::Context) {
-        let (title, anyway) = match self.dialogs.diverged_leave {
-            None => return,
-            Some(AfterSave::Quit) => ("Quit Slimphonic", "Quit anyway"),
-            Some(AfterSave::NewProject) => ("New project", "Continue anyway"),
-            Some(_) => ("Open project", "Continue anyway"),
+        let (title, anyway) = match then {
+            AfterSave::Quit => ("Quit Slimphonic", "Quit anyway"),
+            AfterSave::NewProject => ("New project", "Continue anyway"),
+            _ => ("Open project", "Continue anyway"),
         };
         let message = (self.save.locks.diverged_notice())
             .map(|(text, _)| text)
             .unwrap_or_default();
-        let Some(answer) = crate::ui::confirm_modal(ctx, title, &message, &[anyway, "Cancel"], 1)
-        else {
-            return;
-        };
-        if let Some(then) = self.dialogs.diverged_leave.take().filter(|_| answer == 0) {
-            self.finish_leaving(ctx, then);
-        }
+        let asked = Asked::LeaveDiverged(then);
+        self.dialogs
+            .ask(title, message, &[anyway, "Cancel"], 1, asked);
     }
 
     /// The piece as the take-over's texts name it: "Drums (Sound)".
@@ -216,39 +203,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// The question "Take over…" on a Status line asks (`Dialogs::take_over_question`): one
-    /// confirmation, from whoever holds the piece (another installation of mine too).
-    pub(crate) fn draw_take_over_question(&mut self, ctx: &egui::Context) {
-        let Some(TakeOverQuestion {
-            piece,
-            all,
-            message,
-        }) = self.dialogs.take_over_question.clone()
-        else {
-            return;
-        };
-        let buttons: &[&str] = if all.is_empty() {
-            &["Take over", "Cancel"]
-        } else {
-            &["Take over everything", "Take over only this", "Cancel"]
-        };
-        let cancel = buttons.len() - 1;
-        let Some(answer) = crate::ui::confirm_modal(ctx, "Take over", &message, buttons, cancel)
-        else {
-            return;
-        };
-        self.dialogs.take_over_question = None;
-        match (all.is_empty(), answer) {
-            (false, 0) => self.take_over(&all),
-            (false, 1) | (true, 0) => self.take_over(&[piece]),
-            _ => {}
-        }
-        // The pinned notice the pill sat on went when it was clicked.
-        self.show_diverged();
-    }
-
-    /// Opens the take-over question for `piece`. Whether its holder is still there is judged
-    /// now, once (it reads files): a holder that is gone offers everything it holds.
+    /// Opens the take-over question a Status line's "Take over…" asks for `piece`: one
+    /// confirmation, from whoever holds it (another installation of mine too). Whether its
+    /// holder is still there is judged now, once (it reads files): a holder that is gone offers
+    /// everything it holds.
     pub(crate) fn ask_take_over(&mut self, piece: PieceName) {
         let mut all = Vec::new();
         if let Some(dir) = self.lock_dir() {
@@ -279,11 +237,15 @@ impl SlimphonicApp {
             ),
             None => format!("Take over {what}? Your version counts."),
         };
-        self.dialogs.take_over_question = Some(TakeOverQuestion {
-            piece,
-            all,
-            message,
-        });
+        let buttons: &[&str] = if all.is_empty() {
+            &["Take over", "Cancel"]
+        } else {
+            &["Take over everything", "Take over only this", "Cancel"]
+        };
+        let asked = Asked::TakeOver { piece, all };
+        let cancel = buttons.len() - 1;
+        self.dialogs
+            .ask("Take over", message, buttons, cancel, asked);
     }
 
     /// Takes `pieces` from whoever holds them, each one generation above the highest seen, in
@@ -548,7 +510,7 @@ impl SlimphonicApp {
     }
 
     /// Pins the notice that changes are not saved while any piece is diverged.
-    fn show_diverged(&mut self) {
+    pub(crate) fn show_diverged(&mut self) {
         match self.save.locks.diverged_notice() {
             Some((text, first)) => {
                 let action = StatusAction::TakeOver(first);

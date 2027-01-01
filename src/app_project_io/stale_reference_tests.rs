@@ -46,17 +46,17 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
         // paints from the second.
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             let ctx = &ui.ctx().clone();
-            app.draw_open_failure(ctx)
+            app.draw_question(ctx)
         });
         let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             let ctx = &ui.ctx().clone();
-            app.draw_open_failure(ctx)
+            app.draw_question(ctx)
         });
         assert!(out
             .shapes
             .iter()
             .any(|s| has_text(&s.shape, "Project not opened")));
-        assert!(app.dialogs.open_failure.is_some());
+        assert!(app.dialogs.question.is_some());
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::Key {
             key: egui::Key::Escape,
@@ -67,9 +67,9 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
         });
         let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
-            app.draw_open_failure(ctx)
+            app.draw_question(ctx)
         });
-        assert!(app.dialogs.open_failure.is_none(), "dismissed");
+        assert!(app.dialogs.question.is_none(), "dismissed");
         let _ = std::fs::remove_dir_all(&dir);
     });
 }

@@ -937,7 +937,7 @@ fn a_gone_holder_of_several_pieces_offers_everything_and_the_others_ask_as_befor
             app.reread_others();
             app.apply_status_action(StatusAction::TakeOver(lane));
             let screen = Screen::new();
-            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
             screen.settle(&mut draw);
             let extra = !screen
                 .centres_of("Take over everything", &mut draw)
@@ -975,7 +975,7 @@ fn the_question_keeps_its_buttons_when_the_holder_frees_its_pieces_behind_it() {
         plant_holders(rig.path(), &[], false);
         app.reread_others();
         let screen = Screen::new();
-        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
         screen.settle(&mut draw);
         screen.click_lowest_text("Cancel", &mut draw);
         let files = read_locks(&rig);
@@ -999,7 +999,7 @@ fn the_pinned_notice_offers_take_over_and_returns_after_cancel() {
         app.status.unpin(key);
         app.apply_status_action(offered);
         let screen = Screen::new();
-        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
         screen.settle(&mut draw);
         screen.click_lowest_text("Cancel", &mut draw);
         assert_eq!(app.status.pinned().next().unwrap().1.action, Some(offered));
@@ -1023,10 +1023,10 @@ fn the_status_lines_take_over_pill_asks_once_and_cancel_changes_nothing() {
             // The click on the pill clears its notice, then acts.
             app.status.clear();
             app.apply_status_action(offered.unwrap());
-            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_take_over_question(ui.ctx());
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
             screen.settle(&mut draw);
             screen.click_lowest_text(if take { "Take over" } else { "Cancel" }, &mut draw);
-            assert_eq!(app.dialogs.take_over_question, None, "take {take}");
+            assert!(app.dialogs.question.is_none(), "take {take}");
             assert_eq!(app.save.locks.others.is_empty(), take);
         }
         assert_eq!(app.status.text(), Some("You now hold the song"));
@@ -1143,12 +1143,12 @@ fn a_leave_after_a_save_that_left_a_piece_unwritten_asks_and_only_quit_anyway_qu
             app.queue_busy_job(BusyJob::Save(AfterSave::Quit));
             app.run_busy_jobs(&ctx);
             assert!(!app.save.locks.diverged.is_empty() && !app.save.quit_allowed);
-            assert!(app.dialogs.diverged_leave.is_some(), "asked");
+            assert!(app.dialogs.question.is_some(), "asked");
             let screen = Screen::new();
-            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_diverged_leave_question(ui.ctx());
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
             screen.settle(&mut draw);
             screen.click_text(if anyway { "Quit anyway" } else { "Cancel" }, &mut draw);
-            assert!(app.dialogs.diverged_leave.is_none());
+            assert!(app.dialogs.question.is_none());
             assert_eq!(app.save.quit_allowed, anyway);
         }
     });

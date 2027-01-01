@@ -2611,6 +2611,12 @@ pub(crate) mod wav_meta_tests {
                 },
             )
         };
+        // One question at a time: this one waits while another is open.
+        app.report_open_failure("x", "y".to_string());
+        frame(&mut app, Vec::new());
+        let shapes = frame(&mut app, Vec::new()).shapes;
+        assert!(crate::ui::panel_probe::find_text(&shapes, "Restretch").is_none());
+        app.dialogs.question = None;
         // A new window sizes itself on its first frame and shows on the second.
         frame(&mut app, Vec::new());
         let shapes = frame(&mut app, Vec::new()).shapes;

@@ -2019,7 +2019,7 @@ fn a_take_track_shows_no_input_button() {
         rig.app
             .connect_track_source(idx, bus, crate::app_inputs::InputChannels::Stereo(0, 1));
         assert_eq!(rig.binding_of(take), before);
-        assert!(rig.app.dialogs.pending_feedback_confirm.is_none());
+        assert!(rig.app.dialogs.question.is_none());
     });
 }
 

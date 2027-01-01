@@ -264,11 +264,8 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// The question before a folder goes (`Dialogs::delete_folder`).
-    pub(crate) fn draw_delete_folder_question(&mut self, ctx: &eframe::egui::Context) {
-        let Some((dir, count)) = self.dialogs.delete_folder.clone() else {
-            return;
-        };
+    /// The question before a folder with `count` files in it goes.
+    pub(crate) fn ask_delete_folder(&mut self, dir: PathBuf, count: usize) {
         let files = if count == 1 { "file" } else { "files" };
         let message = format!(
             "Move \"{}\" and the {count} {files} in it to the {}?",
@@ -276,16 +273,9 @@ impl SlimphonicApp {
             bin_name()
         );
         let buttons = ["Delete", "Cancel"];
-        let Some(answer) = crate::ui::confirm_modal(ctx, "Delete folder?", &message, &buttons, 1)
-        else {
-            return;
-        };
-        self.dialogs.delete_folder = None;
-        if answer == 0 {
-            if let Err(e) = self.delete_sample_folder(&dir) {
-                self.status.error(e);
-            }
-        }
+        let asked = crate::app_state::Asked::DeleteFolder(dir);
+        self.dialogs
+            .ask("Delete folder?", message, &buttons, 1, asked);
     }
 }
 

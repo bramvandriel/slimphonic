@@ -27,9 +27,7 @@ impl SlimphonicApp {
                 .is_some_and(|dialog| dialog.is_running())
             || self.hardware_buses.measurement.is_some()
             || self.folder_picker.is_some()
-            || self.dialogs.quit_dialog_open
-            || self.dialogs.new_project_dialog_open
-            || self.dialogs.open_question.is_some()
+            || self.dialogs.asking_to_leave().is_some()
             || self.dialogs.versions.is_some()
             || self.dialogs.save_version.is_some()
             || self.save.read_only.is_some()

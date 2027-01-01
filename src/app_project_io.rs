@@ -3002,7 +3002,7 @@ impl SlimphonicApp {
     /// (nothing touched) while the open song uses it, in a read-only song's folder, or when
     /// the wastebasket cannot take it. The Browser's selection goes to the file below it in
     /// its folder (above, for the last one). A file no wastebasket can take opens the question
-    /// whether to delete it for good (`draw_delete_for_good_question`).
+    /// whether to delete it for good.
     pub(crate) fn delete_sample_file(&mut self, path: &Path) -> Result<(), String> {
         self.delete_sample_file_by(path, |path| {
             let home = crate::settings::trash_home()
@@ -3022,7 +3022,16 @@ impl SlimphonicApp {
         match self.move_on_disk_with_undo(path, || put(path)) {
             Ok(()) => {}
             Err(TrashError::NoBin) => {
-                self.dialogs.delete_for_good = Some(path.to_path_buf());
+                let message = format!(
+                    "{} cannot go to the {}. Deleting it cannot be undone, and the undo history \
+                     will be cleared.",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    crate::platform::trash::bin_name()
+                );
+                let buttons = ["Delete for good", "Cancel"];
+                let asked = crate::app_state::Asked::DeleteForGood(path.to_path_buf());
+                self.dialogs
+                    .ask("Delete for good?", message, &buttons, 1, asked);
                 return Ok(());
             }
             Err(TrashError::Failed(why)) => return Err(why),

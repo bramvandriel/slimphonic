@@ -376,8 +376,8 @@ impl SlimphonicApp {
 
     /// The menu's Delete on the tracks at `indices` (their children go
     /// too): asks first when a Group among them holds tracks, or a Bus (or
-    /// Group) among them still receives audio from a track that stays
-    /// (`draw_delete_confirm`), otherwise deletes right away.
+    /// Group) among them still receives audio from a track that stays,
+    /// otherwise deletes right away.
     pub(crate) fn request_delete_tracks(&mut self, indices: &[usize]) {
         let picked: Vec<u64> = indices
             .iter()
@@ -438,7 +438,7 @@ impl SlimphonicApp {
                 .map(|t| (kind_word(t.kind), t.name.clone()))
                 .collect()
         };
-        self.dialogs.pending_delete = Some(if groups.is_empty() {
+        let pending = if groups.is_empty() {
             PendingDelete {
                 dialog: DeleteDialog::Bus,
                 ids,
@@ -473,7 +473,11 @@ impl SlimphonicApp {
                 names: named(&groups),
                 members: members.len(),
             }
-        });
+        };
+        let (title, message, buttons) = (pending.title(), pending.message(), pending.buttons());
+        let asked = crate::app_state::Asked::DeleteTracks(pending);
+        self.dialogs
+            .ask(title, message, &buttons, DELETE_CANCEL, asked);
     }
 
     /// Every piece a removal of `ids` goes through or rewrites: each one's Sound and Lane, the
@@ -541,29 +545,8 @@ impl SlimphonicApp {
             .count()
     }
 
-    /// The delete dialog for `pending_delete`, a modal; called once per
-    /// frame.
-    pub(crate) fn draw_delete_confirm(&mut self, ctx: &eframe::egui::Context) {
-        let Some(pending) = &self.dialogs.pending_delete else {
-            return;
-        };
-        let Some(button) = crate::ui::confirm_modal(
-            ctx,
-            &pending.title(),
-            &pending.message(),
-            &pending.buttons(),
-            DELETE_CANCEL,
-        ) else {
-            return;
-        };
-        self.answer_delete(button);
-    }
-
-    /// Acts on the dialog's answer (an index into its `buttons`).
-    pub(crate) fn answer_delete(&mut self, button: usize) {
-        let Some(pending) = self.dialogs.pending_delete.take() else {
-            return;
-        };
+    /// Acts on the delete dialog's answer (an index into its `buttons`).
+    pub(crate) fn answer_delete(&mut self, pending: PendingDelete, button: usize) {
         // A hold may have arrived while the dialog was open.
         if button != DELETE_CANCEL && self.refuse_removal(&pending.ids) {
             return;
@@ -770,7 +753,7 @@ mod tests {
         let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
         let (undo, asked) = (
             app.undo.undo_stack.len(),
-            app.dialogs.pending_delete.is_some(),
+            app.dialogs.pending_delete().is_some(),
         );
         format!("{:?}", (ids, all_routes(app), undo, asked))
     }
@@ -828,12 +811,12 @@ mod tests {
     fn a_hold_that_arrives_while_the_delete_dialog_is_open_stops_the_answer() {
         let mut rig = rig();
         delete_x(&mut rig);
-        let asked = rig.app.dialogs.pending_delete.take();
+        let asked = rig.app.dialogs.question.take();
         let before = removal_state(&rig.app);
-        rig.app.dialogs.pending_delete = asked;
+        rig.app.dialogs.question = asked;
         let held = PieceName::Sound(rig.a);
         rig.app.save.locks.others.insert(held, "studio-pc".into());
-        rig.app.answer_delete(0);
+        rig.app.answer(0);
         assert_eq!(removal_state(&rig.app), before);
         assert_eq!(rig.app.status.text(), rig.app.edit_refusal(held).as_deref());
     }
@@ -842,7 +825,7 @@ mod tests {
     fn deleting_a_fed_bus_asks_and_says_how_many_tracks_it_affects() {
         let mut rig = rig();
         delete_x(&mut rig);
-        let pending = rig.app.dialogs.pending_delete.as_ref().expect("the dialog");
+        let pending = rig.app.dialogs.pending_delete().expect("the dialog");
         assert_eq!(pending.sources, 2, "A, and B by its sidechain route");
         assert_eq!(pending.linked_children, 1);
         let message = pending.message();
@@ -864,7 +847,7 @@ mod tests {
         let order_before = rig.app.track_order();
         delete_x(&mut rig);
         let selection_before = rig.app.selection.clone();
-        rig.app.answer_delete(0);
+        rig.app.answer(0);
         assert_eq!(rig.app.track_order(), vec![rig.a, rig.b, rig.y]);
         assert_eq!(
             routes(&rig.app, rig.a),
@@ -895,7 +878,7 @@ mod tests {
         let mut rig = rig();
         let before = all_routes(&rig.app);
         delete_x(&mut rig);
-        rig.app.answer_delete(1);
+        rig.app.answer(1);
         assert_eq!(rig.app.track_order(), vec![rig.a, rig.b, rig.y]);
         assert_eq!(routes(&rig.app, rig.a), Vec::new());
         assert_eq!(
@@ -912,8 +895,8 @@ mod tests {
         let before = all_routes(&rig.app);
         let order = rig.app.track_order();
         delete_x(&mut rig);
-        rig.app.answer_delete(2);
-        assert!(rig.app.dialogs.pending_delete.is_none());
+        rig.app.answer(2);
+        assert!(rig.app.dialogs.question.is_none());
         assert_eq!(rig.app.track_order(), order);
         assert_eq!(all_routes(&rig.app), before);
         assert!(rig.app.undo.undo_stack.is_empty(), "no undo step");
@@ -932,11 +915,11 @@ mod tests {
             };
             let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
                 let ctx = &ui.ctx().clone();
-                app.draw_delete_confirm(ctx)
+                app.draw_question(ctx)
             });
         };
         run(&mut rig.app, Vec::new());
-        assert!(rig.app.dialogs.pending_delete.is_some(), "still asking");
+        assert!(rig.app.dialogs.question.is_some(), "still asking");
         run(
             &mut rig.app,
             vec![egui::Event::Key {
@@ -947,7 +930,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert!(rig.app.dialogs.pending_delete.is_none());
+        assert!(rig.app.dialogs.question.is_none());
         assert_eq!(rig.app.track_order(), order);
     }
 
@@ -962,10 +945,10 @@ mod tests {
             .click_track(y, crate::track_selection::ClickMods::Toggle);
         let targets = rig.app.menu_targets(y);
         rig.app.request_delete_tracks(&targets);
-        let pending = rig.app.dialogs.pending_delete.as_ref().expect("one dialog");
+        let pending = rig.app.dialogs.pending_delete().expect("one dialog");
         assert_eq!(pending.sources, 2, "A and B; X feeding Y doesn't count");
         assert_eq!(pending.names, vec![("Bus", "X".to_string())]);
-        rig.app.answer_delete(0);
+        rig.app.answer(0);
         assert_eq!(rig.app.track_order(), vec![rig.a, rig.b]);
         // Through X and Y both, to Master at X's 50.
         assert_eq!(
@@ -992,7 +975,7 @@ mod tests {
         rig.app.select_track(y);
         let targets = rig.app.menu_targets(y);
         rig.app.request_delete_tracks(&targets);
-        assert!(rig.app.dialogs.pending_delete.is_none());
+        assert!(rig.app.dialogs.question.is_none());
         assert!(!rig.app.track_order().contains(&rig.y));
     }
 

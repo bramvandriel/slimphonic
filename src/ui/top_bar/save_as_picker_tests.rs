@@ -455,12 +455,12 @@ fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_afte
         let ctx = rig.ctx.clone();
         let place = rig.place.to_path_buf();
         // Cancel: nothing quits, and the next ordinary Save As does not either.
-        rig.app.answer_quit_question(&ctx, 0);
+        rig.app.answer_leave(&ctx, AfterSave::Quit, 0);
         rig.picker().current_dir = place.clone();
         rig.click("Cancel");
         assert!(rig.app.folder_picker.is_none() && !rig.app.save.quit_allowed);
         // Another picker in the Save As picker's place drops the wish to quit with it.
-        rig.app.answer_quit_question(&ctx, 0);
+        rig.app.answer_leave(&ctx, AfterSave::Quit, 0);
         rig.app.file_open();
         assert!(rig.app.save.after_save_as.is_none());
         rig.app.file_save_as();
@@ -471,7 +471,7 @@ fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_afte
         let mut rig = Rig::new("Quitter2");
         rig.app.add_empty_instrument_track();
         let ctx = rig.ctx.clone();
-        rig.app.answer_quit_question(&ctx, 0);
+        rig.app.answer_leave(&ctx, AfterSave::Quit, 0);
         let place = rig.place.to_path_buf();
         rig.picker().current_dir = place;
         rig.save();

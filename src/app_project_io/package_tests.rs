@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
-use crate::app_state::ProjectHome;
+use crate::app_state::{AfterSave, ProjectHome};
 use crate::app_versions::VersionWhy;
 use crate::project::pieces::{self, is_project_dir};
 use crate::InstrumentKind;
@@ -678,7 +678,7 @@ fn dont_save_removes_the_working_folder() {
         assert!(working.exists(), "an unsaved change keeps the folder");
 
         let ctx = egui::Context::default();
-        app.answer_quit_question(&ctx, 1);
+        app.answer_leave(&ctx, AfterSave::Quit, 1);
         app.release_working_folder(); // what the exit does
         assert!(!working.exists());
         assert_eq!(
@@ -699,7 +699,7 @@ fn dont_save_before_new_or_open_removes_the_working_folder_once_it_has_happened(
         app.open_path(package.clone()).unwrap();
         edit(&mut app);
         let working = working_of(&app);
-        app.answer_new_project_question(1);
+        app.answer_leave(&Default::default(), AfterSave::NewProject, 1);
         assert!(!working.exists());
         assert!(app.save.home.is_unsaved());
 
@@ -1243,7 +1243,10 @@ fn a_package_with_unsaved_work_in_the_open_song_asks_before_it_opens() {
         let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
         app.request_open_project(package.clone());
-        assert_eq!(app.dialogs.open_question, Some(package));
+        assert!(matches!(
+            app.dialogs.asking_to_leave(),
+            Some(AfterSave::Open(dir)) if *dir == package
+        ));
         assert!(
             app.save.home.is_unsaved(),
             "nothing is opened until answered"
@@ -1290,7 +1293,7 @@ fn a_shipped_song_opens_as_a_new_song_and_untouched_it_leaves_nothing() {
                 "new" => app.file_new(),
                 _ => app.open_path(other.clone()).unwrap(),
             }
-            assert!(!app.dialogs.new_project_dialog_open, "{how}");
+            assert!(app.dialogs.question.is_none(), "{how}");
             assert!(!hidden.exists(), "{how}");
         }
         assert_eq!(std::fs::read(&package).unwrap(), bytes);
@@ -1313,7 +1316,7 @@ fn a_changed_shipped_song_asks_and_keeps_its_folder() {
         app.undo();
         assert!(app.has_unsaved_work(), "undone is still changed");
         app.file_new();
-        assert!(app.dialogs.new_project_dialog_open);
+        assert!(app.dialogs.asking_to_leave().is_some());
         app.release_working_folder();
         assert!(hidden.join(pieces::SONG_FILE).is_file());
     });

@@ -210,10 +210,11 @@ fn a_folder_goes_to_the_wastebasket_after_a_yes_unless_the_song_uses_it() {
         app.tracks[track].sample_instances.clear();
 
         // tone.sfz, kit.sfz, more.sfzh, a.wav and readme.txt.
-        app.dialogs.delete_folder = Some((inst.clone(), app.refuse_folder_delete(&inst).unwrap()));
-        assert_eq!(app.dialogs.delete_folder.as_ref().unwrap().1, 5);
+        let count = app.refuse_folder_delete(&inst).unwrap();
+        assert_eq!(count, 5);
+        app.ask_delete_folder(inst.clone(), count);
         let screen = Screen::new();
-        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_delete_folder_question(ui.ctx());
+        let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
         screen.settle(&mut draw);
         assert!(inst.exists(), "asked first");
         screen.click_text("Delete", &mut draw);

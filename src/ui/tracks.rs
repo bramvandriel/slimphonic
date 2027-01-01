@@ -1142,8 +1142,6 @@ impl SlimphonicApp {
 
         self.draw_clip_rename_popup(ctx);
         self.draw_section_name_popup(ctx);
-        self.draw_feedback_confirm(ctx);
-        self.draw_delete_confirm(ctx);
     }
 
     /// The main window's F2 / Ctrl+R: [`Self::rename_selection`]. Main

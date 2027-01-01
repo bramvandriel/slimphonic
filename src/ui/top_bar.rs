@@ -5,7 +5,7 @@
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::people_ui::PeopleAction;
 use super::widgets::popup_title;
-use crate::app_state::{AfterSave, BusyJob, Notice, ProjectHome, Severity, StatusAction};
+use crate::app_state::{AfterSave, Asked, BusyJob, Notice, ProjectHome, Severity, StatusAction};
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -652,7 +652,7 @@ impl SlimphonicApp {
             self.status.error(reason);
         } else if self.has_unsaved_work() {
             if !self.leave_saved_song(AfterSave::NewProject) {
-                self.dialogs.new_project_dialog_open = true;
+                self.ask_leave(AfterSave::NewProject);
             }
         } else {
             self.start_blank_project();
@@ -2453,25 +2453,18 @@ impl SlimphonicApp {
     pub(crate) fn report_open_failure(&mut self, name: &str, reason: String) {
         let message = format!("Couldn't open \"{name}\": {reason}");
         self.status.error(message.clone());
-        self.dialogs.open_failure = Some(message);
-    }
-
-    /// The dialog `report_open_failure` raises; once per frame from
-    /// `update()`.
-    pub(crate) fn draw_open_failure(&mut self, ctx: &egui::Context) {
-        let Some(message) = &self.dialogs.open_failure else {
-            return;
-        };
-        if crate::ui::confirm_modal(ctx, "Project not opened", message, &["OK"], 0).is_some() {
-            self.dialogs.open_failure = None;
-        }
+        let asked = Asked::Told;
+        self.dialogs
+            .ask("Project not opened", message, &["OK"], 0, asked);
     }
 
     /// After a tempo edit moved sample clips (their length in seconds kept, so in beats
     /// changed): "Restretch" gives each the ratio that keeps its length in beats, within
     /// the tempo edit's undo step; "Leave" keeps them as they are.
     pub(crate) fn draw_tempo_restretch_dialog(&mut self, ctx: &egui::Context) {
-        let Some((old, new)) = self.pending_tempo_restretch else {
+        // One question at a time: this one waits its turn.
+        let pending = self.pending_tempo_restretch;
+        let Some((old, new)) = pending.filter(|_| self.dialogs.question.is_none()) else {
             return;
         };
         let count = self.clips_a_tempo_change_moves();
@@ -2539,9 +2532,8 @@ impl SlimphonicApp {
     }
 
     /// Closing the main window with unsaved work: a song saved to a folder is written and left
-    /// unasked (`leave_saved_song`); a package or a never-saved one asks first (`leave_question`):
-    /// Save and Quit (a never-saved one goes through Save As and quits once that has saved),
-    /// Quit without saving, or Cancel. Once per frame from `update()`.
+    /// unasked (`leave_saved_song`); a package or a never-saved one asks first (`ask_leave`).
+    /// Once per frame from `update()`.
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
         if self.smoke.is_some() {
             return;
@@ -2560,59 +2552,14 @@ impl SlimphonicApp {
                     return;
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                self.dialogs.quit_dialog_open = true;
+                self.ask_leave(AfterSave::Quit);
             }
-        }
-        if !self.dialogs.quit_dialog_open {
-            return;
-        }
-        let (message, buttons) = self.leave_question("quit");
-        let Some(answer) = crate::ui::confirm_modal(
-            ctx,
-            "Quit Slimphonic",
-            &message,
-            &buttons,
-            buttons.len() - 1,
-        ) else {
-            return;
-        };
-        self.dialogs.quit_dialog_open = false;
-        self.answer_quit_question(ctx, answer);
-    }
-
-    pub(crate) fn answer_quit_question(&mut self, ctx: &egui::Context, answer: usize) {
-        if let Some(reason) = self.recording_blocks_reason() {
-            self.status.error(reason);
-            return;
-        }
-        // An export's temporary take tracks must not reach the saved project.
-        if (answer == 0 || (self.save.home.is_unsaved() && answer == 1)) && !self.abandon_export() {
-            self.status.error(EXPORT_STOPPING);
-            return;
-        }
-        match (self.save.home.is_unsaved(), answer) {
-            (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::Quit)),
-            (true, 0) => {
-                self.file_save_as();
-                self.save.after_save_as = Some(AfterSave::Quit);
-                self.status
-                    .warn("Choose where to save the project; Slimphonic quits after.");
-            }
-            (true, 1) => {
-                self.discard_unsaved_home();
-                self.quit_now(ctx);
-            }
-            (false, 1) if self.save.home.package().is_some() => {
-                self.save.dont_save = true;
-                self.quit_now(ctx);
-            }
-            _ => {}
         }
     }
 
     /// Leaving a song saved to a folder asks nothing: what is unsaved is written first (the
     /// same save as Ctrl+S), then `then` follows; a read-only song cannot write
-    /// and just leaves. False for any other home, which asks (`leave_question`).
+    /// and just leaves. False for any other home, which asks (`ask_leave`).
     fn leave_saved_song(&mut self, then: AfterSave) -> bool {
         if !matches!(self.save.home, ProjectHome::Saved(_)) {
             return false;
@@ -2628,18 +2575,28 @@ impl SlimphonicApp {
     }
 
     /// The question before a package or a never-saved project is left (quit, New, Open): Save
-    /// (a package's pack, or Save As) and the button that drops the changes. Returns the message
-    /// and the buttons, the last being Cancel.
-    fn leave_question(&self, verb: &str) -> (String, Vec<&'static str>) {
-        let (save, drop) = if verb == "quit" {
-            ("Save and Quit", "Quit without saving")
-        } else {
-            ("Save and continue", "Continue without saving")
+    /// (a package's pack, or Save As), the button that drops the changes, or Cancel.
+    pub(crate) fn ask_leave(&mut self, then: AfterSave) {
+        let (title, save, drop) = match then {
+            AfterSave::Quit => ("Quit Slimphonic", "Save and Quit", "Quit without saving"),
+            AfterSave::NewProject => (
+                "New project",
+                "Save and continue",
+                "Continue without saving",
+            ),
+            _ => (
+                "Open project",
+                "Save and continue",
+                "Continue without saving",
+            ),
         };
-        (
-            "There are still unsaved changes.".to_string(),
-            vec![save, drop, "Cancel"],
-        )
+        // Open does not offer Save As: Cancel keeps the project.
+        let no_save = matches!(then, AfterSave::Open(_)) && self.save.home.is_unsaved();
+        let buttons = &[save, drop, "Cancel"][usize::from(no_save)..];
+        let message = "There are still unsaved changes.";
+        let cancel = buttons.len() - 1;
+        self.dialogs
+            .ask(title, message, buttons, cancel, Asked::Leave(then));
     }
 
     /// Open asks the same question as New before it replaces a package or a never-saved
@@ -2647,7 +2604,7 @@ impl SlimphonicApp {
     pub(crate) fn request_open_project(&mut self, dir: PathBuf) {
         if self.has_unsaved_work() {
             if !self.leave_saved_song(AfterSave::Open(dir.clone())) {
-                self.dialogs.open_question = Some(dir);
+                self.ask_leave(AfterSave::Open(dir));
             }
         } else {
             self.queue_busy_job(BusyJob::OpenProject(dir));
@@ -2665,96 +2622,61 @@ impl SlimphonicApp {
         ok
     }
 
-    /// The dialog `request_open_project` raises; once per frame from `update()`.
-    pub(crate) fn draw_open_question(&mut self, ctx: &egui::Context) {
-        if self.dialogs.open_question.is_none() {
+    /// Acts on `ask_leave`'s answer: 0 save, 1 drop the changes, else Cancel.
+    pub(crate) fn answer_leave(&mut self, ctx: &egui::Context, then: AfterSave, answer: usize) {
+        let unsaved = self.save.home.is_unsaved();
+        // Quit and New are refused while a take records: with Record armed, a count-in or an
+        // external clock can start one under the question.
+        if !matches!(then, AfterSave::Open(_)) {
+            if let Some(reason) = self.recording_blocks_reason() {
+                self.status.error(reason);
+                return;
+            }
+        }
+        // An export's temporary take tracks must not reach the saved project.
+        if matches!(then, AfterSave::Quit)
+            && (answer == 0 || (unsaved && answer == 1))
+            && !self.abandon_export()
+        {
+            self.status.error(EXPORT_STOPPING);
             return;
         }
-        let (message, mut buttons) = self.leave_question("close");
-        // Save As is not offered here: Cancel keeps the project.
-        if self.save.home.is_unsaved() {
-            buttons.retain(|b| !b.starts_with("Save"));
-        }
-        let Some(answer) =
-            crate::ui::confirm_modal(ctx, "Open project", &message, &buttons, buttons.len() - 1)
-        else {
-            return;
-        };
-        let Some(dir) = self.dialogs.open_question.take() else {
-            return;
-        };
-        self.answer_open_question(answer, dir);
-    }
-
-    pub(crate) fn answer_open_question(&mut self, answer: usize, dir: PathBuf) {
-        if answer == 1 && self.save.home.package().is_some() {
-            return self.answer_open_dont_save(dir);
-        }
-        if answer != 0 {
-            return;
-        }
-        if self.save.home.is_unsaved() {
-            // Discarded only once the other song is open: a failed open leaves this one on screen.
-            self.run_busy(move |app, _| {
-                let left = app.save.home.dir().to_path_buf();
-                let left_id = app.save.project_id;
-                // Asked here: a job that ran before this one may have saved the song.
-                let unsaved = app.save.home.is_unsaved();
-                if app.open_project_reporting(dir) && unsaved && app.save.home.dir() != left {
-                    crate::project::pieces::forget_machine(&left, left_id);
-                    let _ = std::fs::remove_dir_all(left);
-                }
-            });
-        } else {
-            self.queue_busy_job(BusyJob::Save(AfterSave::Open(dir)));
-        }
-    }
-
-    /// "Continue without saving" at the Open question of a package: the open that follows deletes the
-    /// working folder though the package is behind it.
-    fn answer_open_dont_save(&mut self, dir: PathBuf) {
-        self.save.dont_save = true;
-        self.queue_busy_job(BusyJob::OpenProject(dir));
-    }
-
-    /// File > New with unsaved work asks first (`leave_question`): Save and continue (a never-saved
-    /// one goes through Save As), Continue without
-    /// saving (drops the changes), or Cancel. The new project starts once a Save As saves. Once per frame from `update()`.
-    pub(crate) fn draw_new_project_question(&mut self, ctx: &egui::Context) {
-        if !self.dialogs.new_project_dialog_open {
-            return;
-        }
-        let (message, buttons) = self.leave_question("close");
-        let Some(answer) =
-            crate::ui::confirm_modal(ctx, "New project", &message, &buttons, buttons.len() - 1)
-        else {
-            return;
-        };
-        self.dialogs.new_project_dialog_open = false;
-        self.answer_new_project_question(answer);
-    }
-
-    pub(crate) fn answer_new_project_question(&mut self, answer: usize) {
-        // With Record armed, a count-in or an external clock can start a take under the question.
-        if let Some(reason) = self.recording_blocks_reason() {
-            self.status.error(reason);
-            return;
-        }
-        match (self.save.home.is_unsaved(), answer) {
-            (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::NewProject)),
+        match (unsaved, answer) {
+            (false, 0) => self.queue_busy_job(BusyJob::Save(then)),
             (true, 0) => {
                 self.file_save_as();
-                self.save.after_save_as = Some(AfterSave::NewProject);
-                self.status
-                    .warn("Choose where to save the project; the new project starts after.");
+                self.status.warn(match then {
+                    AfterSave::Quit => "Choose where to save the project; Slimphonic quits after.",
+                    _ => "Choose where to save the project; the new project starts after.",
+                });
+                self.save.after_save_as = Some(then);
             }
-            (true, 1) => {
-                self.discard_unsaved_home();
-                self.start_blank_project();
-            }
+            // A never-saved song is discarded only once the other one is open: a failed open
+            // leaves this one on screen. So Open does not go the way of Quit and New.
+            (true, 1) => match then {
+                AfterSave::Open(dir) => self.run_busy(move |app, _| {
+                    let left = app.save.home.dir().to_path_buf();
+                    let left_id = app.save.project_id;
+                    // Asked here: a job that ran before this one may have saved the song.
+                    let unsaved = app.save.home.is_unsaved();
+                    if app.open_project_reporting(dir) && unsaved && app.save.home.dir() != left {
+                        crate::project::pieces::forget_machine(&left, left_id);
+                        let _ = std::fs::remove_dir_all(left);
+                    }
+                }),
+                then => {
+                    self.discard_unsaved_home();
+                    self.finish_leaving(ctx, then);
+                }
+            },
+            // The open, quit or New that follows deletes the working folder though the package
+            // is behind it.
             (false, 1) if self.save.home.package().is_some() => {
                 self.save.dont_save = true;
-                self.start_blank_project();
+                match then {
+                    AfterSave::Open(dir) => self.queue_busy_job(BusyJob::OpenProject(dir)),
+                    then => self.finish_leaving(ctx, then),
+                }
             }
             _ => {}
         }

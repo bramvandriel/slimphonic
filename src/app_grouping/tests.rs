@@ -385,7 +385,7 @@ fn request_delete_group(app: &mut SlimphonicApp, g: u64) {
 fn deleting_a_group_asks_with_the_affected_track_count() {
     let (mut app, _ids, g, _) = delete_rig();
     request_delete_group(&mut app, g);
-    let pending = app.dialogs.pending_delete.as_ref().expect("the dialog");
+    let pending = app.dialogs.pending_delete().expect("the dialog");
     assert_eq!(pending.dialog, DeleteDialog::Group);
     assert_eq!(pending.members, 2);
     assert_eq!(pending.linked_children, 1);
@@ -403,7 +403,7 @@ fn deleting_a_group_asks_with_the_affected_track_count() {
     assert!(msg.contains("with 1 linked automation track"), "{msg}");
     assert!(msg.contains("1 track outside the group"), "{msg}");
     assert_eq!(app.tracks.len(), 6, "nothing deleted yet");
-    app.answer_delete(2);
+    app.answer(2);
     assert_eq!(app.tracks.len(), 6, "Cancel");
     assert!(app.undo.undo_stack.is_empty());
 }
@@ -413,7 +413,7 @@ fn ungroup_and_reroute_tracks_keeps_the_members_and_their_sound() {
     let (mut app, ids, g, auto) = delete_rig();
     let before = (app.track_order(), all_routes(&app), parents(&app));
     request_delete_group(&mut app, g);
-    app.answer_delete(0);
+    app.answer(0);
     assert_eq!(
         app.track_order(),
         vec![ids[0], ids[1], auto, ids[2], ids[3]]
@@ -438,7 +438,7 @@ fn delete_group_and_tracks_takes_the_members_and_their_linked_tracks() {
     let (mut app, ids, g, _) = delete_rig();
     let before = (app.track_order(), all_routes(&app), parents(&app));
     request_delete_group(&mut app, g);
-    app.answer_delete(1);
+    app.answer(1);
     assert_eq!(app.track_order(), vec![ids[2], ids[3]]);
     assert_eq!(
         routes(&app, ids[2]),
@@ -455,7 +455,7 @@ fn an_empty_group_nothing_feeds_deletes_without_asking() {
     let g = group(&mut app, &[ids[0]]);
     app.apply_group_action(GroupAction::UngroupBreak, &[ids[0]]);
     request_delete_group(&mut app, g);
-    assert!(app.dialogs.pending_delete.is_none());
+    assert!(app.dialogs.question.is_none());
     assert!(!app.tracks.iter().any(|t| t.id == g));
 }
 
@@ -606,7 +606,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     if app.kind_of(id) == Some(TrackKind::Group) {
                         let idx = app.tracks.iter().position(|t| t.id == id).unwrap();
                         app.request_delete_tracks(&[idx]);
-                        app.answer_delete(0);
+                        app.answer(0);
                     }
                 }
                 4 => {
@@ -657,7 +657,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     }
                 }
             }
-            app.dialogs.pending_delete = None;
+            app.dialogs.question = None;
             assert_eq!(
                 track_hierarchy::check_invariants(&app.tracks),
                 Ok(()),

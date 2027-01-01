@@ -2,6 +2,7 @@
 
 use super::take_tests::{app_with_armed_track, FakeCapture};
 use super::*;
+use crate::app_state::AfterSave;
 use crate::{InputOrigin, InstrumentKind};
 
 fn running_take_after_a_snapshot(tag: &str) -> (SlimphonicApp, u64) {
@@ -99,8 +100,13 @@ fn save_as_new_and_open_are_refused_while_a_take_runs_and_the_take_file_survives
         // "Continue without saving", at New and at Open, and the New that follows a save.
         type Leave = fn(&mut SlimphonicApp);
         let leaves: [(&str, Leave); 3] = [
-            ("New", |a| a.answer_new_project_question(1)),
-            ("Open", |a| a.answer_open_question(0, "elsewhere".into())),
+            ("New", |a| {
+                a.answer_leave(&Default::default(), AfterSave::NewProject, 1)
+            }),
+            ("Open", |a| {
+                let then = AfterSave::Open("elsewhere".into());
+                a.answer_leave(&Default::default(), then, 1)
+            }),
             ("New after a save", |a| a.start_blank_project()),
         ];
         for (name, leave) in leaves {

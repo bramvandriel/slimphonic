@@ -7,7 +7,7 @@
 //! (`audio_backend::pulse_input::PulseInputBackend` today), so a backend
 //! swap doesn't touch the UI.
 
-use crate::app_state::new_id;
+use crate::app_state::{new_id, Asked};
 use crate::one_shot::{JobPoll, OneShot};
 use std::sync::Arc;
 
@@ -277,7 +277,6 @@ pub(crate) struct PendingFeedbackConfirm {
     source: InputSource,
     channel_label: String,
     channels: InputChannels,
-    message: String,
 }
 
 /// Whether a track armed `arm` records while the transport is `playing`
@@ -397,8 +396,7 @@ impl SlimphonicApp {
 
     /// Connects `track_idx` to `source`/`channels`, unless that source
     /// records this app's own output: then the feedback warning
-    /// (`draw_feedback_confirm`) asks first, and nothing changes until
-    /// the user confirms.
+    /// asks first, and nothing changes until the user confirms.
     pub(crate) fn connect_track_input(
         &mut self,
         track_idx: usize,
@@ -418,36 +416,22 @@ impl SlimphonicApp {
         let track = &self.tracks[track_idx];
         match audio_input::feedback_risk_message(source) {
             Some(message) => {
-                self.dialogs.pending_feedback_confirm = Some(PendingFeedbackConfirm {
+                let asked = Asked::Connect(PendingFeedbackConfirm {
                     track_id: track.id,
                     source: source.clone(),
                     channel_label: channel_label.to_string(),
                     channels,
-                    message,
-                })
+                });
+                let buttons = ["Cancel", "Connect anyway"];
+                self.dialogs
+                    .ask("Feedback risk", message, &buttons, 0, asked);
             }
             None => self.connect_track_input_now(track_idx, source, channel_label, channels),
         }
     }
 
-    /// The feedback warning for `pending_feedback_confirm`, a modal:
-    /// Connect goes ahead, Cancel (or Escape) leaves the track's input as
-    /// it was. Called once per frame.
-    pub(crate) fn draw_feedback_confirm(&mut self, ctx: &eframe::egui::Context) {
-        let Some(pending) = &self.dialogs.pending_feedback_confirm else {
-            return;
-        };
-        let Some(confirmed) =
-            crate::ui::audio_input_ui::draw_feedback_confirm(ctx, &pending.message)
-        else {
-            return;
-        };
-        let Some(pending) = self.dialogs.pending_feedback_confirm.take() else {
-            return;
-        };
-        if !confirmed {
-            return;
-        }
+    /// "Connect anyway" at the feedback warning.
+    pub(crate) fn answer_feedback_confirm(&mut self, pending: PendingFeedbackConfirm) {
         if let Some(idx) = self.tracks.iter().position(|t| t.id == pending.track_id) {
             self.connect_track_input_now(
                 idx,
@@ -2481,7 +2465,7 @@ mod arm_tests {
             "nothing connected yet"
         );
         assert_eq!(app.tracks[idx].name, name_before);
-        assert!(app.dialogs.pending_feedback_confirm.is_some());
+        assert!(app.dialogs.question.is_some());
     }
 
     #[test]
@@ -3636,7 +3620,8 @@ pub(crate) mod take_tests {
             let temporary = finished_take(&mut app, idx);
             app.save_project(crate::app_state::SaveTier::Full).unwrap();
 
-            app.answer_quit_question(&egui::Context::default(), 1);
+            let then = crate::app_state::AfterSave::Quit;
+            app.answer_leave(&egui::Context::default(), then, 1);
             app.release_working_folder();
             assert!(!working.exists(), "Don't save removes the working folder");
             assert!(temporary.is_file(), "the take was never in it");

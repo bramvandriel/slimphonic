@@ -165,7 +165,8 @@ fn an_argument_that_cannot_be_opened_leaves_an_empty_song_and_says_why() {
         assert!(app.save.home.is_unsaved() && app.tracks.is_empty());
         let status = app.status.text().unwrap();
         assert!(status.starts_with("Couldn't open \"gone\": "), "{status}");
-        assert_eq!(app.dialogs.open_failure.as_deref(), Some(status));
+        let said = app.dialogs.question.as_ref().map(|q| q.message.as_str());
+        assert_eq!(said, Some(status));
     });
 }
 

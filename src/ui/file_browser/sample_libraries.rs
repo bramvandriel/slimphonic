@@ -426,7 +426,7 @@ impl SlimphonicApp {
                     // not a pill: menu entry
                     if ui.button("Delete").clicked() {
                         match self.refuse_folder_delete(child) {
-                            Ok(count) => self.dialogs.delete_folder = Some((child.clone(), count)),
+                            Ok(count) => self.ask_delete_folder(child.clone(), count),
                             Err(e) => self.status.error(e),
                         }
                         ui.close();
@@ -696,31 +696,6 @@ impl SlimphonicApp {
             });
         });
         fold
-    }
-
-    /// The question a Delete asks when no wastebasket can take the file
-    /// (`Dialogs::delete_for_good`).
-    pub(crate) fn draw_delete_for_good_question(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.dialogs.delete_for_good.clone() else {
-            return;
-        };
-        let message = format!(
-            "{} cannot go to the {}. Deleting it cannot be undone, and the undo history will be \
-             cleared.",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-            crate::platform::trash::bin_name()
-        );
-        let buttons = ["Delete for good", "Cancel"];
-        let Some(answer) = crate::ui::confirm_modal(ctx, "Delete for good?", &message, &buttons, 1)
-        else {
-            return;
-        };
-        self.dialogs.delete_for_good = None;
-        if answer == 0 {
-            if let Err(e) = self.delete_sample_file_for_good(&path) {
-                self.status.error(e);
-            }
-        }
     }
 
     /// The inline field renaming library `i`'s display name, in place of

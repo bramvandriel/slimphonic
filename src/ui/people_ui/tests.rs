@@ -167,7 +167,7 @@ fn the_pill_shows_only_with_company_and_its_list_gives_a_piece_back_or_asks_to_t
         let open = frame(&mut app, Vec::new());
         let take = find_text(&open.shapes, "Take over…").unwrap();
         click(&mut app, take.center());
-        assert!(app.dialogs.take_over_question.is_some());
+        assert!(app.dialogs.question.is_some());
         let after = frame(&mut app, Vec::new());
         assert!(
             find_text(&after.shapes, "Give back").is_none(),

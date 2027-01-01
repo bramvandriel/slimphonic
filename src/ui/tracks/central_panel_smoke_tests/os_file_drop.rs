@@ -325,7 +325,10 @@ fn a_dropped_project_with_unsaved_work_asks_before_it_opens_anything() {
         app.add_track(InstrumentKind::Sample);
         let before: Vec<String> = track_names(&app).iter().map(|n| n.to_string()).collect();
         drop_files(&mut app, &[&project]);
-        assert_eq!(app.dialogs.open_question, Some(project.clone()));
+        assert!(matches!(
+            app.dialogs.asking_to_leave(),
+            Some(crate::app_state::AfterSave::Open(dir)) if *dir == project
+        ));
         assert_eq!(
             track_names(&app),
             before,

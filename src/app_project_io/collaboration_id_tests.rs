@@ -284,7 +284,7 @@ fn new_open_and_revert_refuse_while_a_take_records_and_an_armed_open_switches_re
         let version = app.list_versions().remove(0);
         assert!(app.revert_to(&version).is_err());
         app.file_new();
-        assert!(!app.dialogs.new_project_dialog_open);
+        assert!(app.dialogs.question.is_none());
         assert_eq!(all_ids(&app), ids, "the song being left is untouched");
 
         // Record armed, playing, no take: it opens with Record off, not said to be a Stop.

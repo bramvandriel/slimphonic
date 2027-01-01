@@ -491,7 +491,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   drag is under the minimum) / `end_loop_range_edit` (one undo step,
   retracted if nothing changed; the start position, and the playhead
   while not playing, follow the range start) and `remove_loop_range`.
-  File > New, Quit and Open ask `leave_question` and an unsaved project has a hidden folder: see
+  File > New, Quit and Open ask (`ask_leave`) and an unsaved project has a hidden folder: see
   "Save, autosave and crash recovery".
   New and Open leave the transport stopped at the loaded range's
   start, else 0. `push_song_loop` pushes `song_loop.engine_range()`, or
@@ -2363,7 +2363,7 @@ It requests no repaint: an edit made while idle is found within about 1.25 s.
 
 ### The questions
 
-Leaving the project asks `leave_question` (`draw_new_project_question` for New), with the same
+Leaving the project asks (`ask_leave`, answered by `answer_leave`), with the same
 order everywhere and Cancel last (also Escape): a song saved to a folder asks nothing (`leave_saved_song`:
 the same save as Ctrl+S, then the quit, New or Open; a read-only window just leaves; a failed save keeps the song open); a package has Save and Quit / Save and continue, then Quit without saving / Continue without
 saving (drops the changes and the working folder); a never-saved one has the
@@ -2635,7 +2635,7 @@ clears `diverged`. Save As passes no files, so it writes everything (and leaves 
 Taking over (C11a): the one question "may I edit this" is `MyLocks::refuses` (held by another or
 diverged: `editable_of`, `refuse_if_any_clip_held`, `lane_held`, the set drag's preview). A refused
 edit's Status line and the pinned diverged notice carry `StatusAction::TakeOver(piece)` ("Take over…");
-it opens `Dialogs::take_over_question` (`draw_take_over_question`, one `confirm_modal`), and "Take
+it opens a question (`ask_take_over`, `Dialogs::question` as every confirmation), and "Take
 over" runs `take_over` (`app_locks.rs`): `locks/` read again, my entry one generation above the highest
 (`locks::take_over`, whoever holds it), my file written (a failure changes nothing), `others` rebuilt,
 the piece out of `diverged`, marked edited now, its files forgotten by `WrittenFiles` (the next save

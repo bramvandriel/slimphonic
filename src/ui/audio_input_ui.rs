@@ -189,17 +189,3 @@ fn input_action(action: SourceAction) -> Option<InputDialogAction> {
         SourceAction::Port(_) => None,
     }
 }
-
-/// The feedback-risk warning as a modal (`widgets::confirm_modal`).
-/// `Some(true)` for Connect anyway, `Some(false)` for Cancel or Escape,
-/// `None` while it's still open.
-pub(crate) fn draw_feedback_confirm(ctx: &egui::Context, message: &str) -> Option<bool> {
-    crate::ui::confirm_modal(
-        ctx,
-        "Feedback risk",
-        message,
-        &["Cancel", "Connect anyway"],
-        0,
-    )
-    .map(|button| button == 1)
-}

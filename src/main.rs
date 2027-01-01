@@ -67,6 +67,7 @@ mod app_presence;
 #[cfg(test)]
 mod app_presence_tests;
 mod app_project_io;
+mod app_questions;
 mod app_routing;
 mod app_rt_raise;
 mod app_sample_folders;
@@ -2523,17 +2524,11 @@ impl eframe::App for SlimphonicApp {
         self.drive_smoke_run(ctx);
         self.handle_quit_request(ctx);
         self.draw_tempo_restretch_dialog(ctx);
-        self.draw_new_project_question(ctx);
-        self.draw_open_question(ctx);
         self.run_versions_dialog(ctx);
         self.draw_save_version_dialog(ctx);
         self.draw_collaboration_dialog(ctx);
         self.draw_tutorial_dialog(ctx);
-        self.draw_open_failure(ctx);
-        self.draw_take_over_question(ctx);
-        self.draw_diverged_leave_question(ctx);
-        self.draw_delete_for_good_question(ctx);
-        self.draw_delete_folder_question(ctx);
+        self.draw_question(ctx);
         if let Some(notice) = settings::take_write_notice() {
             self.status.error(notice);
         }

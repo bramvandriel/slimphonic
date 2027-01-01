@@ -18,20 +18,23 @@ fn a_file_without_a_wastebasket_is_deleted_for_good_only_after_a_yes() {
             app.delete_sample_file_by(&unused, |_| Err(TrashError::NoBin))
                 .unwrap();
             assert!(unused.exists() && app.undo.undo_stack.len() == 1);
-            assert_eq!(app.dialogs.delete_for_good.as_ref(), Some(&unused));
+            assert!(matches!(
+                &app.dialogs.question.as_ref().unwrap().asked,
+                crate::app_state::Asked::DeleteForGood(path) if *path == unused
+            ));
 
             if answer == "used meanwhile" {
                 app.sample_library[0].path = unused.clone();
             }
             let screen = Screen::new();
-            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_delete_for_good_question(ui.ctx());
+            let mut draw = |ui: &mut eframe::egui::Ui| app.draw_question(ui.ctx());
             screen.settle(&mut draw);
             match answer {
                 "Escape" => drop(screen.frame(vec![key(eframe::egui::Key::Escape)], &mut draw)),
                 "Cancel" => screen.click_text(answer, &mut draw),
                 _ => screen.click_text("Delete for good", &mut draw),
             }
-            assert!(app.dialogs.delete_for_good.is_none(), "{answer}");
+            assert!(app.dialogs.question.is_none(), "{answer}");
             let gone = answer == "Delete for good";
             assert_eq!(unused.exists(), !gone, "{answer}");
             assert_eq!(app.undo.undo_stack.is_empty(), gone, "{answer}");

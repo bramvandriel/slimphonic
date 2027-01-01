@@ -1,54 +1,52 @@
-//! The open dialogs, popups and pending confirmations: the top-bar popups, the quit
-//! and New questions, the open-failure message, the feedback and delete confirms and
-//! the Tracks pane's right-click menus. Set by the menu and key handlers, drawn and
-//! cleared by the dialog code in `ui/`, `app_inputs.rs` and `app_routing.rs`.
+//! The open dialogs, popups and pending confirmations: the top-bar popups, the one
+//! confirmation question and the Tracks pane's right-click menus. Set by the menu and key
+//! handlers, drawn and cleared by the dialog code in `ui/` and `app_questions.rs`.
 
 use crate::{app_inputs, app_routing, ui};
 
-/// The piece asked about and, when its holder is gone and holds more of the song, all of them
-/// (this piece among them; judged once, when the question opens).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TakeOverQuestion {
-    pub(crate) piece: crate::project::pieces::PieceName,
-    pub(crate) all: Vec<crate::project::pieces::PieceName>,
-    /// The question's text, made with `all` so the buttons and the answer never disagree with it.
+/// A question and what its answer is about (`app_questions.rs`).
+pub(crate) struct Question {
+    pub(crate) title: String,
     pub(crate) message: String,
+    /// Left to right.
+    pub(crate) buttons: Vec<&'static str>,
+    /// Escape's answer.
+    pub(crate) cancel: usize,
+    pub(crate) asked: Asked,
+}
+
+pub(crate) enum Asked {
+    /// Nothing follows the answer.
+    Told,
+    /// A quit, New or Open over unsaved work.
+    Leave(super::AfterSave),
+    /// The same after a save left pieces unwritten (`leave_unless_diverged`).
+    LeaveDiverged(super::AfterSave),
+    /// A Status line's "Take over…": the piece and, when its holder is gone and holds more of
+    /// the song, all of them (this piece among them; judged once, when the question opens).
+    TakeOver {
+        piece: crate::project::pieces::PieceName,
+        all: Vec<crate::project::pieces::PieceName>,
+    },
+    /// The Samples folder to delete.
+    DeleteFolder(std::path::PathBuf),
+    /// The sample file no wastebasket can take.
+    DeleteForGood(std::path::PathBuf),
+    /// A Delete of a Bus or Group.
+    DeleteTracks(app_routing::PendingDelete),
+    /// A connect that records this app's own output.
+    Connect(app_inputs::PendingFeedbackConfirm),
 }
 
 pub(crate) struct Dialogs {
-    /// A connect the input dialog asked for that records this app's own
-    /// output, waiting on the feedback warning's Connect/Cancel
-    /// (`app_inputs::draw_feedback_confirm`).
-    pub(crate) pending_feedback_confirm: Option<app_inputs::PendingFeedbackConfirm>,
-    /// A Delete waiting on the Bus or Group dialog
-    /// (`app_routing::draw_delete_confirm`).
-    pub(crate) pending_delete: Option<app_routing::PendingDelete>,
-    /// The sample file no wastebasket can take, waiting on "Delete for good?"
-    /// (`draw_delete_for_good_question`).
-    pub(crate) delete_for_good: Option<std::path::PathBuf>,
-    /// The Samples folder waiting on "Delete folder?", with the files in it.
-    pub(crate) delete_folder: Option<(std::path::PathBuf, usize)>,
+    /// The confirmation question being asked.
+    pub(crate) question: Option<Question>,
     /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
     pub(crate) clip_menu: Option<ui::tracks::ClipMenu>,
     /// The open Sample editor window (`ui/tracks/sample_editor_window.rs`).
     pub(crate) sample_editor: Option<ui::tracks::SampleEditor>,
     /// The menu of a right-click on an Automation lane's empty space.
     pub(crate) lane_menu: Option<ui::tracks::LaneMenu>,
-    /// The "unsaved changes, quit anyway?" dialog is showing.
-    pub(crate) quit_dialog_open: bool,
-    /// File > New is asking about unsaved work (`draw_new_project_question`).
-    pub(crate) new_project_dialog_open: bool,
-    /// An Open is asking about the current project first; holds the folder to open after
-    /// (`request_open_project`, `draw_open_question`).
-    pub(crate) open_question: Option<std::path::PathBuf>,
-    /// Why the last project open failed, shown in a dialog until
-    /// dismissed (`report_open_failure`).
-    pub(crate) open_failure: Option<String>,
-    /// A quit, New or Open that a save left with unwritten pieces asks first; holds what follows
-    /// (`leave_unless_diverged`).
-    pub(crate) diverged_leave: Option<super::AfterSave>,
-    /// What a Status line's "Take over…" asks about (`draw_take_over_question`).
-    pub(crate) take_over_question: Option<TakeOverQuestion>,
     /// Audio Settings popup open state (`dialog_popup_with`), tracked
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
@@ -114,19 +112,44 @@ impl Dialogs {
             versions: None,
             save_version: None,
             person_name: None,
-            quit_dialog_open: false,
-            new_project_dialog_open: false,
-            open_question: None,
-            open_failure: None,
-            diverged_leave: None,
-            take_over_question: None,
-            pending_feedback_confirm: None,
-            pending_delete: None,
-            delete_for_good: None,
-            delete_folder: None,
+            question: None,
             clip_menu: None,
             sample_editor: None,
             lane_menu: None,
+        }
+    }
+
+    /// Opens a question, in place of any other.
+    pub(crate) fn ask(
+        &mut self,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        buttons: &[&'static str],
+        cancel: usize,
+        asked: Asked,
+    ) {
+        self.question = Some(Question {
+            title: title.into(),
+            message: message.into(),
+            buttons: buttons.to_vec(),
+            cancel,
+            asked,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_delete(&self) -> Option<&app_routing::PendingDelete> {
+        match &self.question.as_ref()?.asked {
+            Asked::DeleteTracks(pending) => Some(pending),
+            _ => None,
+        }
+    }
+
+    /// What follows the quit, New or Open question, while one is asked.
+    pub(crate) fn asking_to_leave(&self) -> Option<&super::AfterSave> {
+        match &self.question.as_ref()?.asked {
+            Asked::Leave(then) => Some(then),
+            _ => None,
         }
     }
 }

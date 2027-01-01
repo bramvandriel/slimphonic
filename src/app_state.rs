@@ -44,7 +44,7 @@ pub(crate) use autosave::{count_state_fetch, state_fetches, LOOKS};
 pub(crate) use autosave::{AutosaveState, ChangePair, SaveTier, StateOwner, StatePaths};
 pub(crate) use busy::{AfterSave, Busy, BusyJob};
 pub(crate) use computer_keys::ComputerKeys;
-pub(crate) use dialogs::{Dialogs, TakeOverQuestion};
+pub(crate) use dialogs::{Asked, Dialogs};
 pub(crate) use editor_focus::EditorFocus;
 pub(crate) use editor_pins::EditorPins;
 pub(crate) use frame_trace::{

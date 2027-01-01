@@ -74,6 +74,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_online_libraries.rs` | Online libraries, app side: the web child's process and pipes, the data folder's lock, the window's 15-minute clock, Status bar notices, unpacking downloaded packs. | `src/online_libraries/CLAUDE.md` |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, ready run-loop fds, the `clap.log` drain, track naming. | `docs/session-model.md` |
 | `app_project_io.rs` | Project new/open/save plus the sample-folder housekeeping that runs on save. | `docs/session-model.md` |
+| `app_questions.rs` | The one confirmation question: its window and what each answer does. | `docs/session-model.md` |
 | `app_routing.rs` | Routing edits on the session: adding a connection through the cycle check, and deleting tracks that Buses/Groups still use. | `docs/session-model.md` |
 | `app_sample_folders.rs` | Organising the Samples tab's folders: moving a file or folder (rename goes the same way), New folder, a folder into the wastebasket, and what refuses each. | `docs/session-model.md` |
 | `app_samples.rs` | Sample clip/instance lifecycle (the library tempo from ACID or the estimate, clip stretch) and the Sampler loading paths (smpl root, ACID root or detected pitch, each placed in A3..F5 by whole octaves with `fold_root` on load and Detect but never on a hand-set root or a project load, fine tune, loop and tempo applied once from `wav_meta`). | `docs/session-model.md` |

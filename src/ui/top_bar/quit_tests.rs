@@ -1,3 +1,4 @@
+use crate::app_state::AfterSave;
 use crate::SlimphonicApp;
 use eframe::egui;
 
@@ -36,11 +37,11 @@ fn quit_is_refused_while_recording_on_every_quit_path() {
         // The window's close button, with and without unsaved work to ask about.
         let output = frame(&mut app, &ctx, true);
         assert!(cancels_close(&output), "work {work}");
-        assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
+        assert!(app.dialogs.question.is_none() && !app.save.quit_allowed);
         assert_eq!(app.status.text(), Some("Stop recording first."));
         // The question's answers and the save that quits after it.
         app.status.clear();
-        app.answer_quit_question(&ctx, 0);
+        app.answer_leave(&ctx, AfterSave::Quit, 0);
         assert!(
             !app.save.quit_allowed && app.status.text().is_some(),
             "answer"
@@ -65,7 +66,7 @@ fn an_empty_untitled_session_quits_unasked() {
     let ctx = egui::Context::default();
     assert!(!app.has_unsaved_work());
     assert!(!cancels_close(&frame(&mut app, &ctx, true)));
-    assert!(!app.dialogs.quit_dialog_open);
+    assert!(app.dialogs.question.is_none());
 }
 
 #[test]
@@ -76,7 +77,7 @@ fn unsaved_work_asks_and_cancel_returns_to_the_app() {
     let ctx = egui::Context::default();
     let output = frame(&mut app, &ctx, true);
     assert!(cancels_close(&output));
-    assert!(app.dialogs.quit_dialog_open);
+    assert!(app.dialogs.asking_to_leave().is_some());
     let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
     assert!(
         commands.contains(&egui::ViewportCommand::Focus)
@@ -96,16 +97,16 @@ fn unsaved_work_asks_and_cancel_returns_to_the_app() {
     });
     let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
         let ctx = &ui.ctx().clone();
-        app.handle_quit_request(ctx)
+        app.draw_question(ctx)
     });
-    assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
+    assert!(app.dialogs.question.is_none() && !app.save.quit_allowed);
     assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
 }
 
 fn quit_frame(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
     move |ui| {
         let ctx = ui.ctx().clone();
-        app.handle_quit_request(&ctx)
+        app.draw_question(&ctx)
     }
 }
 
@@ -114,13 +115,16 @@ fn a_click_outside_the_quit_dialog_changes_nothing_and_its_buttons_still_answer(
     use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
     let mut app = SlimphonicApp::for_test();
     app.add_empty_instrument_track();
-    app.dialogs.quit_dialog_open = true;
+    app.ask_leave(AfterSave::Quit);
     let screen = Screen::new();
     screen.settle(&mut quit_frame(&mut app));
     screen.click(OUTSIDE, &mut quit_frame(&mut app));
-    assert!(app.dialogs.quit_dialog_open, "a click beside it closed it");
+    assert!(
+        app.dialogs.question.is_some(),
+        "a click beside it closed it"
+    );
     screen.click_text("Cancel", &mut quit_frame(&mut app));
-    assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
+    assert!(app.dialogs.question.is_none() && !app.save.quit_allowed);
 }
 
 fn ask_frame(app: &mut SlimphonicApp, ctx: &egui::Context, key: Option<egui::Key>) {
@@ -136,7 +140,7 @@ fn ask_frame(app: &mut SlimphonicApp, ctx: &egui::Context, key: Option<egui::Key
     }
     let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
         let ctx = &ui.ctx().clone();
-        app.draw_new_project_question(ctx)
+        app.draw_question(ctx)
     });
 }
 
@@ -184,7 +188,7 @@ fn new_on_a_fresh_app_resets_at_once() {
     app.mark_saved();
     app.file_new();
     assert!(app.tracks.is_empty() && app.save.home.is_unsaved());
-    assert!(app.undo.undo_stack.is_empty() && !app.dialogs.new_project_dialog_open);
+    assert!(app.undo.undo_stack.is_empty() && app.dialogs.question.is_none());
     assert!(!app.has_unsaved_work());
     assert_eq!(app.status.text(), Some("New project."));
 }
@@ -195,10 +199,10 @@ fn new_with_unsaved_work_asks_and_cancel_keeps_everything() {
     let ctx = egui::Context::default();
     app.add_empty_instrument_track();
     app.file_new();
-    assert!(app.dialogs.new_project_dialog_open && app.tracks.len() == 1);
+    assert!(app.dialogs.asking_to_leave().is_some() && app.tracks.len() == 1);
     ask_frame(&mut app, &ctx, None);
     ask_frame(&mut app, &ctx, Some(egui::Key::Escape));
-    assert!(!app.dialogs.new_project_dialog_open);
+    assert!(app.dialogs.question.is_none());
     assert_eq!(app.tracks.len(), 1);
     assert!(app.has_unsaved_work());
 }
@@ -209,7 +213,7 @@ fn new_after_close_resets_and_the_title_is_untitled() {
     app.add_empty_instrument_track();
     app.project_name = "Song".to_string();
     app.file_new();
-    app.answer_new_project_question(1);
+    app.answer_leave(&Default::default(), AfterSave::NewProject, 1);
     assert!(app.tracks.is_empty() && !app.has_unsaved_work());
     assert_eq!(app.project_name, "Untitled Project");
     assert!(app.save.home.is_unsaved());
@@ -221,7 +225,7 @@ fn new_with_save_on_a_never_saved_project_opens_save_as_then_starts_it() {
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.file_new();
-        app.answer_new_project_question(0);
+        app.answer_leave(&Default::default(), AfterSave::NewProject, 0);
         assert!(app.folder_picker.is_some() && app.save.after_save_as.is_some());
         assert_eq!(app.tracks.len(), 1);
     });
@@ -263,7 +267,7 @@ fn a_saved_project_with_changes_saves_and_quits_unasked() {
         let before = manual(&app);
         let ctx = egui::Context::default();
         assert!(cancels_close(&frame(&mut app, &ctx, true)));
-        assert!(!app.dialogs.quit_dialog_open);
+        assert!(app.dialogs.question.is_none());
         app.run_busy_jobs(&ctx);
         assert!(app.save.quit_allowed && !app.has_unsaved_work());
         let mut reopened = SlimphonicApp::for_test();
@@ -291,8 +295,8 @@ fn closing_asks_while_a_save_left_a_piece_unwritten_also_after_an_autosave_and_a
         for _ in 0..2 {
             assert!(cancels_close(&frame(&mut app, &ctx, true)));
             app.run_busy_jobs(&ctx);
-            assert!(app.dialogs.diverged_leave.is_some() && !app.save.quit_allowed);
-            let mut draw = |ui: &mut egui::Ui| app.draw_diverged_leave_question(ui.ctx());
+            assert!(app.dialogs.question.is_some() && !app.save.quit_allowed);
+            let mut draw = |ui: &mut egui::Ui| app.draw_question(ui.ctx());
             screen.settle(&mut draw);
             screen.click_text("Cancel", &mut draw);
             assert!(!app.save.quit_allowed);
@@ -312,7 +316,7 @@ fn a_read_only_saved_project_leaves_unasked_and_writes_nothing() {
         let ctx = egui::Context::default();
         let _ = frame(&mut app, &ctx, true);
         app.run_busy_jobs(&ctx);
-        assert!(app.save.quit_allowed && !app.dialogs.quit_dialog_open);
+        assert!(app.save.quit_allowed && app.dialogs.question.is_none());
         assert_eq!(test_tmp::snapshot(&dir.0), before);
     });
 }
@@ -342,19 +346,20 @@ fn an_unsaved_project_asks_quit_save_as_or_cancel() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
-        let (message, _) = app.leave_question("quit");
-        assert_eq!(message, "There are still unsaved changes.");
+        app.ask_leave(AfterSave::Quit);
+        let message = app.dialogs.question.take().map(|q| q.message);
+        assert_eq!(message.as_deref(), Some("There are still unsaved changes."));
         let home = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&home).expect("home");
         let ctx = egui::Context::default();
-        app.answer_quit_question(&ctx, 1);
+        app.answer_leave(&ctx, AfterSave::Quit, 1);
         assert!(
             app.save.quit_allowed && !home.exists(),
             "Quit drops the folder"
         );
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
-        app.answer_quit_question(&ctx, 0);
+        app.answer_leave(&ctx, AfterSave::Quit, 0);
         assert!(app.folder_picker.is_some() && !app.save.quit_allowed);
     });
 }
@@ -367,7 +372,7 @@ fn new_on_an_unsaved_project_with_close_drops_the_folder() {
         let home = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&home).expect("home");
         app.file_new();
-        app.answer_new_project_question(1);
+        app.answer_leave(&Default::default(), AfterSave::NewProject, 1);
         assert!(app.tracks.is_empty() && !home.exists());
     });
 }
@@ -385,7 +390,7 @@ fn open_with_unsaved_work_saves_a_saved_song_and_asks_for_the_rest() {
         let current = folder("open-current");
         let mut saved = saved_app_with_a_change(&current.0);
         saved.request_open_project(dir.0.clone());
-        assert!(saved.dialogs.open_question.is_none());
+        assert!(saved.dialogs.question.is_none());
         saved.run_busy_jobs(&ctx);
         assert_eq!(saved.tracks.len(), 2);
         let mut reopened = SlimphonicApp::for_test();
@@ -396,7 +401,7 @@ fn open_with_unsaved_work_saves_a_saved_song_and_asks_for_the_rest() {
         let home = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&home).expect("home");
         app.request_open_project(dir.0.clone());
-        assert!(app.dialogs.open_question.is_some() && app.tracks.len() == 1);
+        assert!(app.dialogs.asking_to_leave().is_some() && app.tracks.len() == 1);
         // Cancel keeps the project and its folder.
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::Key {
@@ -408,16 +413,17 @@ fn open_with_unsaved_work_saves_a_saved_song_and_asks_for_the_rest() {
         });
         let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
-            app.draw_open_question(ctx)
+            app.draw_question(ctx)
         });
         let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
             let ctx = &ui.ctx().clone();
-            app.draw_open_question(ctx)
+            app.draw_question(ctx)
         });
-        assert!(app.dialogs.open_question.is_none() && app.tracks.len() == 1);
+        assert!(app.dialogs.question.is_none() && app.tracks.len() == 1);
         assert!(home.exists());
-        // Continue without saving drops the unsaved folder and opens.
-        app.answer_open_question(0, dir.0.clone());
+        // Continue without saving, its first button, drops the unsaved folder and opens.
+        app.request_open_project(dir.0.clone());
+        app.answer(0);
         app.run_busy_jobs(&ctx);
         assert_eq!(app.tracks.len(), 2);
         assert!(!home.exists());
@@ -435,7 +441,8 @@ fn a_failed_open_after_continue_without_saving_keeps_the_never_saved_songs_takes
             std::fs::create_dir_all(file.parent().unwrap()).expect("folder");
             std::fs::write(file, b"take").expect("take");
         }
-        app.answer_open_question(0, "no such project".into());
+        let then = AfterSave::Open("no such project".into());
+        app.answer_leave(&Default::default(), then, 1);
         app.run_busy_jobs(&egui::Context::default());
         assert!(files.iter().all(|f| f.is_file()));
         app.discard_unsaved_home();
@@ -472,38 +479,27 @@ fn a_saved_project_without_changes_quits_unasked() {
 fn every_leave_question_lists_save_first_and_cancel_last() {
     use crate::app_state::ProjectHome;
     crate::settings::with_temp_config_home(|| {
-        let app = SlimphonicApp::for_test();
-        for (home, verb, expected) in [
-            (
-                ProjectHome::Package {
-                    package: "/x.slimphonic".into(),
-                    working: "/y".into(),
-                },
-                "quit",
-                &["Save and Quit", "Quit without saving", "Cancel"][..],
-            ),
-            (
-                ProjectHome::Package {
-                    package: "/x.slimphonic".into(),
-                    working: "/y".into(),
-                },
-                "close",
-                &["Save and continue", "Continue without saving", "Cancel"],
-            ),
-            (
-                app.save.home.clone(),
-                "quit",
-                &["Save and Quit", "Quit without saving", "Cancel"],
-            ),
-            (
-                app.save.home.clone(),
-                "close",
-                &["Save and continue", "Continue without saving", "Cancel"],
-            ),
+        let package = ProjectHome::Package {
+            package: "/x.slimphonic".into(),
+            working: "/y".into(),
+        };
+        let unsaved = SlimphonicApp::for_test().save.home.clone();
+        let quit = &["Save and Quit", "Quit without saving", "Cancel"][..];
+        let go = &["Save and continue", "Continue without saving", "Cancel"][..];
+        for (home, then, expected) in [
+            (package.clone(), AfterSave::Quit, quit),
+            (package.clone(), AfterSave::NewProject, go),
+            (package, AfterSave::Open("/o".into()), go),
+            (unsaved.clone(), AfterSave::Quit, quit),
+            (unsaved.clone(), AfterSave::NewProject, go),
+            // Open does not offer Save As: Cancel keeps the project.
+            (unsaved, AfterSave::Open("/o".into()), &go[1..]),
         ] {
             let mut app = SlimphonicApp::for_test();
             app.save.home = home;
-            assert_eq!(app.leave_question(verb).1, expected, "{verb}");
+            app.ask_leave(then);
+            let buttons = app.dialogs.question.map(|q| q.buttons);
+            assert_eq!(buttons.as_deref(), Some(expected));
         }
     });
 }
