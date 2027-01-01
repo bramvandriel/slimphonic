@@ -241,8 +241,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   which one a given plugin actually depends on before assuming. Only the
   Compressor uses its RMS detector, which is bias-corrected from a reset
   or a silence (it reads the true level from 1 ms on, the old reading bit
-  for bit once settled); `DynamicsProcessor::set_fast_start` (off by
-  default) attacks faster for the first moments of signal. All three share
+  for bit once settled), and on that start it attacks faster for the first
+  moments of signal (`fast_start_attack` in the plugin). All three share
   `GainComputer`'s centred knee (`W/2` either side of the threshold, so
   past the knee the curve is the hard-knee line whatever the width); also
   only the Compressor's: `amount_to_ratio` (its Amount as a ratio, shared

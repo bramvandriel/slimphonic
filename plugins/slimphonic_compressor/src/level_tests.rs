@@ -86,7 +86,7 @@ fn knee_sets_the_curves_knee_and_the_channels_stay_linked() {
     let (_, mut state) = direct(&[]);
     let mut last = (0.0, 0.0);
     for (&l, &r) in left.iter().zip(&right) {
-        let (gl, gr) = state.detect(l, r);
+        let (gl, gr, _) = state.detect(l, r);
         last = (gl.gain_db, gr.gain_db);
     }
     assert_eq!(last.0, last.1);

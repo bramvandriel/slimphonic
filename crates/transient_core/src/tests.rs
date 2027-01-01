@@ -523,7 +523,9 @@ fn bench_shaper_vs_compressor() {
         let t = Instant::now();
         let mut acc = 0.0f32;
         for v in &x {
-            let (gl, gr) = comp.process_stereo(*v, *v);
+            let (l, r) = comp.detect_stereo_db(*v, *v);
+            let (gl, gr) =
+                comp.drive_envelope_stereo(comp.computer.gain_db(l), comp.computer.gain_db(r));
             acc += gl.gain_linear * v + gr.gain_linear * v;
         }
         best_c = best_c.min(t.elapsed().as_secs_f64());

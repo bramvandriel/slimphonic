@@ -151,9 +151,6 @@ impl GainComputer {
 #[derive(Clone, Copy, Debug)]
 pub struct EnvelopeFollower {
     attack_coeff: f32,
-    /// The attack [`Self::process_fast_start`] uses; the plain attack
-    /// until [`Self::set_fast_attack`] sets one.
-    fast_attack_coeff: f32,
     release_coeff: f32,
     state_db: f32,
 }
@@ -171,7 +168,6 @@ impl EnvelopeFollower {
     pub fn new(attack_secs: f32, release_secs: f32, sample_rate: f32) -> Self {
         let mut follower = Self {
             attack_coeff: 0.0,
-            fast_attack_coeff: 0.0,
             release_coeff: 0.0,
             state_db: 0.0,
         };
@@ -181,14 +177,7 @@ impl EnvelopeFollower {
 
     pub fn set_times(&mut self, attack_secs: f32, release_secs: f32, sample_rate: f32) {
         self.attack_coeff = time_to_coeff(attack_secs, sample_rate);
-        self.fast_attack_coeff = self.attack_coeff;
         self.release_coeff = time_to_coeff(release_secs, sample_rate);
-    }
-
-    /// The attack time [`Self::process_fast_start`] uses; set after
-    /// [`Self::set_times`], which resets it to the plain attack.
-    pub fn set_fast_attack(&mut self, attack_secs: f32, sample_rate: f32) {
-        self.fast_attack_coeff = time_to_coeff(attack_secs, sample_rate);
     }
 
     /// Back to "no gain reduction" — the envelope-follower equivalent of
@@ -200,19 +189,8 @@ impl EnvelopeFollower {
     /// Advances the smoothed gain one sample toward `target_gain_db`,
     /// returning the new smoothed value.
     pub fn process(&mut self, target_gain_db: f32) -> f32 {
-        self.step(target_gain_db, self.attack_coeff)
-    }
-
-    /// [`Self::process`] with the fast attack ([`Self::set_fast_attack`]):
-    /// the first moments of signal, when no reduction is built up yet
-    /// (see [`DynamicsProcessor::set_fast_start`]).
-    pub fn process_fast_start(&mut self, target_gain_db: f32) -> f32 {
-        self.step(target_gain_db, self.fast_attack_coeff)
-    }
-
-    fn step(&mut self, target_gain_db: f32, attack_coeff: f32) -> f32 {
         let coeff = if target_gain_db < self.state_db {
-            attack_coeff
+            self.attack_coeff
         } else {
             self.release_coeff
         };
@@ -283,15 +261,6 @@ impl ProgramDependentEnvelope {
         }
     }
 
-    /// The fast follower's fast-start attack; the slow one's is the same
-    /// factor slower.
-    pub fn set_fast_attack(&mut self, attack_secs: f32, sample_rate: f32) {
-        self.fast.set_fast_attack(attack_secs, sample_rate);
-        if let Some(slow) = &mut self.slow {
-            slow.set_fast_attack(attack_secs * SLOW_FOLLOWER_FACTOR, sample_rate);
-        }
-    }
-
     pub fn reset(&mut self) {
         self.fast.reset();
         if let Some(slow) = &mut self.slow {
@@ -303,14 +272,6 @@ impl ProgramDependentEnvelope {
         let fast = self.fast.process(target_gain_db);
         match &mut self.slow {
             Some(slow) => fast.min(slow.process(target_gain_db)),
-            None => fast,
-        }
-    }
-
-    pub fn process_fast_start(&mut self, target_gain_db: f32) -> f32 {
-        let fast = self.fast.process_fast_start(target_gain_db);
-        match &mut self.slow {
-            Some(slow) => fast.min(slow.process_fast_start(target_gain_db)),
             None => fast,
         }
     }
@@ -564,17 +525,9 @@ pub struct DynamicsProcessor {
     envelope_r: ProgramDependentEnvelope,
     pub sidechain_filter_l: SidechainFilter,
     pub sidechain_filter_r: SidechainFilter,
-    /// See [`Self::set_fast_start`]; `0` = off.
-    fast_start_samples: u32,
-    fast_start_divisor: f32,
-    /// The attack last set, which the fast attack divides.
-    attack_secs: f32,
-    /// The louder channel's linked level (dB) from the last
-    /// [`Self::process_stereo`], for a level meter.
-    linked_level_db: f32,
 }
 
-/// One channel's result from [`DynamicsProcessor::process_stereo`]: the
+/// One channel's result from [`DynamicsProcessor::drive_envelope_stereo`]: the
 /// smoothed reduction in dB (`<= 0`) and as a linear
 /// multiplier, so no call site converts it again.
 #[derive(Clone, Copy, Debug)]
@@ -594,29 +547,7 @@ impl DynamicsProcessor {
             envelope_r: ProgramDependentEnvelope::new(0.01, 0.1, sample_rate),
             sidechain_filter_l: SidechainFilter::new(),
             sidechain_filter_r: SidechainFilter::new(),
-            fast_start_samples: 0,
-            fast_start_divisor: 1.0,
-            attack_secs: 0.01,
-            linked_level_db: level_db(0.0),
         }
-    }
-
-    /// For the first `secs` of signal after a reset or a silence (the RMS
-    /// detector's [`LevelDetector::signal_samples`], the longer-running
-    /// channel's), [`Self::process_stereo`] attacks `attack_divisor` times
-    /// as fast: no reduction has built up yet, so a normal attack lets the
-    /// first moments through loud. `secs` `0.0` turns it off (the
-    /// default); a Peak detector never has it.
-    pub fn set_fast_start(&mut self, secs: f32, attack_divisor: f32, sample_rate: f32) {
-        self.fast_start_samples = (secs.max(0.0) * sample_rate).round() as u32;
-        self.fast_start_divisor = attack_divisor.max(1.0);
-        self.update_fast_attack(sample_rate);
-    }
-
-    fn update_fast_attack(&mut self, sample_rate: f32) {
-        let fast_secs = self.attack_secs / self.fast_start_divisor;
-        self.envelope_l.set_fast_attack(fast_secs, sample_rate);
-        self.envelope_r.set_fast_attack(fast_secs, sample_rate);
     }
 
     /// Turns the program-dependent release on or off
@@ -658,8 +589,6 @@ impl DynamicsProcessor {
             .set_times(attack_secs, release_secs, sample_rate);
         self.envelope_r
             .set_times(attack_secs, release_secs, sample_rate);
-        self.attack_secs = attack_secs;
-        self.update_fast_attack(sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -669,61 +598,12 @@ impl DynamicsProcessor {
         self.envelope_r.reset();
         self.sidechain_filter_l.reset();
         self.sidechain_filter_r.reset();
-        self.linked_level_db = level_db(0.0);
     }
 
-    /// The louder channel's detected, linked level in dB (what the gain
-    /// curve was read at) from the last [`Self::process_stereo`].
-    pub fn linked_level_db(&self) -> f32 {
-        self.linked_level_db
-    }
-
-    /// Processes one stereo pair of detector input and returns each
-    /// channel's smoothed reduction. Never touches the audio itself; the
-    /// caller applies `gain_linear` (and any makeup) to its own (possibly
-    /// lookahead-delayed) signal.
-    pub fn process_stereo(
-        &mut self,
-        detector_l: f32,
-        detector_r: f32,
-    ) -> (ChannelGain, ChannelGain) {
-        let filtered_l = self.sidechain_filter_l.process(detector_l);
-        let filtered_r = self.sidechain_filter_r.process(detector_r);
-        let level_l = self.detector_l.process(filtered_l);
-        let level_r = self.detector_r.process(filtered_r);
-        let (linked_l, linked_r) = link_levels(level_l, level_r, self.stereo_link);
-        let (level_l_db, level_r_db) = (level_db(linked_l), level_db(linked_r));
-        self.linked_level_db = level_l_db.max(level_r_db);
-        let target_l = self.computer.gain_db(level_l_db);
-        let target_r = self.computer.gain_db(level_r_db);
-        let signal_samples = self.signal_samples();
-        let (smoothed_l, smoothed_r) = if signal_samples < self.fast_start_samples {
-            (
-                self.envelope_l.process_fast_start(target_l),
-                self.envelope_r.process_fast_start(target_r),
-            )
-        } else {
-            (
-                self.envelope_l.process(target_l),
-                self.envelope_r.process(target_r),
-            )
-        };
-        (
-            ChannelGain {
-                gain_db: smoothed_l,
-                gain_linear: decibel::db_to_gain(smoothed_l),
-            },
-            ChannelGain {
-                gain_db: smoothed_r,
-                gain_linear: decibel::db_to_gain(smoothed_r),
-            },
-        )
-    }
-
-    /// Sidechain filtering, detection and linking without the curve lookup
-    /// and smoothing, for a caller (the Gate's hysteresis/hold state
-    /// machine) that decides its own target gain and then calls
-    /// [`Self::drive_envelope_stereo`].
+    /// Sidechain filtering, detection and linking: each channel's level in
+    /// dB, for the caller to decide a target gain from
+    /// ([`Self::computer`], or the Gate's hysteresis/hold state machine) and
+    /// pass to [`Self::drive_envelope_stereo`].
     pub fn detect_stereo_db(&mut self, detector_l: f32, detector_r: f32) -> (f32, f32) {
         let filtered_l = self.sidechain_filter_l.process(detector_l);
         let filtered_r = self.sidechain_filter_r.process(detector_r);
@@ -734,7 +614,9 @@ impl DynamicsProcessor {
     }
 
     /// Smooths caller-supplied target gains through the envelope
-    /// followers; the second half of [`Self::detect_stereo_db`].
+    /// followers; the second half of [`Self::detect_stereo_db`]. Never
+    /// touches the audio itself: the caller applies `gain_linear` (and any
+    /// makeup) to its own (possibly lookahead-delayed) signal.
     pub fn drive_envelope_stereo(
         &mut self,
         target_l_db: f32,
@@ -1140,13 +1022,19 @@ mod tests {
 
     // --- DynamicsProcessor: the composed unit ----------------------------
 
+    /// One frame through both halves, the target read off the curve.
+    fn gains(p: &mut DynamicsProcessor, l: f32, r: f32) -> (ChannelGain, ChannelGain) {
+        let (l, r) = p.detect_stereo_db(l, r);
+        p.drive_envelope_stereo(p.computer.gain_db(l), p.computer.gain_db(r))
+    }
+
     #[test]
     fn dynamics_processor_compresses_a_loud_stereo_signal() {
         let sample_rate = 48_000.0;
         let mut p = DynamicsProcessor::new(GainMode::Compress, sample_rate);
         p.computer = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
         p.set_envelope_times(0.0, 0.0, sample_rate); // instant, so one call already reflects the target
-        let (gl, gr) = p.process_stereo(1.0, 1.0); // 0dBFS on both channels
+        let (gl, gr) = gains(&mut p, 1.0, 1.0); // 0dBFS on both channels
         assert!(
             gl.gain_db < -1.0,
             "expected real gain reduction at 0dBFS into a -20dB threshold, got {}",
@@ -1165,20 +1053,9 @@ mod tests {
         let mut p = DynamicsProcessor::new(GainMode::Compress, sample_rate);
         p.computer = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
         p.set_envelope_times(0.0, 0.0, sample_rate);
-        let (gl, gr) = p.process_stereo(0.001, 0.001); // well under -20dB
+        let (gl, gr) = gains(&mut p, 0.001, 0.001); // well under -20dB
         assert!(gl.gain_db.abs() < 1e-3, "got {}", gl.gain_db);
         assert!(gr.gain_db.abs() < 1e-3, "got {}", gr.gain_db);
-    }
-
-    #[test]
-    fn dynamics_processor_reports_the_louder_linked_level_it_read_the_curve_at() {
-        let sample_rate = 48_000.0;
-        let mut p = DynamicsProcessor::new(GainMode::Compress, sample_rate);
-        p.stereo_link = 0.0;
-        p.process_stereo(0.1, 0.5);
-        assert!((p.linked_level_db() - level_db(0.5)).abs() < 1e-3);
-        p.reset();
-        assert_eq!(p.linked_level_db(), level_db(0.0));
     }
 
     // --- The RMS detector's bias-corrected start ------------------------
@@ -1284,78 +1161,6 @@ mod tests {
         assert_eq!(d.signal_samples(), 0);
         let peak = LevelDetector::new(DetectorMode::Peak, SR);
         assert_eq!(peak.signal_samples(), u32::MAX);
-    }
-
-    // --- The fast start -------------------------------------------------
-
-    #[test]
-    fn the_fast_attack_is_the_attack_at_its_own_time() {
-        let mut fast = EnvelopeFollower::new(0.010, 0.1, SR);
-        fast.set_fast_attack(0.0025, SR);
-        let mut quarter = EnvelopeFollower::new(0.0025, 0.1, SR);
-        for _ in 0..100 {
-            assert_eq!(fast.process_fast_start(-12.0), quarter.process(-12.0));
-        }
-        // Release is untouched.
-        assert_eq!(fast.process_fast_start(0.0), quarter.process(0.0));
-    }
-
-    fn compressor(fast_start_secs: f32) -> DynamicsProcessor {
-        let mut p = DynamicsProcessor::new(GainMode::Compress, SR);
-        p.computer = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
-        p.set_detector_mode(DetectorMode::Rms { window_ms: 5.0 }, SR);
-        p.set_envelope_times(0.010, 0.150, SR);
-        p.set_fast_start(fast_start_secs, 4.0, SR);
-        p
-    }
-
-    /// Off (the default) changes nothing; on, it attacks faster only for
-    /// its window, then runs exactly like the plain envelope would from
-    /// the state it reached.
-    #[test]
-    fn the_fast_start_runs_for_its_window_only() {
-        let (mut plain, mut off, mut on) = (compressor(0.0), compressor(0.0), compressor(0.015));
-        off.set_fast_start(0.0, 4.0, SR);
-        let window = (0.015 * SR) as usize;
-        for i in 0..4800 {
-            let (a, _) = plain.process_stereo(0.8, 0.8);
-            let (b, _) = off.process_stereo(0.8, 0.8);
-            let (c, _) = on.process_stereo(0.8, 0.8);
-            assert_eq!(a.gain_db, b.gain_db);
-            if i < window {
-                assert!(c.gain_db <= a.gain_db, "at {i}");
-            }
-        }
-        let mut manual = compressor(0.0);
-        let mut fresh = compressor(0.015);
-        for _ in 0..window {
-            fresh.process_stereo(0.8, 0.8);
-            manual.detector_l.process(0.8);
-            manual.detector_r.process(0.8);
-        }
-        manual.envelope_l = fresh.envelope_l;
-        manual.envelope_r = fresh.envelope_r;
-        for _ in 0..480 {
-            let (a, _) = fresh.process_stereo(0.8, 0.8);
-            let (b, _) = manual.process_stereo(0.8, 0.8);
-            assert_eq!(a.gain_db, b.gain_db);
-        }
-    }
-
-    #[test]
-    fn a_reset_starts_the_fast_start_again() {
-        let mut p = compressor(0.015);
-        for _ in 0..4800 {
-            p.process_stereo(0.8, 0.8);
-        }
-        p.reset();
-        let mut fresh = compressor(0.015);
-        for _ in 0..1000 {
-            assert_eq!(
-                p.process_stereo(0.8, 0.8).0.gain_db,
-                fresh.process_stereo(0.8, 0.8).0.gain_db
-            );
-        }
     }
 
     /// A new frequency for an engaged high-pass changes its coefficients

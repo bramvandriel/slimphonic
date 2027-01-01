@@ -1,6 +1,5 @@
 //! The bundled Compressor, a CLAP effect built directly on
-//! `dynamics_core::DynamicsProcessor::process_stereo`: detect, curve,
-//! smooth, calculated makeup, mix, output gain. Implements `clap.state`,
+//! `dynamics_core::DynamicsProcessor`: detect, curve, smooth, calculated makeup, mix, output gain. Implements `clap.state`,
 //! `clap.latency`, `com.slimphonic.dynamics.meter` and
 //! `clap.mini-curve-display/3` (its transfer curve, `mini_curve.rs`). The
 //! external-sidechain port is declared and handled honestly.
@@ -27,8 +26,7 @@
 //! signal after a reset or at least `FAST_START_QUIET_SECS` of quiet at the detector
 //! (sleep time counts; shorter gaps between a loop's hits keep the set Attack; with the
 //! external Sidechain the gain is left as it is) the detector reads the input that
-//! full 10 ms ahead and the attack runs fast (`fast_start_for`, set
-//! through `DynamicsProcessor::set_fast_start`): with the RMS detector's
+//! full 10 ms ahead and the attack runs fast (`fast_start_attack`): with the RMS detector's
 //! bias-corrected start, the reduction is in place when the first
 //! transient reaches the output instead of building up over it. Then the
 //! detector's own delay grows, one sample every `DETECTOR_DELAY_STEP`
@@ -122,7 +120,7 @@ const FAST_START_QUIET_SECS: f32 = 1.0;
 /// The slowest attack the fast start runs at.
 const FAST_START_MAX_ATTACK_SECS: f32 = 0.003;
 
-/// The fast start for `attack_secs`, as (seconds, attack divisor): for
+/// The fast start's attack for the set `attack_secs`: for
 /// the first `FAST_START_SECS` the attack is at most
 /// `FAST_START_MAX_ATTACK_SECS` (a faster knob is left alone). The
 /// gentlest law that keeps a 0 dBFS 1 kHz sine and the drum loops at most
@@ -130,11 +128,8 @@ const FAST_START_MAX_ATTACK_SECS: f32 = 0.003;
 /// Attack range at Amount 50 and 100 %.
 /// The makeup is constant, so nothing softens the start: the reduction must
 /// already be in place, which takes this harder law.
-fn fast_start_for(attack_secs: f32) -> (f32, f32) {
-    (
-        FAST_START_SECS,
-        (attack_secs / FAST_START_MAX_ATTACK_SECS).max(1.0),
-    )
+fn fast_start_attack(attack_secs: f32) -> f32 {
+    attack_secs / (attack_secs / FAST_START_MAX_ATTACK_SECS).max(1.0)
 }
 
 /// The one tunable of the makeup: the input level (dBFS, RMS) at which
@@ -311,8 +306,8 @@ struct AudioState {
     /// Counts samples between the detector delay's steps.
     detector_step_phase: u32,
     fast_start_samples: u32,
-    /// The fast start's (seconds, attack divisor) for the set Attack, used while armed.
-    fast_start: (f32, f32),
+    /// The set Attack and Release, in seconds.
+    times: (f32, f32),
     /// Armed by a reset or `FAST_START_QUIET_SECS` of quiet, disarmed once the
     /// fast start has run.
     fast_start_armed: bool,
@@ -362,8 +357,8 @@ impl AudioState {
             detector_delay: 0,
             settled_detector_delay: audio_delay.saturating_sub(settled_lookahead),
             detector_step_phase: 0,
-            fast_start_samples: 0,
-            fast_start: (0.0, 1.0),
+            fast_start_samples: (FAST_START_SECS * sample_rate).round() as u32,
+            times: (0.01, 0.1),
             fast_start_armed: true,
             quiet_samples: 0,
             sidechain: false,
@@ -411,13 +406,8 @@ impl AudioState {
         let mix = param(PARAM_MIX) / 100.0;
         self.mix.follow(mix);
 
-        let attack_secs = param(PARAM_ATTACK) / 1000.0;
-        self.processor
-            .set_envelope_times(attack_secs, param(PARAM_RELEASE) / 1000.0, sr);
-        let (fast_secs, divisor) = fast_start_for(attack_secs);
-        self.fast_start = (fast_secs, divisor);
+        self.times = (param(PARAM_ATTACK) / 1000.0, param(PARAM_RELEASE) / 1000.0);
         self.set_fast_start_armed(self.fast_start_armed);
-        self.fast_start_samples = (fast_secs.max(0.0) * sr).round() as u32;
 
         // Whichever signal drives the detector, main or sidechain.
         let high_pass = is_on(param(PARAM_IGNORE_BASS) as f64).then(|| param(PARAM_BASS_FREQ));
@@ -439,9 +429,14 @@ impl AudioState {
     /// The processor attacks fast out of silence only while armed.
     fn set_fast_start_armed(&mut self, armed: bool) {
         self.fast_start_armed = armed;
-        let (secs, divisor) = if armed { self.fast_start } else { (0.0, 1.0) };
+        let (attack, release) = self.times;
+        let attack = if armed {
+            fast_start_attack(attack)
+        } else {
+            attack
+        };
         self.processor
-            .set_fast_start(secs, divisor, self.sample_rate);
+            .set_envelope_times(attack, release, self.sample_rate);
     }
 
     fn set_detector_delay(&mut self, samples: u32) {
@@ -466,8 +461,8 @@ impl AudioState {
     /// detector's lookahead moved on. A silence (the detector starting
     /// over) restarts the lookahead and, without the external Sidechain, the gain, but only
     /// while the fast start is armed: after a reset or a second of quiet, never between a
-    /// loop's hits.
-    fn detect(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain) {
+    /// loop's hits. The third value is the louder channel's level in dB, for the meter.
+    fn detect(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain, f32) {
         if !self.fast_start_armed
             && self.quiet_samples >= (FAST_START_QUIET_SECS * self.sample_rate) as u64
         {
@@ -481,31 +476,35 @@ impl AudioState {
         };
         let in_l = self.detector_l.process(detector_l);
         let in_r = self.detector_r.process(detector_r);
-        let (gain_l, gain_r) = self.processor.process_stereo(in_l, in_r);
+        let (level_l, level_r) = self.processor.detect_stereo_db(in_l, in_r);
         let signal_samples = self.processor.signal_samples();
+        let settled = signal_samples > 1 && signal_samples >= self.fast_start_samples;
+        // Before this frame's smoothing, which already runs at the set Attack.
+        if settled && self.fast_start_armed {
+            self.set_fast_start_armed(false);
+        }
+        let (gain_l, gain_r) = self.processor.drive_envelope_stereo(
+            self.processor.computer.gain_db(level_l),
+            self.processor.computer.gain_db(level_r),
+        );
         if signal_samples <= 1 {
             if self.fast_start_armed {
                 self.restart_gain();
             }
-        } else if signal_samples >= self.fast_start_samples {
-            if self.fast_start_armed {
-                self.set_fast_start_armed(false);
-            }
-            if self.detector_delay < self.settled_detector_delay {
-                self.detector_step_phase += 1;
-                if self.detector_step_phase >= DETECTOR_DELAY_STEP {
-                    self.detector_step_phase = 0;
-                    self.set_detector_delay(self.detector_delay + 1);
-                }
+        } else if settled && self.detector_delay < self.settled_detector_delay {
+            self.detector_step_phase += 1;
+            if self.detector_step_phase >= DETECTOR_DELAY_STEP {
+                self.detector_step_phase = 0;
+                self.set_detector_delay(self.detector_delay + 1);
             }
         }
-        (gain_l, gain_r)
+        (gain_l, gain_r, level_l.max(level_r))
     }
 
     /// One frame of audio: `main` in (delayed for the output), `detector`
     /// (the main input or the sidechain) into the detector.
     fn frame(&mut self, main: (f32, f32), detector: (f32, f32)) -> Frame {
-        let (gain_l, gain_r) = self.detect(detector.0, detector.1);
+        let (gain_l, gain_r, input_level_db) = self.detect(detector.0, detector.1);
         // Dry and wet both delayed, so Mix blends them in phase.
         let dry_l = self.audio_l.process(main.0);
         let dry_r = self.audio_r.process(main.1);
@@ -523,7 +522,7 @@ impl AudioState {
             ),
             gain_reduction_db,
             makeup,
-            input_level_db: self.processor.linked_level_db(),
+            input_level_db,
         }
     }
 
