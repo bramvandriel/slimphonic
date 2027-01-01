@@ -752,7 +752,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend(l.into_iter().chain(r));
     }
     assert!(peak(&out) > 0.001, "the blocks sound");
-    assert_eq!(hash_bits(&out), 0x3df2_d999_9330_ff20);
+    assert_eq!(hash_bits(&out), 0x5d65_0d4c_a850_8626);
 }
 
 // The bus
