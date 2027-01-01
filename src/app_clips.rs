@@ -377,6 +377,33 @@ impl ClipInstanceCopy {
         }
     }
 
+    /// What an edge drag of this placement starts from: a sample clip's length is its local one,
+    /// a generated clip has a minimum and no content bounds.
+    fn drag_state(
+        &self,
+        kind: crate::clip_placement::InstanceDragKind,
+        libs: &ClipLibraries,
+    ) -> InstanceDragState {
+        let start = self.start_beat();
+        let drawn = self.drawn_length(libs);
+        let local = match self {
+            Self::Sample(_) => libs
+                .map
+                .local_len_beats(f64::from(start), f64::from(start + drawn))
+                as f32,
+            _ => drawn,
+        };
+        let placement = self.as_placed().placement();
+        let mut state = InstanceDragState::of_placement(self.id(), placement, kind, local);
+        let min = match self {
+            Self::Automation(c) => c.minimal_length(libs.automation, libs.beats_per_bar),
+            _ => None,
+        };
+        state.min_length = min.unwrap_or(0.0);
+        state.content_bounded = min.is_none();
+        state
+    }
+
     /// The copy cut at `beat`: the left part (this id) with its right edge there and the right
     /// part (a new id) with its left edge there, each by the edge trim a drag makes (so a
     /// sample clip keeps its audio under a tempo change and a generated clip its zero trim).
@@ -390,25 +417,7 @@ impl ClipInstanceCopy {
         if beat <= start || beat >= start + drawn {
             return None;
         }
-        let local = match self {
-            Self::Sample(_) => libs
-                .map
-                .local_len_beats(f64::from(start), f64::from(start + drawn))
-                as f32,
-            _ => drawn,
-        };
-        let mut state = InstanceDragState::of_placement(
-            self.id(),
-            self.as_placed().placement(),
-            InstanceDragKind::ResizeRight,
-            local,
-        );
-        let min = match self {
-            Self::Automation(c) => c.minimal_length(libs.automation, libs.beats_per_bar),
-            _ => None,
-        };
-        state.min_length = min.unwrap_or(0.0);
-        state.content_bounded = min.is_none();
+        let state = self.drag_state(InstanceDragKind::ResizeRight, libs);
         let grid = crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::COMMON);
         let trim = |kind, delta| {
             let mut part = self.clone();
@@ -1085,7 +1094,7 @@ impl SlimphonicApp {
         };
         let owner = LaneOwner::Track(track_idx);
         let map = self.played_map();
-        let lo = {
+        {
             let lane = &self.tracks[track_idx].sample_instances;
             let span_of = |i: &crate::SampleClipInstance| {
                 let start = i.placement.start_beat;
@@ -1104,8 +1113,7 @@ impl SlimphonicApp {
                     .warn(crate::texts::text("tracks.consolidate_select_all").to_string());
                 return None;
             }
-            lo
-        };
+        }
         if let Some(note) = self.finish_pending_clip_renders() {
             self.status.warn(note);
             return None;
@@ -1126,7 +1134,8 @@ impl SlimphonicApp {
             .find(|c| c.id == first.sample_id)?
             .name
             .clone();
-        let samples = self.render_group(&chosen, &map, (rate, generation))?;
+        // Placed where the file starts: a silent clip is not in it.
+        let (lo, samples) = self.render_group(&chosen, &map, (rate, generation))?;
         let stem = format!("{name} consolidated");
         let file = match store_consolidated_file(&dir, &stem, &samples, rate) {
             Ok(file) => file,
@@ -1152,14 +1161,15 @@ impl SlimphonicApp {
         Some(placed)
     }
 
-    /// `chosen` (in lane order) mixed by the engine's clip player over their span: interleaved
-    /// stereo at `rate`. `None` while a clip has no full render.
+    /// `chosen` (in lane order) mixed by the engine's clip player over the clips it plays: the
+    /// beat they start at and interleaved stereo at `rate`. `None` while a clip has no full
+    /// render, or when none plays.
     pub(crate) fn render_group(
         &self,
         chosen: &[crate::SampleClipInstance],
         map: &crate::tempo_map::TempoMap,
         (rate, generation): (u32, u64),
-    ) -> Option<Vec<f32>> {
+    ) -> Option<(f32, Vec<f32>)> {
         let declick = self.declick_clip_edges;
         let schedule = self.clip_audio.schedule_for(
             chosen,
@@ -1167,20 +1177,22 @@ impl SlimphonicApp {
             map,
             (rate, generation, declick),
         )?;
-        let from = schedule.clips.iter().map(|c| c.clip.start_frame).min()?;
+        let first = schedule.clips.iter().min_by_key(|c| c.clip.start_frame)?;
+        let (from, beat) = (first.clip.start_frame, first.clip.anchor_beat as f32);
         let to = schedule
             .clips
             .iter()
             .map(|c| c.clip.start_frame + c.clip.len_frames)
             .max()?;
-        Some(crate::audio::render_clips(
+        let samples = crate::audio::render_clips(
             &schedule,
             map,
             rate,
             from,
             (to - from) as usize,
             crate::audio::Start::Steady,
-        ))
+        );
+        Some((beat, samples))
     }
 
     /// Replaces `ids`, MIDI placements on track `track_idx`, by one placement of a new plain
@@ -1597,7 +1609,8 @@ impl SlimphonicApp {
             .iter()
             .any(|(owner, sel, _)| is_trimmed(owner, sel))
         {
-            for (owner, sel, placement) in &selected {
+            let libs = self.clip_libraries();
+            for (owner, sel, _) in &selected {
                 let held =
                     (self.owner_piece(owner)).is_some_and(|p| self.edit_refusal(p).is_some());
                 let kept =
@@ -1605,19 +1618,10 @@ impl SlimphonicApp {
                 if is_trimmed(owner, sel) || kept {
                     continue;
                 }
-                let Some((_, length)) = self.member_span(owner, sel.kind, sel.instance_id) else {
+                let Some(copy) = self.instance_copy(owner, sel.kind, sel.instance_id) else {
                     continue;
                 };
-                members.push((
-                    *owner,
-                    sel.kind,
-                    InstanceDragState::of_placement(
-                        sel.instance_id,
-                        placement,
-                        trim.state.kind,
-                        length,
-                    ),
-                ));
+                members.push((*owner, sel.kind, copy.drag_state(trim.state.kind, &libs)));
             }
         }
         ClipTrimPlan { members }

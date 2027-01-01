@@ -64,6 +64,7 @@ impl Rig {
         let lane = &self.app.tracks[self.track].sample_instances;
         self.app
             .render_group(lane, &self.app.played_map(), (RATE, generation))
+            .map(|(_, samples)| samples)
     }
 
     /// The file the join made: the newest library entry's.
@@ -119,6 +120,20 @@ fn the_lane_gets_one_plain_clip_at_the_topmost_ones_place_and_one_undo_restores_
 
     rig.app.undo();
     assert_eq!(rig.ids(), before);
+}
+
+#[test]
+fn a_silent_clip_first_in_the_span_does_not_pull_the_audio_earlier() {
+    let mut rig = Rig::new(&[0.0, 8.0]);
+    rig.app.tracks[rig.track].sample_instances[0].plays = false;
+    rig.select(&[0, 1]);
+    assert!(rig.app.consolidate_selected_clips());
+    let lane = &rig.app.tracks[rig.track].sample_instances;
+    assert_eq!((lane.len(), lane[0].placement.start_beat), (1, 8.0));
+    assert_eq!(
+        samples_of(&rig.consolidated_file()).len(),
+        2 * 2 * RATE as usize
+    );
 }
 
 #[test]

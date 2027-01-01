@@ -468,3 +468,81 @@ fn the_song_ends_where_a_cut_generated_clip_ends_for_the_loop_and_the_export() {
         "an 11-beat song loops at three bars"
     );
 }
+
+#[test]
+fn a_clip_trimmed_along_keeps_its_drag_rules_over_a_tempo_change_and_when_generated() {
+    use crate::clip_placement::InstanceDragKind::{ResizeLeft, ResizeRight};
+    let mut app = SlimphonicApp::for_test();
+    // Twice the project's tempo from beat 1: the sample clip crosses it.
+    app.tempo_row.shown = true;
+    let tempo = app.push_library_automation_clip(Vec::new(), 4.0);
+    let clip = app.automation_library.iter_mut().find(|c| c.id == tempo);
+    let clip = clip.unwrap();
+    clip.domain = crate::automation::ClipDomain::Tempo;
+    clip.mode = crate::automation::ClipMode::Absolute;
+    for point in &mut clip.points {
+        point.value = crate::automation::tempo::percent_of_bpm(240.0);
+    }
+    assert!(app.place_automation_instance(&LaneOwner::TempoRow, tempo, 1.0));
+    let (midi, _) = midi_clip(&mut app);
+    app.tracks[midi].midi_instances[0].placement.start_beat = 0.0;
+    app.tracks[midi].midi_instances[0].placement.length = pinned(16.0);
+    let samples = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("trim_followers", 44100, 176_400);
+    app.create_sample_instance(samples, &path, 0.0);
+    let _ = std::fs::remove_file(&path);
+    let lfo = app.add_automation_track();
+    let faded = LfoGenerator {
+        fade_in_beats: 4.0,
+        fade_out_beats: 4.0,
+        ..LfoGenerator::default()
+    };
+    let clip = app.create_generated_automation_clip(faded);
+    app.create_automation_instance(lfo, clip, 0.0);
+
+    let end_of = |app: &SlimphonicApp, track: usize, kind: ClipKind| {
+        let id = app.tracks[track].clip_ids(kind)[0];
+        let (start, len) = app
+            .clip_libraries()
+            .span(&app.tracks[track], kind, id)
+            .unwrap();
+        (start, start + len)
+    };
+    let trim = |app: &mut SlimphonicApp, follower: usize, kind, edge, delta_beats| {
+        let pressed = &app.tracks[midi].midi_instances[0];
+        let state = InstanceDragState::of_placement(pressed.id, &pressed.placement, edge, 16.0);
+        app.clip_selection.replace(vec![
+            selected(app, midi, ClipKind::Midi, state.instance_id),
+            selected(app, follower, kind, app.tracks[follower].clip_ids(kind)[0]),
+        ]);
+        let grid = app.snap_grid();
+        let snap = false;
+        for pointer in [
+            None,
+            Some(TrimPointer {
+                delta_beats,
+                grid,
+                snap,
+            }),
+        ] {
+            app.trim_clips(ClipTrim {
+                owner: LaneOwner::Track(midi),
+                kind: ClipKind::Midi,
+                state,
+                pointer,
+            });
+        }
+    };
+
+    let (_, before) = end_of(&app, samples, ClipKind::Sample);
+    trim(&mut app, samples, ClipKind::Sample, ResizeRight, -1.0);
+    let (_, after) = end_of(&app, samples, ClipKind::Sample);
+    assert!((after - (before - 1.0)).abs() < 1e-3, "{before} -> {after}");
+
+    trim(&mut app, lfo, ClipKind::Automation, ResizeLeft, 12.0);
+    assert_eq!(end_of(&app, lfo, ClipKind::Automation), (8.0, 16.0));
+    assert_eq!(
+        app.tracks[lfo].automation_instances[0].placement.trim_start,
+        0.0
+    );
+}
