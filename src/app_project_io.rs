@@ -1107,6 +1107,8 @@ impl SlimphonicApp {
         self.takes.takes_held_off.clear();
         self.takes.input_losses_seen.clear();
         self.takes.midi_held_before.clear();
+        // Another song's refusals say nothing about this one's inputs.
+        self.input_state.refused.clear();
         self.renames.track_rename = Default::default();
         self.renames.track_rename_group.clear();
         self.renames.midi_rename = Default::default();

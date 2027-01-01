@@ -885,7 +885,8 @@ impl SlimphonicApp {
 
     /// Opens `pick` on a worker. A source the backend does not list (a project saved on the
     /// other audio backend) is looked for by name on this one (`match_source_across_backends`);
-    /// the binding keeps its saved id.
+    /// the binding keeps its saved id. An earlier connect still in flight for the track is
+    /// let go, so only the latest can land.
     fn spawn_connect(
         &mut self,
         track_id: u64,
@@ -895,6 +896,8 @@ impl SlimphonicApp {
     ) {
         let backend = self.input_backend();
         let backend_name = self.audio.as_ref().map(|a| a.backend_name());
+        self.pending_input_connects
+            .retain(|p| p.track_id != track_id);
         let asked = pick.clone();
         let spawned = OneShot::spawn("audio-input-connect", move || {
             let mut result = backend.open(&pick, output_rate);
@@ -3663,6 +3666,14 @@ pub(crate) mod take_tests {
         fn open(&self, _: &InputPick, _: u32) -> Result<Arc<dyn InputCapture>, String> {
             Err("not under test".to_string())
         }
+    }
+
+    #[test]
+    fn another_song_forgets_which_inputs_refused() {
+        let mut app = SlimphonicApp::for_test();
+        app.input_state.refused.insert(7);
+        app.reset_to_blank_project();
+        assert!(app.input_state.refused.is_empty());
     }
 
     #[test]

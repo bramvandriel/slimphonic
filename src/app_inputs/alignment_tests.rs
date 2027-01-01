@@ -2691,24 +2691,23 @@ fn a_connect_overtaken_by_another_pick_or_a_disconnect_does_not_land() {
     let (a, b) = (rig.devices[0].id, rig.devices[1].id);
     for disconnect in [false, true] {
         let idx = rig.app.add_track(crate::InstrumentKind::Recording);
-        for device in [a, b] {
+        // Back to the first pick: it is not connected twice.
+        for device in [a, b, a] {
             let source = rig.inputs.source(device);
             rig.app
                 .connect_track_input(idx, &source, "In", InputChannels::Mono(0));
         }
+        assert_eq!(rig.app.pending_input_connects.len(), 1);
         if disconnect {
             rig.app.disconnect_track_input(idx);
         }
-        // The first pick lands last.
-        rig.app.pending_input_connects.reverse();
-        std::thread::sleep(std::time::Duration::from_millis(100));
         frames_until_listing_settles(&mut rig);
         let capture = rig.app.tracks[idx].track.input_capture();
         if disconnect {
             assert!(capture.is_none(), "nothing is bound, nothing is opened");
         } else {
-            let capture = capture.expect("the second pick connected");
-            assert!(rig.inputs.kill(b));
+            let capture = capture.expect("the last pick connected");
+            assert!(rig.inputs.kill(a));
             assert!(!capture.is_alive(), "it records the device the track names");
         }
     }

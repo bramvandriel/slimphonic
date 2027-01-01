@@ -62,6 +62,8 @@ pub(crate) struct SandboxedGui {
     /// What of those losses `take_child_news` has handed over.
     late_seen: DropsSeen,
     skipped_seen: DropsSeen,
+    /// A stream rate the child has not confirmed, sent again once it answers.
+    rate_owed: Option<u32>,
     /// Why the child stopped, once `tick` has seen it; and whether that has been reported.
     failure: Option<PluginFailure>,
     failure_reported: bool,
@@ -149,6 +151,7 @@ impl SandboxedGui {
             shared,
             late_seen: DropsSeen::default(),
             skipped_seen: DropsSeen::default(),
+            rate_owed: None,
             failure: None,
             failure_reported: false,
             queue: VecDeque::new(),
@@ -491,6 +494,14 @@ impl NativeGui for SandboxedGui {
                 self.shared.readouts.mark_state_dirty();
             }
             self.tell_may_sleep();
+            // Without waiting: the child's latency at it follows in its facts.
+            if let Some(rate) = self.rate_owed {
+                if !self.host.not_responding()
+                    && self.host.tell(&Request::SampleRate(rate)).unwrap_or(true)
+                {
+                    self.rate_owed = None;
+                }
+            }
             self.destroy_if_owed();
         }
         if self.host.wire.facts().restarts != self.restarts_seen {
@@ -566,11 +577,14 @@ impl NativeGui for SandboxedGui {
     }
 
     fn follow_sample_rate(&mut self, rate: u32) -> bool {
-        // A child that does not answer counts as a refusal.
-        matches!(
-            self.host.request(&Request::SampleRate(rate), SYNC_TIMEOUT),
-            Ok(Reply::SampleRateFollowed(true))
-        )
+        // A child that does not answer counts as a refusal, and is told again by `tick`.
+        let reply = self.host.request(&Request::SampleRate(rate), SYNC_TIMEOUT);
+        let Ok(Reply::SampleRateFollowed(followed)) = reply else {
+            self.rate_owed = Some(rate);
+            return false;
+        };
+        self.rate_owed = None;
+        followed
     }
 
     fn next_dirty_param(&mut self) -> Option<usize> {

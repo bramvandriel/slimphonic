@@ -99,13 +99,7 @@ impl SlimphonicApp {
             .song_loop
             .active()
             .map(|range| (range.start(), range.end()));
-        // The turn first, then the events: a note played just after it must open on the new
-        // pass, not be closed with the old one's held notes. Read after the drain, so no
-        // drained event is newer than the playhead.
-        self.follow_playhead(range);
-        for event in events {
-            self.record_captured(event, range);
-        }
+        self.follow_playhead(range, events);
         self.follow_playhead_for_automation();
 
         let playing = self.playing;
@@ -153,22 +147,39 @@ impl SlimphonicApp {
             .retain(|(lane, ..), _| self.tracks.iter().any(|t| t.id == *lane));
     }
 
-    /// Keeps each take's stop beat on the playhead and sees a wrap at the
-    /// loop range even when no event crosses it.
-    fn follow_playhead(&mut self, range: Option<(f32, f32)>) {
-        // With no take yet too: the one a note starts this frame must not see this turn again.
-        if !self.playing {
-            self.takes.midi_last_playhead = self.playhead_beats;
+    /// Records the drained `events` around the playhead: keeps each take's stop beat on it
+    /// and sees a wrap at the loop range even when no event crosses it. At a turn the events
+    /// from before it (above the new playhead) go in first, then the takes wrap, then the
+    /// rest, so a release just before it is not lost to the wrap and a note just after it
+    /// opens on the new pass. The playhead is read after the drain: no event is newer.
+    fn follow_playhead(&mut self, range: Option<(f32, f32)>, events: Vec<CapturedEvent>) {
+        let now = self
+            .audio
+            .as_ref()
+            .filter(|_| self.playing)
+            .map(|audio| audio.playhead_beats());
+        let Some(now) = now else {
+            if !self.playing {
+                self.takes.midi_last_playhead = self.playhead_beats;
+            }
+            for event in events {
+                self.record_captured(event, range);
+            }
             return;
-        }
-        let Some(audio) = &self.audio else { return };
-        let now = audio.playhead_beats();
+        };
+        // With no take yet too: the one a note starts this frame must not see this turn again.
         let wrapped = range.filter(|&(start, end)| {
             now < self.takes.midi_last_playhead - 1.0
                 && now >= start - 0.01
                 && now < end
                 && self.takes.midi_last_playhead >= end - 2.0
         });
+        let (before, after): (Vec<_>, Vec<_>) = events
+            .into_iter()
+            .partition(|event| wrapped.is_some() && event.song_beat > f64::from(now));
+        for event in before {
+            self.record_captured(event, range);
+        }
         for take in self.takes.midi_takes.values_mut() {
             if let Some(range) = wrapped {
                 take.wrap(range);
@@ -176,6 +187,9 @@ impl SlimphonicApp {
             take.note_playhead(f64::from(now));
         }
         self.takes.midi_last_playhead = now;
+        for event in after {
+            self.record_captured(event, range);
+        }
     }
 
     /// One captured event: into its lane's running take, else (a note-on)
@@ -596,40 +610,55 @@ mod midi_record_tests {
         assert!(notes.contains(&(62, 7.5, 0.5)), "closed at 16: {notes:?}");
     }
 
-    /// The turn falls between two frames and the key goes down right after it, on the real
-    /// capture path.
+    /// The turn falls between two frames, on the real capture path: a key pressed right
+    /// after it, and one released right before it, each end at their release.
     #[test]
-    fn a_note_played_just_after_the_loop_turn_ends_at_its_release() {
+    fn a_note_around_the_loop_turn_ends_at_its_release() {
         const BLOCK: usize = 512;
-        let (mut app, driver) = crate::app_ab_tests::app_with_engine();
-        app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
-        // A track with no instrument drops its live keys uncaptured.
-        let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
-        let lane = app.tracks[idx].id;
-        app.selection = crate::Selection::single(lane);
-        app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 16.0);
-        app.recording = true;
-        app.start_engine_playing();
-        app.push_song_loop(app.audio.as_ref().unwrap());
-        app.seek_transport(15.9);
-        let frame = |app: &mut SlimphonicApp| {
-            driver.pump_blocks(1, BLOCK);
-            app.midi.set_routes(app.live_routes());
-            app.update_midi_recording();
-            app.playhead_beats = app.audio.as_ref().unwrap().playhead_beats();
-        };
-        frame(&mut app);
-        assert!(app.playhead_beats > 15.0, "still before the turn");
-        while app.audio.as_ref().unwrap().playhead_beats() > 9.0 {
-            driver.pump_blocks(1, BLOCK);
+        for released_before in [false, true] {
+            let (mut app, driver) = crate::app_ab_tests::app_with_engine();
+            app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
+            // A track with no instrument drops its live keys uncaptured.
+            let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+            let lane = app.tracks[idx].id;
+            app.selection = crate::Selection::single(lane);
+            app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 16.0);
+            app.recording = true;
+            app.start_engine_playing();
+            app.push_song_loop(app.audio.as_ref().unwrap());
+            app.seek_transport(if released_before { 15.0 } else { 15.9 });
+            let frame = |app: &mut SlimphonicApp| {
+                driver.pump_blocks(1, BLOCK);
+                app.midi.set_routes(app.live_routes());
+                app.update_midi_recording();
+                app.playhead_beats = app.audio.as_ref().unwrap().playhead_beats();
+            };
+            let playhead = |app: &SlimphonicApp| app.audio.as_ref().unwrap().playhead_beats();
+            frame(&mut app);
+            assert!(app.playhead_beats > 15.0, "still before the turn");
+            if released_before {
+                app.midi.receive_from_for_test(2, &[0x90, 60, 100]);
+                frame(&mut app);
+                while playhead(&app) < 15.5 {
+                    driver.pump_blocks(1, BLOCK);
+                }
+                app.midi.receive_from_for_test(2, &[0x80, 60, 0]);
+                driver.pump_blocks(1, BLOCK);
+            }
+            while playhead(&app) > 9.0 {
+                driver.pump_blocks(1, BLOCK);
+            }
+            if !released_before {
+                app.midi.receive_from_for_test(2, &[0x90, 60, 100]);
+                frame(&mut app);
+                app.midi.receive_from_for_test(2, &[0x80, 60, 0]);
+            }
+            frame(&mut app);
+            let notes = &app.takes.midi_takes[&lane].notes;
+            assert_eq!(notes.len(), 1);
+            let length = notes[0].length_beats;
+            assert!(length < 0.8, "released before: {released_before}, {length}");
         }
-        app.midi.receive_from_for_test(2, &[0x90, 60, 100]);
-        frame(&mut app);
-        app.midi.receive_from_for_test(2, &[0x80, 60, 0]);
-        frame(&mut app);
-        let notes = &app.takes.midi_takes[&lane].notes;
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].length_beats < 0.5, "{}", notes[0].length_beats);
     }
 
     #[test]

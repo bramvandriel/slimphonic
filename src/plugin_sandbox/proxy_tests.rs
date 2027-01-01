@@ -403,7 +403,7 @@ fn a_longer_call_grows_the_delay_with_one_uncounted_gap_then_plays_exactly_at_th
 }
 
 /// The Compressor's attack and release are times, so the child left at the load rate sounds
-/// different from the in-process plugin.
+/// different from the in-process plugin. A child that was not answering is told again.
 #[test]
 fn a_sandboxed_plugin_follows_a_sample_rate_change() {
     const DELAY: usize = 256;
@@ -413,30 +413,50 @@ fn a_sandboxed_plugin_follows_a_sample_rate_change() {
         crate::BUNDLED_COMPRESSOR_ID,
     );
     let input = signal(40_000);
-    let mut reference = in_process_of(&source, None);
-    let mut loaded = sandboxed_of(&source, DELAY as u32, None);
-    for instance in [&mut reference, &mut loaded] {
-        assert!(crate::lock::as_audio_thread(|| instance
-            .plugin
-            .reactivate(96_000)));
-        let gui = instance.native_gui.as_mut().expect("a main-thread half");
-        assert!(gui.follow_sample_rate(96_000));
-    }
-    let expected = assert_exact(
-        &mut reference,
-        &mut loaded,
-        DELAY,
-        &input,
-        None,
-        |_, _, _| {},
-    );
     let at_the_old_rate = render(
         &mut in_process_of(&source, None).plugin,
         &input,
         &RAGGED,
         |_, _, _| {},
     );
-    assert_ne!(expected, at_the_old_rate, "the rate is audible");
+    for busy in [false, true] {
+        let mut reference = in_process_of(&source, None);
+        let mut loaded = sandboxed_of(&source, DELAY as u32, None);
+        for instance in [&mut reference, &mut loaded] {
+            assert!(crate::lock::as_audio_thread(|| instance
+                .plugin
+                .reactivate(96_000)));
+        }
+        let gui = loaded.native_gui.as_mut().expect("a main-thread half");
+        if busy {
+            let asleep = link::Request::SleepMainThread(3_000);
+            let host = gui.as_sandboxed_mut().expect("sandboxed").host_mut();
+            assert!(host.tell(&asleep).unwrap());
+            // A request gives up: from here on nothing more is sent to it.
+            gui.save_state();
+            assert!(gui.not_responding());
+        }
+        assert_eq!(gui.follow_sample_rate(96_000), !busy);
+        if busy {
+            let started = Instant::now();
+            while gui.not_responding() {
+                assert!(started.elapsed() < Duration::from_secs(10), "no pong");
+                std::thread::sleep(Duration::from_millis(20));
+                gui.tick();
+            }
+            // Answered after what `tick` sent.
+            assert!(gui.save_state().is_some());
+        }
+        let expected = assert_exact(
+            &mut reference,
+            &mut loaded,
+            DELAY,
+            &input,
+            None,
+            |_, _, _| {},
+        );
+        assert_ne!(expected, at_the_old_rate, "the rate is audible");
+    }
 }
 
 #[test]
