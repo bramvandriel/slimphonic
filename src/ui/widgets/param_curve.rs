@@ -144,6 +144,7 @@ pub(crate) fn edit_param_curve<const N: usize>(
             ctrl.set_user_controlled(true);
             held.push(ctrl.name().to_string());
         }
+        // not the primitive: one drag on the curve writes several params
         parameters::apply_user_edit(ctrl, value);
     });
     if !ui.input(|i| i.pointer.primary_down()) {

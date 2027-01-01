@@ -198,7 +198,8 @@ pub(crate) fn control_dropdown(
             }
         })
         .response;
-        if let Some(value) = picked.filter(|&v| v != current) {
+        // Picking the set entry is an edit too, as a re-click on a choice pill: it latches.
+        if let Some(value) = picked {
             *set = value as f32;
             response.mark_changed();
         }

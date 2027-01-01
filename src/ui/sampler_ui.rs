@@ -928,8 +928,6 @@ fn tune_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
 
 /// The switch in the heading and the AHDSR cluster, on the floor.
 fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    // No "Envelope" control: the envelope always applies, with no switch.
-    let on = p.control("Envelope").is_none() || p.is_on("Envelope");
     let content = |ui: &mut egui::Ui| {
         on_floor(ui, p, |ui, salt, p| {
             ui.horizontal(|ui| {
@@ -950,12 +948,14 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
         });
     };
     match p.control("Envelope") {
+        // No "Envelope" control: the envelope always applies, with no switch.
         None => titled_pane(ui, "Envelope", height, width, content).0,
         Some(ctrl) => {
+            let lit = super::widgets::heard_shown(ui, ctrl) >= 0.5;
             let (rect, switch, ()) =
-                titled_pane_with_switch(ui, "Envelope", on, height, width, content);
+                titled_pane_with_switch(ui, "Envelope", lit, height, width, content);
             if switch.clicked() {
-                crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+                crate::parameters::apply_user_edit(ctrl, ctrl.on_value(!ctrl.is_on()));
             }
             switch.on_hover_text(texts::text("sampler.envelope"));
             rect
@@ -1217,7 +1217,6 @@ fn column(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut egui
 /// drum hits keep their attack, and, for a file that states its tempo, what Stretch makes of
 /// it.
 fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
-    let on = p.stretching();
     let content = |ui: &mut egui::Ui| {
         // Room for "Was 000, now 000 BPM"; a longer line is cut short, its hover whole.
         let row_w = length_row_width(ui).max(
@@ -1258,9 +1257,10 @@ fn stretch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -
     let Some(ctrl) = p.control("Stretch") else {
         return titled_pane(ui, "Stretch", height, width, content).0;
     };
-    let (rect, switch, ()) = titled_pane_with_switch(ui, "Stretch", on, height, width, content);
+    let lit = super::widgets::heard_shown(ui, ctrl) >= 0.5;
+    let (rect, switch, ()) = titled_pane_with_switch(ui, "Stretch", lit, height, width, content);
     if switch.clicked() {
-        crate::parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+        crate::parameters::apply_user_edit(ctrl, ctrl.on_value(!ctrl.is_on()));
     }
     switch.on_hover_text(texts::text("sampler.stretch"));
     rect

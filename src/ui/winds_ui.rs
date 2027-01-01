@@ -278,7 +278,7 @@ pub(crate) fn winds_view(
     playable: u128,
 ) -> WindsView {
     let step = |name: &str, last: usize| {
-        find(controls, name).map_or(0, |c| (c.value.get().round().max(0.0) as usize).min(last))
+        find(controls, name).map_or(0, |c| (c.shown_value().round().max(0.0) as usize).min(last))
     };
     let rows = Family::ALL
         .into_iter()
@@ -360,7 +360,8 @@ pub(crate) fn draw_view(
             label_cell(ui, row.label);
             for &(value, name) in &row.pills {
                 let lit = value == view.instrument;
-                if button_pill(ui, name, lit, pill_w).clicked() && !lit {
+                // The lit pill is the shown value's, so a click on it still sets the set one.
+                if button_pill(ui, name, lit, pill_w).clicked() {
                     actions.push(WindsAction::SetInstrument(value));
                 }
             }

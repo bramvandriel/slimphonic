@@ -1064,6 +1064,7 @@ pub(crate) fn dynamics_graph(
         let threshold = graph
             .threshold
             .rebased(shown_threshold, computer.threshold_db);
+        // not the primitive: one drag on the graph moves two params, each rebased on its own
         parameters::apply_user_edit(graph.threshold, threshold);
         if let Some(ratio) = graph.ratio {
             let value = if graph.ratio_is_amount {
@@ -1072,6 +1073,7 @@ pub(crate) fn dynamics_graph(
                 computer.ratio
             };
             let shown = ratio.shown_value();
+            // not the primitive: the graph's second param
             parameters::apply_user_edit(ratio, ratio.rebased(shown, value));
         }
     }

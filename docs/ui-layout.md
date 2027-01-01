@@ -1715,7 +1715,7 @@ in the main window (`note_modal_dialog`, `sync_wrapper_visible`)), `widgets/` (t
 widgets, by kind: `knob`, `panes`, `popups`, `buttons`, `waveform`,
 `dynamics`, `pill_scrollbar` (`control_pill_scrollbar`: a param-bound
 scrollbar, a pill in a black gutter, horizontal or vertical, stepped or
-continuous, editing through `commit_control_edit` like a knob, so it
+continuous, editing through `param_widget` like a knob, so it
 latches automation and is one param-undo step per gesture; not
 `timeline::draw_span_scrollbar`, which pans a view), `xy_scope` (the
 flat, rounded black scope screen, `PhosphorRing`'s fixed ring of points

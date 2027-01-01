@@ -293,7 +293,9 @@ fn a_widget_reaches_a_parameters_value_only_through_the_primitive() {
         let source = std::fs::read_to_string(&path).unwrap();
         let numbered = crate::source_audit::production_lines(&source);
         for (i, (number, line)) in numbered.iter().enumerate() {
-            if !line.contains(".value.get()") && !line.contains(".value.set(") {
+            let reaches = [".value.get()", ".value.set(", "apply_user_edit("];
+            // A line ending in `.value` is a chain rustfmt split.
+            if !reaches.iter().any(|r| line.contains(r)) && !line.trim_end().ends_with(".value") {
                 continue;
             }
             let from = i.saturating_sub(3);

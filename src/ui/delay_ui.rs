@@ -138,7 +138,6 @@ fn draw_time_pane(
     titled_pane(ui, "Time", min_height, None, |ui| {
         let Some(sync) = find(c, "Sync") else { return };
         sync_pills(ui, sync, sync_span(ui));
-        let is_synced = sync.value.get() >= 0.5;
 
         let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (
             find(c, "Time L"),
@@ -149,22 +148,8 @@ fn draw_time_pane(
             return;
         };
         ui.horizontal(|ui| {
-            time_knob(
-                ui,
-                TIME_LABELS[0],
-                (salt, "time_l"),
-                time_l,
-                div_l,
-                is_synced,
-            );
-            time_knob(
-                ui,
-                TIME_LABELS[1],
-                (salt, "time_r"),
-                time_r,
-                div_r,
-                is_synced,
-            );
+            time_knob(ui, TIME_LABELS[0], (salt, "time_l"), time_l, div_l, sync);
+            time_knob(ui, TIME_LABELS[1], (salt, "time_r"), time_r, div_r, sync);
         });
     })
     .0
@@ -177,7 +162,7 @@ fn time_knob(
     salt: impl std::hash::Hash,
     time_control: &effects::EffectControl,
     division_control: &effects::EffectControl,
-    is_synced: bool,
+    sync: &effects::EffectControl,
 ) {
     let look = ParamRateLook {
         labels: &DIVISION_LABELS,
@@ -187,15 +172,7 @@ fn time_knob(
         column_width: l_knob_column_width(),
         readout: true,
     };
-    param_rate_control(
-        ui,
-        salt,
-        label,
-        time_control,
-        division_control,
-        is_synced,
-        &look,
-    );
+    param_rate_control(ui, salt, label, time_control, division_control, sync, &look);
 }
 
 /// Ping-Pong under the "Feedback" title: a single `toggle_pill` as wide as
@@ -912,6 +889,7 @@ mod width_ballooning_regression_probe {
     fn time_knob_keeps_a_continuous_raw_position_while_snapping_the_plugin_value() {
         let controls = probe_controls();
         let div_l = find(&controls, "Div L").unwrap();
+        let sync = find(&controls, "Sync").unwrap();
         div_l.value.set(3.0);
         let ctx = crate::fonts::context();
         let id = egui::Id::new(1);
@@ -919,7 +897,7 @@ mod width_ballooning_regression_probe {
         ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, true);
+                time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, sync);
             });
         });
         let raw_after: f32 = ctx
@@ -943,7 +921,8 @@ mod width_ballooning_regression_probe {
             let ctx = crate::fonts::context();
             let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, true);
+                    let sync = find(&controls, "Sync").unwrap();
+                    time_knob(ui, "L", 1, find(&controls, "Time L").unwrap(), div_l, sync);
                 });
             });
             let after = div_l.value.get();

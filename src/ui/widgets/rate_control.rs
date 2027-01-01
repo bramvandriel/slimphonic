@@ -244,8 +244,8 @@ pub(crate) struct ParamRateLook {
     pub(crate) readout: bool,
 }
 
-/// A rate knob over two `EffectControl`s: the free one while `synced` is off, the stepped
-/// division one while on, each committed the way `knob_control_ui` commits (latch, taper, link
+/// A rate knob over two `EffectControl`s: the free one while `sync` is shown off, the stepped
+/// division one while on (as its pills are lit), each committed the way `knob_control_ui` commits (latch, taper, link
 /// marker). The knob's continuous raw position lives in `ui.memory()` (lesson 4 of
 /// `docs/ui-lessons.md`).
 pub(crate) fn param_rate_control(
@@ -254,9 +254,10 @@ pub(crate) fn param_rate_control(
     label: &str,
     free_control: &effects::EffectControl,
     division_control: &effects::EffectControl,
-    synced: bool,
+    sync: &effects::EffectControl,
     look: &ParamRateLook,
 ) -> egui::Response {
+    let synced = heard_shown(ui, sync) >= 0.5;
     let spec = RateSpec {
         labels: look.labels,
         division_default: division_control.default() as usize,

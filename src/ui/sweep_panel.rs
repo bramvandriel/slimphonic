@@ -177,9 +177,8 @@ impl SweepPanel {
         let (sweep, ()) = titled_pane(ui, "Sweep", 0.0, width, |ui| {
             sync_pills(ui, sync, inner);
             ui.horizontal(|ui| {
-                let synced = sync.value.get() >= 0.5;
                 let look = rate_look_without_readout();
-                param_rate_control(ui, (salt, "rate"), "Rate", rate, division, synced, &look)
+                param_rate_control(ui, (salt, "rate"), "Rate", rate, division, sync, &look)
                     .on_hover_text(texts::text(help.rate));
                 large_param_knob(ui, c, "Depth", (salt, "depth"), PERCENT_FORMAT, help.depth);
             });

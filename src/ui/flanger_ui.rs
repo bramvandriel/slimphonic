@@ -225,10 +225,11 @@ fn draw_graph(
     let low_cut = heard_shown(ui, low_cut);
     let low_cut_hz = (low_cut >= flanger::LOW_CUT_RANGE_HZ.0).then_some(low_cut);
     // Bucket's centre never sits under its floor: the handle and the resting curve stand there.
-    let delay_ms = match style {
-        flanger::Style::Bucket => delay.value.get().max(flanger::BUCKET_FLOOR_MS),
-        flanger::Style::Clean => delay.value.get(),
+    let floored = |ms: f32| match style {
+        flanger::Style::Bucket => ms.max(flanger::BUCKET_FLOOR_MS),
+        flanger::Style::Clean => ms,
     };
+    let delay_ms = floored(delay.value.get());
     // Tape has no Feedback amount to drag: the dot moves Delay only, and a reset resets only it.
     let mut edit = handle_edit(delay, |hz| 500.0 / hz, feedback);
     let edit = move |graph_edit| match (tape, graph_edit) {
@@ -238,7 +239,7 @@ fn draw_graph(
     };
     // The curve draws what is heard; the handle stays on the set values it drags.
     let curve = column_at(
-        live_ms.unwrap_or(delay_ms),
+        live_ms.unwrap_or_else(|| floored(heard_shown(ui, delay))),
         heard_shown(ui, feedback) / 100.0,
         low_cut_hz,
         (heard_shown(ui, mix) / 100.0, style),

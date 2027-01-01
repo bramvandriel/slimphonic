@@ -32,8 +32,16 @@ fn frame(
     (format!("{:?}", out.shapes), rect)
 }
 
+/// What a fresh window paints of `draw` once laid out.
+fn picture(draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Rect) -> String {
+    let ctx = crate::fonts::context();
+    frame(&ctx, Vec::new(), draw);
+    frame(&ctx, Vec::new(), draw).0
+}
+
 /// `control` set a fifth up its range with the plugin's modulation at four fifths: `draw` paints
-/// the modulated place, `gesture` edits from the set value, and the modulation never reaches it.
+/// the modulated place, a passing keyboard focus writes nothing, `gesture` edits from the set
+/// value, and the modulation never reaches it.
 pub(crate) fn assert_widget(
     name: &str,
     control: &EffectControl,
@@ -41,19 +49,36 @@ pub(crate) fn assert_widget(
     draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Rect,
 ) {
     let at = |share: f32| control.min() + share * (control.max() - control.min());
-    let mut picture = || {
-        let ctx = crate::fonts::context();
-        frame(&ctx, Vec::new(), draw);
-        frame(&ctx, Vec::new(), draw).0
-    };
     control.cell().stamp_motion(10, at(0.8));
     control.value.set(at(0.2));
-    let rest = picture();
-    let moved = with_shown_block(10, &mut picture);
+    let rest = picture(draw);
+    let moved = with_shown_block(10, || picture(draw));
     control.value.set(at(0.8));
     assert_ne!(moved, rest, "{name}: moved by the modulation");
-    assert_eq!(moved, picture(), "{name}: to the modulated place");
+    assert_eq!(moved, picture(draw), "{name}: to the modulated place");
     control.value.set(at(0.2));
+
+    // Tab through every field and out again, past a button after the widget.
+    let ctx = crate::fonts::context();
+    let mut followed = |ui: &mut egui::Ui| {
+        let rect = draw(ui);
+        let _ = ui.button(".");
+        rect
+    };
+    let tab = egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    with_shown_block(10, || {
+        for _ in 0..8 {
+            frame(&ctx, vec![tab.clone()], &mut followed);
+            frame(&ctx, Vec::new(), &mut followed);
+        }
+    });
+    assert_eq!(control.value.get(), at(0.2), "{name}: a passing focus");
     let clicks = match gesture {
         Gesture::Look => return,
         Gesture::Pick => 2,
@@ -107,17 +132,54 @@ fn id() -> egui::Id {
     egui::Id::new("param_widget")
 }
 
+const RATE_LOOK: ParamRateLook = ParamRateLook {
+    labels: &LABELS,
+    free_format: PLAIN,
+    free_readout: |v| format!("{v:.1}"),
+    size: SIZE,
+    column_width: SIZE.px(),
+    readout: true,
+};
+
+/// The rate knob over `c[0]`: its division while `synced`, else its free value.
 fn rate(ui: &mut egui::Ui, c: &[EffectControl], synced: bool) -> egui::Rect {
-    let look = ParamRateLook {
-        labels: &LABELS,
-        free_format: PLAIN,
-        free_readout: |v| format!("{v:.1}"),
-        size: SIZE,
-        column_width: SIZE.px(),
-        readout: true,
-    };
+    let sync = &pair(1.0)[0];
+    sync.value.set(f32::from(synced));
     let (free, division) = if synced { (1, 0) } else { (0, 1) };
-    param_rate_control(ui, id(), "Time", &c[free], &c[division], synced, &look).rect
+    param_rate_control(ui, id(), "Time", &c[free], &c[division], sync, &RATE_LOOK).rect
+}
+
+#[test]
+fn a_lanes_value_is_drawn_while_it_is_current_and_not_after() {
+    // A knob's own value, and the Sync that picks which value a rate knob shows.
+    let knob = pair(10.0);
+    let c = pair(10.0);
+    let sync = &pair(1.0)[0];
+    knob[0].value.set(2.0);
+    c[1].value.set(7.0);
+    let mut draw_knob = |ui: &mut egui::Ui| knob_control_ui(ui, id(), &knob[0], SIZE, PLAIN).rect;
+    let mut draw_rate = |ui: &mut egui::Ui| {
+        param_rate_control(ui, id(), "Time", &c[0], &c[1], sync, &RATE_LOOK).rect
+    };
+    type Row<'a> = (
+        &'a EffectControl,
+        f32,
+        &'a mut dyn FnMut(&mut egui::Ui) -> egui::Rect,
+    );
+    let rows: [Row; 2] = [(&knob[0], 8.0, &mut draw_knob), (sync, 1.0, &mut draw_rate)];
+    for (control, heard, draw) in rows {
+        let set = control.value.get();
+        control.heard.set_lanes(crate::atomic_value::LANE_ADJUST);
+        control.heard.stamp(&control.value, 10, heard);
+        let rest = picture(draw);
+        let current = with_shown_block(10, || picture(draw));
+        let stale = with_shown_block(10_000, || picture(draw));
+        control.value.set(heard);
+        assert_ne!(current, rest, "moved by the lane");
+        assert_eq!(current, picture(draw), "to the lane's value");
+        assert_eq!(stale, rest, "and back once the stamp is old");
+        control.value.set(set);
+    }
 }
 
 /// The pair of time and tension, `c[0]` outer when `outer`; its rect.

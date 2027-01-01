@@ -209,7 +209,6 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     ) else {
         return;
     };
-    let synced = sync.value.get() >= 0.5;
     let look = ParamRateLook {
         labels: &DIVISION_LABELS,
         free_format: KnobFormat::Raw {
@@ -221,7 +220,7 @@ fn rate_knob(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
         column_width: KnobSize::M.px(),
         readout: false,
     };
-    param_rate_control(ui, (salt, "lfo_rate"), "", rate, division, synced, &look);
+    param_rate_control(ui, (salt, "lfo_rate"), "", rate, division, sync, &look);
 }
 
 /// One target row, `width` wide: the oscillator's name at the left, the

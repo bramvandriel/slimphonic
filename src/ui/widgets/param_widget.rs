@@ -60,7 +60,8 @@ pub(crate) fn param_click(
 
 /// For a widget that draws the very value it edits (egui's slider, our drag field): `add` gets
 /// `shown`, or `set` while the user holds or types in it, so an edit starts from the set value.
-/// Only what `add` changes comes back into `set`.
+/// Only what `add` changes comes back into `set`, so the field's range must be the control's
+/// own: a narrower one clamps what it is given, and an idle field would write that.
 pub(crate) fn lend(
     ui: &mut egui::Ui,
     set: &mut f32,
@@ -79,6 +80,11 @@ pub(crate) fn lend(
         *set = value;
     }
     let holding = response.is_pointer_button_down_on() || response.has_focus();
+    // A focus taken this frame (Tab) made a drag field keep the shown number as its text, which
+    // it would parse as typed when the focus leaves: it starts over from the set one.
+    if holding && !held {
+        ui.data_mut(|d| d.remove::<String>(response.id));
+    }
     ui.data_mut(|d| d.insert_temp(id, holding));
     response
 }

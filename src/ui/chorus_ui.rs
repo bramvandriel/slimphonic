@@ -152,7 +152,6 @@ fn draw_chorus_pane(
             return;
         };
         sync_pills(ui, sync, l_knob_column_width());
-        let synced = sync.value.get() >= 0.5;
         ui.horizontal(|ui| {
             param_rate_control(
                 ui,
@@ -160,7 +159,7 @@ fn draw_chorus_pane(
                 "Rate",
                 rate,
                 division,
-                synced,
+                sync,
                 &rate_look(),
             )
             .on_hover_text(texts::text(RATE_HELP));

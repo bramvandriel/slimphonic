@@ -1117,15 +1117,26 @@ fn every_generic_row_draws_the_modulated_value_and_edits_the_set_one() {
         ),
         ("bypass", CLAP_PARAM_IS_BYPASS, 1.0, Gesture::Click, &whole),
     ];
-    for (name, flags, max, gesture, part) in rows {
+    let control = |flags: u32, max: f32| {
         let controls = probe_controls_from([("P", 0.0, max, 0.0)]);
         controls[0].set_meta(effects::ControlMeta {
             module: Arc::from(""),
             flags: effects::ControlFlags::from_clap(flags),
             step_count: 0,
         });
+        controls
+    };
+    for (name, flags, max, gesture, part) in rows {
+        let controls = control(flags, max);
         assert_widget(name, &controls[0], gesture, &mut |ui| {
             part(generic_control_row(ui, &controls[0], None).widget)
         });
     }
+    // Between two steps: egui would round it, and the rounding must not read as an edit.
+    let controls = control(CLAP_PARAM_IS_STEPPED, 10.0);
+    controls[0].value.set(2.0);
+    controls[0].cell().stamp_motion(10, 7.6);
+    let (_, texts) = crate::atomic_value::with_shown_block(10, || draw(&controls, None, None));
+    assert!(texts.iter().any(|t| t == "8"), "{texts:?}");
+    assert_eq!(controls[0].value.get(), 2.0);
 }
