@@ -276,7 +276,9 @@ impl SlimphonicApp {
     /// holds references to the old name.
     pub(crate) fn refuse_inside_a_read_only_song(&self, path: &Path) -> Result<(), String> {
         match self.save.home.saved() {
-            Some(song) if path.starts_with(song) => self.writable_song_dir().map(|_| ()),
+            Some(song) if crate::app_sample_folders::lies_in(path, song) => {
+                self.writable_song_dir().map(|_| ())
+            }
             _ => Ok(()),
         }
     }

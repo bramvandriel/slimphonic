@@ -33,6 +33,8 @@ fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
         ("file", "read", Some(PARTS)),
         ("file", "taken", Some("a.wav already exists.")),
         ("file", "clip", None),
+        // A Sampler that is not loaded keeps its path, and follows too.
+        ("file", "missing", None),
         ("file", "kit", Some(USED)),
         ("file", "player", Some(USED)),
         ("folder", "free", None),
@@ -70,6 +72,20 @@ fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
                     app.create_sample_instance(track, &wav, 0.0);
                 }
                 "kit" => app.add_sound_font_track(&sfz.with_file_name("kit.sfz"), true, None),
+                "missing" => {
+                    let source = crate::plugin_source::PluginSource::clap(&sfz, "sampler");
+                    let plugin = crate::missing_plugin::MissingPlugin::failed(
+                        &source,
+                        "Sampler",
+                        Default::default(),
+                        String::new(),
+                    );
+                    let track = app.add_track(crate::InstrumentKind::Sampler);
+                    app.tracks[track].slot = crate::InstrumentSlot::Missing {
+                        plugin: std::sync::Arc::new(plugin),
+                        sample_path: Some(wav.clone()),
+                    };
+                }
                 "player" => drop(add_player(&mut app, &sfz)),
                 "read" => drop(crate::ui::read_sound_font(&sfz)),
                 "namesake" => {
@@ -80,7 +96,10 @@ fn a_move_follows_the_clips_and_is_refused_where_it_cannot() {
                 }
                 _ => {}
             }
-            let clip = |app: &SlimphonicApp| app.sample_library.first().map(|c| c.path.clone());
+            let clip = |app: &SlimphonicApp| {
+                let library = app.sample_library.first().map(|c| c.path.clone());
+                library.or_else(|| app.tracks.iter().find_map(|t| t.slot.sample_path()))
+            };
             let before = clip(&app);
             let moved = app.move_sample(&source, &target);
             let label = format!("{what} {case}: {moved:?}");
@@ -135,6 +154,12 @@ fn a_rename_is_refused_as_a_move_is_while_a_kit_names_a_file_inside() {
                 refused.unwrap_err(),
                 "inst is part of this song's folder: not moved"
             );
+            // Nor to the wastebasket.
+            let refused = app.refuse_folder_delete(&link.join("inst")).unwrap_err();
+            assert_eq!(refused, "inst is part of this song's folder: not deleted");
+            let file = link.join("inst/Samples/a.wav");
+            let refused = app.delete_sample_file(&file).unwrap_err();
+            assert_eq!(refused, "a.wav is part of this song's folder: not deleted");
         }
         assert!(inst.exists());
     });

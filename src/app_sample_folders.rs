@@ -36,6 +36,11 @@ fn real_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// Whether `path` lies in `dir`, by its spelling or with links resolved.
+pub(crate) fn lies_in(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir) || real_path(path).starts_with(real_path(dir))
+}
+
 pub(crate) fn real_files_under(path: &Path) -> Vec<PathBuf> {
     files_under(path).iter().map(|p| real_path(p)).collect()
 }
@@ -163,12 +168,16 @@ impl SlimphonicApp {
         let remap = |p: &Path| crate::ui::remap_path(p, old, new);
         self.refuse_held_sample_move(|p| remap(p).is_some())?;
         self.rename_on_disk_with_undo(old, new)?;
+        let follow = |held: &mut Option<PathBuf>| {
+            if let Some(moved) = held.as_deref().and_then(remap) {
+                *held = Some(moved);
+            }
+        };
         for track in &mut self.tracks {
-            if let crate::InstrumentSlot::Plugin(handle) = &track.slot {
-                let mut sample_path = handle.sample_path.lock_ignore_poison();
-                if let Some(moved) = sample_path.as_deref().and_then(remap) {
-                    *sample_path = Some(moved);
-                }
+            match &mut track.slot {
+                crate::InstrumentSlot::Plugin(h) => follow(&mut h.sample_path.lock_ignore_poison()),
+                crate::InstrumentSlot::Missing { sample_path, .. } => follow(sample_path),
+                crate::InstrumentSlot::Empty => {}
             }
         }
         for clip in &mut self.sample_library {
@@ -231,7 +240,7 @@ impl SlimphonicApp {
             return Err(HOLDS_PROJECT.to_string());
         }
         self.refuse_inside_a_read_only_song(dir)?;
-        if self.save.home.saved().is_some_and(|s| dir.starts_with(s)) {
+        if self.save.home.saved().is_some_and(|s| lies_in(dir, s)) {
             return Err(format!("{name} is part of this song's folder: not deleted"));
         }
         let files = real_files_under(dir);

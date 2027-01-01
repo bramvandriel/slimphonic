@@ -1322,7 +1322,7 @@ impl SlimphonicApp {
             let mut track = match old_tracks.remove(&cs.id) {
                 Some(mut track) => {
                     if keeps_instrument(&track, &cs.slot) {
-                        reload_changed_sample(&track, &cs.slot, sample_rate);
+                        reload_changed_sample(&mut track, &cs.slot, sample_rate);
                         // A checkpoint that carries the state goes back to it, the current
                         // one kept for the other direction.
                         if let Some(state) = cs.instrument_state {
@@ -2196,9 +2196,17 @@ fn keeps_instrument(track: &Track, slot: &SlotSnap) -> bool {
 /// kept instrument if it differs from the loaded one. Its parameters are
 /// left alone: they belong to its editor window's own undo
 /// (`param_undo`), so an app undo never changes a knob the user can't
-/// see.
-fn reload_changed_sample(track: &Track, slot: &SlotSnap, sample_rate: u32) {
+/// see. A missing instrument only takes the path back.
+fn reload_changed_sample(track: &mut Track, slot: &SlotSnap, sample_rate: u32) {
     if let (
+        SlotSnap::Missing {
+            sample_path: then, ..
+        },
+        InstrumentSlot::Missing { sample_path, .. },
+    ) = (slot, &mut track.slot)
+    {
+        sample_path.clone_from(then);
+    } else if let (
         SlotSnap::Plugin {
             sample_path: Some(path),
             ..

@@ -928,6 +928,16 @@ impl InstrumentSlot {
         }
     }
 
+    /// The file the instrument, a missing one too, has loaded.
+    fn sample_path(&self) -> Option<PathBuf> {
+        use lock::LockIgnorePoison;
+        match self {
+            InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
+            InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
+            InstrumentSlot::Empty => None,
+        }
+    }
+
     /// Gives the running instrument, if any, the preset bar state it was saved with.
     fn keep_bar(&self, bar: &ui::preset_ui::BarSnapshot) {
         use lock::LockIgnorePoison;

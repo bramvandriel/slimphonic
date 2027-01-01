@@ -2455,11 +2455,9 @@ impl SlimphonicApp {
 
     /// The file each instrument, a missing one too, has loaded.
     fn instrument_sample_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.tracks.iter().filter_map(|track| match &track.slot {
-            InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
-            InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
-            InstrumentSlot::Empty => None,
-        })
+        self.tracks
+            .iter()
+            .filter_map(|track| track.slot.sample_path())
     }
 
     /// File > Collect samples: copies every outside sample into the project and saves, so the
@@ -2827,16 +2825,9 @@ impl SlimphonicApp {
         &self,
         moves: impl Fn(&Path) -> bool,
     ) -> Result<(), String> {
-        let sounds = self.tracks.iter().filter_map(|t| match &t.slot {
-            InstrumentSlot::Plugin(h)
-                if h.sample_path
-                    .lock_ignore_poison()
-                    .as_deref()
-                    .is_some_and(&moves) =>
-            {
-                Some(project::pieces::PieceName::Sound(t.id))
-            }
-            _ => None,
+        let sounds = self.tracks.iter().filter_map(|t| {
+            let moved = t.slot.sample_path().is_some_and(|p| moves(&p));
+            moved.then_some(project::pieces::PieceName::Sound(t.id))
         });
         let clips = (self.sample_library.iter())
             .filter(|c| moves(&c.path))
@@ -2968,11 +2959,12 @@ impl SlimphonicApp {
         self.refuse_inside_a_read_only_song(path)?;
         let dir = self.save.home.dir().to_path_buf();
         let used = format!("{name} is used in this song: not deleted");
-        // Inside the song's folder only `samples/` files may go, and `sample_file_may_go` judges
+        // Inside the song's folder only `samples/` files may go, and `free_to_go` judges
         // them (plugin states and kept versions included); elsewhere the song's users decide.
-        let in_song = self.save.home.saved().is_some_and(|s| path.starts_with(s));
+        let lies_in = crate::app_sample_folders::lies_in;
+        let in_song = self.save.home.saved().is_some_and(|s| lies_in(path, s));
         if in_song {
-            if !path.starts_with(project::samples_dir(&dir)) {
+            if !lies_in(path, &project::samples_dir(&dir)) {
                 return Err(format!("{name} is part of this song's folder: not deleted"));
             }
             if self.free_to_go(&dir, vec![path.to_path_buf()]).is_empty() {
