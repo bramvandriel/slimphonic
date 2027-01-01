@@ -134,10 +134,12 @@ fn a_file_only_a_drum_kit_pad_or_a_kept_version_names_is_not_deleted() {
             let versions = r.file.parent().unwrap().parent().unwrap().join("versions");
             // Nothing in memory names the file; the pad or a version does.
             r.app.sample_library.clear();
-            let mut file = r.file.clone();
+            let file = match case {
+                "link" => r.file.with_file_name("link.wav"),
+                _ => r.file.clone(),
+            };
             #[cfg(unix)]
             if case == "link" {
-                file.set_file_name("link.wav");
                 std::os::unix::fs::symlink(&r.wav, &file).unwrap();
                 let version = versions.join("20200101-000000-manual");
                 std::fs::create_dir_all(&version).unwrap();
