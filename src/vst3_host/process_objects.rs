@@ -7,8 +7,6 @@ use crate::plugin_source::MAX_PLUGIN_STATE_BYTES;
 // Host-implemented `IParameterChanges`/`IParamValueQueue`, in both
 // directions: the input list the host fills before `process`, and the
 // output list the plugin fills during it (`ParamChangesObj::for_output`).
-// `add_ref`/`release` are no-op stubs: these objects live only for one
-// `process()` call, owned by Rust, never retained by the plugin.
 
 /// Points one parameter's queue carries per block. Past it the queue's
 /// last point takes each later point's offset and value, so the block
@@ -55,7 +53,9 @@ impl ParamValueQueueObj {
     }
 }
 
-unsafe extern "C" fn pvq_query_interface(
+/// The `FUnknown` of every object here: lent for one call, it has no other interface and
+/// is not counted.
+unsafe extern "C" fn lent_query_interface(
     _this: *mut c_void,
     _iid: *const TUid,
     obj: *mut *mut c_void,
@@ -68,10 +68,10 @@ unsafe extern "C" fn pvq_query_interface(
         K_NO_INTERFACE
     })
 }
-unsafe extern "C" fn pvq_add_ref(_this: *mut c_void) -> u32 {
+unsafe extern "C" fn lent_add_ref(_this: *mut c_void) -> u32 {
     1
 }
-unsafe extern "C" fn pvq_release(_this: *mut c_void) -> u32 {
+unsafe extern "C" fn lent_release(_this: *mut c_void) -> u32 {
     1
 }
 unsafe extern "C" fn pvq_get_parameter_id(this: *mut c_void) -> u32 {
@@ -145,9 +145,9 @@ unsafe extern "C" fn pvq_add_point(
 }
 
 pub(super) static PARAM_VALUE_QUEUE_VTBL: IParamValueQueueVtbl = IParamValueQueueVtbl {
-    query_interface: pvq_query_interface,
-    add_ref: pvq_add_ref,
-    release: pvq_release,
+    query_interface: lent_query_interface,
+    add_ref: lent_add_ref,
+    release: lent_release,
     get_parameter_id: pvq_get_parameter_id,
     get_point_count: pvq_get_point_count,
     get_point: pvq_get_point,
@@ -348,25 +348,6 @@ impl ParamChangesObj {
     }
 }
 
-unsafe extern "C" fn pc_query_interface(
-    _this: *mut c_void,
-    _iid: *const TUid,
-    obj: *mut *mut c_void,
-) -> TResult {
-    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
-        if obj.is_null() {
-            return K_INVALID_ARGUMENT;
-        }
-        *obj = std::ptr::null_mut();
-        K_NO_INTERFACE
-    })
-}
-unsafe extern "C" fn pc_add_ref(_this: *mut c_void) -> u32 {
-    1
-}
-unsafe extern "C" fn pc_release(_this: *mut c_void) -> u32 {
-    1
-}
 unsafe extern "C" fn pc_get_parameter_count(this: *mut c_void) -> i32 {
     clap_abi::ffi_guard(0, || {
         if this.is_null() {
@@ -413,9 +394,9 @@ unsafe extern "C" fn pc_add_parameter_data(
 }
 
 pub(super) static PARAM_CHANGES_VTBL: IParameterChangesVtbl = IParameterChangesVtbl {
-    query_interface: pc_query_interface,
-    add_ref: pc_add_ref,
-    release: pc_release,
+    query_interface: lent_query_interface,
+    add_ref: lent_add_ref,
+    release: lent_release,
     get_parameter_count: pc_get_parameter_count,
     get_parameter_data: pc_get_parameter_data,
     add_parameter_data: pc_add_parameter_data,
@@ -444,25 +425,6 @@ impl MemBStreamObj {
     }
 }
 
-unsafe extern "C" fn bs_query_interface(
-    _this: *mut c_void,
-    _iid: *const TUid,
-    obj: *mut *mut c_void,
-) -> TResult {
-    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
-        if obj.is_null() {
-            return K_INVALID_ARGUMENT;
-        }
-        *obj = std::ptr::null_mut();
-        K_NO_INTERFACE
-    })
-}
-unsafe extern "C" fn bs_add_ref(_this: *mut c_void) -> u32 {
-    1
-}
-unsafe extern "C" fn bs_release(_this: *mut c_void) -> u32 {
-    1
-}
 unsafe extern "C" fn bs_read(
     this: *mut c_void,
     buffer: *mut c_void,
@@ -551,9 +513,9 @@ unsafe extern "C" fn bs_tell(this: *mut c_void, pos: *mut i64) -> TResult {
 }
 
 pub(super) static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl {
-    query_interface: bs_query_interface,
-    add_ref: bs_add_ref,
-    release: bs_release,
+    query_interface: lent_query_interface,
+    add_ref: lent_add_ref,
+    release: lent_release,
     read: bs_read,
     write: bs_write,
     seek: bs_seek,
@@ -583,25 +545,6 @@ pub(super) struct EventListObj {
     pub(super) notes: Vec<QueuedNote>,
 }
 
-unsafe extern "C" fn el_query_interface(
-    _this: *mut c_void,
-    _iid: *const TUid,
-    obj: *mut *mut c_void,
-) -> TResult {
-    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
-        if obj.is_null() {
-            return K_INVALID_ARGUMENT;
-        }
-        *obj = std::ptr::null_mut();
-        K_NO_INTERFACE
-    })
-}
-unsafe extern "C" fn el_add_ref(_this: *mut c_void) -> u32 {
-    1
-}
-unsafe extern "C" fn el_release(_this: *mut c_void) -> u32 {
-    1
-}
 unsafe extern "C" fn el_get_event_count(this: *mut c_void) -> i32 {
     clap_abi::ffi_guard(0, || {
         if this.is_null() {
@@ -741,9 +684,9 @@ impl QueuedNote {
 }
 
 pub(super) static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
-    query_interface: el_query_interface,
-    add_ref: el_add_ref,
-    release: el_release,
+    query_interface: lent_query_interface,
+    add_ref: lent_add_ref,
+    release: lent_release,
     get_event_count: el_get_event_count,
     get_event: el_get_event,
     add_event: el_add_event,
@@ -799,9 +742,9 @@ unsafe extern "C" fn note_out_add_event(this: *mut c_void, event: *mut Event) ->
 }
 
 static NOTE_OUT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
-    query_interface: el_query_interface,
-    add_ref: el_add_ref,
-    release: el_release,
+    query_interface: lent_query_interface,
+    add_ref: lent_add_ref,
+    release: lent_release,
     get_event_count: note_out_get_event_count,
     get_event: note_out_get_event,
     add_event: note_out_add_event,
