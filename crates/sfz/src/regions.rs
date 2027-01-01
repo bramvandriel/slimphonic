@@ -440,7 +440,8 @@ impl SfzRegion {
 
 /// `r`'s region, but for what takes the whole file.
 fn region_of(r: &SfzRegion) -> engine::Region {
-    let silent = r.disabled || r.sample.is_empty();
+    // Without a sample a region is nothing, unless a controller starts it: to turn others off.
+    let silent = r.disabled || r.sample.is_empty() && r.on_cc.is_empty();
     let (lo, hi) = (r.lokey.unwrap_or(0), r.hikey.unwrap_or(127));
     let keys = if silent || hi < 0 || lo > 127 {
         RangeInclusive::new(1, 0)

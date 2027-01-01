@@ -310,17 +310,8 @@ impl Engine {
                 }
                 self.release_let_go();
             }
-            Event::PolyPressure { key, value } => {
-                self.chooser.poly_pressure(key, value);
-                let number = POLY_PRESSURE;
-                self.event(Event::Controller { number, value });
-            }
-            Event::Controller { number, value } => {
-                self.chooser
-                    .controller(number, value, now, &mut self.starts);
-                self.play_starts();
-                self.release_let_go();
-            }
+            Event::PolyPressure { key, value } => self.controller(POLY_PRESSURE, value, key),
+            Event::Controller { number, value } => self.controller(number, value, None),
             Event::ResetControllers => {
                 self.chooser.reset_controllers();
                 self.release_let_go();
@@ -339,11 +330,18 @@ impl Engine {
                         (self.voices.iter()).filter(|v| v.origin == Origin::Note && v.key == key);
                     notes.map(|v| v.event).max()
                 });
+                let regions = self.chooser.bank().regions();
                 for voice in &mut self.voices {
                     let of_newest = newest.is_none_or(|event| {
                         voice.event == event || voice.origin != Origin::Note && voice.event > event
                     });
-                    if of_newest && key.is_none_or(|k| k == voice.key) && id_fits(voice, id) {
+                    // Where a region reads the poly pressure, a squeeze chooses or stops: it
+                    // is no swell.
+                    let conditions = &regions[voice.region as usize].conditions;
+                    let read =
+                        kind == Kind::Pressure && conditions.iter().any(|c| c.0 == POLY_PRESSURE);
+                    let meant = of_newest && key.is_none_or(|k| k == voice.key);
+                    if meant && !read && id_fits(voice, id) {
                         voice.express(kind, value);
                     }
                 }
@@ -360,6 +358,15 @@ impl Engine {
                 self.output.rest();
             }
         }
+    }
+
+    /// A controller's new value; `key` for a poly pressure of one key.
+    fn controller(&mut self, number: u16, value: f32, key: Option<u8>) {
+        let now = self.frames as f64 / f64::from(self.rate);
+        self.chooser
+            .controller(number, value, key, now, &mut self.starts);
+        self.play_starts();
+        self.release_let_go();
     }
 
     /// What a note's own controllers say, as sfizz draws them: once per note,
@@ -482,14 +489,17 @@ impl Engine {
     /// silences starts its release regions, once per key, which then start
     /// none in turn.
     fn start(&mut self, start: Start, release_samples: bool) {
-        let Some(playback) = self.playbacks[start.region as usize] else {
+        let playback = self.playbacks[start.region as usize];
+        // Without a sound only a controller's start does anything: it silences.
+        if playback.is_none() && start.key.is_some() {
             return;
-        };
+        }
         let regions = self.chooser.bank().regions();
         let region = &regions[start.region as usize];
         // A release sample needs its note still sounding; without it, it
         // silences nothing either. `release_key` does not ask.
         if region.trigger == Trigger::Release
+            && playback.is_some()
             && !self
                 .voices
                 .iter()
@@ -536,6 +546,9 @@ impl Engine {
             }
         }
 
+        let Some(playback) = playback else {
+            return;
+        };
         // With the self-mask the softest goes, and none louder than the new
         // note; without it the oldest.
         self.keep_under(

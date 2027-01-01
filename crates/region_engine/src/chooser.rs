@@ -282,27 +282,32 @@ impl Chooser {
         }
     }
 
-    /// A key of `None` is any. The controller of the same name is the caller's to set.
-    pub(crate) fn poly_pressure(&mut self, key: Option<u8>, value: f32) {
-        match key {
-            Some(key) => self.poly[usize::from(key & 127)] = value,
-            None => self.poly = [value; 128],
-        }
-    }
-
     pub fn program(&mut self, program: u8) {
         self.program = program;
     }
 
     /// Any controller, stored as it is: 120 to 127 (some files use them as
-    /// knobs), [`BEND`](crate::BEND) and [`PRESSURE`](crate::PRESSURE) too.
-    pub fn controller(&mut self, number: u16, value: f32, now: f64, out: &mut Starts) {
+    /// knobs), [`BEND`](crate::BEND) and [`PRESSURE`](crate::PRESSURE) too. `key` is the
+    /// one whose [`POLY_PRESSURE`] it is: it starts that key's regions only.
+    pub fn controller(
+        &mut self,
+        number: u16,
+        value: f32,
+        key: Option<u8>,
+        now: f64,
+        out: &mut Starts,
+    ) {
         out.clear();
         let n = number as usize;
         if n >= CONTROLLERS {
             return;
         }
-        let old = self.set(n, value);
+        let mut old = self.set(n, value);
+        if let Some(key) = key {
+            old = std::mem::replace(&mut self.poly[usize::from(key & 127)], value);
+        } else if number == POLY_PRESSURE {
+            self.poly = [value; 128];
+        }
         self.event += 1;
         if number == SOSTENUTO && old < PEDAL_DOWN && value >= PEDAL_DOWN {
             self.caught = self.held.map(|n| n > 0);
@@ -318,7 +323,8 @@ impl Chooser {
                 .on_controllers
                 .iter()
                 .any(|(c, range)| *c == number && range.contains(&value));
-            if !entered || !region.random.contains(&random) {
+            let elsewhere = key.is_some_and(|k| !region.keys.contains(&k));
+            if !entered || elsewhere || !region.random.contains(&random) {
                 continue;
             }
             self.counters[i as usize] = self.counters[i as usize].wrapping_add(1);

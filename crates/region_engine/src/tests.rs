@@ -52,7 +52,7 @@ impl Rig {
 
     fn cc(&mut self, number: u16, value: u8) -> Vec<u32> {
         self.chooser
-            .controller(number, v(value), 3.0, &mut self.out);
+            .controller(number, v(value), None, 3.0, &mut self.out);
         self.started()
     }
 }
@@ -393,7 +393,7 @@ fn a_storm_of_events_neither_allocates_nor_leaves_a_note_held() {
         match random.next_below(10) {
             0..=2 => chooser.note_on(key, value, now, out),
             3 | 4 => chooser.note_off(key, now, out),
-            5 => chooser.controller(number, value, now, out),
+            5 => chooser.controller(number, value, None, now, out),
             6 => chooser.released(key, value, now, out),
             7 => chooser.program(key % 128),
             8 => chooser.reset_controllers(),

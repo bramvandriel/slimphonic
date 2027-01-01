@@ -1487,6 +1487,48 @@ fn a_range_on_a_pressure_chooses_the_region() {
     }
 }
 
+/// A cymbal's grab as the bundled kit writes it, a region without a sample that the key's
+/// poly pressure starts.
+#[test]
+fn a_squeeze_on_the_rung_key_stops_it() {
+    use region_engine::Event;
+    let text = "<group> key=60 group=6 off_by=7 hipolyaft=63\n\
+                <region> sample=a.wav amp_veltrack=0\n\
+                <group> key=60 group=7\n\
+                <region> lopolyaft=64 on_locc130=64 trigger=release\n\
+                <group> key=61\n<region> sample=a.wav amp_veltrack=0";
+    let mut e = player(text, false);
+    let press = |e: &mut region_engine::Engine, key, value: u8| {
+        let (key, value) = (Some(key), f32::from(value) / 127.0);
+        e.event(Event::PolyPressure { key, value });
+    };
+    // A hit on 60, then the squeezes: what is left of it.
+    let cases: [(&[(u8, u8)], f32); 5] = [
+        (&[(60, 127)], 0.0),
+        (&[(60, 40)], FULL),
+        // Another pad's, and the same value from this one after it.
+        (&[(61, 127)], FULL),
+        (&[(61, 127), (60, 127)], 0.0),
+        // Let go again before the next hit.
+        (&[(60, 127), (60, 0)], 0.0),
+    ];
+    for (squeezes, want) in cases {
+        e.event(Event::Reset);
+        note(&mut e, 60, 127);
+        heard(&mut e, 100);
+        for &(key, value) in squeezes {
+            press(&mut e, key, value);
+        }
+        let got = heard(&mut e, 1_000)[999];
+        assert!((got - want).abs() < 1e-3, "{squeezes:?}: {got}");
+        if squeezes.last() == Some(&(60, 0)) {
+            note(&mut e, 60, 127);
+            let again = heard(&mut e, 1_000)[999];
+            assert!((again - FULL).abs() < 1e-3, "the next hit: {again}");
+        }
+    }
+}
+
 #[test]
 fn a_crossfade_follows_its_curve_at_its_start_middle_and_end() {
     let half = std::f32::consts::FRAC_1_SQRT_2;

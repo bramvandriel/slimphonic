@@ -1769,6 +1769,18 @@ fn a_poly_pressure_condition_reads_the_hits_own_key() {
     on(&mut e, 0, 60, 3);
     render(&mut e, 600);
     assert!(e.voices.is_empty());
+    // A note's pressure is no swell where a region reads the poly pressure.
+    for (conditions, swells) in [
+        (vec![(POLY_PRESSURE, 0.0..=1.0)], false),
+        (Vec::new(), true),
+    ] {
+        let mut e = parts(1, flat(0.5), |r| r.conditions = conditions.clone());
+        on(&mut e, 0, 60, 1);
+        let before = render(&mut e, 100).0[99];
+        e.express(0, Some(60), -1, Kind::Pressure, 1.0);
+        let after = render(&mut e, 1_000).0[999];
+        assert_eq!(after > 1.5 * before, swells, "{after} after {before}");
+    }
 }
 
 #[test]
