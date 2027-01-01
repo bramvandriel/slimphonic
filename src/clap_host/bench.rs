@@ -1156,6 +1156,8 @@ fn bench_triadic_synth_voices() {
         ("Osc 3 Decay Tension", -0.9),
         ("Osc 3 Release Tension", 0.9),
     ];
+    // The twins' straight lines: the defaults are curved.
+    let straight: Vec<(&str, f32)> = tensions.iter().map(|&(name, _)| (name, 0.0)).collect();
     // Osc 2 and 3 heard, so their curves run: the twin has the same Levels and no tensions.
     let heard: Vec<(&str, f32)> = vec![("Osc 2 Level", 0.5), ("Osc 3 Level", 0.5)];
     let drive = vec![("Drive", 60.0)];
@@ -1175,14 +1177,14 @@ fn bench_triadic_synth_voices() {
         (
             "burst: 3 tensions",
             tensions.clone(),
-            Vec::new(),
+            straight.clone(),
             Some(96),
             16,
         ),
         (
             "burst: 3 heard, tensions",
             [heard.clone(), tensions].concat(),
-            heard,
+            [heard, straight].concat(),
             Some(96),
             16,
         ),

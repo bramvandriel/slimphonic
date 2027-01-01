@@ -287,8 +287,9 @@ pub(crate) struct OscLfoSettings {
     pub(crate) target: [OscTarget; NUM_OSC],
     /// -1..1.
     pub(crate) depth: [f64; NUM_OSC],
-    /// Each row's target's own setting (its knob's value; 0 for Pan and
-    /// Fine), which the row moves from.
+    /// Each row's target's own setting (its knob's value, a Mod amount's
+    /// with the mod wheel's share; 0 for Pan and Fine), which the row moves
+    /// from.
     pub(crate) base: [f64; NUM_OSC],
     /// Where in its cycle the LFO is read, in cycles (-0.5..0.5) from the
     /// shape's start ([`LfoShape::osc_row_start`]).
@@ -366,8 +367,8 @@ pub(crate) struct OscMods {
     /// Left and right balance gains.
     pub(crate) balance: [(f64, f64); NUM_OSC],
     pub(crate) ratio: [f64; NUM_OSC],
-    /// Added to the Amount knob of the cross-mod route out of each
-    /// oscillator (into o + 1).
+    /// Added to the Amount (knob plus wheel) of the cross-mod route out of
+    /// each oscillator (into o + 1).
     pub(crate) mod_amount_offset: [f64; NUM_OSC],
 }
 

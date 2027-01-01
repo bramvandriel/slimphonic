@@ -743,6 +743,7 @@ fn the_mod_wheel_adds_to_both_mod_amounts() {
                 param(mod_amount(slot), knob),
                 param(osc_lfo_target(slot), mod_amount_row),
                 param(osc_lfo_depth(slot), row_depth),
+                param(PARAM_OSC_LFO_RATE, 10.0),
                 TimedEvent::Midi(0, 0xB0, 1, wheel),
             ];
             hold_c3(&new_synth(), &patch, 20).0
@@ -754,6 +755,11 @@ fn the_mod_wheel_adds_to_both_mod_amounts() {
         let top = render(1.0, 0, 0.0);
         assert_bit_identical(&render(0.9, 127, 0.0), &top, "it stops at 100 %");
         assert_bit_identical(&render(0.75, 127, 100.0), &top, "with a row on top too");
+        assert_bit_identical(
+            &render(0.5, 127, -100.0),
+            &render(0.75, 0, -100.0),
+            "a row moves from the wheeled Amount",
+        );
     }
 }
 
@@ -1470,7 +1476,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend_from_slice(&r);
     }
     assert!(out.iter().any(|s| s.abs() > 0.001), "the block sounds");
-    assert_eq!(hash_bits(&out), 0x0eae_cd13_eeef_f46f);
+    assert_eq!(hash_bits(&out), 0x1e1a_2f6c_2b0e_a733);
 }
 
 /// Every note-on of a dense block has its note-off in the same block: no event is dropped, so

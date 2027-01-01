@@ -171,9 +171,9 @@ Preset management"). The design, from its record (plan A and later):
   Detune and Width span their knob's whole range (`OscTarget::reach`, from
   `PARAM_SPECS`) and act as that knob turned: the row is an offset added
   to the Level (times the waveform's balance gain) or to the Amount
-  (with the mod wheel's share on top, the sum kept in 0..1: the wheel adds
-  up to 25 points to both routes, `render::WHEEL_AMOUNT`), so a row that may
-  raise a Level or an Amount at 0 makes that oscillator or route run
+  (the knob with the mod wheel's share, which is the row's `base`: the wheel
+  adds up to 25 points to both routes, `render::WHEEL_AMOUNT`), so a row that
+  may raise a Level or an Amount at 0 makes that oscillator or route run
   (`OscLfoSettings::may_raise`). Pan is the balance law on top of where
   the oscillator sits (its pan, or a unison stack's spread), one side
   fully at 100 %; Fine a bend of up to 100 cents from the pitch, as a
@@ -194,7 +194,7 @@ Preset management"). The design, from its record (plan A and later):
   the heaviest patch with every row heard 1829 µs against 1792 without.
   Tests: `lfo.rs`'s and `lfo_tests.rs` (buffer sizes, reset, depth 0, each
   destination heard).
-  Jitter (U3c, param 74 "Osc LFO Jitter", 0..1, Aparillo's idea): each
+  Jitter (U3c, "Osc LFO Jitter", 0..1, Aparillo's idea): each
   row of each voice reads the LFO apart, a random rate share (up to 10 %)
   and phase (up to half a cycle) per note up to 0.5, the phases moving to
   an even spread over voices (note-on count mod 16) and rows (a third of a
@@ -216,7 +216,7 @@ Preset management"). The design, from its record (plan A and later):
   tempo (120 BPM whenever the host sends none). Under a ramp the host's per-block positions differ
   in the last bits with the buffer size, so the synced tests hold within
   -100 dB (`lfo_tests.rs`); unsynced stays bit for bit.
-  Filter Chaos (U5, param 77, `filter_chaos.rs`, plan section 8, Bram:
+  Filter Chaos (U5, `filter_chaos.rs`, plan section 8, Bram:
   no ladder, no circuit models): per-note cutoff slop and a slow drift
   (LP/HP/BP and a comb's low-pass, from the note's seed salted with
   `FILTER_SEED_SALT`, drawn at every note-on), a soft clip x/√(1 + (d·x)²)
@@ -237,7 +237,7 @@ Preset management"). The design, from its record (plan A and later):
   semitone knobs), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
   equal pills filling the width; Free / Sync / Retrig stacked beside the rows
   rate (the labels centred between the button and the knob; Hz or the division through `widgets::rate_control`, no value line,
-  `DIVISION_LABELS` mirroring the plugin), phase (param 78, "Osc LFO Phase", -50..50 % of
+  `DIVISION_LABELS` mirroring the plugin), phase ("Osc LFO Phase", -50..50 % of
   a cycle from the shape's start, so ±50 % starts at the far end,
   `OscLfoSettings::phase`) and jitter, their knobs flush right; a plain "Targets"
   label: Osc 1-3, each its name, a target
@@ -376,7 +376,7 @@ Preset management"). The design, from its record (plan A and later):
   1 kHz to pass, and a comb removes the noise that is most of a chaos
   map's or noise's loudness (C2 R 75 on Hénon at Freedom 0.5 -13 dB,
   resonant BP there +3): that is the cleaning, and making it up would put
-  a harmonic source 10 dB or more over Off. Output Gain (param 51, -24 to
+  a harmonic source 10 dB or more over Off. Output Gain (-24 to
   +12 dB, default -9; no panel control, the Generic tab and automation
   reach it) replaced the fixed -6 dB trim, slewed the same way: the
   default patch's C3-E3-G3-C4 chord at full velocity peaks at -0.45 dBFS
@@ -396,8 +396,9 @@ Preset management"). The design, from its record (plan A and later):
   keeps velocity only. So a sender at envelope 0 leaves an FM target unmodulated, an AM target at
   full level and silences an RM target, and at Sustain 0.7 a held FM or AM patch is
   0.7 as deep (no make-up). The defaults are as if there were no envelope (Bram, 2026-12-19):
-  Attack 0, Decay 5 ms, Sustain 100 %, Release 2 ms; the tensions default curved (Attack -30 %,
-  Decay and Release -50 %: fast first, then slow). `Voice::released` (set by a note-off, cleared by a note-on or
+  Attack 0, Decay 5 ms, Sustain 100 %, Release 5 ms; the tensions default curved (Attack -30 %,
+  Decay and Release -50 %: fast first, then slow; curved, 5 ms starts about as steeply as a 2 ms
+  straight line, so a note-off doesn't click). `Voice::released` (set by a note-off, cleared by a note-on or
   retrigger) is the only test of "the key is up"; no code outside `Voice` reads an envelope's
   stage. `Voice::alive` is the slot in use: a voice finishes on the frame its last contributing
   envelope goes idle after a note-off (at once when none contributes), which starts the 3 ms
@@ -428,7 +429,7 @@ Preset management"). The design, from its record (plan A and later):
   At 0 semitones the ratio is exactly 1.0 and `x * 1.0 == x` in f64, so the output is bit for
   bit the build before at any time; a landed fade is read once a block (`landed_ratio`).
   Proofs: `glide_tests.rs`.
-  Drive (2026-12-14, param 83 "Drive", 0..100 %, module "Filter"; Bram: per voice before the
+  Drive (2026-12-14, "Drive", 0..100 %, module "Filter"; Bram: per voice before the
   filter, one knob, no compressor; plan `20261214.TriadicDriveGlue.md`): a soft clip per voice and
   channel straight after `oscillators()` and before the dry copy, so Filter Mix, a comb's input
   and Filter Off all take the driven signal; the cross-mod signal never enters it, and velocity

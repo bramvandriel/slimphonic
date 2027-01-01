@@ -8,7 +8,7 @@
 //! every type; one free-running Filter LFO (vibrato, filter,
 //! tremolo) and an LFO -> Osc per voice; an ADSR with tension per
 //! oscillator; a Pitch module and Drive. Raw MIDI pitch bend (±2 semitones)
-//! and mod wheel (CC 1, optionally scaling each cross-mod Amount) arrive
+//! and mod wheel (CC 1, adding up to 25 points to each cross-mod Amount) arrive
 //! as `CLAP_EVENT_MIDI`. `clap.state` saves every param (the app saves them
 //! by name itself). No native GUI; `ui/triadic_synth_ui.rs` draws the panel.
 //!

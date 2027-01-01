@@ -276,6 +276,11 @@ impl AudioState {
         self.apply_output_gain(out_l, out_r);
     }
 
+    /// A route's Amount with the mod wheel's share on the knob.
+    fn wheeled_mod_amount(&self, slot: usize) -> f64 {
+        (self.p[mod_amount(slot)] + WHEEL_AMOUNT * self.mod_wheel).min(1.0)
+    }
+
     /// The LFO -> Osc's settings for this block. A Rate change rebases the
     /// shared Free cursor at this frame, so it runs on from where it was.
     fn osc_lfo_settings(&mut self) -> OscLfoSettings {
@@ -310,7 +315,10 @@ impl AudioState {
             retrig: p[PARAM_OSC_LFO_RETRIG] >= 0.5,
             target,
             depth: std::array::from_fn(|o| p[osc_lfo_depth(o)] / 100.0),
-            base: std::array::from_fn(|o| target[o].knob(o).map_or(0.0, |k| p[k])),
+            base: std::array::from_fn(|o| match target[o] {
+                OscTarget::ModAmount => self.wheeled_mod_amount(o),
+                t => t.knob(o).map_or(0.0, |k| p[k]),
+            }),
             phase: p[PARAM_OSC_LFO_PHASE] / 100.0,
             sync,
             jitter: p[PARAM_OSC_LFO_JITTER],
@@ -488,10 +496,8 @@ impl AudioState {
             UnisonSpread::new(unison_n[o], unison_detune, unison_width, p[osc_pan(o)])
         });
 
-        // The mod wheel adds to both routes' Amounts.
         let mod_type_into = [0, p[mod_type(0)] as i32, p[mod_type(1)] as i32];
-        let wheeled = |slot: usize| (p[mod_amount(slot)] + WHEEL_AMOUNT * self.mod_wheel).min(1.0);
-        let mod_amount_into = [0.0, wheeled(0), wheeled(1)];
+        let mod_amount_into = [0.0, self.wheeled_mod_amount(0), self.wheeled_mod_amount(1)];
         let osc_levels = [p[osc_level(0)], p[osc_level(1)], p[osc_level(2)]];
         // An LFO -> Osc row that may raise a Level or an Amount from 0 makes
         // that oscillator or route count as heard.
@@ -1177,9 +1183,7 @@ impl Voice {
         let m = self.lfo.mods();
         chain.osc_dt = std::array::from_fn(|o| base_dt[o] * m.ratio[o]);
         for o in 1..NUM_OSC {
-            // The row moves from the knob, so with the wheel's share on top it can pass 1.
-            chain.amount[o] =
-                (block.mod_amount_into[o] + m.mod_amount_offset[o - 1]).clamp(0.0, 1.0);
+            chain.amount[o] = block.mod_amount_into[o] + m.mod_amount_offset[o - 1];
         }
         chain.mods = m;
         if let Some((from, to)) = &chain.unison_lfo {

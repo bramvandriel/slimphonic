@@ -2472,28 +2472,9 @@ pub(crate) fn draw_adsr_knob_cluster(
                 width_factor,
             );
         };
-    let attack = |ui: &mut egui::Ui| time(ui, words[0], "atk", "atten", 0, 0);
-    let decay = |ui: &mut egui::Ui| time(ui, words[2], "dec", "dten", 2, 1);
-    let release = |ui: &mut egui::Ui| time(ui, words[4], "rel", "rten", 5, 2);
-    let sustain = |ui: &mut egui::Ui| {
-        labeled_knob_control_sized(
-            ui,
-            words[3],
-            (salt, "sus"),
-            control(4),
-            KnobSize::L,
-            percent_of_control(control(4)),
-            width_factor,
-        );
-    };
-    let line = |ui: &mut egui::Ui, add: &dyn Fn(&mut egui::Ui)| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
-            add(ui);
-        });
-    };
-    line(ui, &|ui| {
-        attack(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+        time(ui, words[0], "atk", "atten", 0, 0);
         labeled_knob_control_sized(
             ui,
             words[1],
@@ -2503,9 +2484,17 @@ pub(crate) fn draw_adsr_knob_cluster(
             KnobFormat::SecondsFromMs,
             width_factor,
         );
-        decay(ui);
-        sustain(ui);
-        release(ui);
+        time(ui, words[2], "dec", "dten", 2, 1);
+        labeled_knob_control_sized(
+            ui,
+            words[3],
+            (salt, "sus"),
+            control(4),
+            KnobSize::L,
+            percent_of_control(control(4)),
+            width_factor,
+        );
+        time(ui, words[4], "rel", "rten", 5, 2);
     });
 }
 

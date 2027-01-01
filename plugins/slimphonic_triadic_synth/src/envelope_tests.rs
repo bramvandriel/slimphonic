@@ -286,7 +286,7 @@ fn a_comb_rings_while_the_key_is_held_at_sustain_0() {
         param(PARAM_FILTER_TYPE, FILTER_C1 as f64),
         param(PARAM_FILTER_RESONANCE, 90.0),
         param(osc_env(0, ENV_ATTACK), 0.0),
-        param(osc_env(0, ENV_DECAY), 5.0),
+        param(osc_env(0, ENV_DECAY), 20.0),
         param(osc_env(0, ENV_SUSTAIN), 0.0),
         TimedEvent::On(0, 48, 1.0),
     ];
