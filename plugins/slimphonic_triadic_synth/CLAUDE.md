@@ -254,7 +254,8 @@ Preset management"). The design, from its record (plan A and later):
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
   since presets store them by name. Each Osc row is two lines of four large knobs between the
   display block and the Mod/Unison section: level, pan, step, fine over its own envelope (no
-  Hold: atk, dec, sus, rel; tensions nested in the times; `tuning_row`, `envelope_row`).
+  Hold: atk, dec, sus, rel; the tensions are on the Generic tab only; `tuning_row`,
+  `envelope_row`).
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a
@@ -394,7 +395,8 @@ Preset management"). The design, from its record (plan A and later):
   keeps velocity only. So a sender at envelope 0 leaves an FM target unmodulated, an AM target at
   full level and silences an RM target, and at Sustain 0.7 a held FM or AM patch is
   0.7 as deep (no make-up). The defaults are as if there were no envelope (Bram, 2026-12-19):
-  Attack 0, Decay 5 ms, Sustain 100 %, Release 2 ms. `Voice::released` (set by a note-off, cleared by a note-on or
+  Attack 0, Decay 5 ms, Sustain 100 %, Release 2 ms; the tensions default curved (Attack -30 %,
+  Decay and Release -50 %: fast first, then slow). `Voice::released` (set by a note-off, cleared by a note-on or
   retrigger) is the only test of "the key is up"; no code outside `Voice` reads an envelope's
   stage. `Voice::alive` is the slot in use: a voice finishes on the frame its last contributing
   envelope goes idle after a note-off (at once when none contributes), which starts the 3 ms

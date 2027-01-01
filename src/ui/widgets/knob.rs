@@ -2433,15 +2433,6 @@ impl AdsrLabels {
 /// labelled knobs meant to line up with it.
 pub(crate) const ADSR_KNOB_SPACING: f32 = 3.0;
 
-/// Where `draw_adsr_knob_cluster` puts its knobs.
-#[derive(Clone, Copy)]
-pub(crate) enum AdsrLayout {
-    /// One line: Attack, Hold (its index into `controls`), Decay, Sustain, Release.
-    Row { hold: usize },
-    /// One line without Hold: Attack, Decay, Sustain, Release.
-    NoHold,
-}
-
 /// The seven stage indices (not Hold) of `adsr_indices`' eight, in order, and Hold's own.
 pub(crate) fn split_hold(all: &[usize]) -> ([usize; 7], usize) {
     let stages = [all[0], all[1], all[3], all[4], all[5], all[6], all[7]];
@@ -2451,14 +2442,14 @@ pub(crate) fn split_hold(all: &[usize]) -> ([usize; 7], usize) {
 /// Attack, Hold, Decay, Sustain, Release as labeled knobs, packed tight
 /// (not `ui.columns`, which stretched across the whole panel). Attack,
 /// Decay and Release carry a nested tension knob; Hold and Sustain are
-/// flat stages with nothing to shape. `stages` point into
+/// flat stages with nothing to shape. `stages` and `hold` point into
 /// `controls`: Attack, Attack Tension, Decay, Decay Tension, Sustain,
-/// Release, Release Tension.
+/// Release, Release Tension; and Hold.
 pub(crate) fn draw_adsr_knob_cluster(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     stages: &[usize; 7],
-    layout: AdsrLayout,
+    hold: usize,
     salt: usize,
     labels: AdsrLabels,
     width_factor: f32,
@@ -2501,29 +2492,21 @@ pub(crate) fn draw_adsr_knob_cluster(
             add(ui);
         });
     };
-    match layout {
-        AdsrLayout::Row { hold } => line(ui, &|ui| {
-            attack(ui);
-            labeled_knob_control_sized(
-                ui,
-                words[1],
-                (salt, "hold"),
-                &controls[hold],
-                KnobSize::L,
-                KnobFormat::SecondsFromMs,
-                width_factor,
-            );
-            decay(ui);
-            sustain(ui);
-            release(ui);
-        }),
-        AdsrLayout::NoHold => line(ui, &|ui| {
-            attack(ui);
-            decay(ui);
-            sustain(ui);
-            release(ui);
-        }),
-    }
+    line(ui, &|ui| {
+        attack(ui);
+        labeled_knob_control_sized(
+            ui,
+            words[1],
+            (salt, "hold"),
+            &controls[hold],
+            KnobSize::L,
+            KnobFormat::SecondsFromMs,
+            width_factor,
+        );
+        decay(ui);
+        sustain(ui);
+        release(ui);
+    });
 }
 
 /// `KnobFormat::Percent` referenced to `control`'s own max, for a param
@@ -2796,7 +2779,7 @@ mod width_ballooning_regression_probe {
                             ui,
                             &handle.controls,
                             &stages,
-                            AdsrLayout::Row { hold },
+                            hold,
                             1,
                             AdsrLabels::Short,
                             1.0,

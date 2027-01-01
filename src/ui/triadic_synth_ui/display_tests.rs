@@ -57,7 +57,7 @@ fn drawn(out: &egui::FullOutput) -> Drawn {
                     egui::Vec2::splat(KnobSize::L.px()),
                 ));
             }
-            // The M knobs: not the L knobs and S tensions.
+            // The M knobs: not the L knobs.
             egui::Shape::Circle(c)
                 if c.fill == egui::Color32::BLACK && (7.0..10.0).contains(&c.radius) =>
             {
@@ -1530,8 +1530,8 @@ fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
 
 /// Each oscillator row's knobs are two lines of four (level, pan, step, fine over atk, dec, sus,
 /// rel), the pairs on one column centre, all large, at the same columns in every row at one row
-/// pitch; each knob, and the tension in a time knob's centre, edits its own oscillator's
-/// parameter alone, as one undo step.
+/// pitch; each knob edits its own oscillator's parameter alone (no tension is on it), as one
+/// undo step.
 #[test]
 fn each_osc_row_has_two_lines_of_four_large_knobs() {
     let mut h = Harness::new();
@@ -1621,18 +1621,14 @@ fn each_osc_row_has_two_lines_of_four_large_knobs() {
             .map(move |p| format!("Osc {n} {p}"))
         })
         .collect();
-    // (label, parameter, grabbing the face's lower rim: the time knob, not its tension)
     let knobs = [
-        (&atk, "Attack", true),
-        (&atk, "Attack Tension", false),
-        (&dec, "Decay", true),
-        (&dec, "Decay Tension", false),
-        (&sus, "Sustain", false),
-        (&rel, "Release", true),
-        (&rel, "Release Tension", false),
+        (&atk, "Attack"),
+        (&dec, "Decay"),
+        (&sus, "Sustain"),
+        (&rel, "Release"),
     ];
     for (row, n) in (1..=3).enumerate() {
-        for (labels, param, rim) in knobs {
+        for (labels, param) in knobs {
             let label = labels[row];
             // The biggest black face under the label, in its column.
             let (centre, _) = circles
@@ -1644,17 +1640,11 @@ fn each_osc_row_has_two_lines_of_four_large_knobs() {
             let name = format!("Osc {n} {param}");
             let control = h.control(&name);
             let up = control.value.get() < (control.min() + control.max()) / 2.0;
-            let from = centre
-                + egui::vec2(
-                    0.0,
-                    if rim {
-                        KnobSize::L.px() / 2.0 - 2.0
-                    } else {
-                        0.0
-                    },
-                );
             let before: Vec<f32> = names.iter().map(|p| h.control(p).value.get()).collect();
-            h.drag(from, from + egui::vec2(0.0, if up { -30.0 } else { 30.0 }));
+            h.drag(
+                centre,
+                centre + egui::vec2(0.0, if up { -30.0 } else { 30.0 }),
+            );
             let changed: Vec<&String> = names
                 .iter()
                 .zip(&before)

@@ -31,12 +31,11 @@ use super::widgets::{
     CycleValues, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
-    draw_adsr_knob_cluster, knob_column, knob_control_ui, labeled_knob_width, on_floor,
-    pan_knob_control_ui, pane_heading, pane_heading_width, percent_of_control,
-    pill_button_look_font, pill_width_padded, push_to_floor, right_aligned_knob, styled_pane,
-    text_width, top_row_gap, with_full_name, AdsrLabels, AdsrLayout, KnobFormat, KnobSize,
-    PaneHeading, ADSR_KNOB_SPACING, FINE_FORMAT, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT,
-    PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
+    knob_column, knob_control_ui, labeled_knob_width, on_floor, pan_knob_control_ui, pane_heading,
+    pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
+    push_to_floor, right_aligned_knob, styled_pane, text_width, top_row_gap, with_full_name,
+    KnobFormat, KnobSize, PaneHeading, ADSR_KNOB_SPACING, FINE_FORMAT, KNOB_SPACING, PANEL_ROW_GAP,
+    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
 use crate::{effects, parameters, texts, InstrumentHandle};
 
@@ -661,17 +660,41 @@ fn osc_row_contents(
     });
 }
 
-/// Level, pan, step and fine as one row of large knobs, in the envelope row's columns.
+/// Level, pan, step and fine.
 fn tuning_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+    let knobs = [
+        ("level", "Level", None, false),
+        ("pan", "Pan", Some(crate::ui::BIPOLAR_PAN_FORMAT), true),
+        ("step", "Coarse", Some(STEP_FORMAT), true),
+        ("fine", "Fine", Some(FINE_FORMAT), true),
+    ];
+    large_knob_row(ui, c, osc_num, salt, knobs);
+}
+
+/// The oscillator's own envelope (no Hold); its tensions are on the Generic tab only.
+fn envelope_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+    let time = Some(KnobFormat::SecondsFromMs);
+    let knobs = [
+        ("atk", "Attack", time, false),
+        ("dec", "Decay", time, false),
+        ("sus", "Sustain", None, false),
+        ("rel", "Release", time, false),
+    ];
+    large_knob_row(ui, c, osc_num, salt, knobs);
+}
+
+/// One oscillator's row of four large knobs, so both rows share their columns: each (label,
+/// parameter, format or percent, drawn from the centre).
+fn large_knob_row(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    osc_num: usize,
+    salt: usize,
+    knobs: [(&str, &str, Option<KnobFormat>, bool); 4],
+) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
         let width = labeled_knob_width(KnobSize::L);
-        let knobs = [
-            ("level", "Level", None, false),
-            ("pan", "Pan", Some(crate::ui::BIPOLAR_PAN_FORMAT), true),
-            ("step", "Coarse", Some(STEP_FORMAT), true),
-            ("fine", "Fine", Some(FINE_FORMAT), true),
-        ];
         for (label, name, format, centered) in knobs {
             let Some(ctrl) = find(c, &format!("Osc {osc_num} {name}")) else {
                 continue;
@@ -688,39 +711,6 @@ fn tuning_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, s
             });
         }
     });
-}
-
-/// The oscillator's own envelope (no Hold) as one row of knobs, tensions nested in the times,
-/// in columns as wide as the row of level / pan / step / fine above it.
-fn envelope_row(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
-    let names = [
-        "Attack",
-        "Attack Tension",
-        "Decay",
-        "Decay Tension",
-        "Sustain",
-        "Release",
-        "Release Tension",
-    ];
-    let found: Option<Vec<usize>> = names
-        .iter()
-        .map(|n| {
-            c.iter()
-                .position(|x| x.has_name(&format!("Osc {osc_num} {n}")))
-        })
-        .collect();
-    let Some(stages) = found.and_then(|v| <[usize; 7]>::try_from(v).ok()) else {
-        return;
-    };
-    draw_adsr_knob_cluster(
-        ui,
-        c,
-        &stages,
-        AdsrLayout::NoHold,
-        salt.wrapping_add(osc_num),
-        AdsrLabels::Short,
-        labeled_knob_width(KnobSize::L) / KnobSize::L.px(),
-    );
 }
 
 /// The Mod/Unison column's shared width: the widest of Mod's content

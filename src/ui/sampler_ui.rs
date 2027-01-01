@@ -35,10 +35,10 @@ use super::widgets::{
     labeled_knob_control_sized, normalize_index, percent_of_control, piano_strip, pill_width_for,
     push_to_floor, sample_edit_controls, split_hold, stretch_last, text_width, titled_pane,
     titled_pane_with_switch, toggle_pill, top_row_gap, waveform_playhead_ui, waveform_region_ui,
-    widget_state_scope, widget_state_scope_why, AdsrLabels, AdsrLayout, BrowseDialog, DisplaySound,
-    DragField, DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, NoteStrip, PillSpec,
-    SampleDisplay, ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT,
-    PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
+    widget_state_scope, widget_state_scope_why, AdsrLabels, BrowseDialog, DisplaySound, DragField,
+    DropdownOpts, IntKnob, KnobFormat, KnobSize, MarkerBand, NoteStrip, PillSpec, SampleDisplay,
+    ValueKnob, WaveView, WidgetState, ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT, PANEL_ROW_GAP,
+    PUSH_TO_FLOOR_SLACK, STEP_FORMAT, WAVEFORM_EDITOR_HEIGHT,
 };
 use crate::{effects, theme, InstrumentHandle};
 use sample_asset::{NormalizeMode, SampleEdits};
@@ -940,7 +940,7 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
                         ui,
                         &p.handle.controls,
                         &stages,
-                        AdsrLayout::Row { hold },
+                        hold,
                         salt,
                         AdsrLabels::Full,
                         SAMPLER_KNOB_WIDTH_FACTOR,

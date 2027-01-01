@@ -23,8 +23,7 @@ use super::effects_ui::AppDrag;
 use super::list_click::{rename_click, ListClick};
 use super::widgets::db_format;
 use super::widgets::{
-    adsr_cluster_format, draw_adsr_knob_cluster, split_hold, AdsrLabels, AdsrLayout,
-    ADSR_PARAM_NAMES,
+    adsr_cluster_format, draw_adsr_knob_cluster, split_hold, AdsrLabels, ADSR_PARAM_NAMES,
 };
 use super::widgets::{
     button_pill, control_pill_row, flat_field, top_row_gap, widget_state_scope_why, BrowseDialog,
@@ -1296,7 +1295,7 @@ fn pad_settings_contents(
                 ui,
                 &handle.controls,
                 &stages,
-                AdsrLayout::Row { hold },
+                hold,
                 salt.value() as usize,
                 AdsrLabels::Short,
                 1.0,

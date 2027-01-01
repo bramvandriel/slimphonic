@@ -321,6 +321,11 @@ pub(crate) const MAX_STAGE_MS: f64 = 32_000.0;
 pub(crate) const MAX_DETUNE_CENTS: f64 = 100.0;
 pub(crate) const DEFAULT_DETUNE_CENTS: f64 = 40.0;
 
+/// The envelope tensions' defaults: negative is fast first, then slow, as an analog envelope
+/// (`envelope::envelope_curve`).
+const ATTACK_TENSION: f64 = -0.3;
+const FALL_TENSION: f64 = -0.5;
+
 /// One entry per parameter in id order, the single table every
 /// `params_*` function and the initial values read.
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
@@ -346,26 +351,26 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ),
     ParamSpec::in_module("Osc 3", "Osc 3 Level", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Attack", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("Osc 1", "Osc 1 Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Attack Tension", -1.0, 1.0, ATTACK_TENSION),
     ParamSpec::in_module("Osc 1", "Osc 1 Decay", 0.0, MAX_STAGE_MS, 5.0),
-    ParamSpec::in_module("Osc 1", "Osc 1 Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Decay Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 1", "Osc 1 Sustain", 0.0, 1.0, 1.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Release", 0.0, MAX_STAGE_MS, 2.0),
-    ParamSpec::in_module("Osc 1", "Osc 1 Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 1", "Osc 1 Release Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 2", "Osc 2 Attack", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("Osc 2", "Osc 2 Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Attack Tension", -1.0, 1.0, ATTACK_TENSION),
     ParamSpec::in_module("Osc 2", "Osc 2 Decay", 0.0, MAX_STAGE_MS, 5.0),
-    ParamSpec::in_module("Osc 2", "Osc 2 Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Decay Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 2", "Osc 2 Sustain", 0.0, 1.0, 1.0),
     ParamSpec::in_module("Osc 2", "Osc 2 Release", 0.0, MAX_STAGE_MS, 2.0),
-    ParamSpec::in_module("Osc 2", "Osc 2 Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 2", "Osc 2 Release Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 3", "Osc 3 Attack", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("Osc 3", "Osc 3 Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Attack Tension", -1.0, 1.0, ATTACK_TENSION),
     ParamSpec::in_module("Osc 3", "Osc 3 Decay", 0.0, MAX_STAGE_MS, 5.0),
-    ParamSpec::in_module("Osc 3", "Osc 3 Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Decay Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 3", "Osc 3 Sustain", 0.0, 1.0, 1.0),
     ParamSpec::in_module("Osc 3", "Osc 3 Release", 0.0, MAX_STAGE_MS, 2.0),
-    ParamSpec::in_module("Osc 3", "Osc 3 Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::in_module("Osc 3", "Osc 3 Release Tension", -1.0, 1.0, FALL_TENSION),
     ParamSpec::in_module("Osc 1", "Osc 1 Coarse", -24.0, 24.0, 0.0).stepped(),
     ParamSpec::in_module("Osc 1", "Osc 1 Fine", -100.0, 100.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Pan", -1.0, 1.0, 0.0),

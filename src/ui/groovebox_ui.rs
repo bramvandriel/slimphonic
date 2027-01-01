@@ -1181,7 +1181,7 @@ fn envelope_dialog(
                     ui,
                     &handle.controls,
                     &stages,
-                    super::widgets::AdsrLayout::Row { hold },
+                    hold,
                     salt ^ (pad << 8),
                     super::widgets::AdsrLabels::Short,
                     1.0,

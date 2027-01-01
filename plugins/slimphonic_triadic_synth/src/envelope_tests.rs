@@ -418,3 +418,16 @@ fn a_non_contributing_oscillator_gets_no_curve() {
     );
     assert!(v.env[0].level() < 0.45, "{}", v.env[0].level());
 }
+
+/// With the default tensions a Decay drops fast first: a quarter of the way to Sustain 0 the
+/// level is near 0.44, where a straight line would be at 0.75.
+#[test]
+fn a_default_decay_is_curved_not_straight() {
+    let synth = new_synth();
+    let mut patch = env_all(ENV_DECAY, 500.0).to_vec();
+    patch.extend(env_all(ENV_SUSTAIN, 0.0));
+    patch.push(TimedEvent::On(0, 48, 1.0));
+    run(&synth, &patch, 125 * 48);
+    let level = audio(&synth).voices[0].env[0].level();
+    assert!(level < 0.55, "{level}");
+}
