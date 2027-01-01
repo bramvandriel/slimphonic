@@ -208,8 +208,10 @@ fn mid_block_param_events_match_a_block_split_at_their_frames() {
         param(0, PARAM_DUCK_AMOUNT_DB, 18.0),
         param(0, PARAM_PREDELAY_MS, 0.0),
     ]);
+    // Size glides from its event on, across both cuts: its line gains must not follow the
+    // block's ends.
     let (a, b) = (
-        param(100, PARAM_MIX, 80.0),
+        param(100, PARAM_SIZE, 2.0),
         param(300, PARAM_DUCK_AMOUNT_DB, 6.0),
     );
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
@@ -228,7 +230,13 @@ fn mid_block_param_events_match_a_block_split_at_their_frames() {
 
     let split = new_plugin_instance();
     process(&split, &warm, &mut l, &mut r, &setup);
-    let pieces = [(0, 100, None), (100, 300, Some(&a)), (300, BLOCK, Some(&b))];
+    // The cut at 200 has no event: only the split makes a block end there.
+    let pieces = [
+        (0, 100, None),
+        (100, 200, Some(&a)),
+        (200, 300, None),
+        (300, BLOCK, Some(&b)),
+    ];
     for (from, to, event) in pieces {
         let events = Events(
             event
@@ -244,7 +252,18 @@ fn mid_block_param_events_match_a_block_split_at_their_frames() {
             &events,
         );
     }
-    assert_eq!(whole_out, (l, r));
+    assert_eq!(whole_out, (l.clone(), r.clone()));
+
+    // What the glide put into the tank comes back a round trip later, past this block.
+    let mut later = |plugin: &clap_test_host::TestPlugin| -> Vec<f32> {
+        (0..16)
+            .flat_map(|_| {
+                process(plugin, &input, &mut l, &mut r, &Events(Vec::new()));
+                l.clone()
+            })
+            .collect()
+    };
+    assert_eq!(later(&whole), later(&split));
 }
 
 /// Once warmed up, processing with ducking on and mid-block param events

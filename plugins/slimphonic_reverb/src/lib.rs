@@ -147,6 +147,8 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
 const PREDELAY_SMOOTH_MS: f32 = 30.0;
 const SIZE_SMOOTH_MS: f32 = 60.0;
 const MIX_SMOOTH_MS: f32 = 10.0;
+/// The grid the line gains and damping are worked out on.
+const GAIN_CELL_FRAMES: usize = 64;
 
 /// What both threads touch: atomics (and other `Sync` state) only.
 struct Shared {
@@ -339,6 +341,11 @@ struct AudioState {
     sleep_gap: SleepGap,
     /// Set by a reset and `catch_up`: the next block's glides start on their targets.
     snap_glides: bool,
+    /// The running cell of line gains (`next_cell`): its first frame's, their step per
+    /// frame, and the frames it still covers.
+    cell_gains: [f32; NUM_CHANNELS],
+    cell_steps: [f32; NUM_CHANNELS],
+    cell_left: usize,
     /// This block's own `(time, param_id, value)` events, collected once.
     events: ParamEvents,
     /// Tests measure the tank alone (`early_muted`) or the early part alone (`tail_muted`).
@@ -376,6 +383,7 @@ impl AudioState {
         self.shimmer_feedback = 0.0;
         self.ducker = Ducker::new(sr);
         self.sleep_gap.forget();
+        self.cell_left = 0;
         self.predelay_smoother = smoothing::OnePoleSmoother::new(
             shared
                 .predelay_ms
@@ -434,6 +442,27 @@ impl AudioState {
         self.snap_glides = true;
     }
 
+    /// Starts the next cell of line gains. A gain costs a `powf`, so they are computed at the
+    /// cell's first and last tank scale and stepped linearly between; with Size still the
+    /// step is 0 and every sample gets exactly the per-sample value. The damping follows the
+    /// cell's last scale and only recomputes when an input changed. The cells count frames
+    /// across calls, so a gliding Size sounds the same however the blocks are cut.
+    fn next_cell(&mut self, rt60: f32, hf_damping: f32, lf_damping: f32) {
+        let mut size_probe = self.size_smoother;
+        let first_size = size_probe.tick();
+        for _ in 1..GAIN_CELL_FRAMES {
+            size_probe.tick();
+        }
+        let last_scale = dsp::tank_scale(size_probe.value());
+        self.tank
+            .update_damping(last_scale, rt60, hf_damping, lf_damping);
+        self.cell_gains = self.tank.line_gains(dsp::tank_scale(first_size), rt60);
+        let last = self.tank.line_gains(last_scale, rt60);
+        let steps = (GAIN_CELL_FRAMES - 1) as f32;
+        self.cell_steps = std::array::from_fn(|k| (last[k] - self.cell_gains[k]) / steps);
+        self.cell_left = GAIN_CELL_FRAMES;
+    }
+
     /// The per-block DSP pass, a plain method so tests call it without FFI.
     fn process_block(
         &mut self,
@@ -470,6 +499,7 @@ impl AudioState {
             ] {
                 s.snap(s.target());
             }
+            self.cell_left = 0;
         }
 
         let rt60 = shared
@@ -505,29 +535,15 @@ impl AudioState {
         let er_gain = 1.0 - distance * 0.7;
 
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
-        // The line gains cost a `powf` each, so they are computed at the block's
-        // first and last tank scale and stepped linearly between; with Size still the
-        // step is 0 and every sample gets exactly the per-sample value. The damping
-        // follows the block's last scale and only recomputes when an input changed.
-        let mut size_probe = self.size_smoother;
-        let first_size = size_probe.tick();
-        for _ in 1..n {
-            size_probe.tick();
-        }
-        let last_scale = dsp::tank_scale(size_probe.value());
-        self.tank
-            .update_damping(last_scale, rt60, hf_damping, lf_damping);
-        let mut gains = self.tank.line_gains(dsp::tank_scale(first_size), rt60);
-        let last_gains = self.tank.line_gains(last_scale, rt60);
-        let steps = n.saturating_sub(1).max(1) as f32;
-        let gain_steps: [f32; NUM_CHANNELS] =
-            std::array::from_fn(|k| (last_gains[k] - gains[k]) / steps);
-        let first_gains = gains;
         for i in 0..n {
-            let size = self.size_smoother.tick();
-            for k in 0..NUM_CHANNELS {
-                gains[k] = first_gains[k] + gain_steps[k] * i as f32;
+            if self.cell_left == 0 {
+                self.next_cell(rt60, hf_damping, lf_damping);
             }
+            let at = (GAIN_CELL_FRAMES - self.cell_left) as f32;
+            self.cell_left -= 1;
+            let gains: [f32; NUM_CHANNELS] =
+                std::array::from_fn(|k| self.cell_gains[k] + self.cell_steps[k] * at);
+            let size = self.size_smoother.tick();
             // A floor above 0: reading a delay line before it's been written
             // that far back returns stale content, not silence.
             let predelay_samples = self.predelay_smoother.tick().max(1.0);
@@ -655,6 +671,9 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             ducker: Ducker::new(sample_rate),
             sleep_gap: SleepGap::default(),
             snap_glides: false,
+            cell_gains: [0.0; NUM_CHANNELS],
+            cell_steps: [0.0; NUM_CHANNELS],
+            cell_left: 0,
             events: ParamEvents::new(),
             #[cfg(test)]
             early_muted: false,
