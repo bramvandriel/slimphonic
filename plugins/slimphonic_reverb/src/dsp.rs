@@ -268,6 +268,8 @@ const INPUT_CUT_HZ: f32 = 12_000.0;
 struct TankLine {
     delay: DelayLine,
     lfo: Lfo,
+    /// Where `lfo` starts, and starts again at a reset, so each Play sounds the same.
+    lfo_start: f32,
     hf_damp: biquad::Biquad,
     lf_damp: biquad::Biquad,
     base_delay_samples: f32,
@@ -289,6 +291,7 @@ impl TankLine {
         Self {
             delay: DelayLine::new(capacity),
             lfo: Lfo::new(lfo_phase),
+            lfo_start: lfo_phase,
             hf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()),
             lf_damp: biquad::Biquad::new(biquad::BiquadCoeffs::default()),
             base_delay_samples,
@@ -341,6 +344,7 @@ impl TankLine {
 
     fn reset(&mut self) {
         self.delay.reset();
+        self.lfo = Lfo::new(self.lfo_start);
         self.last_fraction_out = 0.0;
         self.hf_damp.reset();
         self.lf_damp.reset();

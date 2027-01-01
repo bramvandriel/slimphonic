@@ -455,6 +455,7 @@ impl AudioState {
         self.right.reset();
         self.ducker.reset();
         self.sleep_gap.forget();
+        self.snap_glides = true;
     }
 
     /// Catches the modulation up on the frames the host let the delay
@@ -1004,8 +1005,8 @@ mod tests {
     }
 
     /// With Mod Depth up, the modulation starts at the same phase after
-    /// every reset: two renders of the same input, each after a reset,
-    /// are identical sample for sample.
+    /// every reset, and a Time still gliding stands on its target: two renders
+    /// of the same input, each after a reset, are identical sample for sample.
     #[test]
     fn the_delay_reset_restores_its_lfo_phase() {
         let mut inst = instance_with_params(
@@ -1028,6 +1029,7 @@ mod tests {
         };
         let (mut l, mut r) = (vec![0.0f32; 700], vec![0.0f32; 700]);
         inst.process_block(&input[..700], &input[..700], &mut l, &mut r);
+        inst.set_value(PARAM_TIME_L_MS, 12.0);
         let first = render(&mut inst);
         inst.process_block(&input[..700], &input[..700], &mut l, &mut r);
         let second = render(&mut inst);

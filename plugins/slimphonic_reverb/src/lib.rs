@@ -337,7 +337,7 @@ struct AudioState {
     /// (`SleepGap`, from `steady_time`); a muted track or a dry bypass
     /// doesn't advance `steady_time`, so the LFO waits out those as before.
     sleep_gap: SleepGap,
-    /// Set by `catch_up`: the next block's glides start on their targets.
+    /// Set by a reset and `catch_up`: the next block's glides start on their targets.
     snap_glides: bool,
     /// This block's own `(time, param_id, value)` events, collected once.
     events: ParamEvents,
@@ -417,6 +417,7 @@ impl AudioState {
         self.shimmer_feedback = 0.0;
         self.ducker.reset();
         self.sleep_gap.forget();
+        self.snap_glides = true;
     }
 
     /// Catches the modulation up on the frames the host let the reverb
@@ -903,6 +904,26 @@ mod tests {
                 in_block[i]
             );
         }
+    }
+
+    /// Two renders of the same input, each after a reset, are identical sample for sample:
+    /// the tank's modulation starts at the same phase, and a Size still gliding at the reset
+    /// stands on its target.
+    #[test]
+    fn a_reset_restores_the_start_up_state() {
+        let mut inst = instance_with_params(48_000.0, &[(PARAM_MOD_DEPTH, 100.0)]);
+        let input: Vec<f32> = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
+        let render = |inst: &mut PluginInstance| {
+            inst.0.audio_mut().deactivate();
+            let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            inst.process_block(&input, &input, &mut l, &mut r);
+            (l, r)
+        };
+        inst.set_value(PARAM_SIZE, 2.0);
+        let first = render(&mut inst);
+        let second = render(&mut inst);
+        assert!(first.0.iter().any(|v| v.abs() > 1e-3), "something sounds");
+        assert_eq!(first, second);
     }
 
     #[test]
