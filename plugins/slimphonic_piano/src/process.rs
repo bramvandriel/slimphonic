@@ -179,7 +179,7 @@ impl AudioState {
     }
 
     /// Copies the shared values into this block's and tells the engine what changed.
-    fn load_params(&mut self, shared: &Shared) {
+    pub(crate) fn load_params(&mut self, shared: &Shared) {
         for id in 0..PARAM_COUNT {
             self.p[id] = sanitized(id, shared.value(id as u32).unwrap_or(f64::NAN));
             self.push_to_engine(id);

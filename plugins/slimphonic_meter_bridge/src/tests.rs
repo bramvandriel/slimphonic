@@ -149,6 +149,13 @@ fn it_reports_no_latency_no_parameters_and_no_state() {
 }
 
 #[test]
+fn it_renders_the_same_after_a_reset_and_at_any_block_size() {
+    let new = || TestPlugin::new(&clap_entry, PLUGIN_ID);
+    clap_test_host::assert_reset_renders_as_fresh(new, PLUGIN_ID, false);
+    clap_test_host::assert_block_size_independent(new, PLUGIN_ID, false);
+}
+
+#[test]
 fn process_allocates_nothing() {
     clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, false);
 }

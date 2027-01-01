@@ -221,6 +221,9 @@ impl LogSweep {
         self.rate_hz = rate_hz;
         self.follower
             .set_release_ms(release_ms, self.sample_rate / CELL as f32);
+        if !self.started {
+            self.scale.snap((2.0 / rate_hz).min(1.0));
+        }
         for (sm, v) in [
             (&mut self.depth, depth),
             (&mut self.width, width),

@@ -26,14 +26,6 @@ fn at_start(values: &[(u32, f64)]) -> Vec<TimedEvent> {
         .collect()
 }
 
-/// Every parameter at its default, for a run that must not depend on what came before.
-fn defaults() -> Vec<TimedEvent> {
-    let all: Vec<_> = (0..PARAM_COUNT)
-        .map(|id| (id, PARAM_SPECS[id as usize].default))
-        .collect();
-    at_start(&all)
-}
-
 /// `x` on both channels through `p` in blocks cut at `cuts`; `events` carry absolute frames.
 /// `before` runs ahead of each block with its first frame. Returns the left channel.
 fn render_with(
@@ -159,22 +151,6 @@ fn state_round_trips_through_clap_state() {
     for (id, v) in values {
         assert_eq!(fresh.get_value(id), Some(v as f32 as f64), "param {id}");
     }
-}
-
-#[test]
-fn reset_returns_to_the_start_up_state() {
-    let x = noise(1, 20_000);
-    let fresh = render(&plugin(), &x, &defaults(), &[]);
-    let p = plugin();
-    // Something else first: another sound, gliding parameters, a sweep far from its start.
-    let other = at_start(&[
-        (PARAM_DELAY, 9.0),
-        (PARAM_FEEDBACK, -90.0),
-        (PARAM_MIX, 100.0),
-    ]);
-    render(&p, &noise(2, 30_000), &other, &[]);
-    p.reset();
-    assert_eq!(render(&p, &x, &defaults(), &[]), fresh);
 }
 
 /// Export's render mode changes nothing: nothing is oversampled.

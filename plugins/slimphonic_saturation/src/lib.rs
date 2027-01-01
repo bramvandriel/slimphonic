@@ -267,6 +267,16 @@ struct AudioState {
     events: ParamEvents,
 }
 
+/// The Drive the smoother heads for, Punish included.
+fn drive_target_db(shared: &Shared) -> f32 {
+    let punish = if shared.get(PARAM_PUNISH) >= 0.5 {
+        dsp::PUNISH_EXTRA_DRIVE_DB
+    } else {
+        0.0
+    };
+    shared.get(PARAM_DRIVE_DB) + punish
+}
+
 impl AudioState {
     /// Applies `params` (indices into this block's events) to the atomics.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
@@ -299,7 +309,7 @@ impl AudioState {
         let oversampling = Oversampling::for_render(shared.render.is_offline());
         let channel = || SaturationChannel::new(sr, kind, oversampling.latency_samples());
         let glide = |value, ms| OnePoleSmoother::new(value, ms, sr);
-        Self {
+        let mut audio = Self {
             sample_rate,
             oversampling,
             left: channel(),
@@ -308,7 +318,7 @@ impl AudioState {
             built_custom_generation: None,
             #[cfg(test)]
             custom_rebuilds: 0,
-            drive_smoother: glide(shared.get(PARAM_DRIVE_DB), DRIVE_SMOOTH_MS),
+            drive_smoother: glide(drive_target_db(shared), DRIVE_SMOOTH_MS),
             output_smoother: glide(shared.get(PARAM_OUTPUT_DB), OUTPUT_SMOOTH_MS),
             mix_smoother: glide(shared.get(PARAM_MIX) / 100.0, MIX_SMOOTH_MS),
             auto_gain_smoother: glide(1.0, AUTO_GAIN_SMOOTH_MS),
@@ -316,7 +326,10 @@ impl AudioState {
             wet_rms: RmsFollower::new(sr, RMS_TIME_CONSTANT_MS),
             sleep_gap: SleepGap::default(),
             events: ParamEvents::new(),
-        }
+        };
+        // Auto-Gain starts at its rest, where a reset leaves it.
+        audio.catch_up(shared);
+        audio
     }
 
     /// `new` at the host's rate, publishing the latency it was built with.
@@ -338,6 +351,9 @@ impl AudioState {
     fn reset(&mut self, shared: &Shared) {
         self.deactivate();
         self.catch_up(shared);
+        self.drive_smoother.snap(drive_target_db(shared));
+        self.output_smoother.snap(shared.get(PARAM_OUTPUT_DB));
+        self.mix_smoother.snap(shared.get(PARAM_MIX) / 100.0);
     }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
@@ -379,14 +395,7 @@ impl AudioState {
             }
         }
 
-        let punish = shared.get(PARAM_PUNISH) >= 0.5;
-        let drive_db_target = shared.get(PARAM_DRIVE_DB)
-            + if punish {
-                dsp::PUNISH_EXTRA_DRIVE_DB
-            } else {
-                0.0
-            };
-        self.drive_smoother.set_target(drive_db_target);
+        self.drive_smoother.set_target(drive_target_db(shared));
         self.output_smoother.set_target(shared.get(PARAM_OUTPUT_DB));
         self.mix_smoother.set_target(shared.get(PARAM_MIX) / 100.0);
 
@@ -533,11 +542,6 @@ impl PluginInstance {
     fn process_block(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
         let (shared, audio) = self.0.parts_mut();
         audio.process_block(shared, in_l, in_r, out_l, out_r)
-    }
-
-    fn reset(&mut self) {
-        let (shared, audio) = self.0.parts_mut();
-        audio.reset(shared)
     }
 }
 
@@ -723,20 +727,6 @@ mod tests {
         let (shared, audio) = inst.0.parts_mut();
         assert!(audio.auto_gain_smoother.value() > dsp::AUTO_GAIN_MIN + 0.01);
         audio.catch_up(shared);
-        assert_eq!(audio.auto_gain_smoother.value(), dsp::AUTO_GAIN_MIN);
-    }
-
-    /// `reset` (every Stop) leaves Auto-Gain at its rest, as a fresh sleep would.
-    #[test]
-    fn reset_returns_to_the_start_up_state() {
-        let mut inst = PluginInstance::new();
-        inst.set_value(PARAM_AUTO_GAIN, 1.0);
-        inst.activate(48_000.0);
-        let loud: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
-        inst.process_block(&loud, &loud, &mut l, &mut r);
-        inst.reset();
-        let (_, audio) = inst.0.parts_mut();
         assert_eq!(audio.auto_gain_smoother.value(), dsp::AUTO_GAIN_MIN);
     }
 

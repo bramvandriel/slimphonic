@@ -321,6 +321,15 @@ impl SaturationChannel {
     }
 
     pub(crate) fn reset(&mut self) {
+        match &mut self.curve {
+            ActiveCurve::Tube(a) => a.reset(),
+            ActiveCurve::Tape(a) => a.reset(),
+            ActiveCurve::Transistor(a) => a.reset(),
+            ActiveCurve::Diode(a) => a.reset(),
+            ActiveCurve::DigitalClip(a) => a.reset(),
+            ActiveCurve::Custom(a) => a.reset(),
+        }
+        self.bitcrusher = Bitcrusher::new(16.0, 1);
         self.offset = 0.0;
         self.os2x.reset();
         self.os4x.reset();

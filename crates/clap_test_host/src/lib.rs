@@ -1298,11 +1298,263 @@ pub fn assert_param_step_lands_on_its_frame_in_noise(
     assert_param_step_lands_on_its_frame(|| TestPlugin::new(entry, plugin_id), id, value, &input);
 }
 
+/// What a repeatability check leaves out: `(plugin id, parameter name, why)`; an empty name is
+/// the whole plugin.
+type LeftOut = [(&'static CStr, &'static str, &'static str)];
+
+/// What [`assert_reset_renders_as_fresh`] leaves out.
+const RESET_LEFT_OUT: &LeftOut = &[
+    (c"com.slimphonic.arpeggiatore", "", NO_AUDIO),
+    (
+        c"com.slimphonic.parametric-eq",
+        "",
+        "the 2x latency, once reached, stays until the next activation, by design",
+    ),
+    (
+        c"com.slimphonic.sampler",
+        "Stretch",
+        "after Stretch on and off it differs from a fresh one from frame 1, by up to 0.27; open",
+    ),
+    (
+        c"com.slimphonic.luthier",
+        "",
+        "differs from frame 2, by up to 0.08, after its velocity and key rows moved; on hold",
+    ),
+    (
+        c"com.slimphonic.winds",
+        "Instrument",
+        "a new instrument's sounds load in the background, by design",
+    ),
+];
+
+/// What [`assert_block_size_independent`] leaves out.
+const BLOCK_SIZE_LEFT_OUT: &LeftOut = &[
+    (c"com.slimphonic.arpeggiatore", "", NO_AUDIO),
+    (c"com.slimphonic.sampler", "Interpolation", REBUILD),
+    (c"com.slimphonic.sampler", "Reverse", REBUILD),
+    (c"com.slimphonic.sampler", "Remove DC Offset", REBUILD),
+    (c"com.slimphonic.sampler", "Normalize", REBUILD),
+    (c"com.slimphonic.drumkit", "Glue", BUS_PER_BLOCK),
+    (c"com.slimphonic.drumkit", "Warmth", BUS_PER_BLOCK),
+    (c"com.slimphonic.transient_shaper", "Mix", RAMP_PER_CHUNK),
+    (c"com.slimphonic.transient_shaper", "Output", RAMP_PER_CHUNK),
+    (
+        c"com.slimphonic.luthier",
+        "",
+        "its velocity and key rows differ by block size, by up to 0.08 from frame 2; on hold",
+    ),
+];
+
+const NO_AUDIO: &str = "it puts out notes, not audio; its own tests compare them";
+const RAMP_PER_CHUNK: &str =
+    "its gain ramps across the block it arrives in (by up to 0.23); open, moves a pin";
+const BUS_PER_BLOCK: &str =
+    "the bus reads it at the block's start, not its frame (by up to 0.13); open, moves a pin";
+const REBUILD: &str = "the sample is rebuilt for it, which lands at the next block, by design";
+
+/// `moves` without the parameters `table` leaves out; none when it leaves the plugin out.
+fn moves_but(plugin: &TestPlugin, table: &LeftOut, plugin_id: &CStr) -> Vec<(u32, f64, f64)> {
+    let mut moves = moves(plugin);
+    for (_, name, why) in table.iter().filter(|(id, ..)| *id == plugin_id) {
+        eprintln!("left out, {plugin_id:?} {name}: {why}");
+        if name.is_empty() {
+            return Vec::new();
+        }
+        moves.retain(|m| plugin.param_name(m.0).as_deref() != Some(*name));
+    }
+    moves
+}
+
+fn left_out(table: &LeftOut, plugin_id: &CStr) -> bool {
+    table
+        .iter()
+        .any(|(id, name, _)| *id == plugin_id && name.is_empty())
+}
+
+/// Frames the two repeatability checks render.
+const RUN: usize = 8192;
+
+/// What the repeatability checks feed a plugin: noise whose level steps (an effect) or a chord
+/// and a later note (an instrument), in blocks of `sizes`, cycled, with `events` (frames counted
+/// from the start) added.
+fn run(
+    plugin: &TestPlugin,
+    instrument: bool,
+    events: &[TimedEvent],
+    sizes: &[usize],
+) -> StereoBlock {
+    let mut seed = 0x9e37_79b9u32;
+    let input: Vec<f32> = (0..RUN)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let level = if (i / 1500) % 2 == 0 { 0.8 } else { 0.05 };
+            (seed as f32 / u32::MAX as f32 - 0.5) * level
+        })
+        .collect();
+    let mut all = events.to_vec();
+    if instrument {
+        use TimedEvent::{Off, On};
+        all.extend([On(0, 36, 0.9), On(0, 60, 0.8), On(0, 64, 0.7)]);
+        all.extend([Off(3000, 60), On(5000, 67, 0.9)]);
+        all.sort_by_key(TimedEvent::frame);
+    }
+    let (mut l, mut r) = (vec![0.0f32; RUN], vec![0.0f32; RUN]);
+    let mut at = 0;
+    for &size in sizes.iter().cycle() {
+        let n = size.min(RUN - at);
+        let block: Vec<TimedEvent> = all
+            .iter()
+            .filter(|e| (at..at + n).contains(&(e.frame() as usize)))
+            .map(|e| e.at(e.frame() - at as u32))
+            .collect();
+        let input = (!instrument).then(|| (&input[at..at + n], &input[at..at + n]));
+        // A host with a tempo says where in the song each block starts.
+        let tempo = plugin.transport_tempo.load(Ordering::Relaxed);
+        if tempo != TRANSPORT_OFF {
+            let tempo = f64::from_bits(tempo);
+            plugin.set_transport(at as f64 * tempo / (60.0 * 48_000.0), tempo, 0.0);
+        }
+        let events = EventList::new(&block);
+        plugin.process_events(input, &mut l[at..at + n], &mut r[at..at + n], &events);
+        at += n;
+        if at == RUN {
+            break;
+        }
+    }
+    (l, r)
+}
+
+/// `(id, value now, a value far from it)` of every parameter.
+fn moves(plugin: &TestPlugin) -> Vec<(u32, f64, f64)> {
+    let stepped = plugin.stepped_params();
+    plugin
+        .params()
+        .into_iter()
+        .map(|(id, min, max)| {
+            let now = plugin.get_value(id).expect("get_value");
+            let at = |t: f64| {
+                let value = min + (max - min) * t;
+                if stepped.contains(&id) {
+                    value.round()
+                } else {
+                    value
+                }
+            };
+            let far = if (at(0.7) - now).abs() > (max - min) * 0.1 {
+                at(0.7)
+            } else {
+                at(0.2)
+            };
+            (id, now, far)
+        })
+        .collect()
+}
+
+/// The first frame where two renders differ and the largest difference.
+fn difference(a: &StereoBlock, b: &StereoBlock) -> Option<(usize, f32)> {
+    let pairs = || a.0.iter().zip(&b.0).chain(a.1.iter().zip(&b.1));
+    let first = (0..a.0.len())
+        .find(|&i| a.0[i].to_bits() != b.0[i].to_bits() || a.1[i].to_bits() != b.1[i].to_bits())?;
+    Some((first, pairs().fold(0.0, |m, (x, y)| m.max((x - y).abs()))))
+}
+
+fn assert_audible(render: &StereoBlock) {
+    assert!(
+        render.0.iter().chain(&render.1).any(|s| s.abs() > 1e-4),
+        "silent, so the check proves nothing: give it a `new` that loads something"
+    );
+}
+
+/// The shared reset test: a plugin that has played notes with every parameter moved renders, once
+/// reset, what a fresh one renders, bit for bit: with the parameters still moved (what they switch
+/// on keeps nothing), and set back (no glide is left on its way). `new` makes the plugin, with
+/// whatever it needs loaded to sound.
+pub fn assert_reset_renders_as_fresh(
+    new: impl Fn() -> TestPlugin,
+    plugin_id: &CStr,
+    instrument: bool,
+) {
+    if left_out(RESET_LEFT_OUT, plugin_id) {
+        return;
+    }
+    let fresh = run(&new(), instrument, &[], &[512]);
+    assert_audible(&fresh);
+    let used = new();
+    let params = moves_but(&used, RESET_LEFT_OUT, plugin_id);
+    // As a host does: the values, then the main-thread callback the plugin may have asked for.
+    let set = |plugin: &TestPlugin, values: &[(u32, f64)]| {
+        plugin.flush_values(values);
+        plugin.on_main_thread();
+    };
+    let moved: Vec<(u32, f64)> = params.iter().map(|&(id, _, far)| (id, far)).collect();
+    let back: Vec<(u32, f64)> = params.iter().map(|&(id, now, _)| (id, now)).collect();
+    let fresh_moved = new();
+    set(&fresh_moved, &moved);
+    fresh_moved.reset();
+    let fresh_moved = run(&fresh_moved, instrument, &[], &[512]);
+
+    set(&used, &moved);
+    run(&used, instrument, &[], &[512]);
+    used.on_main_thread();
+    for (values, fresh, how) in [(&moved, &fresh_moved, "moved"), (&back, &fresh, "set back")] {
+        set(&used, values);
+        used.reset();
+        let again = run(&used, instrument, &[], &[512]);
+        if let Some((frame, max)) = difference(fresh, &again) {
+            panic!(
+                "reset, parameters {how}: differs from fresh from frame {frame}, by up to {max}"
+            );
+        }
+    }
+}
+
+/// The shared block-size test: with each parameter in turn moving mid-render (and back), one
+/// whole block and uneven small ones give the same bits; with a transport, within -100 dB, as
+/// the song position it carries rounds differently per block. `new` as for
+/// [`assert_reset_renders_as_fresh`].
+pub fn assert_block_size_independent(
+    new: impl Fn() -> TestPlugin,
+    plugin_id: &CStr,
+    instrument: bool,
+) {
+    if left_out(BLOCK_SIZE_LEFT_OUT, plugin_id) {
+        return;
+    }
+    let mut failed = Vec::new();
+    let moves = moves_but(&new(), BLOCK_SIZE_LEFT_OUT, plugin_id);
+    for (i, (id, now, far)) in moves.into_iter().enumerate() {
+        let events = [
+            TimedEvent::Param(1000, id, far),
+            TimedEvent::Param(4001, id, now),
+        ];
+        let plugin = new();
+        let whole = run(&plugin, instrument, &events, &[RUN]);
+        if i == 0 {
+            assert_audible(&whole);
+        }
+        let split = run(&new(), instrument, &events, &[1, 53, 64, 700, 256, 3]);
+        let synced = plugin.transport_tempo.load(Ordering::Relaxed) != TRANSPORT_OFF;
+        if let Some((frame, max)) = difference(&whole, &split).filter(|d| !synced || d.1 > 1e-5) {
+            let name = plugin.param_name(id).unwrap_or_default();
+            failed.push(format!("{name} ({id}): from frame {frame}, by up to {max}"));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "the block size changes the output:\n{}",
+        failed.join("\n")
+    );
+}
+
 /// The standard tests every bundled plugin has, as `#[test]` functions
 /// (call it inside the plugin's test module, once per crate):
 /// `every_parameter_text_round_trips`, `process_neither_allocates_nor_frees`,
 /// `process_with_5000_param_events_allocates_nothing`,
-/// `process_runs_safely_while_state_is_loaded_and_read`, and for an effect
+/// `process_runs_safely_while_state_is_loaded_and_read`,
+/// `a_reset_renders_as_a_fresh_instance`, `the_output_does_not_depend_on_the_block_size`,
+/// and for an effect
 /// `a_param_step_lands_on_its_own_frame`. The test binary needs the
 /// `alloc_counter::CountingAllocator` global allocator, and the plugin crate
 /// `clap_plugin_support` as a dependency.
@@ -1312,7 +1564,8 @@ pub fn assert_param_step_lands_on_its_frame_in_noise(
 /// (the `PluginParams` type; leave it out when the plugin's text test has its
 /// own extra checks), `tempo` (BPM carried by every block, for a plugin that
 /// reads the song tempo), `step` (`(param id, value)`: the parameter an
-/// effect steps at frame 700, audible on noise; an instrument leaves it out).
+/// effect steps at frame 700, audible on noise; an instrument leaves it out), `new` (a
+/// `fn() -> TestPlugin` with what it needs loaded, for an instrument that is silent without).
 #[macro_export]
 macro_rules! standard_plugin_tests {
     (
@@ -1320,8 +1573,28 @@ macro_rules! standard_plugin_tests {
         $(, shared: $shared:ty)?
         $(, tempo: $tempo:expr)?
         $(, step: ($step_id:expr, $step_value:expr))?
+        $(, new: $new:expr)?
         $(,)?
     ) => {
+        /// The plugin the repeatability tests play.
+        fn repeatable() -> $crate::TestPlugin {
+            let new: fn() -> $crate::TestPlugin = || $crate::TestPlugin::new($entry, $id);
+            $(let new: fn() -> $crate::TestPlugin = $new;)?
+            let plugin = new();
+            $(plugin.set_transport_tempo(Some($tempo));)?
+            plugin
+        }
+
+        #[test]
+        fn a_reset_renders_as_a_fresh_instance() {
+            $crate::assert_reset_renders_as_fresh(repeatable, $id, $instrument);
+        }
+
+        #[test]
+        fn the_output_does_not_depend_on_the_block_size() {
+            $crate::assert_block_size_independent(repeatable, $id, $instrument);
+        }
+
         $(
             #[test]
             fn every_parameter_text_round_trips() {

@@ -63,9 +63,12 @@ impl Output {
         self.tone.retarget(cutoff.log2());
     }
 
-    /// Drops the filter's ring and what it would start from.
+    /// Drops the filter's ring and what it would start from; the knobs stand where they were
+    /// heading.
     pub fn rest(&mut self) {
         (self.filter, self.last, self.phase) = (None, (0.0, 0.0), 0);
+        self.level.snap(self.level.target());
+        self.tone.snap(self.tone.target());
     }
 
     pub fn ringing(&self) -> bool {

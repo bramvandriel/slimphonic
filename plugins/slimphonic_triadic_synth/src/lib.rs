@@ -502,7 +502,14 @@ unsafe extern "C" fn plugin_activate(
 }
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || Plugin::audio_of(plugin).reset())
+    clap_abi::ffi_guard((), || {
+        let inst = Plugin::audio_of(plugin);
+        // The output gain lands on what the knob says now, not on the last block's.
+        inst.p[PARAM_OUTPUT_GAIN] = f64::from_bits(
+            Plugin::shared_of(plugin).params[PARAM_OUTPUT_GAIN].load(Ordering::Relaxed),
+        );
+        inst.reset()
+    })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {

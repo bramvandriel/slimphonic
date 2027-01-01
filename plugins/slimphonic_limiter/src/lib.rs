@@ -372,6 +372,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         let inst = Plugin::audio_of(plugin);
         inst.left.reset();
         inst.right.reset();
+        // The reset lands on what the knobs say now, not on the last block's.
+        inst.apply_derived_state(Plugin::shared_of(plugin));
         inst.gain.reset();
         inst.frame = 0;
         inst.applied_db = (0.0, 0.0);

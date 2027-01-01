@@ -209,7 +209,10 @@ unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
 }
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        Plugin::audio_of(plugin).shaper.reset();
+        let inst = Plugin::audio_of(plugin);
+        // The reset lands on what the knobs say now, not on the last block's.
+        inst.apply_derived_state(Plugin::shared_of(plugin));
+        inst.shaper.reset();
     })
 }
 

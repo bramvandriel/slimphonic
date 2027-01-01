@@ -799,26 +799,6 @@ mod tests {
         }
     }
 
-    /// Two renders of the same input, each after a reset, are identical sample for sample:
-    /// the tank's modulation starts at the same phase, and a Size still gliding at the reset
-    /// stands on its target.
-    #[test]
-    fn a_reset_restores_the_start_up_state() {
-        let mut inst = instance_with_params(48_000.0, &[(PARAM_MOD_DEPTH, 100.0)]);
-        let input: Vec<f32> = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
-        let render = |inst: &mut PluginInstance| {
-            inst.0.audio_mut().deactivate();
-            let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
-            inst.process_block(&input, &input, &mut l, &mut r);
-            (l, r)
-        };
-        inst.set_value(PARAM_SIZE, 2.0);
-        let first = render(&mut inst);
-        let second = render(&mut inst);
-        assert!(first.0.iter().any(|v| v.abs() > 1e-3), "something sounds");
-        assert_eq!(first, second);
-    }
-
     #[test]
     fn an_impulse_produces_a_decaying_tail_consistent_with_its_own_decay_setting() {
         // Diffusion at 0% and the early part left out: it is

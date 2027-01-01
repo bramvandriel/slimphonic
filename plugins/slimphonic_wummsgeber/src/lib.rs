@@ -433,6 +433,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         inst.gain_smoother = OnePoleSmoother::new(1.0, GAIN_SMOOTH_MS, inst.sample_rate);
         inst.lows_l.reset();
         inst.lows_r.reset();
+        inst.apply_lows(Plugin::shared_of(plugin));
+        inst.lows_mix = inst.lows_target;
     })
 }
 

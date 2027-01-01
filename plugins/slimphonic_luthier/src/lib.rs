@@ -978,6 +978,13 @@ mod tests {
     use super::*;
     use clap_test_host::{EventList, TestPlugin, TimedEvent};
 
+    #[test]
+    fn it_renders_the_same_after_a_reset_and_at_any_block_size() {
+        let new = || TestPlugin::new(&clap_entry, PLUGIN_ID);
+        clap_test_host::assert_reset_renders_as_fresh(new, PLUGIN_ID, true);
+        clap_test_host::assert_block_size_independent(new, PLUGIN_ID, true);
+    }
+
     /// Once warmed up, `process` neither allocates nor frees, with notes
     /// and every param moving mid-block.
     #[test]

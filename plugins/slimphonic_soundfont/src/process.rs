@@ -47,6 +47,8 @@ impl AudioState {
 
     /// Every note gone, the controllers on their parameters.
     pub(crate) fn reset(&mut self, shared: &Shared) {
+        // First, so the reset lands the glides on what the knobs say now.
+        self.turn_knobs(shared);
         self.side.reset();
         self.seen = self.initial;
         self.sync(shared);

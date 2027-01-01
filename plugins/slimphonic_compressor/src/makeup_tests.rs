@@ -180,22 +180,3 @@ fn an_old_state_is_refused_with_a_line() {
     blob[4..8].copy_from_slice(&(STATE_VERSION - 1).to_le_bytes());
     assert!(!p.load(&blob));
 }
-
-/// A reset puts the gains straight on their targets, so every Play
-/// sounds the same.
-#[test]
-fn a_reset_still_sounds_like_a_fresh_run() {
-    let x = sparse_drums(3.0);
-    let (shared, mut fresh) = direct(&[(PARAM_OUTPUT, 6.0)]);
-    let (want, _) = run_direct(&shared, &mut fresh, &x, None);
-    let (shared, mut used) = direct(&[(PARAM_OUTPUT, 6.0)]);
-    run_direct(&shared, &mut used, &x, None);
-    shared.set_value(PARAM_OUTPUT, -12.0);
-    used.apply_derived_state(&shared);
-    run_direct(&shared, &mut used, &x[..1000], None);
-    shared.set_value(PARAM_OUTPUT, 6.0);
-    used.apply_derived_state(&shared);
-    used.reset();
-    let (got, _) = run_direct(&shared, &mut used, &x, None);
-    assert!(got == want);
-}

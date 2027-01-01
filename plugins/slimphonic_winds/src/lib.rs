@@ -141,7 +141,9 @@ unsafe extern "C" fn plugin_activate(
 }
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || Plugin::audio_of(plugin).reset())
+    clap_abi::ffi_guard((), || {
+        Plugin::audio_of(plugin).reset(Plugin::shared_of(plugin))
+    })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {

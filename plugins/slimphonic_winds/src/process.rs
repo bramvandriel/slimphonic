@@ -115,12 +115,15 @@ impl AudioState {
             self.p[id] = sanitized(id, shared.value(id as u32).unwrap_or(f64::NAN));
             self.push_to_engines(id);
         }
-        self.reset();
+        self.reset(shared);
     }
 
     /// Back to the start-up state: every note gone, the wheel at 0, the glide on its target.
     /// Parameters are settings and stay.
-    pub(crate) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self, shared: &Shared) {
+        // The Level glide lands on what the knob says now, not on the last block's.
+        let level = shared.value(PARAM_LEVEL as u32).unwrap_or(f64::NAN);
+        self.p[PARAM_LEVEL] = sanitized(PARAM_LEVEL, level);
         for engine in self.engines.iter_mut().flatten() {
             engine.reset();
         }

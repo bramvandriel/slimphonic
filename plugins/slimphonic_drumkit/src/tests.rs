@@ -11,6 +11,7 @@ use test_tmp::TestDir;
 clap_test_host::standard_plugin_tests! {
     entry: &super::clap_entry, id: super::PLUGIN_ID, instrument: true,
     shared: super::Shared,
+    new: || playing(kick()),
 }
 
 const RATE: usize = 48_000;
@@ -1018,20 +1019,6 @@ fn transients_hand_the_punch_a_fifth_of_the_travel() {
         ],
     );
     assert_eq!(whole, split);
-}
-
-/// `reset` returns the bus to its start-up state: after it, hits render as on a fresh kit.
-#[test]
-fn reset_returns_the_bus_to_its_start_up_state() {
-    let kit = || {
-        let plugin = playing(kick());
-        set_param(&plugin, TRANSIENTS_PARAM_ID, 90.0);
-        plugin
-    };
-    let used = kit();
-    render_hits(&used, 60);
-    used.reset();
-    assert_eq!(render_hits(&used, 60), render_hits(&kit(), 60));
 }
 
 /// The Mode reads and writes its names, and any value lands on a mode.

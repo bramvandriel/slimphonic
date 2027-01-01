@@ -49,16 +49,6 @@ fn drums_out_of_silence_are_never_more_than_1_db_over_steady_at_any_attack() {
     }
 }
 
-#[test]
-fn a_reset_sounds_like_a_fresh_activate() {
-    let x = drums_and_bass(1);
-    let fresh = render(&plugin(&[]), &x);
-    let used = plugin(&[]);
-    render(&used, &sine(0.9, 220.0, 0.5));
-    used.reset();
-    assert!(render(&used, &x) == fresh);
-}
-
 /// A second of silence restarts the gain path: a run that played something else, then
 /// paused, then `x`, plays `x` bit for bit like a reset run.
 #[test]
