@@ -539,7 +539,8 @@ fn kit_pads(needs: &sfz::Needs) -> KitKeys {
     let mut by_key = std::collections::BTreeMap::<u8, PlanPad>::new();
     for region in (needs.instrument.regions.iter()).filter(|r| r.plays_at_start()) {
         if region.sample.is_empty() {
-            kit.without_sample = true;
+            // One a controller starts needs none: it turns others off (a cymbal's grab).
+            kit.without_sample |= region.on_cc.is_empty();
             continue;
         }
         let (Some(lo), Some(hi)) = (region.lokey.or(region.hikey), region.hikey.or(region.lokey))
@@ -835,6 +836,9 @@ mod import_kit_warning_tests {
                 "{text:?}: {lines:?}"
             );
         }
+        let grab = "<region> sample=a.wav key=36\n<region> key=36 on_locc130=64 on_hicc130=127\n";
+        let plan = plan_kit(&dir.file("kit.sfz", grab)).ok().expect("taken");
+        assert_eq!(plan.notes.into_list(), Vec::<String>::new());
         // A folder is no `.sfz` to parse.
         std::fs::create_dir(dir.join("folder.sfz")).unwrap();
         let refused = plan_kit(&dir.join("folder.sfz")).err().expect("refused");
