@@ -461,15 +461,11 @@ pub(super) mod wrapper_one_bar {
     /// The claim row sits inside the narrowest wrapper's width, whatever the claim summary says.
     #[test]
     fn the_claim_row_fits_the_narrowest_wrapper_s_generic_tab() {
-        use crate::midi::routing::MidiClaim;
+        use crate::midi::DeviceId;
         let ctx = crate::fonts::context();
         let long = vec![
-            MidiClaim {
-                device: crate::midi::DeviceId::new("A very long controller name:Port 1"),
-            },
-            MidiClaim {
-                device: crate::midi::DeviceId::new("Pad"),
-            },
+            DeviceId::new("A very long controller name:Port 1"),
+            DeviceId::new("Pad"),
         ];
         let mut right = 0.0;
         let _ = crate::headless_frame::run_frame(

@@ -673,7 +673,7 @@ impl SlimphonicApp {
             .filter(|t| t.kind.plays_notes() && t.hears_its_claims())
         {
             for claim in &track.midi_claims {
-                if let Some(index) = self.midi.devices().present_index_of(&claim.device) {
+                if let Some(index) = self.midi.devices().present_index_of(claim) {
                     claims.push((index, Destination::recordable(track.track.clone(), None)));
                 }
             }

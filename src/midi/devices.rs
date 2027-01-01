@@ -1,19 +1,14 @@
-//! The MIDI devices, inputs and outputs: stable ids that survive
-//! replugging, a registry that remembers absent devices and never reuses
-//! an index, and the pure hotplug diff. The registry is plain data;
-//! `MidiManager` does the connecting. An input and an output with one name
-//! are two entries: the id rules are shared, the lookups say which side.
+//! The MIDI input devices: stable ids that survive replugging (the outputs'
+//! ids follow the same rules), a registry that remembers absent devices and
+//! never reuses an index, and the pure hotplug diff. The registry is plain data;
+//! `MidiManager` does the connecting.
 
 use crate::settings::MidiDeviceSetting;
 
 /// Which way a port's data flows, as seen from this app.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Direction {
-    /// Notes come in (what every device was before outputs existed).
-    #[default]
+    /// Notes come in.
     Input,
     Output,
 }
@@ -101,7 +96,6 @@ pub(crate) fn hotplug_diff(known: &[String], now: &[String]) -> (Vec<String>, Ve
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceEntry {
     pub id: DeviceId,
-    pub direction: Direction,
     /// 1-based, stable for the session, never reused. What `LiveSource`
     /// carries; 0 is "not recordable".
     pub index: u16,
@@ -124,7 +118,6 @@ impl Default for DeviceRegistry {
         Self {
             entries: vec![DeviceEntry {
                 id: DeviceId(KEYBOARD_ID.to_string()),
-                direction: Direction::Input,
                 index: KEYBOARD_INDEX,
                 enabled: true,
                 present: true,
@@ -143,13 +136,12 @@ impl DeviceRegistry {
         let mut registry = Self::default();
         for device in saved {
             let id = DeviceId(device.id.clone());
-            if registry.find(device.direction, &id).is_some() {
+            if registry.find(&id).is_some() {
                 continue;
             }
             let index = registry.next_index();
             registry.entries.push(DeviceEntry {
                 id,
-                direction: device.direction,
                 index,
                 enabled: device.enabled,
                 present: false,
@@ -167,7 +159,6 @@ impl DeviceRegistry {
             .filter(|e| e.index != KEYBOARD_INDEX)
             .map(|e| MidiDeviceSetting {
                 id: e.id.as_str().to_string(),
-                direction: e.direction,
                 enabled: e.enabled,
                 mpe: e.mpe,
                 last_seen_unix: e.last_seen_unix,
@@ -179,16 +170,9 @@ impl DeviceRegistry {
         self.entries.iter().map(|e| e.index).max().unwrap_or(0) + 1
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // the tests read the whole list
-    pub(crate) fn entries(&self) -> &[DeviceEntry] {
-        &self.entries
-    }
-
     /// The input devices, the computer keyboard included.
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &DeviceEntry> {
-        self.entries
-            .iter()
-            .filter(|e| e.direction == Direction::Input)
+        self.entries.iter()
     }
 
     /// The device list's rows: every input port device, present ones first,
@@ -214,25 +198,21 @@ impl DeviceRegistry {
         self.entries.iter_mut().find(|e| e.index == index)
     }
 
-    fn find(&self, direction: Direction, id: &DeviceId) -> Option<u16> {
-        self.entries
-            .iter()
-            .find(|e| e.direction == direction && &e.id == id)
-            .map(|e| e.index)
+    fn find(&self, id: &DeviceId) -> Option<u16> {
+        self.entries.iter().find(|e| &e.id == id).map(|e| e.index)
     }
 
     /// The index of the input `id`.
     #[cfg_attr(not(test), allow(dead_code))] // the tests look inputs up by id
     pub(crate) fn index_of(&self, id: &DeviceId) -> Option<u16> {
-        self.find(Direction::Input, id)
+        self.find(id)
     }
 
     /// Forgets the absent input `id`; true when it was removed.
     pub(crate) fn remove_absent(&mut self, id: &DeviceId) -> bool {
         let before = self.entries.len();
-        self.entries.retain(|e| {
-            &e.id != id || e.direction != Direction::Input || e.present || e.index == KEYBOARD_INDEX
-        });
+        self.entries
+            .retain(|e| &e.id != id || e.present || e.index == KEYBOARD_INDEX);
         self.entries.len() != before
     }
 
@@ -240,7 +220,7 @@ impl DeviceRegistry {
     pub(crate) fn present_index_of(&self, id: &DeviceId) -> Option<u16> {
         self.entries
             .iter()
-            .find(|e| e.direction == Direction::Input && &e.id == id && e.present)
+            .find(|e| &e.id == id && e.present)
             .map(|e| e.index)
     }
 
@@ -256,16 +236,12 @@ impl DeviceRegistry {
     /// a device whose port changed (a replug on another client number) is in
     /// both, so the caller reconnects it.
     pub(crate) fn observe_ports(&mut self, ports: &[String]) -> (Vec<u16>, Vec<u16>) {
-        self.observe(Direction::Input, ports)
-    }
-
-    fn observe(&mut self, direction: Direction, ports: &[String]) -> (Vec<u16>, Vec<u16>) {
         let now = ids_for_ports(ports);
         let mut removed = Vec::new();
         for entry in self
             .entries
             .iter_mut()
-            .filter(|e| e.index != KEYBOARD_INDEX && e.direction == direction)
+            .filter(|e| e.index != KEYBOARD_INDEX)
         {
             let still = now
                 .iter()
@@ -278,13 +254,12 @@ impl DeviceRegistry {
         }
         let mut added = Vec::new();
         for (id, name, client) in now {
-            let index = match self.find(direction, &id) {
+            let index = match self.find(&id) {
                 Some(index) => index,
                 None => {
                     let index = self.next_index();
                     self.entries.push(DeviceEntry {
                         id,
-                        direction,
                         index,
                         // Only ALSA names carry a client number; on Windows every port counts
                         // as a device.
@@ -460,11 +435,7 @@ mod tests {
         let (added, removed) = registry.observe_ports(&s(&["Pad:Pad MIDI 1 21:0"]));
         assert_eq!((added, removed), (vec![], vec![2]));
         assert!(!registry.entry(2).unwrap().present);
-        assert_eq!(
-            registry.entries().len(),
-            3,
-            "the absent device is remembered"
-        );
+        assert_eq!(registry.inputs().count(), 3, "the absent is remembered");
         // Replugged on another client number: the same id, the same index.
         let (added, _) =
             registry.observe_ports(&s(&["KeyStep:KeyStep MIDI 1 30:0", "Pad:Pad MIDI 1 21:0"]));
@@ -498,7 +469,6 @@ mod tests {
     fn saved_flags_come_back_with_their_devices_absent() {
         let saved = vec![MidiDeviceSetting {
             id: "Pad:Pad MIDI 1".into(),
-            direction: Direction::Input,
             enabled: false,
             mpe: true,
             last_seen_unix: 5,

@@ -1368,7 +1368,7 @@ struct Track {
     /// Instrument tracks: the device halves this track always hears. Any
     /// claim takes it out of the focus pool; a claim on an absent device
     /// stays, inactive (`midi::routing`).
-    midi_claims: Vec<midi::routing::MidiClaim>,
+    midi_claims: Vec<midi::DeviceId>,
     /// How tall the track is drawn (`track_layout`). A Linked Automation
     /// Track's own is never drawn: it follows its parent's
     /// (`track_layout::effective_state`).

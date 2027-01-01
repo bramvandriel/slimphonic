@@ -72,7 +72,7 @@ impl SlimphonicApp {
             t.hears_its_claims()
                 && t.midi_claims
                     .iter()
-                    .any(|c| self.midi.devices().present_index_of(&c.device).is_some())
+                    .any(|c| self.midi.devices().present_index_of(c).is_some())
         })
     }
 

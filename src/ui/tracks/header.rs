@@ -1137,7 +1137,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // port it records or plays to.
         let label = if track.is_take_track() {
             let port = match track.midi_claims.first() {
-                Some(claim) => claim.device.short_label().to_string(),
+                Some(claim) => claim.short_label().to_string(),
                 None => "no port".to_string(),
             };
             format!("{} {port}", crate::ui::icons::COMES_FROM)

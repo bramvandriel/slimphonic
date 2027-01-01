@@ -253,14 +253,14 @@ pub(crate) fn claim_devices(registry: &crate::midi::DeviceRegistry) -> Vec<Claim
 /// registry does not know appended as absent.
 pub(super) fn claim_entries(
     devices: &[ClaimDevice],
-    claims: &[crate::midi::routing::MidiClaim],
+    claims: &[crate::midi::DeviceId],
 ) -> Vec<ClaimDevice> {
     let mut all = devices.to_vec();
     for claim in claims {
-        if !all.iter().any(|d| d.id == claim.device) {
+        if !all.iter().any(|d| d.id == *claim) {
             all.push(ClaimDevice {
-                id: claim.device.clone(),
-                label: claim.device.short_label().to_string(),
+                id: claim.clone(),
+                label: claim.short_label().to_string(),
                 present: false,
             });
         }
@@ -275,7 +275,7 @@ pub(super) fn claim_entries(
 pub(super) fn draw_claim_picker(
     ui: &mut egui::Ui,
     track_id: u64,
-    claims: &[crate::midi::routing::MidiClaim],
+    claims: &[crate::midi::DeviceId],
     devices: &[ClaimDevice],
     layer: BarLayer,
 ) -> Option<crate::midi::routing::ClaimAction> {
@@ -308,7 +308,7 @@ pub(super) fn draw_claim_picker(
             } else {
                 text.color(weak)
             };
-            let on = claims.iter().any(|c| c.device == device.id);
+            let on = claims.contains(&device.id);
             PickerItem::new(text, on)
         })
         .collect();
@@ -321,7 +321,7 @@ pub(super) fn draw_claim_picker(
         &items,
     )?;
     let device = entries.get(picked)?;
-    let on = !claims.iter().any(|c| c.device == device.id);
+    let on = !claims.contains(&device.id);
     Some(crate::midi::routing::ClaimAction {
         track_id,
         device: device.id.clone(),

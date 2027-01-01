@@ -1576,7 +1576,7 @@ impl SlimphonicApp {
                 let claims = &mut self.tracks[child].midi_claims;
                 claims.clear();
                 if let Some(device) = port {
-                    claims.push(crate::midi::routing::MidiClaim { device });
+                    claims.push(device);
                 }
             }
             _ => self.bind_take_to_parent(child),

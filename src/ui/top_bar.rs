@@ -2277,7 +2277,7 @@ fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<S
         .flat_map(|t| {
             t.midi_claims
                 .iter()
-                .filter(|c| &c.device == device)
+                .filter(|&c| c == device)
                 .map(move |_| t.name.clone())
         })
         .collect()

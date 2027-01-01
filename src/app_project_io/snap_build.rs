@@ -132,11 +132,11 @@ pub(super) fn track_snap(cx: &mut SnapCx, idx: usize, pieces: TrackPieces) -> Tr
              notes claims a device)."
         ));
     }
-    let mut claims: Vec<crate::midi::routing::MidiClaim> = Vec::new();
+    let mut claims = Vec::new();
     for claim in midi_claims.into_iter().filter(|_| claims_allowed) {
         let device = crate::midi::DeviceId::new(claim.device);
-        if !claims.iter().any(|c| c.device == device) {
-            claims.push(crate::midi::routing::MidiClaim { device });
+        if !claims.contains(&device) {
+            claims.push(device);
         }
     }
     let (mut instrument_state, mut on_groovebox) = (None, false);

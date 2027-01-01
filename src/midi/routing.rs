@@ -10,12 +10,6 @@ use super::devices::DeviceId;
 use crate::audio::TrackHandle;
 use crate::live_events::LiveSource;
 
-/// One device an Instrument track always hears.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MidiClaim {
-    pub device: DeviceId,
-}
-
 /// A claim checked or unchecked in a track's "Claim MIDI" list, applied after
 /// the frame as one undo step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,14 +19,13 @@ pub(crate) struct ClaimAction {
     pub on: bool,
 }
 
-/// Adds or removes one claim; true when the list changed.
-pub(crate) fn set_claim(claims: &mut Vec<MidiClaim>, device: &DeviceId, on: bool) -> bool {
-    let at = claims.iter().position(|c| &c.device == device);
+/// Adds or removes one claim (a device an Instrument track always hears); true when the
+/// list changed.
+pub(crate) fn set_claim(claims: &mut Vec<DeviceId>, device: &DeviceId, on: bool) -> bool {
+    let at = claims.iter().position(|c| c == device);
     match (on, at) {
         (true, None) => {
-            claims.push(MidiClaim {
-                device: device.clone(),
-            });
+            claims.push(device.clone());
             true
         }
         (false, Some(i)) => {
@@ -45,19 +38,15 @@ pub(crate) fn set_claim(claims: &mut Vec<MidiClaim>, device: &DeviceId, on: bool
 
 /// Points every claim on `from` at `to` (a replaced controller), leaving no
 /// duplicate; true when something changed.
-pub(crate) fn rewrite_device(claims: &mut Vec<MidiClaim>, from: &DeviceId, to: &DeviceId) -> bool {
-    if !claims.iter().any(|c| &c.device == from) {
+pub(crate) fn rewrite_device(claims: &mut Vec<DeviceId>, from: &DeviceId, to: &DeviceId) -> bool {
+    if !claims.contains(from) {
         return false;
     }
-    let mut out: Vec<MidiClaim> = Vec::with_capacity(claims.len());
+    let mut out = Vec::with_capacity(claims.len());
     for claim in claims.drain(..) {
-        let device = if &claim.device == from {
-            to.clone()
-        } else {
-            claim.device
-        };
-        if !out.iter().any(|c| c.device == device) {
-            out.push(MidiClaim { device });
+        let device = if &claim == from { to.clone() } else { claim };
+        if !out.contains(&device) {
+            out.push(device);
         }
     }
     *claims = out;
@@ -66,10 +55,10 @@ pub(crate) fn rewrite_device(claims: &mut Vec<MidiClaim>, from: &DeviceId, to: &
 
 /// The closed picker's text: "Focus" with no claim, the one claim by its
 /// device name, else a count.
-pub(crate) fn claim_summary(claims: &[MidiClaim]) -> String {
+pub(crate) fn claim_summary(claims: &[DeviceId]) -> String {
     match claims {
         [] => "Focus".to_string(),
-        [one] => one.device.short_label().to_string(),
+        [one] => one.short_label().to_string(),
         many => format!("{} claims", many.len()),
     }
 }
@@ -278,7 +267,7 @@ mod tests {
         assert_eq!(claim_summary(&claims), "2 claims");
         assert!(rewrite_device(&mut claims, &dev, &new));
         assert_eq!(claims.len(), 1, "the duplicate claim merged");
-        assert!(claims.iter().all(|c| c.device == new));
+        assert!(claims.iter().all(|c| *c == new));
         assert!(set_claim(&mut claims, &new, false));
         assert!(!set_claim(&mut claims, &new, false));
     }

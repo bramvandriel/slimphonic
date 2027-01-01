@@ -1559,9 +1559,7 @@ pub(crate) mod tests {
             (
                 "device claims",
                 Box::new(|r: &mut Rig| {
-                    r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
-                        device: DeviceId::new("test:device"),
-                    }];
+                    r.app.tracks[r.idx].midi_claims = vec![DeviceId::new("test:device")];
                 }),
                 TapPoint::Dry,
             ),
@@ -1698,9 +1696,7 @@ pub(crate) mod tests {
     #[test]
     fn cancel_in_the_dialog_changes_nothing_and_renders_nothing() {
         let mut r = rig("Cancelled");
-        r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
-            device: DeviceId::new("test:device"),
-        }];
+        r.app.tracks[r.idx].midi_claims = vec![DeviceId::new("test:device")];
         r.app.undo.undo_stack.clear();
         r.app.begin_bake(&[r.id], TapPoint::Wet);
         assert!(r.app.bake.pending.is_some());
@@ -1766,9 +1762,7 @@ pub(crate) mod tests {
         let mut r = rig("Grew");
         r.app.begin_bake(&[r.id], TapPoint::Dry);
         assert!(r.app.freeze.is_running());
-        r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
-            device: DeviceId::new("test:device"),
-        }];
+        r.app.tracks[r.idx].midi_claims = vec![DeviceId::new("test:device")];
         r.app.accept_edits_in_render();
         finish(&mut r.app);
         assert_eq!(r.track().kind, TrackKind::Instrument, "nothing swapped yet");
@@ -1792,9 +1786,7 @@ pub(crate) mod tests {
     fn cancelling_the_second_question_removes_the_rendered_file() {
         let mut r = rig("Grew and cancelled");
         r.app.begin_bake(&[r.id], TapPoint::Dry);
-        r.app.tracks[r.idx].midi_claims = vec![crate::midi::routing::MidiClaim {
-            device: DeviceId::new("test:device"),
-        }];
+        r.app.tracks[r.idx].midi_claims = vec![DeviceId::new("test:device")];
         r.app.accept_edits_in_render();
         finish(&mut r.app);
         r.app.answer_bake(false);

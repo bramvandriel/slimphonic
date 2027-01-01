@@ -239,7 +239,7 @@ pub(crate) struct TrackSnap {
     pub(crate) id: u64,
     pub(crate) parent_id: Option<u64>,
     pub(crate) linked_to: Option<u64>,
-    pub(crate) midi_claims: Vec<crate::midi::routing::MidiClaim>,
+    pub(crate) midi_claims: Vec<crate::midi::DeviceId>,
     pub(crate) height: crate::track_layout::TrackHeight,
     pub(crate) folded: bool,
     pub(crate) height_before_fold: Option<crate::track_layout::TrackHeight>,

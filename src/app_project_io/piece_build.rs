@@ -508,7 +508,7 @@ impl SlimphonicApp {
                 .midi_claims
                 .iter()
                 .map(|c| project::MidiClaimData {
-                    device: c.device.as_str().to_string(),
+                    device: c.as_str().to_string(),
                 })
                 .collect(),
             height: height_to_data(track.height),

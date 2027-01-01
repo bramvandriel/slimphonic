@@ -4,7 +4,7 @@
 use super::group_midi_tests::grouped_pair;
 use super::*;
 use crate::live_events::LiveEvent::{self, NoteOff, NoteOn};
-use crate::midi::routing::{ClaimAction, MidiClaim};
+use crate::midi::routing::ClaimAction;
 use crate::midi::DeviceId;
 
 const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
@@ -199,12 +199,7 @@ fn project_with_claim_loads_without_the_device() {
         let mut other = SlimphonicApp::for_test();
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();
-        assert_eq!(
-            track.midi_claims,
-            vec![MidiClaim {
-                device: id("Pad:Pad MIDI 1"),
-            }]
-        );
+        assert_eq!(track.midi_claims, vec![id("Pad:Pad MIDI 1")]);
         assert!(other.live_routes().claims.is_empty(), "inactive");
         let message = other.status.text().unwrap_or_default().to_string();
         assert!(!message.contains("MIDI claim"), "{message}");
@@ -231,7 +226,7 @@ fn a_saved_keys_or_pads_claim_loads_as_the_whole_device() {
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();
         assert_eq!(track.midi_claims.len(), 1, "one claim per device");
-        assert_eq!(track.midi_claims[0].device, id("Pad:Pad MIDI 1"));
+        assert_eq!(track.midi_claims[0], id("Pad:Pad MIDI 1"));
         std::fs::remove_dir_all(&dir).ok();
     });
 }
@@ -339,15 +334,10 @@ fn reassign_moves_claims_to_the_present_device() {
         app.midi.plug_for_test(&[KEYS_PORT]);
         let (old, new) = (id("Pad:Pad MIDI 1"), id("Keys:Keys MIDI 1"));
         app.reassign_midi_device(&old, &new);
-        assert_eq!(
-            app.tracks[a].midi_claims,
-            vec![MidiClaim {
-                device: new.clone(),
-            }]
-        );
+        assert_eq!(app.tracks[a].midi_claims, vec![new.clone()]);
         assert!(app.midi.devices().index_of(&old).is_none(), "forgotten");
         assert!(app.midi.devices().index_of(&new).is_some());
         app.undo();
-        assert_eq!(app.tracks[a].midi_claims[0].device, old, "one undo step");
+        assert_eq!(app.tracks[a].midi_claims[0], old, "one undo step");
     });
 }
