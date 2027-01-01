@@ -256,28 +256,23 @@ impl Channel {
 
 /// What both threads touch: atomics (and other `Sync` state) only.
 struct Shared {
-    sync: AtomicF32,
-    time_l_ms: AtomicF32,
-    time_r_ms: AtomicF32,
-    division_l: AtomicF32,
-    division_r: AtomicF32,
-    feedback_l_pct: AtomicF32,
-    feedback_r_pct: AtomicF32,
-    ping_pong: AtomicF32,
-    low_cut_hz: AtomicF32,
-    high_cut_hz: AtomicF32,
-    drive_pct: AtomicF32,
-    mod_rate_hz: AtomicF32,
-    mod_depth_pct: AtomicF32,
-    diffusion_pct: AtomicF32,
-    mix_pct: AtomicF32,
-    duck_amount_db: AtomicF32,
-    duck_attack_ms: AtomicF32,
-    duck_release_ms: AtomicF32,
+    params: [AtomicF32; TOTAL_PARAM_COUNT as usize],
     /// `clap.tail`'s answer, worked out at `activate` and by every block.
     tail: TailCell,
     /// Export runs the feedback clip 2x oversampled (`clap.render`).
     render: RenderMode,
+}
+
+impl Shared {
+    /// A parameter's value, always inside its range (`set_value`).
+    fn get(&self, id: u32) -> f32 {
+        self.params[id as usize].get()
+    }
+
+    /// A percent parameter as 0 to 1.
+    fn unit(&self, id: u32) -> f32 {
+        self.get(id) / 100.0
+    }
 }
 
 impl PluginRender for Shared {
@@ -319,54 +314,19 @@ impl PluginParams for Shared {
         PARAM_SPECS.get(id as usize).cloned()
     }
 
-    /// Applies one `clap.params` value change, shared by the in-block
-    /// event stream and `params.flush`.
-    fn set_value(&self, param_id: u32, value: f64) {
-        match param_id {
-            PARAM_SYNC => self.sync.set(value as f32),
-            PARAM_TIME_L_MS => self.time_l_ms.set(value as f32),
-            PARAM_TIME_R_MS => self.time_r_ms.set(value as f32),
-            PARAM_DIVISION_L => self.division_l.set(value as f32),
-            PARAM_DIVISION_R => self.division_r.set(value as f32),
-            PARAM_FEEDBACK_L => self.feedback_l_pct.set(value as f32),
-            PARAM_FEEDBACK_R => self.feedback_r_pct.set(value as f32),
-            PARAM_PING_PONG => self.ping_pong.set(value as f32),
-            PARAM_LOW_CUT_HZ => self.low_cut_hz.set(value as f32),
-            PARAM_HIGH_CUT_HZ => self.high_cut_hz.set(value as f32),
-            PARAM_DRIVE => self.drive_pct.set(value as f32),
-            PARAM_MOD_RATE_HZ => self.mod_rate_hz.set(value as f32),
-            PARAM_MOD_DEPTH => self.mod_depth_pct.set(value as f32),
-            PARAM_DIFFUSION => self.diffusion_pct.set(value as f32),
-            PARAM_MIX => self.mix_pct.set(value as f32),
-            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.set(value as f32),
-            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.set(value as f32),
-            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.set(value as f32),
-            _ => {}
-        }
+    fn value(&self, id: u32) -> Option<f64> {
+        self.params.get(id as usize).map(|p| p.get() as f64)
     }
 
-    fn value(&self, param_id: u32) -> Option<f64> {
-        Some(match param_id {
-            PARAM_SYNC => self.sync.get() as f64,
-            PARAM_TIME_L_MS => self.time_l_ms.get() as f64,
-            PARAM_TIME_R_MS => self.time_r_ms.get() as f64,
-            PARAM_DIVISION_L => self.division_l.get() as f64,
-            PARAM_DIVISION_R => self.division_r.get() as f64,
-            PARAM_FEEDBACK_L => self.feedback_l_pct.get() as f64,
-            PARAM_FEEDBACK_R => self.feedback_r_pct.get() as f64,
-            PARAM_PING_PONG => self.ping_pong.get() as f64,
-            PARAM_LOW_CUT_HZ => self.low_cut_hz.get() as f64,
-            PARAM_HIGH_CUT_HZ => self.high_cut_hz.get() as f64,
-            PARAM_DRIVE => self.drive_pct.get() as f64,
-            PARAM_MOD_RATE_HZ => self.mod_rate_hz.get() as f64,
-            PARAM_MOD_DEPTH => self.mod_depth_pct.get() as f64,
-            PARAM_DIFFUSION => self.diffusion_pct.get() as f64,
-            PARAM_MIX => self.mix_pct.get() as f64,
-            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.get() as f64,
-            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.get() as f64,
-            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.get() as f64,
-            _ => return None,
-        })
+    /// Every value is clamped into its range: a loaded state may hold anything.
+    fn set_value(&self, id: u32, value: f64) {
+        let (Some(p), Some(spec)) = (self.params.get(id as usize), PARAM_SPECS.get(id as usize))
+        else {
+            return;
+        };
+        if value.is_finite() {
+            p.set(value.clamp(spec.min, spec.max) as f32);
+        }
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
@@ -418,36 +378,45 @@ impl AudioState {
         }
     }
 
-    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        self.left = Channel::new(sr, 0.0);
-        self.right = Channel::new(sr, std::f32::consts::FRAC_PI_2);
-        // Fixed until the next activation; a render-mode change asks the host for one.
-        if shared.render.is_offline() {
-            self.left.clip_oversampler = Some(OfflineOversampler2x::new());
-            self.right.clip_oversampler = Some(OfflineOversampler2x::new());
+    /// Everything sized and snapped to the atomics: allocates, never on the callback.
+    fn new(shared: &Shared, sample_rate: f64, tempo_bpm: f64) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        let sr = sample_rate as f32;
+        let mut audio = Self {
+            sample_rate,
+            tempo_bpm,
+            // Started 90° apart for a little stereo width in the wobble.
+            left: Channel::new(sr, 0.0),
+            right: Channel::new(sr, std::f32::consts::FRAC_PI_2),
+            mix_smoother: OnePoleSmoother::new(shared.unit(PARAM_MIX), MIX_SMOOTH_MS, sr),
+            ducker: Ducker::new(sr),
+            ping_pong_side: ping_pong_start_side(shared),
+            sleep_gap: SleepGap::default(),
+            snap_glides: false,
+            events: ParamEvents::new(),
+        };
+        let time_l = audio.time_target_samples(shared, true);
+        let time_r = audio.time_target_samples(shared, false);
+        for (channel, time, feedback) in [
+            (&mut audio.left, time_l, PARAM_FEEDBACK_L),
+            (&mut audio.right, time_r, PARAM_FEEDBACK_R),
+        ] {
+            // Fixed until the next activation; a render-mode change asks the host for one.
+            channel.clip_oversampler = shared.render.is_offline().then(OfflineOversampler2x::new);
+            channel.time_smoother.snap(time);
+            channel
+                .feedback_smoother
+                .snap(shared.unit(feedback).min(MAX_FEEDBACK));
         }
-        self.mix_smoother = OnePoleSmoother::new(
-            (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
-            MIX_SMOOTH_MS,
-            sr,
-        );
-        self.left
-            .time_smoother
-            .snap(self.time_target_samples(shared, true));
-        self.right
-            .time_smoother
-            .snap(self.time_target_samples(shared, false));
-        self.left
-            .feedback_smoother
-            .snap((shared.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.right
-            .feedback_smoother
-            .snap((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.ducker = Ducker::new(sr);
-        self.ping_pong_side = ping_pong_start_side(shared);
-        self.sleep_gap.forget();
+        audio
+    }
+
+    /// `new` at the host's rate, keeping the tempo and a reset's pending glide snap.
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        *self = Self {
+            snap_glides: self.snap_glides,
+            ..Self::new(shared, sample_rate, self.tempo_bpm)
+        };
     }
 
     fn deactivate(&mut self) {
@@ -462,10 +431,7 @@ impl AudioState {
     /// sleep (`SleepGap`).
     fn catch_up(&mut self, shared: &Shared, frames: u64) {
         let sr = self.sample_rate as f32;
-        let mod_rate_hz = shared
-            .mod_rate_hz
-            .get()
-            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
+        let mod_rate_hz = shared.get(PARAM_MOD_RATE_HZ);
         self.left.lfo.advance(frames, mod_rate_hz, sr);
         self.right.lfo.advance(frames, mod_rate_hz, sr);
         // A change that woke it alone may have left a glide halfway; with
@@ -488,14 +454,13 @@ impl AudioState {
         let longest = |c: &Channel| c.time_smoother.value().max(c.time_smoother.target()) as f64;
         let delay_s =
             longest(&self.left).max(longest(&self.right)) / sr + MAX_MOD_DEPTH_MS / 1000.0;
-        let feedback = |c: &Channel, pct: f32| {
+        let feedback = |c: &Channel, id: u32| {
             c.feedback_smoother
                 .value()
-                .max((pct / 100.0).clamp(0.0, MAX_FEEDBACK)) as f64
+                .max(shared.unit(id).min(MAX_FEEDBACK)) as f64
         };
-        let g = feedback(&self.left, shared.feedback_l_pct.get())
-            .max(feedback(&self.right, shared.feedback_r_pct.get()));
-        let diffusion = (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0) as f64;
+        let g = feedback(&self.left, PARAM_FEEDBACK_L).max(feedback(&self.right, PARAM_FEEDBACK_R));
+        let diffusion = shared.unit(PARAM_DIFFUSION) as f64;
         let loop_gain = g * (1.0 + diffusion * (DIFFUSER_PEAK_GAIN - 1.0));
         if loop_gain >= 1.0 {
             return INFINITE_TAIL;
@@ -513,25 +478,18 @@ impl AudioState {
     /// One channel's target delay in samples from Sync/Time/Division and
     /// the last tempo; both channels funnel through this formula.
     fn time_target_samples(&self, shared: &Shared, is_left: bool) -> f32 {
-        let synced = shared.sync.get() >= 0.5;
+        let synced = shared.get(PARAM_SYNC) >= 0.5;
+        let (division, time_ms) = if is_left {
+            (PARAM_DIVISION_L, PARAM_TIME_L_MS)
+        } else {
+            (PARAM_DIVISION_R, PARAM_TIME_R_MS)
+        };
         let seconds = if synced {
-            let division_index = (if is_left {
-                shared.division_l.get()
-            } else {
-                shared.division_r.get()
-            })
-            .round()
-            .clamp(0.0, (DIVISIONS.len() - 1) as f32) as usize;
-            let quarter_note_multiplier = DIVISIONS[division_index].1;
+            let quarter_note_multiplier = DIVISIONS[shared.get(division).round() as usize].1;
             let quarter_note_secs = 60.0 / self.tempo_bpm.max(1.0);
             quarter_note_multiplier as f64 * quarter_note_secs
         } else {
-            (if is_left {
-                shared.time_l_ms.get()
-            } else {
-                shared.time_r_ms.get()
-            }) as f64
-                / 1000.0
+            shared.get(time_ms) as f64 / 1000.0
         };
         let max_ms = if synced {
             SYNC_TIME_MAX_MS
@@ -552,7 +510,7 @@ impl AudioState {
         out_r: &mut [f32],
     ) {
         let sr = self.sample_rate as f32;
-        let ping_pong = shared.ping_pong.get() >= 0.5;
+        let ping_pong = shared.get(PARAM_PING_PONG) >= 0.5;
         let side_target = ping_pong_start_side(shared);
         if !ping_pong {
             // Ready for the moment Ping-Pong turns on.
@@ -568,12 +526,11 @@ impl AudioState {
             .set_target(self.time_target_samples(shared, false));
         self.left
             .feedback_smoother
-            .set_target((shared.feedback_l_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+            .set_target(shared.unit(PARAM_FEEDBACK_L).min(MAX_FEEDBACK));
         self.right
             .feedback_smoother
-            .set_target((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
-        self.mix_smoother
-            .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+            .set_target(shared.unit(PARAM_FEEDBACK_R).min(MAX_FEEDBACK));
+        self.mix_smoother.set_target(shared.unit(PARAM_MIX));
         if std::mem::take(&mut self.snap_glides) {
             for s in [
                 &mut self.left.time_smoother,
@@ -589,15 +546,8 @@ impl AudioState {
         // Tone coefficients recomputed once per block, not smoothed per
         // sample: a shape control, not an automation target. Kept 10Hz apart
         // so Low Cut can't cross High Cut.
-        let low_cut_hz = shared
-            .low_cut_hz
-            .get()
-            .clamp(LOW_CUT_MIN_HZ as f32, LOW_CUT_MAX_HZ as f32);
-        let high_cut_hz = shared
-            .high_cut_hz
-            .get()
-            .clamp(HIGH_CUT_MIN_HZ as f32, HIGH_CUT_MAX_HZ as f32)
-            .max(low_cut_hz + 10.0);
+        let low_cut_hz = shared.get(PARAM_LOW_CUT_HZ);
+        let high_cut_hz = shared.get(PARAM_HIGH_CUT_HZ).max(low_cut_hz + 10.0);
         let hp_coeffs = BiquadCoeffs::from_params(
             &FilterParams {
                 kind: FilterKind::HighPass,
@@ -621,15 +571,11 @@ impl AudioState {
         self.left.high_cut.set_coeffs(lp_coeffs);
         self.right.high_cut.set_coeffs(lp_coeffs);
 
-        let drive = (shared.drive_pct.get() / 100.0).clamp(0.0, 1.0);
-        let diffusion = (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0);
-        let mod_rate_hz = shared
-            .mod_rate_hz
-            .get()
-            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        let mod_depth_samples = (shared.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0)
-            * (MAX_MOD_DEPTH_MS as f32 / 1000.0)
-            * sr;
+        let drive = shared.unit(PARAM_DRIVE);
+        let diffusion = shared.unit(PARAM_DIFFUSION);
+        let mod_rate_hz = shared.get(PARAM_MOD_RATE_HZ);
+        let mod_depth_samples =
+            shared.unit(PARAM_MOD_DEPTH) * (MAX_MOD_DEPTH_MS as f32 / 1000.0) * sr;
 
         let clip_latency = if self.left.clip_oversampler.is_some() {
             OfflineOversampler2x::latency_samples() as f32
@@ -640,18 +586,9 @@ impl AudioState {
         // centre of its smear, at any Diffusion); read that much earlier.
         let loop_latency = clip_latency + Diffuser::latency_samples(sr) as f32;
         let duck = DuckSettings {
-            amount_db: shared
-                .duck_amount_db
-                .get()
-                .clamp(0.0, ducker::AMOUNT_MAX_DB as f32),
-            attack_ms: shared
-                .duck_attack_ms
-                .get()
-                .clamp(ducker::ATTACK_MIN_MS as f32, ducker::ATTACK_MAX_MS as f32),
-            release_ms: shared
-                .duck_release_ms
-                .get()
-                .clamp(ducker::RELEASE_MIN_MS as f32, ducker::RELEASE_MAX_MS as f32),
+            amount_db: shared.get(PARAM_DUCK_AMOUNT_DB),
+            attack_ms: shared.get(PARAM_DUCK_ATTACK_MS),
+            release_ms: shared.get(PARAM_DUCK_RELEASE_MS),
         };
         let duck_ms_to_ticks = Ducker::ms_to_ticks(sr);
 
@@ -731,55 +668,20 @@ impl AudioState {
 type Plugin = Instance<Shared, AudioState>;
 
 fn new_instance(host: *const ClapHost) -> Plugin {
-    // A placeholder rate; real sizing happens in `activate()`.
-    let sample_rate = 48_000.0f32;
-    let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
-    Instance::new(
-        host,
-        Shared {
-            sync: default(PARAM_SYNC),
-            time_l_ms: default(PARAM_TIME_L_MS),
-            time_r_ms: default(PARAM_TIME_R_MS),
-            division_l: default(PARAM_DIVISION_L),
-            division_r: default(PARAM_DIVISION_R),
-            feedback_l_pct: default(PARAM_FEEDBACK_L),
-            feedback_r_pct: default(PARAM_FEEDBACK_R),
-            ping_pong: default(PARAM_PING_PONG),
-            low_cut_hz: default(PARAM_LOW_CUT_HZ),
-            high_cut_hz: default(PARAM_HIGH_CUT_HZ),
-            drive_pct: default(PARAM_DRIVE),
-            mod_rate_hz: default(PARAM_MOD_RATE_HZ),
-            mod_depth_pct: default(PARAM_MOD_DEPTH),
-            diffusion_pct: default(PARAM_DIFFUSION),
-            mix_pct: default(PARAM_MIX),
-            duck_amount_db: default(PARAM_DUCK_AMOUNT_DB),
-            duck_attack_ms: default(PARAM_DUCK_ATTACK_MS),
-            duck_release_ms: default(PARAM_DUCK_RELEASE_MS),
-            tail: TailCell::default(),
-            render: RenderMode::default(),
-        },
-        AudioState {
-            sample_rate: sample_rate as f64,
-            tempo_bpm: 120.0,
-            // Started 90° apart for a little stereo width in the wobble.
-            left: Channel::new(sample_rate, 0.0),
-            right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
-            mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
-            ducker: Ducker::new(sample_rate),
-            ping_pong_side: 0.0,
-            sleep_gap: SleepGap::default(),
-            snap_glides: false,
-            events: ParamEvents::new(),
-        },
-    )
+    let shared = Shared {
+        params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
+        tail: TailCell::default(),
+        render: RenderMode::default(),
+    };
+    // A placeholder rate: `activate` sizes for the host's.
+    let audio = AudioState::new(&shared, 48_000.0, 120.0);
+    Instance::new(host, shared, audio)
 }
 
 /// Ping-Pong's start side from the Feedback knobs: 1.0 (right) when Feedback
 /// R is higher, else 0.0 (left, also on a tie).
 fn ping_pong_start_side(shared: &Shared) -> f32 {
-    let fb_l = shared.feedback_l_pct.get().clamp(0.0, 100.0);
-    let fb_r = shared.feedback_r_pct.get().clamp(0.0, 100.0);
-    if fb_r > fb_l {
+    if shared.get(PARAM_FEEDBACK_R) > shared.get(PARAM_FEEDBACK_L) {
         1.0
     } else {
         0.0
