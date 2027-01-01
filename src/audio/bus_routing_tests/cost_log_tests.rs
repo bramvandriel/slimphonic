@@ -1,5 +1,5 @@
 //! The cause log (`audio/cost_log.rs`): what a callback and a track write,
-//! the CSV round trip, the full ring, and that a run without the log times nothing.
+//! the CSV columns, the full ring, and that a run without the log times nothing.
 
 use super::*;
 use crate::audio::cost_log::*;
@@ -37,6 +37,12 @@ fn data_lines(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// The number under `name` in a row of the file whose header is `columns`.
+fn field(columns: &str, row: &str, name: &str) -> i64 {
+    let at = columns.split(',').position(|c| c == name).expect(name);
+    row.split(',').nth(at).expect(name).parse().expect(name)
+}
+
 fn sample_chunk(seed: u32) -> ChunkRecord {
     ChunkRecord {
         frames: 256 + seed,
@@ -70,28 +76,31 @@ fn a_fake_backend_run_logs_one_row_per_chunk_and_one_track_row_per_track_per_chu
     assert!(driver.pump(crate::effects::MAX_BLOCK_FRAMES + 100));
     log.drain_now().unwrap();
 
-    let rows: Vec<_> = data_lines(&path)
-        .iter()
-        .map(|l| parse_callback_row(l).expect("a row parses"))
-        .collect();
+    let rows = data_lines(&path);
     assert_eq!(rows.len(), 3, "one row per chunk");
-    assert_eq!((rows[0].1, rows[1].1, rows[2].1), (0, 0, 1));
+    let column = |row: usize, name| field(CALLBACK_CSV_COLUMNS, &rows[row], name);
+    assert_eq!([0, 1, 2].map(|r| column(r, "chunk")), [0, 0, 1]);
     assert_eq!(
-        rows[1].0.first_frame, rows[2].0.first_frame,
+        column(1, "first_frame"),
+        column(2, "first_frame"),
         "same callback"
     );
-    assert_eq!(rows[2].2.frames, 100, "the second chunk is the rest");
-    for (entry, _, chunk) in &rows {
-        assert!(entry.wall_ns > 0);
-        assert!(chunk.begin_block > 0 && chunk.tracks > 0 && chunk.render_master > 0);
-        assert!(chunk.wall >= chunk.tracks);
+    assert_eq!(
+        column(2, "chunk_frames"),
+        100,
+        "the second chunk is the rest"
+    );
+    for r in 0..3 {
+        for name in ["wall_ns", "begin_block_ns", "tracks_ns", "render_master_ns"] {
+            assert!(column(r, name) > 0, "{name}");
+        }
+        assert!(column(r, "chunk_wall_ns") >= column(r, "tracks_ns"));
     }
-    let tracks: Vec<_> = data_lines(&CostLog::tracks_path(&path))
-        .iter()
-        .map(|l| parse_track_row(l).expect("a row parses"))
-        .collect();
+    let tracks = data_lines(&CostLog::tracks_path(&path));
     assert_eq!(tracks.len(), 3 * 3, "three tracks in each of three chunks");
-    assert!(tracks.iter().all(|t| t.wall_ns > 0));
+    assert!(tracks
+        .iter()
+        .all(|t| field(TRACK_CSV_COLUMNS, t, "wall_ns") > 0));
     assert_eq!(count(engine.dropouts(), "cost_log_dropped"), 0);
 }
 
@@ -121,6 +130,7 @@ fn the_slack_and_lateness_follow_the_device_buffer() {
     assert_eq!(entry.slack_b_ns, 10_666_666 - 3_000_000);
     // 512 frames handed over against a period of 1024/4: 256 frames late.
     assert_eq!(entry.late_ns, 5_333_333);
+    assert_eq!((entry.deadline_ns, entry.slack_c_ns), (0, UNKNOWN_NS));
     assert_eq!(entry.chunk_count, 1);
     assert_eq!(entry.xruns, 5);
 
@@ -130,7 +140,7 @@ fn the_slack_and_lateness_follow_the_device_buffer() {
 }
 
 #[test]
-fn a_callback_row_and_a_track_row_read_back_as_written() {
+fn a_callback_row_and_a_track_row_are_written_in_their_columns_order() {
     let mut chunks = CostChunks::new();
     chunks.begin_callback(96_000);
     chunks.push(sample_chunk(0));
@@ -144,12 +154,12 @@ fn a_callback_row_and_a_track_row_read_back_as_written() {
         output_latency_ns: 21_000_000,
         wall_ns: 900_000,
         slack_a_ns: -5,
-        slack_b_ns: UNKNOWN_NS,
-        late_ns: UNKNOWN_NS,
+        slack_b_ns: -6,
+        late_ns: -7,
         deadline_ns: 40_000_000,
         capture_ns: 250_000,
         slack_c_ns: 38_000_000,
-        xruns: 7,
+        xruns: 9,
         chunk_count: 2,
         chunks: {
             let mut all = [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS];
@@ -157,19 +167,15 @@ fn a_callback_row_and_a_track_row_read_back_as_written() {
             all
         },
     };
-    for index in 0..2 {
-        let (head, parsed_index, chunk) = parse_callback_row(&callback_row(&entry, index)).unwrap();
-        let expected = CallbackEntry {
-            chunk_count: 0,
-            chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],
-            ..entry
-        };
-        assert_eq!(head, expected);
-        assert_eq!((parsed_index, chunk), (index, entry.chunks[index]));
-    }
+    let row = callback_row(&entry, 1);
+    assert_eq!(
+        row,
+        "96000,512,48000,0,123456789,21000000,900000,-5,-6,-7,1,263,18,22,33,44,55007,66,\
+77000,3,3,1,1200,5400,4294967295,4294967295,4294967295,4294967295,9,40000000,250000,38000000"
+    );
     assert_eq!(
         CALLBACK_CSV_COLUMNS.split(',').count(),
-        callback_row(&entry, 0).split(',').count()
+        row.split(',').count()
     );
     let track = TrackCostEntry {
         first_frame: 96_000,
@@ -177,15 +183,9 @@ fn a_callback_row_and_a_track_row_read_back_as_written() {
         track_id: u64::MAX,
         wall_ns: 41_000,
     };
-    assert_eq!(parse_track_row(&track_row(&track)), Some(track));
-    assert_eq!(
-        TRACK_CSV_COLUMNS.split(',').count(),
-        track_row(&track).split(',').count()
-    );
-    assert!(
-        parse_callback_row(CALLBACK_CSV_COLUMNS).is_none(),
-        "a header is no row"
-    );
+    let row = track_row(&track);
+    assert_eq!(row, "96000,1,18446744073709551615,41000");
+    assert_eq!(TRACK_CSV_COLUMNS.split(',').count(), row.split(',').count());
 }
 
 #[test]
@@ -328,40 +328,8 @@ fn the_logger_thread_writes_the_header_the_rows_and_the_final_dropped_count() {
         "{header}"
     );
     assert_eq!(lines.next(), Some(TRACK_CSV_COLUMNS));
-    assert_eq!(lines.next().and_then(parse_track_row), Some(entry));
+    assert_eq!(lines.next(), Some("0,0,9,5"));
     assert_eq!(lines.next(), Some("# dropped callbacks=0 tracks=0"));
-}
-
-#[test]
-fn a_fake_backend_log_reads_back_into_a_report() {
-    use crate::audio::cost_log::report;
-    let path = log_path("report");
-    let log = Arc::new(CostLog::open(&path, 64, 256, false).unwrap());
-    let (backend, driver) = FakeBackend::new((48_000, 48_000));
-    let engine = AudioEngine::with_backend_and_cost_log(Box::new(backend), Some(log.clone()))
-        .expect("the fake device opens");
-    engine.set_oversampling_factor(1);
-    for id in 1..=3 {
-        constant_track(&engine, id);
-    }
-    assert!(driver.pump(256));
-    assert!(driver.pump(crate::effects::MAX_BLOCK_FRAMES + 100));
-    log.drain_now().unwrap();
-    let parsed = report::parse(
-        &std::fs::read_to_string(&path).unwrap(),
-        &std::fs::read_to_string(CostLog::tracks_path(&path)).unwrap(),
-    );
-    assert_eq!(parsed.callbacks.len(), 2);
-    assert_eq!(parsed.callbacks[1].chunks.len(), 2);
-    assert_eq!(
-        parsed.tracks.len(),
-        3,
-        "three chunks, keyed by callback and chunk"
-    );
-    assert_eq!(parsed.tracks.values().map(Vec::len).sum::<usize>(), 9);
-    let page = report::analyse(&parsed).render();
-    println!("{page}");
-    assert!(page.contains("2 callbacks, 3 chunks"), "{page}");
 }
 
 fn timing_block(output: &mut [f32], deadline_ns: Option<u64>, capture_ns: u64) -> DuplexBlock<'_> {
@@ -381,29 +349,7 @@ fn timing_block(output: &mut [f32], deadline_ns: Option<u64>, capture_ns: u64) -
 }
 
 #[test]
-fn slack_uses_the_deadline_when_the_backend_gives_one() {
-    let mut output = vec![0.0f32; 512 * 2];
-    let block = timing_block(&mut output, Some(11_000_000), 0);
-    let entry = CallbackEntry::assemble(&block, 3_000_000, &CostChunks::new(), 0);
-    assert_eq!(entry.deadline_ns, 11_000_000);
-    assert_eq!(entry.slack_c_ns, 11_000_000 - (1_000 + 3_000_000));
-    assert_eq!(slack(&entry), entry.slack_c_ns);
-}
-
-#[test]
-fn slack_falls_back_to_the_device_buffer_then_output_latency() {
-    let mut output = vec![0.0f32; 512 * 2];
-    let mut block = timing_block(&mut output, None, 0);
-    let entry = CallbackEntry::assemble(&block, 3_000_000, &CostChunks::new(), 0);
-    assert_eq!((entry.deadline_ns, entry.slack_c_ns), (0, UNKNOWN_NS));
-    assert_eq!(slack(&entry), entry.slack_b_ns);
-    block.device_buffer_frames = 0;
-    let entry = CallbackEntry::assemble(&block, 3_000_000, &CostChunks::new(), 0);
-    assert_eq!(slack(&entry), 20_000_000 - 3_000_000);
-}
-
-#[test]
-fn capture_ns_reaches_the_column_and_the_load() {
+fn capture_ns_and_the_backends_deadline_reach_the_columns_and_the_load() {
     let mut output = vec![0.0f32; 512 * 2];
     let block = timing_block(&mut output, Some(11_000_000), 400_000);
     let mut chunks = CostChunks::new();
@@ -413,23 +359,8 @@ fn capture_ns_reaches_the_column_and_the_load() {
     assert_eq!(entry.load_ns(), 3_400_000);
     assert_eq!(entry.slack_c_ns, 11_000_000 - (1_000 + 3_400_000));
     let row = callback_row(&entry, 0);
-    let fields: Vec<&str> = row.split(',').collect();
-    assert_eq!(
-        &fields[29..],
-        ["11000000", "400000", &entry.slack_c_ns.to_string()]
-    );
-}
-
-#[test]
-fn a_callback_row_written_before_a4_still_parses() {
-    let old = "96000,512,48000,0,123456789,21000000,900000,-5,-9223372036854775808,\
--9223372036854775808,0,512,1,2,3,4,5,6,7,1,0,0,10,20,30,40,50,60,7";
-    assert_eq!(old.split(',').count(), 29);
-    let (entry, index, _) = parse_callback_row(old).expect("a 29-field row parses");
-    assert_eq!(index, 0);
-    assert_eq!(entry.xruns, 7);
-    assert_eq!(
-        (entry.deadline_ns, entry.capture_ns, entry.slack_c_ns),
-        (0, 0, UNKNOWN_NS)
-    );
+    let column = |name| field(CALLBACK_CSV_COLUMNS, &row, name);
+    assert_eq!(column("deadline_ns"), 11_000_000);
+    assert_eq!(column("capture_ns"), 400_000);
+    assert_eq!(column("slack_c_ns"), entry.slack_c_ns);
 }

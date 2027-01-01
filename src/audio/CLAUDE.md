@@ -18,7 +18,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/engine_backend_tests.rs` | Test-only: `AudioEngine` on the fake backend: stream open, rebuild, events, the frame clock. |
 | `audio/bus_routing_tests/loop_range_tests.rs` | Test-only: where a playing block wraps at the loop range, what plays after, the range handover and the mid-block wrap offsets. |
 | `audio/bus_routing_tests/clip_player_tests.rs` | Test-only: the clip player inside `render_track`, a Sample or Recording track's clips played from a published schedule. |
-| `audio/bus_routing_tests/cost_log_tests.rs` | Test-only: the cause log's writes, CSV round trip and full ring, and that a run without the log times nothing. |
+| `audio/bus_routing_tests/cost_log_tests.rs` | Test-only: the cause log's writes, CSV columns and full ring, and that a run without the log times nothing. |
 | `audio/bus_routing_tests/frozen_tests.rs` | Test-only: the frozen player inside `render_track`: what a frozen track plays and skips, its latency, its way back. |
 | `audio/bus_routing_tests/graph_fixture.rs` | Test-only: a seeded random track graph (buses, cycles, sidechains, automation, MIDI route) for the golden digests of the mix. |
 | `audio/bus_routing_tests/graph_model.rs` | Test-only: a list-scheduling model of the track graph on several threads, fed with measured per-track costs. |
@@ -76,8 +76,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/frozen.rs` | `FrozenAudio`: a rendered buffer a frozen track plays at its dry or wet tap, with `copy_block`. |
 | `audio/track_render.rs` | One or more tracks' dry or wet signal rendered to song-aligned files, and `crop_track_render` (the base of Freeze and Bake). |
 | `audio/wrap_split.rs` | `for_each_run`: a block split at the loop wrap into runs of consecutive song frames, shared by the frozen and clip players. |
-| `audio/cost_log.rs` | The cause log (`SLIMPHONIC_COST_LOG`): the entry types, the two rings, the CSV columns with their writers and parsers, the logger thread. |
-| `audio/cost_log/report.rs` | The cause log's report: reads the two CSVs and says, per overrun and xrun, whether it was heard and what caused it. Pure functions. |
+| `audio/cost_log.rs` | The cause log (`SLIMPHONIC_COST_LOG`): the entry types, the two rings, the CSV columns with their writers, the logger thread. |
 | `audio/parallel.rs` | The parallel track graph: the Dag built from `plan_routing`'s order, the per-slot scratch, the worker-count decision with hysteresis, the contention cap (late wakes, CPU pressure), the task around `render_track` (runs on `ThreadPool::run_dag`; off unless the GUI sets the cap). |
 | `audio/bus_routing_tests/hardware_bus_tests.rs` | Test-only: an Output Bus's sum in its extra-output slots and not in Master, roped MIDI forwarded with due times never early, an Input Bus monitoring its port, no allocation with all three. |
 | `audio/bus_routing_tests/graph_parallel_tests.rs` | Test-only: graph on against off, bit for bit; panics, kept-on-one-core, restarts, fan-out plugins, serial cases, the worker-count table. |
@@ -616,18 +615,15 @@ arrivals) and `<file stem>.tracks.csv` (one row per track per chunk, its
 `None` and no extra clock is read. On, the callback only pushes fixed-size
 entries into two preallocated `SpscQueue` rings (no allocation, no lock); a
 normal-priority thread drains them every 50 ms. A full ring drops the entry and
-counts `cost_log_dropped` (outside `dropout_total`). Slack is logged two ways
-(`slack_a_ns` from the reported output latency, `slack_b_ns` from the ring fill)
-and `late_ns` says how late a callback came; both `b` and `late` need the
-device buffer the backend requested (`DuplexBlock::device_buffer_frames`, 0
-for the fake and offline backends). While logging, every serial block times its
-tracks, and nothing is logged during a render. The columns live in
-`CALLBACK_CSV_COLUMNS` / `TRACK_CSV_COLUMNS` beside `callback_row` / `track_row`,
-with `parse_callback_row` / `parse_track_row` for the report. `cost_log/report.rs`
-turns the two files into one page (heard or not under both slack definitions, the
-cause of each overrun and xrun, the track worth freezing, the S1 and S3 what-ifs):
-`SLIMPHONIC_COST_LOG_READ=<file> cargo test --release cost_log_report -- --ignored --nocapture`.
-The `xruns` column is the xrun counter at the callback, so a step marks where one fell.
+counts `cost_log_dropped` (outside `dropout_total`). Slack is logged three ways
+(`slack_a_ns` from the reported output latency, `slack_b_ns` from the ring fill,
+`slack_c_ns` against the backend's deadline) and `late_ns` says how late a callback
+came; both `b` and `late` need the device buffer the backend requested
+(`DuplexBlock::device_buffer_frames`, 0 for the fake and offline backends). While
+logging, every serial block times its tracks, and nothing is logged during a render.
+The columns live in `CALLBACK_CSV_COLUMNS` / `TRACK_CSV_COLUMNS` beside
+`callback_row` / `track_row`. The `xruns` column is the xrun counter at the
+callback, so a step marks where one fell.
 
 ## The clip player and the frozen player
 

@@ -423,10 +423,10 @@ running backend and why, for the popup, the `[smoke]` line and the cost log.
 
 **Timing.** A backend describes a block by a `BlockTiming` (`audio_backend/mod.rs`: callback time,
 output latency, device buffer, the backend's deadline when it has one, the nanoseconds spent
-delivering inputs), which `run_block` copies into the `DuplexBlock`. There is one slack formula
-(`cost_log::slack`): the deadline minus the callback's start and its whole load (inputs plus
-`process`) when the backend gave a deadline (JACK), else the device buffer's headroom, else the
-output latency's (cpal).
+delivering inputs), which `run_block` copies into the `DuplexBlock`. The cause log writes the
+slack against each: `slack_c_ns` is the deadline minus the callback's start and its whole load
+(inputs plus `process`) when the backend gave a deadline (JACK), `slack_b_ns` the device buffer's
+headroom, `slack_a_ns` the output latency's.
 
 **Worker priority.** The parallel graph's workers must run at the callback's priority, or a
 worker preempts the thread waiting for it. A backend whose callback priority is known when it

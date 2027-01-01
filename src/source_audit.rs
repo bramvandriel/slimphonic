@@ -344,12 +344,11 @@ fn the_vst3_bundle_subdir_is_one_literal() {
 /// carry a value are read where they are used.
 #[test]
 fn boolean_env_switches_are_read_through_env_switch() {
-    const VALUES: [&str; 14] = [
+    const VALUES: [&str; 13] = [
         "DATA_DIR",
         "SMOKE_SECS",
         "BACKEND",
         "COST_LOG",
-        "COST_LOG_READ",
         "PRESETS_OUT",
         "PRESETS_WAV",
         "BENCH_BASELINE",

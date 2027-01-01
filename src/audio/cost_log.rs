@@ -1,13 +1,10 @@
 //! The cause log: with `SLIMPHONIC_COST_LOG=<file>` set at start, one CSV row
 //! per rendered chunk (what each audio callback did, how long it took, how
-//! much slack was left) and a second CSV of per-track costs, so a later report
-//! can tell which overruns and xruns were our own work. The callback only
-//! pushes fixed-size entries into two preallocated rings; a normal-priority
-//! logger thread formats and writes them. Without the variable nothing here
-//! runs (`EngineShared::cost_log` is `None`). `report.rs` reads the two files back.
-
-#[cfg(test)]
-pub(crate) mod report;
+//! much slack was left) and a second CSV of per-track costs, to tell which
+//! overruns and xruns were our own work. The callback only pushes fixed-size
+//! entries into two preallocated rings; a normal-priority logger thread formats
+//! and writes them. Without the variable nothing here runs
+//! (`EngineShared::cost_log` is `None`).
 
 use rt_handoff::SpscQueue;
 use std::io::Write;
@@ -212,19 +209,6 @@ impl CallbackEntry {
     }
 }
 
-/// The slack a callback ended with: the backend's own deadline when it gave one,
-/// else the device buffer's, else the output latency's.
-#[cfg(test)] // only the report reads a log back
-pub(crate) fn slack(e: &CallbackEntry) -> i64 {
-    if e.slack_c_ns != UNKNOWN_NS {
-        e.slack_c_ns
-    } else if e.slack_b_ns != UNKNOWN_NS {
-        e.slack_b_ns
-    } else {
-        e.slack_a_ns
-    }
-}
-
 /// One track's cost in one chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TrackCostEntry {
@@ -282,73 +266,11 @@ pub(crate) fn callback_row(entry: &CallbackEntry, index: usize) -> String {
     row
 }
 
-/// Reads a `callback_row` back: the entry's own fields (no chunk records), the
-/// chunk index and that chunk's record. `None` for a header, comment or malformed line.
-#[cfg(test)] // only the report command reads a log back
-pub(crate) fn parse_callback_row(line: &str) -> Option<(CallbackEntry, usize, ChunkRecord)> {
-    let f: Vec<&str> = line.trim().split(',').collect();
-    // A row written before the deadline columns has 29 fields; they stay unknown.
-    if f.len() != 29 && f.len() != 32 {
-        return None;
-    }
-    let u = |i: usize| f[i].parse::<u64>().ok();
-    let entry = CallbackEntry {
-        first_frame: u(0)?,
-        frames: u(1)? as u32,
-        sample_rate: u(2)? as u32,
-        device_buffer_frames: u(3)? as u32,
-        callback_ns: u(4)?,
-        output_latency_ns: u(5)?,
-        wall_ns: u(6)?,
-        slack_a_ns: f[7].parse().ok()?,
-        slack_b_ns: f[8].parse().ok()?,
-        late_ns: f[9].parse().ok()?,
-        deadline_ns: f.get(29).map_or(Some(0), |s| s.parse().ok())?,
-        capture_ns: f.get(30).map_or(Some(0), |s| s.parse().ok())?,
-        slack_c_ns: f.get(31).map_or(Some(UNKNOWN_NS), |s| s.parse().ok())?,
-        xruns: u(28)?,
-        chunk_count: 0,
-        chunks: [ChunkRecord::EMPTY; COST_LOG_MAX_CHUNKS],
-    };
-    let mut chunk = ChunkRecord {
-        frames: u(11)? as u32,
-        begin_block: u(12)? as u32,
-        plan_routing: u(13)? as u32,
-        track_automation: u(14)? as u32,
-        clip_automation: u(15)? as u32,
-        tracks: u(16)? as u32,
-        render_master: u(17)? as u32,
-        wall: u(18)? as u32,
-        k: u(19)? as u8,
-        invited: u(20)? as u8,
-        late_worker: u(21)? != 0,
-        arrivals: [NO_ARRIVAL; ARRIVALS],
-    };
-    for (i, a) in chunk.arrivals.iter_mut().enumerate() {
-        *a = u(22 + i)? as u32;
-    }
-    Some((entry, u(10)? as usize, chunk))
-}
-
 pub(crate) fn track_row(entry: &TrackCostEntry) -> String {
     format!(
         "{},{},{},{}",
         entry.first_frame, entry.chunk, entry.track_id, entry.wall_ns
     )
-}
-
-#[cfg(test)]
-pub(crate) fn parse_track_row(line: &str) -> Option<TrackCostEntry> {
-    let f: Vec<&str> = line.trim().split(',').collect();
-    if f.len() != 4 {
-        return None;
-    }
-    Some(TrackCostEntry {
-        first_frame: f[0].parse().ok()?,
-        chunk: f[1].parse().ok()?,
-        track_id: f[2].parse().ok()?,
-        wall_ns: f[3].parse().ok()?,
-    })
 }
 
 struct Rings {
