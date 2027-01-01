@@ -217,6 +217,25 @@ pub(crate) fn without_files_versions_name(
     Ok(remaining)
 }
 
+/// The first version the user saved by name that names one of `files`, as its label and that
+/// file. One that cannot be read counts as naming the first.
+pub(crate) fn kept_version_naming(
+    project_dir: &Path,
+    files: &[PathBuf],
+) -> Option<(String, PathBuf)> {
+    let versions = list_dir(&project_dir.join(VERSIONS_DIR)).into_iter();
+    for version in versions.filter(|v| v.why == VersionWhy::Kept) {
+        let used = match without_files_named_in(&version.path, project_dir, files.to_vec()) {
+            Ok(left) => files.iter().find(|f| !left.contains(f)),
+            Err(()) => files.first(),
+        };
+        if let Some(file) = used {
+            return Some((version.label(), file.clone()));
+        }
+    }
+    None
+}
+
 /// `remaining` without the files whose name the project-shaped `folder` (a version, an unsaved
 /// project's hidden folder) holds in its piece files and the state files they name, which sit
 /// in `song_dir` (`folder` itself, or the song a version belongs to). Only a plugin can

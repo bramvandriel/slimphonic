@@ -228,7 +228,8 @@ conversation, not ad hoc descriptions like "the left panel":
   the Browser has read are refused, naming the folder that holds it all. Clips and the Sampler
   follow a move as they follow a rename; both, their undo and redo too, are refused while a
   plugin's state names something inside (a Drum Kit pad, the SoundFont Player), and inside the
-  open song's folder only what lies in `samples/` moves. A Project row moves nothing. Delete asks,
+  open song's folder only what lies in `samples/` moves, and not a file a version saved by name
+  uses. A Project row moves nothing. Delete asks,
   naming the number of files, and puts the folder in the wastebasket, which alone brings it back;
   it is refused while the song uses a file inside. A library's own top folder is neither moved nor
   deleted.

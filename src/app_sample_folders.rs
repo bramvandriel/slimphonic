@@ -142,6 +142,14 @@ impl SlimphonicApp {
         if through_a_link || self.named_by_a_plugin(old) {
             return Err(format!("{} is used in this song: not {done}", name_of(old)));
         }
+        let song = self.save.home.dir();
+        if real.starts_with(real_path(&crate::project::samples_dir(song))) {
+            let files = real_files_under(old);
+            if let Some((version, file)) = crate::app_versions::kept_version_naming(song, &files) {
+                let file = name_of(&file);
+                return Err(format!("{file} is used by the version \"{version}\""));
+            }
+        }
         let remap = |p: &Path| crate::ui::remap_path(p, old, new);
         self.refuse_held_sample_move(|p| remap(p).is_some())?;
         self.rename_on_disk_with_undo(old, new)?;

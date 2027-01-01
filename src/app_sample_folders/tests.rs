@@ -141,6 +141,28 @@ fn a_rename_is_refused_as_a_move_is_while_a_kit_names_a_file_inside() {
 }
 
 #[test]
+fn a_move_out_of_place_is_refused_for_a_file_a_version_saved_by_name_uses() {
+    const USED: &str = "a.wav is used by the version \"mix 1\"";
+    for (why, refusal) in [("kept", Some(USED)), ("timed", None)] {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, dir, _) = library("version_used");
+            let song = dir.join("song");
+            let version = song.join(format!("versions/20260101-100000-{why}"));
+            std::fs::create_dir_all(&version).unwrap();
+            std::fs::write(version.join("song.json"), r#"{"path":"samples/a.wav"}"#).unwrap();
+            std::fs::write(version.join("name.txt"), "mix 1").unwrap();
+            let samples = song.join("samples");
+            std::fs::create_dir_all(samples.join("dest")).unwrap();
+            std::fs::write(samples.join("a.wav"), b"x").unwrap();
+            app.save.home = crate::app_state::ProjectHome::Saved(song);
+            let moved = app.move_sample(&samples.join("a.wav"), &samples.join("dest"));
+            assert_eq!(moved.err().as_deref(), refusal, "{why}");
+            assert_eq!(samples.join("a.wav").exists(), refusal.is_some(), "{why}");
+        });
+    }
+}
+
+#[test]
 fn undo_takes_a_new_folder_away_only_while_it_is_empty() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, dir, _) = library("new_folder");
