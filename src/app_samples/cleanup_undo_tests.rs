@@ -1,5 +1,8 @@
-//! Clean Up Unused WAVs as one undo step: files parked in `samples/.cleaned/`, put back by
-//! undo, parked again by redo, deleted when the project closes.
+//! Clean Up Unused WAVs and a Project row's Delete as one undo step: files moved to the
+//! wastebasket, put back by undo, moved again by redo.
+
+// A test build has a wastebasket on Linux only (`platform::trash`).
+#![cfg(target_os = "linux")]
 
 use super::sample_clip_instance_tests::temp_wav;
 use super::*;
@@ -51,8 +54,15 @@ fn stray(rig: &Rig) -> PathBuf {
     rig.dir.join("samples").join("stray.wav")
 }
 
-fn parked(rig: &Rig) -> PathBuf {
-    rig.dir.join("samples").join(".cleaned").join("stray.wav")
+fn in_bin(name: &str) -> PathBuf {
+    crate::settings::trash_home()
+        .unwrap()
+        .join("files")
+        .join(name)
+}
+
+fn binned(_: &Rig) -> PathBuf {
+    in_bin("stray.wav")
 }
 
 #[test]
@@ -60,19 +70,19 @@ fn cleaning_up_then_undoing_puts_the_file_back_byte_for_byte() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("undo");
         assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
-        assert!(!stray(&r).exists() && parked(&r).exists());
+        assert!(!stray(&r).exists() && binned(&r).exists());
         assert!(r.kept.exists(), "a referenced file is never moved");
 
         r.app.undo();
 
         assert_eq!(std::fs::read(stray(&r)).unwrap(), b"stray bytes");
-        assert!(!parked(&r).exists());
+        assert!(!binned(&r).exists());
         assert!(r.kept.exists());
     });
 }
 
 #[test]
-fn redoing_a_clean_up_parks_the_file_again() {
+fn redoing_a_clean_up_moves_the_file_again() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("redo");
         r.app.cleanup_unused_samples().unwrap();
@@ -81,8 +91,10 @@ fn redoing_a_clean_up_parks_the_file_again() {
         r.app.redo();
 
         assert!(!stray(&r).exists());
-        assert_eq!(std::fs::read(parked(&r)).unwrap(), b"stray bytes");
+        assert_eq!(std::fs::read(binned(&r)).unwrap(), b"stray bytes");
         assert!(r.kept.exists());
+        r.app.undo();
+        assert!(stray(&r).exists(), "and back once more");
     });
 }
 
@@ -104,7 +116,7 @@ fn redo_leaves_a_file_a_version_saved_since_the_undo_names() {
         r.app.undo();
         plant_version(&r, r#"{"clips": ["samples/stray.wav"]}"#, None);
         r.app.redo();
-        assert!(stray(&r).exists() && !parked(&r).exists());
+        assert!(stray(&r).exists() && !binned(&r).exists());
     });
 }
 
@@ -163,7 +175,7 @@ fn redo_leaves_a_file_a_pad_loaded_since_the_undo_plays() {
             .with_clap_main_thread(|main| main.load_drum_pad(0, &pad));
         assert_eq!(loaded, Some(true));
         r.app.redo();
-        assert!(stray(&r).exists() && !parked(&r).exists());
+        assert!(stray(&r).exists() && !binned(&r).exists());
     });
 }
 
@@ -180,93 +192,35 @@ fn delete_keeps_a_file_a_missing_plugin_names() {
 }
 
 #[test]
-fn closing_the_project_deletes_the_cleaned_folder() {
-    crate::settings::with_temp_config_home(|| {
-        let mut r = rig("close");
-        r.app.cleanup_unused_samples().unwrap();
+fn undo_brings_back_what_it_can_and_names_the_files_it_could_not() {
+    // What stands in the way: a new file under the old name, or an emptied wastebasket.
+    for taken in [true, false] {
+        crate::settings::with_temp_config_home(|| {
+            let mut r = rig("collision");
+            let other = stray(&r).with_file_name("other.wav");
+            std::fs::write(&other, b"other").unwrap();
+            assert_eq!(r.app.cleanup_unused_samples(), Ok(2));
+            if taken {
+                std::fs::write(stray(&r), b"new file").unwrap();
+            } else {
+                std::fs::remove_file(binned(&r)).unwrap();
+            }
 
-        r.app.reset_to_blank_project();
+            r.app.undo();
 
-        assert!(!r.dir.join("samples").join(".cleaned").exists());
-        assert!(r.app.save.parked_samples.is_empty());
-        assert!(r.kept.exists());
-    });
+            assert_eq!(std::fs::read(&other).unwrap(), b"other", "{taken}");
+            let said = "Couldn't move stray.wav (a file is in the way or it is gone).";
+            assert_eq!(r.app.status.text(), Some(said), "{taken}");
+            assert_eq!(binned(&r).exists(), taken);
+            r.app.redo();
+            assert!(!other.exists() && in_bin("other.wav").exists(), "{taken}");
+            assert_eq!(stray(&r).exists(), taken, "what did not come back stays");
+        });
+    }
 }
 
 #[test]
-fn closing_after_a_save_as_elsewhere_still_deletes_the_old_cleaned_folder() {
-    crate::settings::with_temp_config_home(|| {
-        let mut r = rig("save_as_close");
-        r.app.cleanup_unused_samples().unwrap();
-        // Save As to a new folder moves the project; the parked files stay where they were.
-        let elsewhere = std::env::temp_dir().join(format!(
-            "slimphonic_cleanup_elsewhere_{}",
-            std::process::id()
-        ));
-        r.app.save.home = crate::app_state::ProjectHome::Saved(elsewhere);
-
-        r.app.reset_to_blank_project();
-
-        assert!(!r.dir.join("samples").join(".cleaned").exists());
-        assert!(r.kept.exists());
-    });
-}
-
-#[test]
-fn opening_a_project_deletes_a_cleaned_folder_a_crash_left() {
-    crate::settings::with_temp_config_home(|| {
-        let mut r = rig("leftover");
-        let cleaned = r.dir.join("samples").join(".cleaned");
-        std::fs::create_dir_all(&cleaned).unwrap();
-        std::fs::write(cleaned.join("old.wav"), b"old").unwrap();
-
-        r.app
-            .open_project(r.dir.to_path_buf())
-            .expect("open should succeed");
-
-        assert!(!cleaned.exists());
-        let status = r.app.status.text().unwrap_or_default().to_string();
-        assert!(status.contains("Deleted 1 cleaned-up"), "{status}");
-    });
-}
-
-#[test]
-fn undo_keeps_both_files_and_reports_when_something_is_at_the_original_path() {
-    crate::settings::with_temp_config_home(|| {
-        let mut r = rig("collision");
-        r.app.cleanup_unused_samples().unwrap();
-        std::fs::write(stray(&r), b"new file").unwrap();
-
-        r.app.undo();
-
-        assert_eq!(std::fs::read(stray(&r)).unwrap(), b"new file");
-        assert_eq!(std::fs::read(parked(&r)).unwrap(), b"stray bytes");
-        let status = r.app.status.text().unwrap_or_default().to_string();
-        assert!(status.contains("stray.wav"), "{status}");
-    });
-}
-
-#[test]
-fn the_purge_function_refuses_a_path_outside_the_cleaned_folder() {
-    let r = rig("refuse");
-    let inside_samples = stray(&r);
-    assert!(!crate::project::remove_cleaned_file(
-        &r.dir,
-        &inside_samples
-    ));
-    assert!(!crate::project::remove_cleaned_file(&r.dir, &r.wav));
-    let sneaky = r
-        .dir
-        .join("samples")
-        .join(".cleaned")
-        .join("..")
-        .join("stray.wav");
-    assert!(!crate::project::remove_cleaned_file(&r.dir, &sneaky));
-    assert!(inside_samples.exists() && r.wav.exists());
-}
-
-#[test]
-fn delete_removes_the_clip_its_placements_and_parks_its_file() {
+fn delete_removes_the_clip_its_placements_and_moves_its_file_to_the_wastebasket() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("delete");
         forget_versions(&r);
@@ -278,7 +232,7 @@ fn delete_removes_the_clip_its_placements_and_parks_its_file() {
         assert!(r.app.tracks[0].sample_instances.is_empty());
         assert!(!r.kept.exists());
         let name = r.kept.file_name().unwrap();
-        assert!(r.dir.join("samples").join(".cleaned").join(name).exists());
+        assert!(in_bin(&name.to_string_lossy()).exists());
         assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
     });
 }
@@ -313,11 +267,9 @@ fn deleting_one_of_two_clips_on_one_file_keeps_the_file() {
 
         r.app.delete_sample_clip(first);
         assert!(r.kept.exists(), "the other clip still plays it");
-        assert!(r.app.save.parked_samples.is_empty());
 
         r.app.delete_sample_clip(twin);
         assert!(!r.kept.exists(), "nothing names it now");
-        assert_eq!(r.app.save.parked_samples.len(), 1);
     });
 }
 
@@ -365,7 +317,6 @@ fn deleting_a_clip_whose_file_a_drum_kit_pad_uses_keeps_the_file() {
 
         assert!(r.app.sample_library.is_empty());
         assert!(r.kept.exists(), "the pad still plays it");
-        assert!(r.app.save.parked_samples.is_empty());
     });
 }
 
@@ -389,7 +340,6 @@ fn deleting_a_clip_whose_file_a_kept_version_names_keeps_the_file() {
         let id = r.app.sample_library[0].id;
         r.app.delete_sample_clip(id);
         assert!(r.kept.exists(), "a version of the project still names it");
-        assert!(r.app.save.parked_samples.is_empty());
     });
 }
 
@@ -405,7 +355,6 @@ fn undo_brings_a_deleted_sample_and_its_file_back() {
         assert_eq!(r.app.sample_library.len(), 1);
         assert_eq!(r.app.tracks[0].sample_instances.len(), 1);
         assert!(r.kept.exists());
-        assert!(r.app.save.parked_samples.is_empty());
     });
 }
 
@@ -420,7 +369,6 @@ fn delete_leaves_a_file_outside_the_project_alone() {
 
         assert!(r.app.sample_library.is_empty());
         assert!(r.wav.exists(), "a file outside samples/ stays put");
-        assert!(r.app.save.parked_samples.is_empty());
     });
 }
 
@@ -449,11 +397,11 @@ fn a_file_only_a_version_names_is_not_cleaned_up_until_the_version_is_gone() {
         let version = plant_version(&r, r#"{"clips": ["samples/stray.wav"]}"#, None);
 
         assert_eq!(r.app.cleanup_unused_samples(), Ok(0));
-        assert!(stray(&r).exists() && !parked(&r).exists());
+        assert!(stray(&r).exists() && !binned(&r).exists());
 
         std::fs::remove_dir_all(&version).unwrap();
         assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
-        assert!(!stray(&r).exists() && parked(&r).exists());
+        assert!(!stray(&r).exists() && binned(&r).exists());
     });
 }
 
@@ -475,7 +423,7 @@ fn a_file_no_version_names_is_cleaned_up_as_before() {
         plant_version(&r, r#"{"clips": ["samples/other.wav"]}"#, Some("nothing"));
 
         assert_eq!(r.app.cleanup_unused_samples(), Ok(1));
-        assert!(parked(&r).exists());
+        assert!(binned(&r).exists());
     });
 }
 
@@ -547,7 +495,7 @@ fn clean_up_removes_the_list_entries_nothing_uses_and_undo_brings_them_back() {
             }
         };
         r.app.clean_up_reporting();
-        let said = "Removed 3 unused samples from the list, 1 file from the song's folder.";
+        let said = "1 file moved to the wastebasket";
         assert_eq!(r.app.status.text(), Some(said));
         check(&r, true);
         assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
@@ -576,7 +524,7 @@ fn a_saved_take_off_every_lane_is_cleaned_up_and_its_version_brings_it_back() {
 }
 
 #[test]
-fn an_unreadable_version_skips_the_clean_up_and_parks_nothing() {
+fn an_unreadable_version_skips_the_clean_up_and_moves_nothing() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("version_broken");
         plant_version(&r, "{ half written", None);
@@ -587,7 +535,7 @@ fn an_unreadable_version_skips_the_clean_up_and_parks_nothing() {
             result,
             Err("Clean Up skipped: version 20200101-000000-manual could not be read".to_string())
         );
-        assert!(stray(&r).exists() && !parked(&r).exists());
-        assert!(r.app.undo.undo_stack.is_empty() && r.app.save.parked_samples.is_empty());
+        assert!(stray(&r).exists() && !binned(&r).exists());
+        assert!(r.app.undo.undo_stack.is_empty());
     });
 }

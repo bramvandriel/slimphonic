@@ -1359,7 +1359,7 @@ pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
 
 /// What `samples/` of the song in `dir` holds, each entry relative to `dir` with its files: a
 /// file by itself, or a folder with everything in it, be it a SoundFont's (`<name>-<hash>`) or
-/// one the user made in the Samples tab. Links are not followed; hidden folders (`.cleaned`) are not the song's.
+/// one the user made in the Samples tab. Links are not followed; hidden folders are not the song's.
 pub fn sample_entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let is_folder = |p: &Path| std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir());
     let mut found = Vec::new();

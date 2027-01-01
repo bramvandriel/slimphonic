@@ -120,9 +120,7 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
     use crate::app_versions::VersionWhy;
     use crate::audio::TapPoint;
     two_windows(|_, second, dir| {
-        // What the first window's Clean Up parked, and a file only Clean Up would take.
-        std::fs::create_dir_all(dir.join("samples/.cleaned")).unwrap();
-        dir.file("samples/.cleaned/parked.wav", b"parked");
+        // A file only Clean Up would take.
         dir.file("samples/unused.wav", b"unused");
         let unused = dir.join("samples/unused.wav");
         let before = test_tmp::snapshot(dir.path());
@@ -142,7 +140,7 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
         };
         let song = dir.to_path_buf();
         type Action = Box<dyn Fn(&mut SlimphonicApp)>;
-        let actions: [(&str, Action); 10] = [
+        let actions: [(&str, Action); 9] = [
             (
                 "a third window opens the song",
                 Box::new(move |_| {
@@ -164,10 +162,6 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
                     a.begin_export_from(&mut dlg, &info);
                     assert!(dlg.notice.is_some());
                 }),
-            ),
-            (
-                "the purge at quit",
-                Box::new(|a| assert_eq!(a.purge_parked_samples(), 0)),
             ),
             (
                 "Clean Up",

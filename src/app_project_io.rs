@@ -1147,7 +1147,6 @@ impl SlimphonicApp {
     pub(crate) fn reset_to_blank_project(&mut self) {
         self.leave_safe_mode();
         self.clear_previous_project();
-        self.purge_parked_samples();
         self.undo.undo_stack.clear();
         self.undo.redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
@@ -1316,24 +1315,6 @@ impl SlimphonicApp {
         self.routing
             .borrow_mut()
             .set_removed(removed, removed_clips);
-        let tracked = self.save.parked_samples.len();
-        let old_dir = self.save.home.saved().map(std::path::Path::to_path_buf);
-        let purged = self.purge_parked_samples();
-        // A crash left these behind: nothing can undo them any more.
-        let leftover_cleaned = if old_dir.as_deref() == Some(dir.as_path()) {
-            purged.saturating_sub(tracked)
-        } else if project::presence::others(
-            &dir,
-            self.save.marker.nonce,
-            &mut Default::default(),
-            &mut Default::default(),
-        )
-        .is_empty()
-        {
-            project::purge_cleaned_samples(&dir)
-        } else {
-            0
-        };
         self.undo.undo_stack.clear();
         self.undo.redo_stack.clear();
         #[cfg(test)]
@@ -1757,11 +1738,6 @@ impl SlimphonicApp {
         if let Some(warning) = self.decoded_memory_line() {
             message.push(' ');
             message.push_str(&warning);
-        }
-        if leftover_cleaned > 0 {
-            message.push_str(&format!(
-                " Deleted {leftover_cleaned} cleaned-up sample file(s) a crash left behind."
-            ));
         }
         self.status.set(severity, Some(message));
         Ok(())
@@ -2764,30 +2740,41 @@ impl SlimphonicApp {
             .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))
     }
 
-    /// Whether `path`, a file of `dir/samples/`, may go now: Clean Up's filter for this one
-    /// file, the cheap checks first (the session's own users, then the plugin states, then the
-    /// kept versions). A file that cannot be told is kept.
-    pub(crate) fn sample_file_may_go(&self, dir: &Path, path: &Path) -> bool {
-        let Ok(canonical) = crate::platform::fs::canonicalize(path) else {
-            return false;
-        };
-        let in_samples = path
-            .parent()
-            .and_then(|p| crate::platform::fs::canonicalize(p).ok())
-            == crate::platform::fs::canonicalize(project::samples_dir(dir)).ok();
+    /// Which of `entries`, files or folders directly in `dir/samples/`, may go now: Clean Up's
+    /// filter again, the cheap checks first (the session's own users, then the plugin states,
+    /// then the kept versions). A file that cannot be told is kept.
+    pub(crate) fn free_to_go(&self, dir: &Path, mut entries: Vec<PathBuf>) -> Vec<PathBuf> {
+        let real = |p: &Path| crate::platform::fs::canonicalize(p).ok();
+        let samples = real(&project::samples_dir(dir));
+        let memory = self.in_memory_sample_files();
         // The session's own users first: it asks no plugin.
-        if !in_samples || self.in_memory_sample_files().contains(&canonical) {
-            return false;
+        entries.retain(|entry| {
+            entry.parent().and_then(real) == samples
+                && real(entry).is_some_and(|e| !memory.iter().any(|f| f.starts_with(&e)))
+        });
+        // A SoundFont's folder is named by itself or by any file in it.
+        let names = |entry: &PathBuf| {
+            let mut files = crate::app_sample_folders::real_files_under(entry);
+            files.extend(real(entry));
+            files
+        };
+        let all: Vec<PathBuf> = entries.iter().flat_map(names).collect();
+        if all.is_empty() {
+            return entries;
         }
-        self.files_in_use(dir, &[canonical]).is_empty()
-            && self
-                .without_versions(dir, vec![path.to_path_buf()])
-                .is_ok_and(|left| !left.is_empty())
+        let used = self.files_in_use(dir, &all);
+        let Ok(unnamed) = self.without_versions(dir, all) else {
+            return Vec::new();
+        };
+        entries.retain(|entry| {
+            (names(entry).iter()).all(|f| !used.contains(f) && unnamed.contains(f))
+        });
+        entries
     }
 
     /// Removes the library clips nothing uses (placed on no lane, loaded by no instrument,
     /// named by no plugin state, not a take still in the machine folder), then moves every file
-    /// under `samples/` nothing, no kept version either, names into `samples/.cleaned/`, as one
+    /// under `samples/` nothing, no kept version either, names into the wastebasket, as one
     /// undo step. Returns the count of files; a version that cannot be read skips the whole run
     /// (`Err`, the Status bar says so), since what it names is unknown.
     pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
@@ -2831,102 +2818,7 @@ impl SlimphonicApp {
         for id in gone {
             self.remove_sample_clip_everywhere(id);
         }
-        let parked = project::park_samples(&dir, &unused);
-        let count = parked.len();
-        self.save.parked_samples.extend(parked);
-        Ok(count)
-    }
-
-    /// Makes the files on disk match `target`, the parked list of the snapshot being
-    /// restored: parked now but not in `target` go back to their original path, parked in
-    /// `target` but not now go back into `.cleaned/`. A move that fails leaves the file
-    /// where it is and says so in the Status bar.
-    pub(crate) fn reconcile_parked_samples(&mut self, target: Vec<project::ParkedSample>) {
-        if self.save.parked_samples == target {
-            return;
-        }
-        let current = std::mem::take(&mut self.save.parked_samples);
-        let mut result = Vec::new();
-        let mut failed = Vec::new();
-        for item in &current {
-            if target.contains(item) {
-                result.push(item.clone());
-            } else if project::move_without_overwriting(&item.parked, &item.original).is_err() {
-                failed.push(item.original.clone());
-                result.push(item.clone());
-            }
-        }
-        // A version saved since the undo may name a file now, and so may a plugin (loading a
-        // pad is no undo step): such a file, or one that cannot be told, stays put.
-        let fresh: Vec<_> = (target.into_iter())
-            .filter(|item| !current.contains(item))
-            .collect();
-        let mut unnamed = Vec::new();
-        if !fresh.is_empty() {
-            let dir = self.save.home.dir();
-            let originals = fresh.iter().map(|item| item.original.clone()).collect();
-            if let (Ok(left), Ok((named, unlisted))) = (
-                self.without_versions(dir, originals),
-                self.files_plugin_states_name(dir, true),
-            ) {
-                unnamed = left;
-                unnamed.retain(|file| {
-                    let real = crate::platform::fs::canonicalize(file);
-                    // A SoundFont's folder is named by any file in it.
-                    !names_file(&unlisted, file)
-                        && !real.is_ok_and(|f| named.iter().any(|n| n.starts_with(&f)))
-                });
-            }
-        }
-        for item in fresh {
-            if !unnamed.contains(&item.original) {
-                continue;
-            }
-            if project::move_without_overwriting(&item.original, &item.parked).is_ok() {
-                result.push(item);
-            } else {
-                failed.push(item.original);
-            }
-        }
-        self.save.parked_samples = result;
-        self.sample_dir_cache.clear();
-        if !failed.is_empty() {
-            let names: Vec<String> = failed
-                .iter()
-                .map(|p| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                })
-                .collect();
-            self.status.error(format!(
-                "Couldn't move {} (a file is in the way or it is gone).",
-                names.join(", ")
-            ));
-        }
-    }
-
-    /// The undo history the parked files belong to ends: deletes `.cleaned/`.
-    /// Returns how many files went.
-    pub(crate) fn purge_parked_samples(&mut self) -> usize {
-        // The song's writer owns `.cleaned/`: its undo history may still need the files.
-        if self.save.read_only.is_some() {
-            return 0;
-        }
-        // Every project a parked file came from, not only the current one: after a Save As
-        // to a new folder the parked files still sit in the old project's `.cleaned/`.
-        let mut dirs: Vec<PathBuf> = self
-            .save
-            .parked_samples
-            .drain(..)
-            .filter_map(|p| Some(p.parked.parent()?.parent()?.parent()?.to_path_buf()))
-            .collect();
-        dirs.extend(self.save.home.saved().map(std::path::Path::to_path_buf));
-        dirs.sort();
-        dirs.dedup();
-        dirs.iter()
-            .map(|dir| project::purge_cleaned_samples(dir))
-            .sum()
+        Ok(self.bin_removed_files(unused))
     }
 
     /// `Err` with the holder's text when a Sound or a library Clip whose sample path `moves`
@@ -3083,7 +2975,7 @@ impl SlimphonicApp {
             if !path.starts_with(project::samples_dir(&dir)) {
                 return Err(format!("{name} is part of this song's folder: not deleted"));
             }
-            if !self.sample_file_may_go(&dir, path) {
+            if self.free_to_go(&dir, vec![path.to_path_buf()]).is_empty() {
                 // A file in a SoundFont's folder never goes alone.
                 let samples = project::samples_dir(&dir);
                 let below = path.strip_prefix(&samples).ok();

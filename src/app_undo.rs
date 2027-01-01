@@ -165,8 +165,9 @@ pub(crate) struct AppSnapshot {
     pub(crate) master_effects_on: bool,
     pub(crate) links: Vec<crate::midi_links::ControllerLink>,
     song: SongSettings,
-    /// Files Clean Up has parked in `samples/.cleaned/`; restoring reconciles the disk.
-    parked_samples: Vec<crate::project::ParkedSample>,
+    /// The files a removal (Clean Up, a Project row's Delete) moved, as (from, to) of the
+    /// way back: into or out of the wastebasket (`cross_removed_files`).
+    removed_files: Vec<(PathBuf, PathBuf)>,
     /// Plugin parameters a main-window gesture changed, with the value the step
     /// restores (empty in every other checkpoint): written as user edits, and the
     /// values they replaced go to the reverse step (`restore_params`).
@@ -182,6 +183,11 @@ enum DiskStep {
     MakeFolder(PathBuf),
     /// Only while it is still empty.
     RemoveFolder(PathBuf),
+}
+
+/// Puts `file`, or a SoundFont's folder, into the wastebasket; where it lies now.
+fn put_in_wastebasket(file: &Path) -> Option<PathBuf> {
+    crate::platform::trash::put(file, &crate::settings::trash_home()?).ok()
 }
 
 /// The project-wide values that have no track to live on. Master volume and pan travel
@@ -611,7 +617,7 @@ impl SlimphonicApp {
                 .is_none_or(|a| a.master_effects.is_enabled()),
             links: self.links.clone(),
             song: self.song_settings(),
-            parked_samples: self.save.parked_samples.clone(),
+            removed_files: Vec::new(),
             params: Vec::new(),
             disk_step: None,
         }
@@ -1270,7 +1276,6 @@ impl SlimphonicApp {
         self.restore_params(&snapshot.params, outgoing);
         self.song_loop.range = snapshot.loop_range;
         self.sections.restore(snapshot.sections);
-        self.reconcile_parked_samples(snapshot.parked_samples);
         let song = snapshot.song;
         let meter_changed =
             (song.time_sig_num, song.time_sig_den) != (self.time_sig_num, self.time_sig_den);
@@ -1778,6 +1783,63 @@ impl SlimphonicApp {
         Ok(())
     }
 
+    /// Moves the `files` a removal leaves unused into the wastebasket, the way back on the
+    /// newest undo step; how many went. One that cannot go stays.
+    pub(crate) fn bin_removed_files(&mut self, files: Vec<PathBuf>) -> usize {
+        let moved: Vec<_> = (files.into_iter())
+            .filter_map(|file| Some((put_in_wastebasket(&file)?, file)))
+            .collect();
+        let count = moved.len();
+        if let Some(step) = self.undo.undo_stack.last_mut() {
+            step.removed_files = moved;
+        }
+        count
+    }
+
+    /// Carries a removal's files across an undo or redo, after the restore, so one going into
+    /// the wastebasket again is judged by the song that results: one used by now stays. A move
+    /// that fails is named; the way back holds what did go.
+    fn cross_removed_files(&mut self, files: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+        use crate::platform::trash;
+        let Some((_, to)) = files.first() else {
+            return files;
+        };
+        let (mut back, mut failed) = (Vec::new(), Vec::new());
+        if trash::is_in_wastebasket(to) {
+            let originals = (files.into_iter())
+                .map(|(original, _)| original)
+                .filter(|file| self.refuse_inside_a_read_only_song(file).is_ok())
+                .collect();
+            for original in self.free_to_go(self.save.home.dir(), originals) {
+                match put_in_wastebasket(&original) {
+                    Some(binned) => back.push((binned, original)),
+                    None => failed.push(original),
+                }
+            }
+        } else {
+            for (binned, original) in files {
+                if crate::project::move_without_overwriting(&binned, &original).is_ok() {
+                    trash::release(&binned);
+                    back.push((original, binned));
+                } else {
+                    failed.push(original);
+                }
+            }
+        }
+        self.sample_dir_cache.clear();
+        self.preview_decoder.clear();
+        if !failed.is_empty() {
+            let names: Vec<_> = (failed.iter())
+                .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
+                .collect();
+            self.status.error(format!(
+                "Couldn't move {} (a file is in the way or it is gone).",
+                names.join(", ")
+            ));
+        }
+        back
+    }
+
     /// Makes the folder `dir` as an undo step of its own: undo removes it while it is empty.
     pub(crate) fn make_folder_with_undo(&mut self, dir: &Path) -> Result<(), String> {
         let mut snapshot = self.snapshot_tracks();
@@ -1839,7 +1901,7 @@ impl SlimphonicApp {
     /// Undoes the newest step; the track whose window made it, if one did.
     fn undo_step(&mut self) -> Option<u64> {
         self.commit_param_gesture();
-        if let Some(snapshot) = self.undo.undo_stack.pop() {
+        if let Some(mut snapshot) = self.undo.undo_stack.pop() {
             let mut current = self.snapshot_tracks();
             current.origin = snapshot.origin;
             let origin = snapshot.origin;
@@ -1853,7 +1915,9 @@ impl SlimphonicApp {
             }
             // Before the restore, which may report a problem of its own.
             self.status.info("Undo");
+            let removed = std::mem::take(&mut snapshot.removed_files);
             self.restore_snapshot(snapshot, &mut current);
+            current.removed_files = self.cross_removed_files(removed);
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();
@@ -1867,7 +1931,7 @@ impl SlimphonicApp {
     /// Redoes the newest undone step; the track whose window made it, if one did.
     fn redo_step(&mut self) -> Option<u64> {
         self.commit_param_gesture();
-        if let Some(snapshot) = self.undo.redo_stack.pop() {
+        if let Some(mut snapshot) = self.undo.redo_stack.pop() {
             let mut current = self.snapshot_tracks();
             current.origin = snapshot.origin;
             let origin = snapshot.origin;
@@ -1876,7 +1940,9 @@ impl SlimphonicApp {
                 return None;
             }
             self.status.info("Redo");
+            let removed = std::mem::take(&mut snapshot.removed_files);
             self.restore_snapshot(snapshot, &mut current);
+            current.removed_files = self.cross_removed_files(removed);
             // The restored links are read by this frame's gates, before the per-frame pass.
             self.refresh_bus_children();
             crate::edit_history::note_edit();

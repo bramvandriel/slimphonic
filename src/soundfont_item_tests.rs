@@ -378,6 +378,8 @@ fn clean_up_keeps_a_used_instrument_and_takes_an_unused_one_as_one_item() {
         assert_eq!(samples(&project), ["samples/Session-20261229/mine.wav"]);
         app.undo();
         assert_eq!(samples(&project), all);
+        app.redo();
+        assert_eq!(samples(&project), ["samples/Session-20261229/mine.wav"]);
         app.remove_session_marker();
     });
 }

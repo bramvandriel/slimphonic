@@ -104,16 +104,14 @@ impl SlimphonicApp {
 
     /// Clean Up's work and its status line.
     pub(crate) fn clean_up_reporting(&mut self) {
-        let listed = self.sample_library.len();
         let result = self.cleanup_unused_samples();
-        let entries = listed - self.sample_library.len();
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
         match result {
             Ok(files) => (self.status).info(format!(
-                "Removed {} from the list, {} from the song's folder.",
-                plural(entries, "unused sample", "unused samples"),
-                plural(files, "file", "files")
+                "{} moved to the {}",
+                plural(files, "file", "files"),
+                crate::platform::trash::bin_name()
             )),
             Err(skipped) => self.status.warn(skipped),
         }

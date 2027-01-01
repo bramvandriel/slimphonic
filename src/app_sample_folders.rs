@@ -36,7 +36,7 @@ fn real_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-fn real_files_under(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn real_files_under(path: &Path) -> Vec<PathBuf> {
     files_under(path).iter().map(|p| real_path(p)).collect()
 }
 

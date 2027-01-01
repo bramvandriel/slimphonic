@@ -159,7 +159,7 @@ Paths are relative to `src/`.
 | `app_project_io/untrusted_id_tests.rs` | Test-only: ids no Slimphonic writes are refused, and a MIDI claim on a track that cannot play MIDI is dropped with a line. |
 | `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
 | `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler loading paths. |
-| `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (park, undo, redo, purge on close). |
+| `app_samples/cleanup_undo_tests.rs` | Test-only: Clean Up Unused WAVs as an undo step (to the wastebasket, undo, redo). |
 | `app_samples/sample_delete_tests.rs` | Test-only: a sample file's Delete refused while the song uses it, and a wastebasket that cannot be written leaving file and history alone, and "Delete for good?" for a file without one. |
 | `app_sample_folders/tests.rs` | Test-only: what a move of the Samples tab's files and folders follows and refuses, New folder's undo, deleting a folder. |
 | `app_samples/rename_undo_tests.rs` | Test-only: a sample file or folder rename as an undo step (move back, move forward, the blocked case). |
@@ -731,9 +731,10 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Clean Up Unused WAVs is an undo step too: it removes the library clips nothing uses (no
   lane, clipboard, instrument or plugin state; a take still in the machine `takes/` stays).
   Every plugin's state is searched for the file's name (a saved state file that is there but
-  unreadable skips the run), and the files no kept version names either move to `samples/.cleaned/`
-  (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
-  deleted when the project closes or opens another (`purge_parked_samples`). A file any kept
+  unreadable skips the run), and the files no kept version names either move to the wastebasket.
+  The checkpoint holds each file's way back (`AppSnapshot::removed_files`): undo and redo cross it
+  after the restore, a redo moves a file only if it is still unused (`free_to_go`), and a file
+  that cannot go is named. A Project row's Delete is the same. A file any kept
   version names is not unused (`app_versions::without_files_versions_name` searches each
   version's piece files and the state files they name (found in the song folder) for the file's name, since only a plugin can
   parse its state); a version that cannot be read skips the run ("Clean Up skipped: version
@@ -2552,11 +2553,9 @@ no Save, no autosave, no people file, no arming or recording (all answer `read_o
 in `save_project`, `autosave_blocked`, `save_project_as_into` for the same folder, `set_track_arm`,
 `record_now`, `toggle_record_button`). Nothing in the song folder is written, moved or deleted
 while read-only: every other user action that would (Clean Up, Delete or rename of a sample, bake,
-Send to Drum Kit, a version) asks `writable_song_dir` and gets the same refusal, and the purge of
-`samples/.cleaned/` (quit, New, Open) skips the folder. The open decides read-only at once (`sync_presence`, right after the load, before anything is
+Send to Drum Kit, a version) asks `writable_song_dir` and gets the same refusal. The open decides read-only at once (`sync_presence`, right after the load, before anything is
 recovered): a read-only open recovers no waiting takes and leaves the crashed session's marker and
-takes for a writable open, and the open's purge of `.cleaned/` runs only when no other people file
-is in the folder. Export's default folder while read-only is the unsaved song's (Music), never
+takes for a writable open. Export's default folder while read-only is the unsaved song's (Music), never
 `<song>/Exports`; a folder picked inside the song is refused. Edits still work in memory and Save As copies into a writable
 folder. The title says why and a pinned Status notice (`pin("presence")`: it survives every other message, the poll refreshes its text, a click dismisses it until its text changes) offers Open anyway (also the File menu): writable at
 once, nobody told, the last save wins. A session of this computer (same host name AND boot id, both in the file) is live while its

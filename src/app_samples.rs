@@ -229,8 +229,8 @@ impl SlimphonicApp {
     }
 
     /// The Browser's Delete on a Project sample, one undo step: the library entry and every
-    /// placement go, and its file is parked in `samples/.cleaned/` as the broom does when it
-    /// lies in the project's `samples/` (a file elsewhere, a library's, is left alone).
+    /// placement go, and its file moves to the wastebasket as the broom does when it lies in
+    /// the project's `samples/` (a file elsewhere, a library's, is left alone).
     pub(crate) fn delete_sample_clip(&mut self, sample_id: u64) {
         if self.refuse_clip_delete(ClipRef::Sample(sample_id)) {
             return;
@@ -249,11 +249,9 @@ impl SlimphonicApp {
         let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return;
         };
-        // Parked only when nothing else names it: the filter also keeps a file outside `samples/`.
-        if self.sample_file_may_go(&dir, &path) {
-            let parked = crate::project::park_samples(&dir, &[path]);
-            self.save.parked_samples.extend(parked);
-        }
+        // Moved only when nothing else names it: the filter also keeps a file outside `samples/`.
+        let free = self.free_to_go(&dir, vec![path]);
+        self.bin_removed_files(free);
     }
 
     /// Removes the library clip, every placement and every reference to it (rename, Browser

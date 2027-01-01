@@ -151,7 +151,7 @@ conversation, not ad hoc descriptions like "the left panel":
   plugins dialog. The Samples tab opens with a `Project` section (the
   project's sample clips, or "no project samples yet"; a row's right-click menu has
   Rename and Delete (a clip has no colour of its own: its dot is its first placing track's, grey unplaced): Delete is one undo step that removes the clip and its placements and parks
-  its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
+  its WAV to the wastebasket as the broom does, a file outside the project's `samples/`
   being left alone; clips named alike up to a final lowercase letter after a digit
   (`names::letter_group`, two or more: "Vox take 02a", "02b") are one foldable row of the stem at
   the first one's place, folded at first (egui memory, not saved), its one menu entry Rename

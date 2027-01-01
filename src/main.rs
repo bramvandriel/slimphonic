@@ -2880,7 +2880,6 @@ impl eframe::App for SlimphonicApp {
         self.abandon_export();
         self.release_working_folder();
         self.takes.finish_takes_for_exit();
-        self.purge_parked_samples();
         self.housekeep_data_dir_on_exit();
         self.graceful_shutdown_plugins();
         #[cfg(windows)]
