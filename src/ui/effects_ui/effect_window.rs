@@ -584,87 +584,42 @@ impl SlimphonicApp {
         let played_bpm = self.played_bpm();
         let song_notes = self.key.1.steps(self.key.0).pitch_class_mask();
         let visuals = ctx.global_style().visuals.clone();
+        // Every chain with its owner, the owner's accent (read every frame, so a colour change
+        // shows next frame) and name: the tracks' chains, then Master's.
+        let mut chains = Vec::new();
+        for track in &self.tracks {
+            let accent = effect_owner_accent(Some(track), &visuals);
+            let owner = crate::RouteTarget::Track(track.id);
+            for chain in track.track.effect_chains() {
+                let id = crate::EffectChainId::track(track.id, chain.role());
+                chains.push((id, owner, accent, track.name.as_str(), chain.snapshot()));
+            }
+        }
+        if let Some(audio) = &self.audio {
+            let id = crate::EffectChainId::Master;
+            let accent = effect_owner_accent(None, &visuals);
+            let slots = audio.master_effects.snapshot();
+            chains.push((id, crate::RouteTarget::Master, accent, "Master", slots));
+        }
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
         // one frame: visible flicker).
-        for track in &mut self.tracks {
-            // Read every frame, so a colour change shows next frame.
-            let accent = effect_owner_accent(Some(track), &visuals);
-            let handle = track.track.clone();
-            for chain in handle.effect_chains() {
-                let chain_id = crate::EffectChainId::track(track.id, chain.role());
-                for slot in &chain.snapshot() {
-                    let drawn = std::time::Instant::now();
-                    let outcome = draw_effect_editor_window(
-                        ctx,
-                        slot,
-                        sample_rate,
-                        played_bpm,
-                        song_notes,
-                        grid,
-                        any_gui_destroyed_at,
-                        (chain.role() == effects::EffectRole::Audio)
-                            .then_some(crate::RouteTarget::Track(track.id)),
-                        accent,
-                        &track_picker,
-                        &mut self.window_placements,
-                        &plugin_facts_memo(
-                            ctx,
-                            self.web_catalog.revision(),
-                            &slot.source,
-                            &self.available_plugins,
-                            &self.web_catalog.catalog,
-                        )
-                        .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
-                        .with_host_calls(slot.readouts.host_calls.rates())
-                        .with_one_core(one_core(&slot.source))
-                        .with_sandboxed(crate::app_tracks::sandbox_row_of(
-                            &slot.source,
-                            slot.sandboxed(),
-                        ))
-                        .with_file_loading(
-                            crate::app_tracks::file_loading_row_of(&slot.source, slot.loads_files),
-                        ),
-                        slot.source
-                            .key()
-                            .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
-                        keys_for(slot),
-                        self.editor_pins.is_pinned(EditorWindow::Effect(slot.id)),
-                    );
-                    self.perf.frame_trace.note_window(drawn.elapsed(), || {
-                        format!("effect window {} on {}", slot.display_name, track.name)
-                    });
-                    bars.push((WindowTarget::Effect(chain_id, slot.clone()), outcome.bar));
-                    effect_steps.extend(outcome.effect_steps);
-                    if let Some((kind, source)) = outcome.new_slot_source {
-                        new_slot_sources.push((
-                            kind,
-                            slot.clone(),
-                            crate::RouteTarget::Track(track.id),
-                            source,
-                        ));
-                    }
-                    playing_keys |= outcome.playing_keys;
-                    notes.extend(outcome.notes);
-                    if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
-                        undo_events.extend(events);
-                    }
-                }
-            }
-        }
-        if let Some(slots) = self.audio.as_ref().map(|a| a.master_effects.snapshot()) {
-            for slot in &slots {
+        for (chain_id, owner, accent, owner_name, slots) in &chains {
+            // A MIDI effect has no sidechain.
+            let sidechain_of =
+                (!matches!(chain_id, crate::EffectChainId::TrackMidi(_))).then_some(*owner);
+            for slot in slots {
                 let drawn = std::time::Instant::now();
                 let outcome = draw_effect_editor_window(
                     ctx,
                     slot,
                     sample_rate,
-                    self.played_bpm(),
+                    played_bpm,
                     song_notes,
                     grid,
                     any_gui_destroyed_at,
-                    Some(crate::RouteTarget::Master),
-                    effect_owner_accent(None, &visuals),
+                    sidechain_of,
+                    *accent,
                     &track_picker,
                     &mut self.window_placements,
                     &plugin_facts_memo(
@@ -692,15 +647,12 @@ impl SlimphonicApp {
                     self.editor_pins.is_pinned(EditorWindow::Effect(slot.id)),
                 );
                 self.perf.frame_trace.note_window(drawn.elapsed(), || {
-                    format!("effect window {} on Master", slot.display_name)
+                    format!("effect window {} on {owner_name}", slot.display_name)
                 });
-                bars.push((
-                    WindowTarget::Effect(crate::EffectChainId::Master, slot.clone()),
-                    outcome.bar,
-                ));
+                bars.push((WindowTarget::Effect(*chain_id, slot.clone()), outcome.bar));
                 effect_steps.extend(outcome.effect_steps);
                 if let Some((kind, source)) = outcome.new_slot_source {
-                    new_slot_sources.push((kind, slot.clone(), crate::RouteTarget::Master, source));
+                    new_slot_sources.push((kind, slot.clone(), *owner, source));
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
@@ -709,6 +661,7 @@ impl SlimphonicApp {
                 }
             }
         }
+        drop(chains);
         apply_undo_events(self, undo_events);
         for step in effect_steps {
             self.push_effect_step(step);
