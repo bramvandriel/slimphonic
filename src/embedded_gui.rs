@@ -461,45 +461,6 @@ mod linux {
     /// such as Muffin) or 3 (one that nests a frame in a frame).
     const MAX_CLIENT_DEPTH: usize = 3;
 
-    /// X11 keysym for the space bar, used to find its keycode in this
-    /// connection's mapping.
-    const XK_SPACE: u32 = 0x0020;
-
-    /// The letters' keysyms paired with the `egui::Key` this module
-    /// reports them as, for the computer-keyboard-as-MIDI wrapper
-    /// passthrough (`plans/` computer-keyboard work). X11's Latin-1
-    /// keysyms mirror ASCII exactly in this range (same fact `XK_SPACE`
-    /// above relies on), so the keysym is just the byte itself -- no
-    /// separate `XK_a`..`XK_z` constants needed.
-    const LETTERS: [(u32, egui::Key); 26] = [
-        (b'a' as u32, egui::Key::A),
-        (b'b' as u32, egui::Key::B),
-        (b'c' as u32, egui::Key::C),
-        (b'd' as u32, egui::Key::D),
-        (b'e' as u32, egui::Key::E),
-        (b'f' as u32, egui::Key::F),
-        (b'g' as u32, egui::Key::G),
-        (b'h' as u32, egui::Key::H),
-        (b'i' as u32, egui::Key::I),
-        (b'j' as u32, egui::Key::J),
-        (b'k' as u32, egui::Key::K),
-        (b'l' as u32, egui::Key::L),
-        (b'm' as u32, egui::Key::M),
-        (b'n' as u32, egui::Key::N),
-        (b'o' as u32, egui::Key::O),
-        (b'p' as u32, egui::Key::P),
-        (b'q' as u32, egui::Key::Q),
-        (b'r' as u32, egui::Key::R),
-        (b's' as u32, egui::Key::S),
-        (b't' as u32, egui::Key::T),
-        (b'u' as u32, egui::Key::U),
-        (b'v' as u32, egui::Key::V),
-        (b'w' as u32, egui::Key::W),
-        (b'x' as u32, egui::Key::X),
-        (b'y' as u32, egui::Key::Y),
-        (b'z' as u32, egui::Key::Z),
-    ];
-
     pub struct EmbeddedPluginGui {
         conn: RustConnection,
         win_id: u32,
@@ -519,12 +480,9 @@ mod linux {
         dock_since: Option<std::time::Instant>,
         /// `try_dock` ran out of time: no more lookups until a `hide`.
         gave_up: bool,
-        /// This connection's keycode for Space, if found (else the grab is
-        /// skipped).
-        space_keycode: Option<u8>,
-        /// This connection's (keycode, key) pairs for `LETTERS`,
-        /// resolved once in `new()`.
-        letter_keycodes: Vec<(u8, egui::Key)>,
+        /// This connection's (keycode, key) pairs for Space and the letters
+        /// (`daw_keycodes`), resolved once in `new()`.
+        daw_keycodes: Vec<(u8, egui::Key)>,
         /// The grabs in force, so `set_key_grab` called every frame with
         /// an unchanged choice costs no X11 round trip.
         grab: super::KeyGrab,
@@ -646,8 +604,7 @@ mod linux {
             .map_err(|e| e.to_string())?;
             gui_debug!("companion {win_id:#x}: created");
 
-            let space_keycode = space_keycode(&conn).ok().flatten();
-            let letter_keycodes = letter_keycodes(&conn);
+            let daw_keycodes = daw_keycodes(&conn);
             let mut gui = Self {
                 conn,
                 win_id,
@@ -658,8 +615,7 @@ mod linux {
                 docked_in: None,
                 dock_since: None,
                 gave_up: false,
-                space_keycode,
-                letter_keycodes,
+                daw_keycodes,
                 grab: super::KeyGrab {
                     space: false,
                     ctrl_space: false,
@@ -690,35 +646,23 @@ mod linux {
             if grab == self.grab {
                 return;
             }
-            if let Some(keycode) = self.space_keycode {
-                if grab.space != self.grab.space {
-                    grab_keys(
-                        &self.conn,
-                        self.win_id,
-                        &[keycode],
-                        ModMask::from(0u16),
-                        grab.space,
-                    );
+            let (space, letters): (Vec<_>, Vec<_>) =
+                (self.daw_keycodes.iter()).partition(|(_, key)| *key == egui::Key::Space);
+            let plain = ModMask::from(0u16);
+            for (keys, modifiers, now, before) in [
+                (&space, plain, grab.space, self.grab.space),
+                (
+                    &space,
+                    ModMask::CONTROL,
+                    grab.ctrl_space,
+                    self.grab.ctrl_space,
+                ),
+                (&letters, plain, grab.letters, self.grab.letters),
+            ] {
+                if now != before {
+                    let codes: Vec<u8> = keys.iter().map(|&&(code, _)| code).collect();
+                    grab_keys(&self.conn, self.win_id, &codes, modifiers, now);
                 }
-                if grab.ctrl_space != self.grab.ctrl_space {
-                    grab_keys(
-                        &self.conn,
-                        self.win_id,
-                        &[keycode],
-                        ModMask::CONTROL,
-                        grab.ctrl_space,
-                    );
-                }
-            }
-            if grab.letters != self.grab.letters {
-                let keycodes: Vec<u8> = self.letter_keycodes.iter().map(|&(kc, _)| kc).collect();
-                grab_keys(
-                    &self.conn,
-                    self.win_id,
-                    &keycodes,
-                    ModMask::from(0u16),
-                    grab.letters,
-                );
             }
             let _ = self.conn.flush();
             // What arrived under a grab now gone is no longer the DAW's.
@@ -1084,15 +1028,8 @@ mod linux {
                     }
                     _ => continue,
                 };
-                let key = if Some(ev.detail) == self.space_keycode {
-                    Some(egui::Key::Space)
-                } else {
-                    self.letter_keycodes
-                        .iter()
-                        .find(|(kc, _)| *kc == ev.detail)
-                        .map(|&(_, key)| key)
-                };
-                if let Some(key) = key {
+                let key = self.daw_keycodes.iter().find(|(kc, _)| *kc == ev.detail);
+                if let Some(&(_, key)) = key {
                     self.key_events.push(super::GrabbedKey {
                         key,
                         pressed,
@@ -1152,64 +1089,43 @@ mod linux {
         }
     }
 
-    /// The keycode this connection maps to the space bar (`XGrabKey` takes
-    /// a keycode, which is layout-dependent).
-    fn space_keycode(conn: &RustConnection) -> Result<Option<u8>, x11rb::errors::ReplyError> {
-        let (min_keycode, count) = {
-            let setup = conn.setup();
-            (
-                setup.min_keycode,
-                setup
-                    .max_keycode
-                    .saturating_sub(setup.min_keycode)
-                    .saturating_add(1),
-            )
-        };
-        let reply = conn.get_keyboard_mapping(min_keycode, count)?.reply()?;
-        let per_keycode = reply.keysyms_per_keycode as usize;
-        if per_keycode == 0 {
-            return Ok(None);
-        }
-        for (i, keysyms_for_this_keycode) in reply.keysyms.chunks(per_keycode).enumerate() {
-            if keysyms_for_this_keycode.contains(&XK_SPACE) {
-                return Ok(Some(min_keycode + i as u8));
-            }
-        }
-        Ok(None)
+    /// This connection's (keycode, key) pairs for the keys the DAW takes from a plugin
+    /// window (`XGrabKey` takes a keycode, which is layout-dependent).
+    fn daw_keycodes(conn: &RustConnection) -> Vec<(u8, egui::Key)> {
+        let setup = conn.setup();
+        let min_keycode = setup.min_keycode;
+        let count = setup
+            .max_keycode
+            .saturating_sub(min_keycode)
+            .saturating_add(1);
+        let reply = (conn.get_keyboard_mapping(min_keycode, count).ok())
+            .and_then(|cookie| cookie.reply().ok());
+        reply.map_or_else(Vec::new, |reply| {
+            let per_keycode = reply.keysyms_per_keycode.into();
+            daw_keys_in(min_keycode, per_keycode, &reply.keysyms)
+        })
     }
 
-    /// This connection's (keycode, key) pairs for every entry in
-    /// `LETTERS` -- one keyboard-mapping round trip, the same
-    /// technique `space_keycode` uses for just one keysym.
-    fn letter_keycodes(conn: &RustConnection) -> Vec<(u8, egui::Key)> {
-        let (min_keycode, count) = {
-            let setup = conn.setup();
-            (
-                setup.min_keycode,
-                setup
-                    .max_keycode
-                    .saturating_sub(setup.min_keycode)
-                    .saturating_add(1),
-            )
-        };
-        let Ok(cookie) = conn.get_keyboard_mapping(min_keycode, count) else {
-            return Vec::new();
-        };
-        let Ok(reply) = cookie.reply() else {
-            return Vec::new();
-        };
-        let per_keycode = reply.keysyms_per_keycode as usize;
-        if per_keycode == 0 {
-            return Vec::new();
-        }
-        let mut found = Vec::new();
-        for (i, keysyms_for_this_keycode) in reply.keysyms.chunks(per_keycode).enumerate() {
-            for &(keysym, key) in &LETTERS {
-                if keysyms_for_this_keycode.contains(&keysym) {
-                    found.push((min_keycode + i as u8, key));
-                    break;
-                }
-            }
+    /// `daw_keycodes` in a keyboard mapping of `per_keycode` keysyms from `min_keycode` up:
+    /// the first keycode with Space, and every one with a letter. X11's Latin-1 keysyms are
+    /// the ASCII bytes themselves.
+    pub(super) fn daw_keys_in(
+        min_keycode: u8,
+        per_keycode: usize,
+        keysyms: &[u32],
+    ) -> Vec<(u8, egui::Key)> {
+        let mut found: Vec<(u8, egui::Key)> = Vec::new();
+        for (i, syms) in keysyms.chunks(per_keycode.max(1)).enumerate() {
+            let has = |c: char| syms.contains(&u32::from(c));
+            let space = has(' ') && !found.iter().any(|f| f.1 == egui::Key::Space);
+            let key = if space {
+                Some(egui::Key::Space)
+            } else {
+                ('a'..='z')
+                    .find(|&c| has(c))
+                    .and_then(|c| egui::Key::from_name(&c.to_string()))
+            };
+            found.extend(key.map(|key| (min_keycode + i as u8, key)));
         }
         found
     }
@@ -1329,6 +1245,18 @@ impl EmbeddedPluginGui {
 mod tests {
     use super::*;
     use eframe::egui::ViewportId;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plugin_windows_daw_keys_are_the_first_space_and_every_letter() {
+        use eframe::egui::Key;
+        // Two keysyms a keycode, from keycode 8: a/A, Space, Escape, Space again, z/Z.
+        let map = [97, 65, 32, 0, 0xff1b, 0, 32, 0, 122, 90];
+        assert_eq!(
+            linux::daw_keys_in(8, 2, &map),
+            [(8, Key::A), (9, Key::Space), (12, Key::Z)]
+        );
+    }
 
     #[test]
     fn docking_waits_two_seconds_for_the_wrapper_and_then_gives_up() {
