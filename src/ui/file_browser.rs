@@ -70,14 +70,14 @@ impl FileBrowser {
     }
 
     /// (subdirectories, MIDI files) in the current directory, sorted.
-    fn midi_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    fn midi_entries(&self, ui: &egui::Ui) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut midis = Vec::new();
-        for (path, is_dir) in browse_entries(&self.current_dir) {
-            if is_dir {
-                dirs.push(path);
-            } else if FileKind::Midi.is(&path) {
-                midis.push(path);
+        for (path, is_dir) in cached_listing(ui, &self.current_dir).iter() {
+            if *is_dir {
+                dirs.push(path.clone());
+            } else if FileKind::Midi.is(path) {
+                midis.push(path.clone());
             }
         }
         crate::natural_order::sort_paths(&mut dirs);

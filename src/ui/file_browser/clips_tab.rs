@@ -247,7 +247,7 @@ impl SlimphonicApp {
             Some(ClipsNavItem::Dir(dir)) if out.enter || right => {
                 self.midi_browser.current_dir = dir;
                 // Land on the entered folder's first row.
-                let (dirs, files) = self.midi_browser.midi_entries();
+                let (dirs, files) = self.midi_browser.midi_entries(ui);
                 let dirs = dirs.into_iter().map(ClipsNavItem::Dir);
                 let files = files.into_iter().map(ClipsNavItem::File);
                 nav.selected = dirs.chain(files).next();

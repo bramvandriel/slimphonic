@@ -814,9 +814,18 @@ fn the_samples_tab_lists_sounds_and_soundfonts_and_the_clips_tab_midi_files_only
     let browser = FileBrowser {
         current_dir: folder.0.clone(),
     };
-    let (dirs, midis) = browser.midi_entries();
+    let (dirs, midis) = midi_listing(&browser);
     assert_eq!(MixedFolder::names(&dirs), ["sub"]);
     assert_eq!(MixedFolder::names(&midis), ["riff.MID"]);
+}
+
+fn midi_listing(browser: &FileBrowser) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut listed = Default::default();
+    let ctx = egui::Context::default();
+    let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        listed = browser.midi_entries(ui);
+    });
+    listed
 }
 
 #[test]
@@ -832,7 +841,7 @@ fn every_lister_leaves_a_hidden_file_out() {
         current_dir: folder.0.clone(),
     };
     let (sample_dirs, samples) = sample_libraries::read_dir_listing(&folder.0);
-    let (midi_dirs, midis) = browser.midi_entries();
+    let (midi_dirs, midis) = midi_listing(&browser);
     for (lister, listed) in [
         ("sample folders", sample_dirs),
         ("samples", samples),

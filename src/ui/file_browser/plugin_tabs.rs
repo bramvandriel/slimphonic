@@ -183,7 +183,7 @@ impl SlimphonicApp {
     ) {
         dir_up_header(ui, &mut self.midi_browser.current_dir);
 
-        let (dirs, files) = self.midi_browser.midi_entries();
+        let (dirs, files) = self.midi_browser.midi_entries(ui);
         let files: Vec<PathBuf> =
             filter_and_rank(&files, self.browser_filters.get(self.left_tab), |p| {
                 p.file_name().and_then(|s| s.to_str()).unwrap_or("")
