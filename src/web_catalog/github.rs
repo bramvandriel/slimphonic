@@ -52,11 +52,12 @@ struct Response {
     body: Vec<u8>,
 }
 
-/// Runs the two calls. `today` ("2026-10-09") becomes the snapshot's `at`; `work` is a scratch
-/// folder for the body and header files.
+/// Runs the two calls. `today` ("2026-10-09") becomes the snapshot's `at`; the body and header
+/// files go into a folder of `catalog_id`'s own under `scratch`, as two look-ups may run at once.
 pub(crate) fn fetch_snapshot(
     ctx: &ToolCtx,
-    work: &Path,
+    scratch: &Path,
+    catalog_id: &str,
     owner: &str,
     repo: &str,
     today: &str,
@@ -64,6 +65,7 @@ pub(crate) fn fetch_snapshot(
     if !plain_name(owner) || !plain_name(repo) {
         return Err("the repository name is not valid".into());
     }
+    let work = &scratch.join(catalog_id);
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let base = format!("https://api.github.com/repos/{owner}/{repo}");
     let repo_reply: RepoReply = {

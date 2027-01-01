@@ -252,7 +252,7 @@ impl WebCatalogWorker {
                         .and_then(|work| {
                             let now = std::time::SystemTime::now();
                             let today = crate::platform::stdout::local_time(now).date_string();
-                            github::fetch_snapshot(&ctx, &work, &owner, &repo, &today)
+                            github::fetch_snapshot(&ctx, &work, &catalog_id, &owner, &repo, &today)
                         });
                     match result {
                         Ok(snapshot) => Reply::GitHub {

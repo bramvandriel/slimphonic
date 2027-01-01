@@ -50,13 +50,32 @@ fn ctx(fakes: &FakeTools) -> ToolCtx {
 
 fn run(fakes: &FakeTools) -> Result<super::manifest::Snapshot, String> {
     let work = TestDir::new("slim-tools");
+    run_in(fakes, work.path(), "some-plugin")
+}
+
+fn run_in(
+    fakes: &FakeTools,
+    work: &std::path::Path,
+    id: &str,
+) -> Result<super::manifest::Snapshot, String> {
     fetch_snapshot(
         &ctx(fakes),
-        work.path(),
+        work,
+        id,
         "some-owner",
         "some.repo",
         "2026-10-09",
     )
+}
+
+#[test]
+fn two_entries_looked_up_keep_their_files_apart() {
+    let fakes = fake((200, REPO_JSON, ""), (200, RELEASE_JSON, ""));
+    let work = TestDir::new("slim-tools");
+    for id in ["one", "two"] {
+        run_in(&fakes, work.path(), id).unwrap();
+        assert!(work.path().join(id).join("body.json").exists(), "{id}");
+    }
 }
 
 #[test]
@@ -120,7 +139,7 @@ fn a_hostile_repository_name_never_reaches_curl() {
     let fakes = fake((200, REPO_JSON, ""), (200, RELEASE_JSON, ""));
     let work = TestDir::new("slim-tools");
     for bad in ["", "a/b", "a b", "a?x=1", "../x"] {
-        let result = fetch_snapshot(&ctx(&fakes), work.path(), "o", bad, "2026-10-09");
+        let result = fetch_snapshot(&ctx(&fakes), work.path(), "p", "o", bad, "2026-10-09");
         assert!(result.is_err(), "{bad}");
     }
 }
