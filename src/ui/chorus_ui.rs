@@ -54,7 +54,7 @@ pub(super) fn rate_look() -> ParamRateLook {
 pub(super) fn rate_face_row(
     c: &[effects::EffectControl],
 ) -> (&'static str, &'static str, KnobFormat) {
-    if find(c, "Sync").is_some_and(|sync| sync.value.get() >= 0.5) {
+    if find(c, "Sync").is_some_and(|sync| sync.shown_value() >= 0.5) {
         (
             "Rate Division",
             "RAT",
