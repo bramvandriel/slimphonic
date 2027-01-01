@@ -1299,8 +1299,9 @@ pub(super) fn draw_note_grid(
                     performance: None,
                 });
             }
-            ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
         }
+        // No later drag replays this one (a Cut drag writes no state of its own).
+        ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
         // Every note the cut line crosses is cut at its beat, one undo step.
         let cur = ui.input(|i| i.pointer.interact_pos());
         if let Some(end) = cur.and_then(|cur| cut_line.release(ui.ctx(), cur)) {

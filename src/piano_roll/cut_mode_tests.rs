@@ -298,6 +298,30 @@ fn a_drag_on_a_note_in_cut_does_not_move_it() {
 }
 
 #[test]
+fn a_cut_drag_does_not_replay_the_drag_before_it() {
+    // (the earlier drag, its mode, from, to as (beat, pitch)).
+    let cases = [
+        ("move", EditTool::Edit, (0.5, 64), (1.0, 64)),
+        ("resize", EditTool::Edit, (1.97, 64), (2.5, 64)),
+        ("paint", EditTool::Paint, (0.25, 62), (1.5, 62)),
+    ];
+    for (what, mode, from, to) in cases {
+        let mut h = Harness::new();
+        let mut clip = cutting(&mut h);
+        h.mode = mode;
+        let path = [from, to].map(|(beat, pitch)| at(&h, &clip, beat, pitch));
+        drag_through(&mut h, &mut clip, &path);
+        let before = clip.notes.to_vec();
+        assert_ne!(before, [note(1, 64, 0.0, 2.0)], "{what} did something");
+        h.mode = EditTool::Cut;
+        // On an empty row: nothing to cut.
+        let path = [3.0, 3.25, 3.5].map(|beat| at(&h, &clip, beat, 60));
+        drag_through(&mut h, &mut clip, &path);
+        assert_eq!(*clip.notes, before, "{what}");
+    }
+}
+
+#[test]
 fn a_click_on_empty_space_in_cut_does_nothing() {
     let mut h = Harness::new();
     let mut clip = cutting(&mut h);
