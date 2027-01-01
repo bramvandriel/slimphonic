@@ -340,15 +340,16 @@ impl Warmth {
     /// target for this block (non-finite reads as 0).
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], amount: f32) {
         let target = sanitize(amount);
-        if self.bypassed(target) {
-            if self.oversampled.is_some() {
-                left.iter_mut().for_each(|s| *s = self.delays[0].push(*s));
-                right.iter_mut().for_each(|s| *s = self.delays[1].push(*s));
-            }
-            return;
-        }
         let c = self.coeffs;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            // Asked every frame, so the bypass begins on the same one however blocks are cut.
+            if self.bypassed(target) {
+                if self.oversampled.is_some() {
+                    *l = self.delays[0].push(*l);
+                    *r = self.delays[1].push(*r);
+                }
+                continue;
+            }
             let a = self.step_amount(target, &c);
             let (dry_l, dry_r) = (*l, *r);
             let [d0, d1] = &mut self.delays;

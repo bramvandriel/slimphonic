@@ -439,15 +439,17 @@ impl AudioState {
         self.side_gain
             .set_target(decibel::db_to_gain(shared.side_gain_db.get()));
         let settled = |g: &OnePoleSmoother| g.value() == 1.0 && g.target() == 1.0;
-        if settled(&self.mid_gain) && settled(&self.side_gain) {
-            return;
+        for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+            // Asked every frame: the round trip costs a bit, so it must end on the same one
+            // however blocks are cut.
+            if settled(&self.mid_gain) && settled(&self.side_gain) {
+                return;
+            }
+            let (m, s) = stereo::mid_side::encode(*l, *r);
+            let m = m * self.mid_gain.tick_arriving();
+            let s = s * self.side_gain.tick_arriving();
+            (*l, *r) = stereo::mid_side::decode(m, s);
         }
-        encode_mid_side(l, r);
-        for (m, s) in l.iter_mut().zip(r.iter_mut()) {
-            *m *= self.mid_gain.tick_arriving();
-            *s *= self.side_gain.tick_arriving();
-        }
-        decode_mid_side(l, r);
     }
 
     /// Runs path `oversampled` over `l`/`r` in place; the events in `params`

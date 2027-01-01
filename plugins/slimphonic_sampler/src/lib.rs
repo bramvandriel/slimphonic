@@ -539,11 +539,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         NoteEvent::Midi(_) => continue,
                     };
                     follow_slicer_mode(inst, params);
+                    // Offline, the build the knobs call for is here before a note is struck on
+                    // it (its length, and the tune it carries), and the filtered copy the
+                    // note needs before its first frame renders, not a block later.
+                    let quality = interp_quality_from_param(params.interp_quality.get());
+                    if shared.offline_derive_at_event(inst, quality) {
+                        render_settings = None;
+                    }
                     inst.apply(params, pending);
                     collect_finished(&mut inst.finished_voices, &mut finished_notes, at);
-                    // Offline, the filtered copy a new note needs is here before its first
-                    // frame renders, not a block later.
-                    let quality = interp_quality_from_param(params.interp_quality.get());
                     if shared.offline_derive_at_event(inst, quality) {
                         render_settings = None;
                     }
