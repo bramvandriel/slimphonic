@@ -1343,7 +1343,12 @@ fn a_members_own_bypassing_note_behind_a_latent_group_chain_muted_mid_note_ends_
         (
             "on delivered, off after the unmute",
             bypassing(60, 100, 4 * BLOCK as u32),
-            &[(60, true, 164), (60, false, 1188)],
+            &[
+                (60, true, 164),
+                (60, false, 2 * BLOCK),
+                (60, true, 2 * BLOCK + 64),
+                (60, false, 1188),
+            ],
         ),
         (
             "on delivered, off held back at the mute",
@@ -1353,7 +1358,11 @@ fn a_members_own_bypassing_note_behind_a_latent_group_chain_muted_mid_note_ends_
         (
             "on held back at the mute",
             bypassing(60, 240, 4 * BLOCK as u32),
-            &[(60, false, 1328)],
+            &[
+                (60, false, 2 * BLOCK),
+                (60, true, 2 * BLOCK + 64),
+                (60, false, 1328),
+            ],
         ),
     ];
     for (what, note, expected) in cases {
@@ -1474,7 +1483,6 @@ fn a_bypassing_group_note_whose_on_a_muted_members_chain_held_back_ends_only_key
             (60, true, 64),
             (60, false, BLOCK),
             (60, false, BLOCK),
-            (60, false, 2 * BLOCK + 64),
             (60, true, 2 * BLOCK + 64),
             (60, false, 2112)
         ],
@@ -1503,7 +1511,6 @@ fn a_bypassing_group_note_whose_on_a_muted_members_chain_held_back_ends_only_key
         [
             (60, true, 64),
             (60, false, BLOCK),
-            (60, false, 2 * BLOCK + 64),
             (60, true, 2 * BLOCK + 64),
             (60, false, 2112)
         ],

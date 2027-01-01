@@ -636,7 +636,7 @@ fn an_unfrozen_track_does_not_replay_what_its_bypassed_line_held_before_the_free
     let harness = MixHarness::new(vec![track.clone()]);
     harness.render_frames(1500);
     // What a frozen block does to the chain; the track's input does not reach the line meanwhile.
-    track.effects.skip_frozen_block();
+    track.effects.sit_out_block();
     let after = harness.render_frames(LATENCY as usize);
     assert!(
         after.iter().all(|s| s.abs() < 1e-9),

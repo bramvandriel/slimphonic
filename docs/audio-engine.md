@@ -283,6 +283,14 @@ load for an empty chain, and is the same rule the GUI asks (`TrackHandle::midi_e
   mute, render and freeze (`LiveFate::Discard`, `ReleasesOnly`) send what the line holds that ends sound at
   frame 0 and drop its ons; an instrument swap clears it; a seek and a loop wrap flush nothing
   (every event in it is live). A full line refuses the note-on and counts it; its off goes at once.
+- **A track that sat out starts clean.** Muted (a solo elsewhere is the same mute) or frozen,
+  its instrument is reset at its first block back (`instrument_skipped`, `reset_sounding`: the
+  queued live events stay) and the clips' and Group's sounding notes are chased; muted or
+  wet-frozen, its effect chain is too, latency and sidechain lines emptied
+  (`EffectChain::sit_out_block`). The compensation and alignment lines empty themselves after any
+  block they did not run in (`StereoDelay::ran_before`). So no tail from before is heard, and a
+  live key held through a mute stops sounding at the unmute (the recorder still gets its
+  release; pressing it again plays).
 - **The live ring's fate** (`track_handle::LiveFate`, `TrackHandle::consume_live`): each block settles a
   track's live ring in one call per site, always while holding the instrument lock, so the
   ring has one consumer (a missed lock leaves the keys queued for next block). `Play`: every
@@ -338,8 +346,8 @@ sends each off into the stage, through the chain or around it. The pre-pass also
 Group's `StageKeys`): per channel and key whether the output holds the note sounding, its
 velocity and its `BYPASS` and `LIVE` flags, folded from `group_out` before its write guard goes
 and cleared by a reset of the Group; a track that feeds no member keeps none. A member that sat
-out blocks muted (`TrackHandle::group_chase_due`) or frozen (`resumed`) chases at its first
-block that feeds the instrument: each note that sounded before this block, is not a live key's
+out blocks muted or frozen (`TrackHandle::group_chase_due`, raised by the reset on the way back)
+chases at its first block that feeds the instrument: each note that sounded before this block, is not a live key's
 and is not held from the Group gets a note-on at frame 0 through the same admission as a fresh
 Group note, and its off arrives as usual. A note whose on is in this block's `group_out` is fed
 from there, not chased; a block whose pre-pass did not fold postpones the chase. Mid-note

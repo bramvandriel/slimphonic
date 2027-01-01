@@ -363,12 +363,12 @@ pub struct TrackHandle {
     /// combined reading to both.
     pub(super) level_l_dbfs_bits: AtomicU32,
     pub(super) level_r_dbfs_bits: AtomicU32,
-    /// Plugin-delay-compensation delay lines, sized once to
+    /// The plugin-delay-compensation line, sized once to
     /// `MAX_COMPENSATION_SAMPLES` (resizing on the audio thread would
     /// allocate). See `mix_callback`'s pre-pass. The audio thread `try_lock`s
-    /// them; `clear_compensation_delays` locks them blocking, only while no
+    /// it; `clear_compensation_delays` locks it blocking, only while no
     /// stream runs.
-    pub(super) compensation_delay_l: Mutex<delay_line::DelayLine>,
+    pub(super) compensation: Mutex<super::stereo_delay::StereoDelay>,
     /// A Reference track's loudness meter for Master's chart: built, replaced and freed by the
     /// GUI (`sync_level_meter`), only ever `Some` on a Reference; the audio thread `try_lock`s
     /// it after the output stage and skips the push when the GUI holds it.
@@ -378,7 +378,6 @@ pub struct TrackHandle {
     /// That meter's short-term LUFS and dB(A), written after each push.
     level_lufs: AtomicF32,
     level_dba: AtomicF32,
-    pub(super) compensation_delay_r: Mutex<delay_line::DelayLine>,
     /// Holds the track's input back until the slowest sidechain source of
     /// its effects arrives (`EffectChain::sidechain_wait`). Audio thread
     /// only.
@@ -446,12 +445,12 @@ pub struct TrackHandle {
     /// Blocks in which the frozen buffer was played; tests tell a wrongly
     /// silent frozen track from one that is not frozen.
     pub frozen_blocks_played: AtomicU64,
-    /// Audio thread: the instrument skipped blocks while frozen, so it is
-    /// reset before its next render.
+    /// Audio thread: the instrument sat out blocks (the track muted or frozen), so it is
+    /// reset before its next render and starts clean. A live key held across that stops
+    /// sounding there; pressing it again plays it.
     pub(super) instrument_skipped: AtomicBool,
-    /// Audio thread: the track sat out blocks muted, so a Group member chases the Group's
-    /// sounding notes at the next block that feeds its instrument (`SoundingNotes::chase`).
-    /// Apart from `instrument_skipped`, which also resets the instrument: an unmute does not.
+    /// Audio thread: after that reset a Group member chases the Group's sounding notes, at
+    /// the first block that feeds its instrument and can (`SoundingNotes::chase`).
     pub(super) group_chase_due: AtomicBool,
     /// The last clip-bound automation value sent to the instrument per MIDI
     /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
@@ -602,11 +601,8 @@ impl TrackHandle {
             process_on_caller: AtomicBool::new(false),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
-            compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
-                MAX_COMPENSATION_SAMPLES + 8,
-            )),
-            compensation_delay_r: Mutex::new(delay_line::DelayLine::new(
-                MAX_COMPENSATION_SAMPLES + 8,
+            compensation: Mutex::new(super::stereo_delay::StereoDelay::with_capacity(
+                MAX_COMPENSATION_SAMPLES,
             )),
             level_meter: Mutex::new(None),
             level_meter_rate: AtomicU32::new(0),
@@ -1693,6 +1689,12 @@ impl TrackHandle {
     /// live-event queue's consumer.
     pub(super) fn apply_reset(&self, instrument: &mut dyn Instrument) {
         self.live_events.discard_all();
+        self.reset_sounding(instrument);
+    }
+
+    /// `apply_reset` keeping the queued live events, for a track back from sitting out: a
+    /// key pressed as it comes back still plays and is recorded.
+    pub(super) fn reset_sounding(&self, instrument: &mut dyn Instrument) {
         self.clear_live_offs();
         instrument.reset();
         self.forget_sent_controllers();
@@ -1785,8 +1787,7 @@ impl TrackHandle {
     /// come out of them: before a render, while no stream runs (they are
     /// the audio thread's otherwise).
     pub(super) fn clear_compensation_delays(&self) {
-        self.compensation_delay_l.lock_ignore_poison().reset();
-        self.compensation_delay_r.lock_ignore_poison().reset();
+        self.compensation.lock_ignore_poison().reset();
         self.sidechain_wait.lock_ignore_poison().reset();
         self.own_sound_wait.lock_ignore_poison().reset();
         self.received_wait.lock_ignore_poison().reset();

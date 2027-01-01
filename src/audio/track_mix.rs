@@ -550,8 +550,9 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     if track.muted.load(Ordering::Relaxed)
         && !(rendering && shared.render.forces_unmuted(track.id()))
     {
-        // The Group's notes go on without it; it chases them when it plays again.
-        track.group_chase_due.store(true, Ordering::Relaxed);
+        // Sat out (a solo elsewhere too): instrument and chain start clean on the way back.
+        track.instrument_skipped.store(true, Ordering::Relaxed);
+        track.effects.sit_out_block();
         // Not processed, but its plugins still take pending params.
         track.deliver_pending_params();
         // A muted input's monitor is drained and dropped, not left to
@@ -768,7 +769,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         // frame 0, as a fresh Group note would (the member's own clips are chased by the
         // catch-up, `rechase` below). Not before a block that feeds the instrument, and not
         // until the Group's record is this block's.
-        if live && (resumed.get() || track.group_chase_due.load(Ordering::Relaxed)) {
+        if live && track.group_chase_due.load(Ordering::Relaxed) {
             let chased = group.is_none_or(|g| {
                 tracks[g]
                     .midi_held
@@ -865,13 +866,14 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             false
         }
         Ok(mut slot) => {
-            // Back from a freeze: the instrument sat out blocks, so it starts
+            // Back from a mute or a freeze: the instrument sat out blocks, so it starts
             // clean and the clips' sounding notes are chased again.
             if track.instrument_skipped.swap(false, Ordering::Relaxed) {
                 if let Some(instrument) = slot.as_mut() {
-                    track.apply_reset(instrument.as_mut());
+                    track.reset_sounding(instrument.as_mut());
                 }
                 resumed.set(true);
+                track.group_chase_due.store(true, Ordering::Relaxed);
             }
             // A force-end due (this block's or one a missed lock held back) goes first, at frame 0;
             // a Group's goes to its members, in the pre-pass.
@@ -1098,7 +1100,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     };
     if wet_frozen {
         // The file has the routed-in audio and the chain in it.
-        track.effects.skip_frozen_block();
+        track.effects.sit_out_block();
     } else {
         // Pull what upstream tracks routed here, scaled by each edge's gain, in
         // the order they render: a source muted this block wrote nothing, and
@@ -1279,24 +1281,14 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     }
 
     // Plugin-delay compensation: delay this track's final output by
-    // `ctx.compensation[i]` so it lines up with the slowest path.
-    // `read_int(1)` is the sample just written, so `n + 1` delays by
-    // exactly `n`; a longer delay clamps to the line's capacity.
-    // A mono output has only the left line.
-    if let (Ok(mut delay_l), Ok(mut delay_r)) = (
-        track.compensation_delay_l.try_lock_ignore_poison(),
-        track.compensation_delay_r.try_lock_ignore_poison(),
-    ) {
-        let comp = (ctx.compensation[i] as usize).saturating_add(1);
-        for frame in 0..(track_scratch.len() / out_channels) {
-            let base = frame * out_channels;
-            delay_l.write(track_scratch[base]);
-            track_scratch[base] = delay_l.read_int(comp);
-            if out_channels >= 2 {
-                delay_r.write(track_scratch[base + 1]);
-                track_scratch[base + 1] = delay_r.read_int(comp);
-            }
+    // `ctx.compensation[i]` so it lines up with the slowest path. The
+    // line runs in every block the track does, at a delay of 0 too, and
+    // is emptied after one it did not (a mute).
+    if let Ok(mut delay) = track.compensation.try_lock_ignore_poison() {
+        if !delay.ran_before(ctx.block_serial) {
+            delay.reset();
         }
+        delay.process(track_scratch, out_channels, ctx.compensation[i] as usize);
     }
 
     // This track's final block, for the tracks it feeds and for Master.

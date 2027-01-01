@@ -413,7 +413,8 @@ fn notes_played_to_a_muted_track_do_not_fire_on_unmute() {
     harness.render_block();
     track.set_muted(false);
     harness.render_block();
-    assert!(events.lock_ignore_poison().is_empty());
+    // The reset on the way back may send offs; no note starts.
+    assert!(events.lock_ignore_poison().iter().all(|(_, on, _)| !on));
 }
 
 #[test]

@@ -30,6 +30,21 @@ fn a_groups_children_of_different_latency_reach_master_aligned() {
     assert_eq!(arrival(4), vec![100], "the direct track, the latest path");
 }
 
+/// The impulse is still in the other track's compensation line when it is muted; the unmute
+/// must not play it.
+#[test]
+fn unmuting_plays_nothing_from_before_the_mute_out_of_the_compensation_line() {
+    let early = impulse_track(1, 0);
+    let late = impulse_track(2, 64);
+    late.set_muted(true);
+    let harness = MixHarness::new(vec![early.clone(), late]);
+    assert!(impulse_frames(&harness.render_frames(32)).is_empty());
+    early.set_muted(true);
+    harness.render_frames(32);
+    early.set_muted(false);
+    assert!(impulse_frames(&harness.render_frames(256)).is_empty());
+}
+
 /// A plugin reporting 100 000 frames of latency is compensated for only
 /// `MAX_COMPENSATION_SAMPLES`, with one warning; the direct track waits
 /// exactly that long and nothing overflows.

@@ -1,10 +1,11 @@
 //! A whole-sample delay over interleaved audio, sized once so the audio
 //! thread never allocates: what lines a sidechain tap up with the audio
-//! it keys (`EffectSlot::sidechain_delay`) and what makes a track wait
-//! for a slower sidechain source (`TrackHandle::sidechain_wait`), and the
-//! store behind a slot's `LatencyLine`.
+//! it keys (`EffectSlot::sidechain_delay`), what makes a track wait
+//! for a slower sidechain source (`TrackHandle::sidechain_wait`), the
+//! delay compensation on a track's output and the store behind a slot's
+//! `LatencyLine`.
 
-/// Longest delay either use needs, in frames (about 340 ms at 48 kHz); a
+/// Longest delay an alignment use needs, in frames (about 340 ms at 48 kHz); a
 /// longer request plays at this and is counted.
 pub(crate) const MAX_ALIGN_FRAMES: usize = 16_384;
 
@@ -13,6 +14,8 @@ pub(crate) const MAX_ALIGN_FRAMES: usize = 16_384;
 pub(crate) struct StereoDelay {
     left: delay_line::DelayLine,
     right: delay_line::DelayLine,
+    /// The longest delay `process` plays; a longer request plays at it.
+    capacity: usize,
     /// The block serial `ran_before` last saw: a track's alignment line.
     last_serial: u64,
     /// Frames written since the last `reset`: a read further back than this is 0, so a reset
@@ -31,6 +34,7 @@ impl StereoDelay {
         Self {
             left: delay_line::DelayLine::new(frames + 8),
             right: delay_line::DelayLine::new(frames + 8),
+            capacity: frames,
             last_serial: 0,
             written: 0,
         }
@@ -79,14 +83,14 @@ impl StereoDelay {
         self.written = 0;
     }
 
-    /// Delays `buffer` by exactly `delay_frames` (at most `MAX_ALIGN_FRAMES`),
+    /// Delays `buffer` by exactly `delay_frames` (at most the line's capacity),
     /// writing every frame so the history is right when the delay changes.
     pub(crate) fn process(&mut self, buffer: &mut [f32], channels: usize, delay_frames: usize) {
         if channels == 0 {
             return;
         }
         // `read_int(1)` is the sample just written.
-        let tap = delay_frames.min(MAX_ALIGN_FRAMES) + 1;
+        let tap = delay_frames.min(self.capacity) + 1;
         for frame in buffer.chunks_exact_mut(channels) {
             self.written += 1;
             let heard = tap <= self.written;

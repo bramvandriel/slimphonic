@@ -248,6 +248,46 @@ fn a_stopped_frozen_track_is_silent_instead_of_repeating_one_block() {
     assert_eq!(rig.track.frozen_blocks_played.load(Ordering::Relaxed), 0);
 }
 
+/// Muted (a solo elsewhere is a mute here too) or frozen, whatever did not run is reset once
+/// on the way back: the instrument always, the chain unless it ran on the dry file.
+#[test]
+fn a_track_back_from_sitting_out_resets_what_sat_out() {
+    let buffer = Arc::new(AudioBuffer {
+        samples: vec![0.0; 2 * 4096],
+        frames: 4096,
+    });
+    for (how, chain_resets) in [
+        (None, 1),
+        (Some(TapPoint::Dry), 0),
+        (Some(TapPoint::Wet), 1),
+    ] {
+        let rig = rig(1);
+        let harness = playing_at(vec![rig.track.clone()], 0);
+        harness.render_block();
+        match how {
+            None => rig.track.set_muted(true),
+            Some(tap) => rig.track.set_frozen(frozen(&buffer, 0, tap)),
+        }
+        harness.render_block();
+        match how {
+            None => rig.track.set_muted(false),
+            Some(_) => rig.track.set_frozen(None),
+        }
+        harness.render_block();
+        harness.render_block();
+        let count = |events: &Events, name: &str| {
+            let events = events.lock_ignore_poison();
+            events.iter().filter(|e| *e == name).count()
+        };
+        assert_eq!(count(&rig.instrument_events, "reset"), 1, "{how:?}");
+        assert_eq!(
+            count(&rig.effect_events, "effect reset"),
+            chain_resets,
+            "{how:?}"
+        );
+    }
+}
+
 #[test]
 fn a_track_that_is_not_frozen_counts_no_frozen_blocks() {
     let rig = rig(1);

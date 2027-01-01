@@ -126,7 +126,7 @@ fn a_slot_that_is_skipped_or_frozen_leaves_no_stale_zuiver_readout() {
     assert!(slot.readouts.zuiver().is_none(), "a bypassed slot");
     slot.set_bypassed(false);
     fresh();
-    chain.skip_frozen_block();
+    chain.sit_out_block();
     assert!(slot.readouts.zuiver().is_none(), "a frozen track");
     fresh();
     chain.set_enabled(false);

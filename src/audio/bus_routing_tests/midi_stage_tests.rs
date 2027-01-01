@@ -1051,8 +1051,8 @@ fn after_mute_and_unmute_the_midi_chains_plugin_is_reset_before_it_processes_aga
     assert_eq!(state.processes.load(Ordering::Relaxed), processes + 1);
     assert_eq!(
         heard(&notes),
-        [],
-        "nothing for the key held before the mute"
+        [(60, false, 0), (72, true, 0)],
+        "the reset, then the clip note still under the playhead, through the chain"
     );
     harness.render_block();
     assert_eq!(
@@ -1551,8 +1551,11 @@ pub(super) fn timeline_muting(
 
 #[test]
 fn a_bypassing_note_around_a_chain_muted_mid_note_ends_as_on_a_track_without_a_chain() {
-    // Muted in blocks 1 and 2: the long note ends after the unmute, the short one during it.
-    for (length, end) in [(4 * BLOCK as u32, 1124), (300, 3 * BLOCK)] {
+    // Muted in blocks 1 and 2: the long note is still due at the unmute, where the reset ends
+    // it and it starts again; the short one ended during the mute.
+    let (on, cut) = ((60, true, 100), (60, false, 3 * BLOCK));
+    let long = vec![on, cut, (60, true, 3 * BLOCK), (60, false, 1124)];
+    for (length, expected) in [(4 * BLOCK as u32, long), (300, vec![on, cut])] {
         for chain in [vec![transposer(12)], Vec::new()] {
             let (track, notes) = tracked_track(1);
             track.set_midi_notes(vec![bypassing(60, 100, length)]);
@@ -1561,8 +1564,8 @@ fn a_bypassing_note_around_a_chain_muted_mid_note_ends_as_on_a_track_without_a_c
             let harness = playing(vec![track.clone()]);
             assert_eq!(
                 timeline_muting(&harness, &track, &notes, 0..8, 1..3),
-                [(60, true, 100), (60, false, end)],
-                "length {length}, chain {with_chain}: its off at its end, or at the unmute"
+                expected,
+                "length {length}, chain {with_chain}"
             );
         }
     }
@@ -1573,15 +1576,11 @@ fn a_bypassing_note_held_back_at_the_mute_never_sounds_and_its_off_alone_comes_a
     let (track, notes, harness) = holding_back_an_off_and_an_on();
     let mut timeline = take_heard(&notes, 0);
     timeline.extend(timeline_muting(&harness, &track, &notes, 1..6, 1..2));
-    // 60's held-back off at the mute's frame 0; 62's on dropped there, and its off, overdue
-    // at the unmute, held back by the latency like every note around the chain.
+    // 60's held-back off at the mute's frame 0; 62's on dropped there, and the reset at the
+    // unmute sends its off.
     assert_eq!(
         timeline,
-        [
-            (60, true, 164),
-            (60, false, BLOCK),
-            (62, false, 2 * BLOCK + 64)
-        ]
+        [(60, true, 164), (60, false, BLOCK), (62, false, 2 * BLOCK)]
     );
     assert!(sounding(&notes).is_empty());
 }
@@ -1594,9 +1593,15 @@ fn a_bypassing_off_whose_on_the_mute_dropped_does_not_cut_the_chains_note_on_tha
     track.set_midi_notes(vec![bypassing(62, 240, 600), placed(62, 600, 1000)]);
     track.midi_effects.edit(|s| s.push(note_delay_slot()));
     let harness = playing(vec![track.clone()]);
+    // Back at 512 the first note is still under the playhead and starts again.
     assert_eq!(
         timeline_muting(&harness, &track, &notes, 0..8, 1..2),
-        [(62, true, 664), (62, false, 1664)],
+        [
+            (62, false, BLOCK * 2),
+            (62, true, BLOCK * 2 + 64),
+            (62, true, 664),
+            (62, false, 1664)
+        ],
         "the chain's note sounds its whole length"
     );
 }

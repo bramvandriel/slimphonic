@@ -2275,10 +2275,10 @@ impl EffectChain {
     }
 
     /// Audio thread, for a block in which the chain does not run because its
-    /// track plays a frozen wet file: the slots are skipped as when the
-    /// chain is off, and reset before they next process, so no stale tail
-    /// plays after the unfreeze.
-    pub fn skip_frozen_block(&self) {
+    /// track is muted or plays a frozen wet file: the slots are skipped as
+    /// when the chain is off, and reset before they next process with their
+    /// lines empty, so no stale tail plays when the track is back.
+    pub fn sit_out_block(&self) {
         self.reset_pending.store(true, Ordering::Relaxed);
         // The lines were not fed meanwhile: what they hold would play from a bypassed slot.
         self.clear_lines_pending.store(true, Ordering::Relaxed);
@@ -2786,6 +2786,10 @@ impl EffectChain {
                                 line.clear_at_next_block();
                             }
                         }
+                        Err(_) => all = false,
+                    }
+                    match slot.sidechain_delay.try_lock_ignore_poison() {
+                        Ok(mut delay) => delay.iter_mut().for_each(|d| d.reset()),
                         Err(_) => all = false,
                     }
                 }
