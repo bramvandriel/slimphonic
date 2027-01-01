@@ -25,30 +25,6 @@ const LEVEL_WINDOW_SECS: f32 = 0.05;
 /// The most a loop is turned up where its level dips, in dB: a dip is not turned up into the
 /// recording's hiss (the loop's level is never taken below this share of its loudest).
 const LEVEL_MAX_GAIN_DB: f64 = 10.0;
-/// Whether each channel is divided by its own level (the stereo image then holds its balance
-/// but each ear is levelled alone) or both by their joint level.
-const LEVEL_PER_CHANNEL: bool = false;
-
-/// How a loop is treated at load. The committed treatment is [`LoopTreatment::COMMITTED`];
-/// the others exist so a test renders a before beside an after from one binary.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct LoopTreatment {
-    /// Whether the loop is levelled at all.
-    pub level: bool,
-    /// Levelled after the cross-fade (the seamless loop is what is levelled), or before it.
-    pub fade_first: bool,
-    pub per_channel: bool,
-    pub max_gain_db: f64,
-}
-
-impl LoopTreatment {
-    pub(crate) const COMMITTED: Self = Self {
-        level: true,
-        fade_first: true,
-        per_channel: LEVEL_PER_CHANNEL,
-        max_gain_db: LEVEL_MAX_GAIN_DB,
-    };
-}
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -172,33 +148,10 @@ impl SoundSet {
     /// fails on the first (in manifest order) that cannot be read or disagrees with the
     /// manifest; never a partial set. Two loads of one folder are bit-identical.
     pub fn load(dir: &Path) -> Result<SoundSet, LoadError> {
-        Self::load_with_threads(dir, MAX_DECODE_THREADS)
-    }
-
-    /// [`SoundSet::load`] with another loop treatment (tests only).
-    #[cfg(test)]
-    pub(crate) fn load_treated(dir: &Path, treat: &LoopTreatment) -> Result<SoundSet, LoadError> {
-        Self::load_inner(dir, MAX_DECODE_THREADS, treat)
-    }
-
-    /// [`SoundSet::load`] on at most `max_threads` decode threads (the load-time measurement
-    /// compares 1 with the default).
-    pub fn load_with_threads(dir: &Path, max_threads: usize) -> Result<SoundSet, LoadError> {
-        Self::load_inner(dir, max_threads, &LoopTreatment::COMMITTED)
-    }
-
-    fn load_inner(
-        dir: &Path,
-        max_threads: usize,
-        treat: &LoopTreatment,
-    ) -> Result<SoundSet, LoadError> {
         let manifest = Manifest::read(&dir.join("manifest.json")).map_err(LoadError::Manifest)?;
         let channels = manifest.channels as usize;
         // A wind loop is built steady, to whole periods: levelling would only move its overtones.
-        let treat = &LoopTreatment {
-            level: treat.level && manifest.kind != SetKind::Wind,
-            ..*treat
-        };
+        let level = manifest.kind != SetKind::Wind;
 
         // One entry per distinct file, in first-use order, with the loop its users agree on;
         // the noises' files (mono, their own rate, no loop) follow the notes'.
@@ -227,7 +180,7 @@ impl SoundSet {
             add_job(&mut index, &mut files, job)?;
         }
 
-        let decoded = decode_all(dir, &files, max_threads, treat);
+        let decoded = decode_all(dir, &files, level);
         let mut audio: Vec<Arc<Audio>> = Vec::with_capacity(files.len());
         for (result, job) in decoded.into_iter().zip(&files) {
             match result {
@@ -353,17 +306,13 @@ fn noise_files(n: &crate::manifest::Noises) -> impl Iterator<Item = &NoiseSample
         .chain(&n.pedal_up)
 }
 
-/// Decodes every file on up to `max_threads` scoped threads (never more than the machine's
-/// parallelism); the results keep the order of `files`, whatever order the threads finish in.
-fn decode_all(
-    dir: &Path,
-    files: &[FileJob],
-    max_threads: usize,
-    treat: &LoopTreatment,
-) -> Vec<Result<Audio, String>> {
+/// Decodes every file on up to `MAX_DECODE_THREADS` scoped threads (never more than the
+/// machine's parallelism); the results keep the order of `files`, whatever order the threads
+/// finish in.
+fn decode_all(dir: &Path, files: &[FileJob], level: bool) -> Vec<Result<Audio, String>> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .clamp(1, max_threads.max(1))
+        .clamp(1, MAX_DECODE_THREADS)
         .min(files.len());
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Result<Audio, String>>>> =
@@ -375,7 +324,7 @@ fn decode_all(
                 let Some(job) = files.get(i) else {
                     break;
                 };
-                let one = decode_one(&dir.join(job.name), job, treat);
+                let one = decode_one(&dir.join(job.name), job, level);
                 results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(one);
             });
         }
@@ -388,7 +337,7 @@ fn decode_all(
         .collect()
 }
 
-fn decode_one(path: &Path, job: &FileJob, treat: &LoopTreatment) -> Result<Audio, String> {
+fn decode_one(path: &Path, job: &FileJob, level: bool) -> Result<Audio, String> {
     let channels = job.channels;
     let mut decoded = audio_decode::decode_mono_or_stereo(path)?;
     if decoded.channels as usize != channels {
@@ -418,14 +367,11 @@ fn decode_one(path: &Path, job: &FileJob, treat: &LoopTreatment) -> Result<Audio
     }
     if let Some(l) = job.loop_points {
         let fade = fade_frames(&l, job.rate);
+        cross_fade_loop(&mut decoded.samples, channels, &l, fade);
         // Levelled after the fade: the fade replaces the loop's last stretch with a blend of
         // audio from before the loop, which only the seamless loop's own level accounts for.
-        if treat.level && !treat.fade_first {
-            level_loop(&mut decoded.samples, channels, &l, job.rate, treat);
-        }
-        cross_fade_loop(&mut decoded.samples, channels, &l, fade);
-        if treat.level && treat.fade_first {
-            level_loop(&mut decoded.samples, channels, &l, job.rate, treat);
+        if level {
+            level_loop(&mut decoded.samples, channels, &l, job.rate);
         }
     }
     Ok(Audio {
@@ -436,36 +382,12 @@ fn decode_one(path: &Path, job: &FileJob, treat: &LoopTreatment) -> Result<Audio
 }
 
 /// Divides the loop span by its own smoothed level (rms over about `LEVEL_WINDOW_SECS`, both
-/// channels together so the stereo image stays, or each alone), normalised to the level at the
+/// channels together so the stereo image stays), normalised to the level at the
 /// loop's start: each lap then repeats a steady stretch, with none of the note's beat or slope
 /// in it, and the engine's decay model alone carries the level. The window runs round the loop,
 /// so the level at its end meets the level at its start and the gain has no step at the wrap
 /// (which holds once the loop is cross-faded). A loop shorter than two windows is left as it is.
-pub(crate) fn level_loop(
-    samples: &mut [f32],
-    channels: usize,
-    l: &LoopPoints,
-    rate: u32,
-    treat: &LoopTreatment,
-) {
-    let Some(gains) = level_gains(samples, channels, l, rate, treat) else {
-        return;
-    };
-    let start = l.start as usize * channels;
-    for (x, g) in samples[start..].iter_mut().zip(gains) {
-        *x *= g;
-    }
-}
-
-/// The gain `level_loop` applies to every sample of the loop span (interleaved like the
-/// samples); `None` where it leaves the loop alone.
-pub(crate) fn level_gains(
-    samples: &[f32],
-    channels: usize,
-    l: &LoopPoints,
-    rate: u32,
-    treat: &LoopTreatment,
-) -> Option<Vec<f32>> {
+pub(crate) fn level_loop(samples: &mut [f32], channels: usize, l: &LoopPoints, rate: u32) {
     let (start, end) = (l.start as usize, l.end as usize);
     let len = end - start;
     let window = (LEVEL_WINDOW_SECS * rate as f32) as usize;
@@ -473,35 +395,24 @@ pub(crate) fn level_gains(
     // ripple out of the level (one box leaves about 1 % of it).
     let half = window / 4;
     if half == 0 || len < 2 * window || channels == 0 {
-        return None;
+        return;
     }
-    let share = 10f64.powf(-treat.max_gain_db / 20.0);
-    let groups = if treat.per_channel { channels } else { 1 };
-    let per_group = channels / groups;
-    let mut gains = vec![1.0f32; len * channels];
-    for g in 0..groups {
-        let mine = g * per_group..(g + 1) * per_group;
-        let mut power: Vec<f64> = (0..len)
-            .map(|i| {
-                samples[(start + i) * channels..(start + i + 1) * channels][mine.clone()]
-                    .iter()
-                    .map(|&x| f64::from(x) * f64::from(x))
-                    .sum()
-            })
-            .collect();
-        for _ in 0..2 {
-            power = circular_box(&power, half);
-        }
-        let level: Vec<f64> = power.iter().map(|p| p.max(0.0).sqrt()).collect();
-        let loudest = level.iter().copied().fold(0.0, f64::max);
-        let floor = (loudest * share).max(1e-12);
-        let at_start = level[0].max(floor);
-        for (i, &lv) in level.iter().enumerate() {
-            let gain = (at_start / lv.max(floor)) as f32;
-            gains[i * channels + mine.start..i * channels + mine.end].fill(gain);
-        }
+    let span = &mut samples[start * channels..end * channels];
+    let mut power: Vec<f64> = span
+        .chunks(channels)
+        .map(|frame| frame.iter().map(|&x| f64::from(x) * f64::from(x)).sum())
+        .collect();
+    for _ in 0..2 {
+        power = circular_box(&power, half);
     }
-    Some(gains)
+    let level: Vec<f64> = power.iter().map(|p| p.max(0.0).sqrt()).collect();
+    let loudest = level.iter().copied().fold(0.0, f64::max);
+    let floor = (loudest * 10f64.powf(-LEVEL_MAX_GAIN_DB / 20.0)).max(1e-12);
+    let at_start = level[0].max(floor);
+    for (frame, &lv) in span.chunks_mut(channels).zip(&level) {
+        let gain = (at_start / lv.max(floor)) as f32;
+        frame.iter_mut().for_each(|x| *x *= gain);
+    }
 }
 
 /// The mean of `x` over `2 * half + 1` frames around each frame, the ends wrapping round.
