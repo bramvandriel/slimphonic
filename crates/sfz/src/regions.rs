@@ -54,8 +54,9 @@ impl RegionSet<'_> {
     /// Region `i`'s sound file has been read and has `file_loop` (end
     /// outside): the loader calls it for each region with loop points in its
     /// file, before `Bank::new`. What the SFZ says wins; loop points without
-    /// a `loop_mode` mean a continuous loop, but for a release or controller
-    /// start, which no note-off would ever end.
+    /// a `loop_mode` mean a continuous loop. Not for a release region or one a
+    /// controller can start (even when a key starts it), since no note-off would
+    /// end a release or controller start.
     pub fn sound_read(&mut self, i: usize, file_loop: Range<u64>) {
         let said = &self.instrument.regions[i];
         let sound = &mut self.regions[i].sound;

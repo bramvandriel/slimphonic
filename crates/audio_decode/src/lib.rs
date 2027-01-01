@@ -263,9 +263,16 @@ pub fn decode_audio_file_cancellable(
     stereo_up_to(path, cancel, MAX_DECODED_SAMPLES)
 }
 
-/// The most samples a whole-file decode holds, 2 GB of them: a small FLAC
-/// of constant frames decodes to tens of gigabytes.
+/// The most samples a whole-file decode of a small file holds, 2 GB of them: a
+/// small FLAC of constant frames decodes to tens of gigabytes.
 const MAX_DECODED_SAMPLES: usize = (2 << 30) / std::mem::size_of::<f32>();
+
+/// `least`, or the file's length in bytes when that is more: PCM of 16 bits or
+/// finer never decodes to more samples than it has bytes, so no take is refused.
+fn limit_for(path: &Path, least: usize) -> usize {
+    let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+    least.max(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
 
 fn within_limit(samples: usize, limit: usize) -> Result<(), String> {
     if samples > limit {
@@ -279,6 +286,7 @@ fn stereo_up_to(
     cancel: Option<&AtomicBool>,
     limit: usize,
 ) -> Result<DecodedAudio, String> {
+    let limit = limit_for(path, limit);
     let mut decoder = AudioFileDecoder::open(path)?;
     let mut stereo_src: Vec<f32> = Vec::new();
     while let Some(chunk) = decoder.next_chunk()? {
@@ -330,6 +338,7 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
 }
 
 fn mono_or_stereo_up_to(path: &Path, limit: usize) -> Result<DecodedAudio, String> {
+    let limit = limit_for(path, limit);
     let mut decoder = AudioFileDecoder::open(path)?;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut src_rate: Option<u32> = None;
@@ -520,13 +529,18 @@ mod tests {
 
     #[test]
     fn a_whole_file_decode_stops_at_its_limit() {
-        let tone = fixture("tone.wav");
-        let samples = decode_mono_or_stereo(&tone).unwrap().samples.len();
-        assert!(mono_or_stereo_up_to(&tone, samples).is_ok());
-        assert!(stereo_up_to(&tone, None, 2 * samples).is_ok());
+        // A PCM file, longer in bytes than in samples, is read past any limit.
+        let pcm = fixture("tone.wav");
+        assert!(mono_or_stereo_up_to(&pcm, 1).is_ok());
+        assert!(stereo_up_to(&pcm, None, 1).is_ok());
+
+        let small = fixture("tone.ogg");
+        let samples = decode_mono_or_stereo(&small).unwrap().samples.len();
+        assert!(mono_or_stereo_up_to(&small, samples).is_ok());
+        assert!(stereo_up_to(&small, None, 2 * samples).is_ok());
         for refused in [
-            mono_or_stereo_up_to(&tone, samples - 1),
-            stereo_up_to(&tone, None, 2 * samples - 1),
+            mono_or_stereo_up_to(&small, samples - 1),
+            stereo_up_to(&small, None, 2 * samples - 1),
         ] {
             assert_eq!(refused.unwrap_err(), "longer than Slimphonic reads at once");
         }

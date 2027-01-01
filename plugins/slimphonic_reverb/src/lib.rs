@@ -143,7 +143,8 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
 // Plugin state
 
 /// Glide time constants for the params that move a read position (a
-/// jump would click); the shape controls apply at block rate.
+/// jump would click); the shape controls apply at block rate, Decay and the
+/// Dampings at the next gain cell.
 const PREDELAY_SMOOTH_MS: f32 = 30.0;
 const SIZE_SMOOTH_MS: f32 = 60.0;
 const MIX_SMOOTH_MS: f32 = 10.0;

@@ -420,7 +420,7 @@ impl Tank {
     }
 
     /// Each line's round-trip gain at tank `scale`, for [`Self::process`]: a `powf`
-    /// per line, so the caller computes it per block, not per sample.
+    /// per line, so the caller computes it per cell of frames, not per sample.
     pub fn line_gains(&self, scale: f32, rt60_seconds: f32) -> [f32; NUM_CHANNELS] {
         std::array::from_fn(|i| {
             let delay_seconds = self.lines[i].base_delay_samples * scale / self.sample_rate;
