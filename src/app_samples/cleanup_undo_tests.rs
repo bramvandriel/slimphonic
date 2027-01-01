@@ -225,7 +225,7 @@ fn a_wastebasket_that_cannot_be_written_says_which_files_stayed() {
                     std::fs::write(more, [n]).unwrap();
                 }
                 r.app.clean_up_reporting();
-                " and 1 more (".to_string()
+                " and 1 more to".to_string()
             } else {
                 r.app.delete_sample_clip(r.app.sample_library[0].id);
                 r.kept.file_name().unwrap().to_string_lossy().into_owned()
@@ -234,7 +234,7 @@ fn a_wastebasket_that_cannot_be_written_says_which_files_stayed() {
             assert!(
                 said.starts_with("Couldn't move ")
                     && said.contains(&named)
-                    && said.contains("wastebasket"),
+                    && said.ends_with(" to the wastebasket."),
                 "{said}"
             );
             assert!(stray(&r).exists() && r.kept.exists());
