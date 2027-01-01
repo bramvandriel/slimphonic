@@ -99,10 +99,13 @@ impl SlimphonicApp {
             .song_loop
             .active()
             .map(|range| (range.start(), range.end()));
+        // The turn first, then the events: a note played just after it must open on the new
+        // pass, not be closed with the old one's held notes. Read after the drain, so no
+        // drained event is newer than the playhead.
+        self.follow_playhead(range);
         for event in events {
             self.record_captured(event, range);
         }
-        self.follow_playhead(range);
         self.follow_playhead_for_automation();
 
         let playing = self.playing;
@@ -153,7 +156,8 @@ impl SlimphonicApp {
     /// Keeps each take's stop beat on the playhead and sees a wrap at the
     /// loop range even when no event crosses it.
     fn follow_playhead(&mut self, range: Option<(f32, f32)>) {
-        if !self.playing || self.takes.midi_takes.is_empty() {
+        // With no take yet too: the one a note starts this frame must not see this turn again.
+        if !self.playing {
             self.takes.midi_last_playhead = self.playhead_beats;
             return;
         }
@@ -590,6 +594,42 @@ mod midi_record_tests {
         stop(&mut app);
         let notes = lane_notes(&app, 0);
         assert!(notes.contains(&(62, 7.5, 0.5)), "closed at 16: {notes:?}");
+    }
+
+    /// The turn falls between two frames and the key goes down right after it, on the real
+    /// capture path.
+    #[test]
+    fn a_note_played_just_after_the_loop_turn_ends_at_its_release() {
+        const BLOCK: usize = 512;
+        let (mut app, driver) = crate::app_ab_tests::app_with_engine();
+        app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
+        // A track with no instrument drops its live keys uncaptured.
+        let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+        let lane = app.tracks[idx].id;
+        app.selection = crate::Selection::single(lane);
+        app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 16.0);
+        app.recording = true;
+        app.start_engine_playing();
+        app.push_song_loop(app.audio.as_ref().unwrap());
+        app.seek_transport(15.9);
+        let frame = |app: &mut SlimphonicApp| {
+            driver.pump_blocks(1, BLOCK);
+            app.midi.set_routes(app.live_routes());
+            app.update_midi_recording();
+            app.playhead_beats = app.audio.as_ref().unwrap().playhead_beats();
+        };
+        frame(&mut app);
+        assert!(app.playhead_beats > 15.0, "still before the turn");
+        while app.audio.as_ref().unwrap().playhead_beats() > 9.0 {
+            driver.pump_blocks(1, BLOCK);
+        }
+        app.midi.receive_from_for_test(2, &[0x90, 60, 100]);
+        frame(&mut app);
+        app.midi.receive_from_for_test(2, &[0x80, 60, 0]);
+        frame(&mut app);
+        let notes = &app.takes.midi_takes[&lane].notes;
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].length_beats < 0.5, "{}", notes[0].length_beats);
     }
 
     #[test]
