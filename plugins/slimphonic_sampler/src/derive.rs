@@ -316,17 +316,10 @@ unsafe impl Send for WorkerHost {}
 #[cfg(test)]
 pub(crate) static INSTALLED_BUILDS: AtomicU64 = AtomicU64::new(0);
 
-/// Worker threads alive, so a test can prove `destroy` joins its own.
-#[cfg(test)]
-pub(crate) static LIVE_WORKERS: std::sync::atomic::AtomicIsize =
-    std::sync::atomic::AtomicIsize::new(0);
-
 /// The `sampler-derive` thread: parks while idle; `process` unparks it
 /// after leaving a new request, the main thread after leaving an onset job, `destroy` after
 /// setting `shutdown`.
 pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
-    #[cfg(test)]
-    LIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
     loop {
         shared.results.collect_retired();
         if shared.shutdown.load(Ordering::Acquire) {
@@ -390,8 +383,6 @@ pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
             }
         }
     }
-    #[cfg(test)]
-    LIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
 }
 
 impl Shared {

@@ -658,23 +658,12 @@ fn the_worker_builds_the_same_band_limited_copy_the_synchronous_path_did() {
 #[test]
 fn destroying_the_plugin_joins_its_worker() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let before = LIVE_WORKERS.load(Ordering::Relaxed);
     let plugin = Plugin::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while LIVE_WORKERS.load(Ordering::Relaxed) == before && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert_eq!(
-        LIVE_WORKERS.load(Ordering::Relaxed),
-        before + 1,
-        "the worker started"
-    );
+    // SAFETY: the plugin is alive, and only the weak count outlives it.
+    let state = Arc::downgrade(&unsafe { super::Plugin::shared_of(plugin.ptr) }.derive);
+    assert_eq!(state.strong_count(), 2, "the plugin and its worker hold it");
     drop(plugin);
-    assert_eq!(
-        LIVE_WORKERS.load(Ordering::Relaxed),
-        before,
-        "destroy joined it"
-    );
+    assert_eq!(state.strong_count(), 0, "destroy joined the worker");
 }
 
 /// A Sampler holding a second of stereo noise, installed by one
