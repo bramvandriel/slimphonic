@@ -938,6 +938,21 @@ mod oversampling_switch_tests {
         assert_eq!(delayed[400..], plain[400 - shift..1024 - shift]);
     }
 
+    /// A reset takes the path the knobs call for at once: nothing is left to crossfade from.
+    #[test]
+    fn a_reset_after_leaving_2x_renders_the_same_each_time() {
+        let input: Vec<f32> = (0..1024).map(|i| (i as f32 * 0.37).sin() * 0.5).collect();
+        let plugin = plugin_activated_at(15_000.0);
+        set_freq(&plugin, 8_000.0);
+        let pass = || {
+            plugin.reset();
+            let (mut l, mut r) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+            plugin.process(Some((&input, &input)), &mut l, &mut r, &[]);
+            l
+        };
+        assert_eq!(pass(), pass());
+    }
+
     /// Wobbling within the hysteresis band (±4 % around the threshold)
     /// never switches.
     #[test]
