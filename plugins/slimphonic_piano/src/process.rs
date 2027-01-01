@@ -2,7 +2,8 @@
 //!
 //! Events reach the engine on their own frame: `event_walk` merges them as it reads and the
 //! block is rendered up to each one before it applies, so a block renders as the same block cut
-//! at its events (`mid_block_events_match_a_block_split_at_their_frames`). The engine takes every event at frame 0 of the render that follows it.
+//! at its events (`mid_block_events_match_a_block_split_at_their_frames`). The engine takes
+//! every event at frame 0 of the render that follows it.
 //!
 //! What a parameter does to the engine, and whether it needs a glide:
 //! - Tone, Dynamics and Mechanics only shape notes and noises that start afterwards: applied at
@@ -17,11 +18,11 @@
 //!   (`Engine::set_tune_cents`): a sounding note keeps its pitch.
 //! - Pedal only decides how CC64 reads.
 //! - Sound picks the set that new notes start on. The grand, the upright, the electric piano
-//!   and the harpsichord each have an engine, all alive from `activate` (about 100 KB of voices each at Polyphony
-//!   64, built off the audio thread), so notes already sounding finish on their own set and a
-//!   switch cuts nothing. Every other setting, the pedals and the note-offs go to all; only a
-//!   note-on picks one. An idle engine renders silence (it must, to keep its clock and its
-//!   pedal lane in step) and its output is summed in.
+//!   and the harpsichord each have an engine, all alive from `activate` (about 100 KB of voices
+//!   each at Polyphony 64, built off the audio thread), so notes already sounding finish on their
+//!   own set and a switch cuts nothing. Every other setting, the pedals and the note-offs go to
+//!   all; only a note-on picks one. An idle engine renders silence (it must, to keep its clock
+//!   and its pedal lane in step) and its output is summed in.
 //! - Tremolo, Chorus, Drive and Tremolo rate shape the electric engine's output chain (the
 //!   grand has none: the engine ignores them). The chain smooths them itself.
 

@@ -131,6 +131,9 @@ pub(crate) struct Loader {
     /// Worker to main, what to `report`: a failed load, or `Some(None)` for the load that
     /// followed one, which takes the error off the panel.
     outcome: Mutex<Option<Option<LoadFailure>>>,
+    /// Holds each load back, so a test's next call certainly meets a worker still running.
+    #[cfg(test)]
+    pub(crate) slow: AtomicBool,
 }
 
 impl Loader {
@@ -147,6 +150,8 @@ impl Loader {
             spawn: AtomicBool::new(false),
             wake: AtomicBool::new(false),
             outcome: Mutex::new(None),
+            #[cfg(test)]
+            slow: AtomicBool::new(false),
         })
     }
 
@@ -259,6 +264,10 @@ impl Loader {
                 }
                 let rate = f64::from_bits(self.rate.load(Ordering::Relaxed));
                 let instrument = usize::from(want);
+                #[cfg(test)]
+                if self.slow.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
                 let engine = load_set(instrument).map(|set| engine(set, rate, instrument));
                 let (engine, failure) = match engine {
                     Ok(engine) => (Some(engine), None),

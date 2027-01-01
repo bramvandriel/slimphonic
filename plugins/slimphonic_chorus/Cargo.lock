@@ -123,7 +123,6 @@ dependencies = [
 name = "waveshaping"
 version = "0.1.0"
 dependencies = [
- "biquad",
  "curve",
 ]
 

@@ -1281,10 +1281,7 @@ fn pad_settings_contents(
     });
     ui.separator();
 
-    if let (true, Some(mode)) = (
-        handle.controls.len() >= PARAM_COUNT,
-        pad_mode_control(handle, pad),
-    ) {
+    if let Some(mode) = pad_mode_control(handle, pad) {
         draw_mode_pills(ui, mode);
         // The knobs only mean something in Envelope. Out of it they are laid
         // out invisibly, so the buttons below never move with the mode.

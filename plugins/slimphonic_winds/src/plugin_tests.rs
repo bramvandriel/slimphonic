@@ -305,17 +305,27 @@ fn a_held_pitch_bend_carries_over_to_the_instrument_switched_to() {
 
 #[test]
 fn a_new_activation_drops_the_engine_a_worker_built_for_the_old_rate() {
-    let winds = new_winds();
-    play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
-    load_chosen(&winds); // built for 48 kHz
-    let plugin = winds.ptr();
-    unsafe {
-        ((*plugin).deactivate)(plugin);
-        assert!(((*plugin).activate)(plugin, 96_000.0, 1, 8192));
+    for still_loading in [false, true] {
+        let winds = new_winds();
+        loader_of(&winds)
+            .slow
+            .store(still_loading, std::sync::atomic::Ordering::Relaxed);
+        play_blocks(&winds, &[param(0, PARAM_INSTRUMENT, 2.0)], 256, 256);
+        if still_loading {
+            winds.on_main_thread(); // the worker starts, for 48 kHz
+        } else {
+            load_chosen(&winds); // built for 48 kHz
+        }
+        let plugin = winds.ptr();
+        unsafe {
+            ((*plugin).deactivate)(plugin);
+            assert!(((*plugin).activate)(plugin, 96_000.0, 1, 8192));
+        }
+        loader_of(&winds).join_worker();
+        let (l, _) = play_blocks(&winds, &[TimedEvent::On(0, 60, 0.8)], 9600, 256);
+        // 600 Hz for 0.1 s at 96 kHz: an engine still built for 48 kHz would sound 120 cycles.
+        assert!((cycles(&l) - 60.0).abs() <= 2.0, "{} cycles", cycles(&l));
     }
-    let (l, _) = play_blocks(&winds, &[TimedEvent::On(0, 60, 0.8)], 9600, 256);
-    // 600 Hz for 0.1 s at 96 kHz: an engine still built for 48 kHz would sound 120 cycles.
-    assert!((cycles(&l) - 60.0).abs() <= 2.0, "{} cycles", cycles(&l));
 }
 
 #[test]

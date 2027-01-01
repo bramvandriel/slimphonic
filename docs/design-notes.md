@@ -3215,7 +3215,8 @@ release tag whose source includes the vendored Link, asio and the shim.
   (`LEVEL_MAX_GAIN_DB`; measured largest turn-ups 12.4 dB at most, the soft layers 10.9), the
   unison's cap is not built for a decay that is `from_strike`, and the ears are levelled
   together (each alone cut the worse ear's and the balance ripple by half on the grand but
-  turned up more; the switch for it went 2027-01-01). The electric is untouched
+  turned up more; never chosen by ear; the switch for it went 2027-01-01). The electric is
+  untouched
   within 0.4 dB. What is left is the unison's own beating (a unison at -10 dB swings a partial by 5.7 dB by
   design) and fast stochastic beating in the soft layers. Numbers: the decisions log.
   **The Upright (2026-11-22):** a third sound, Grand | Upright | Electric (Sound 0, 1, 2; three

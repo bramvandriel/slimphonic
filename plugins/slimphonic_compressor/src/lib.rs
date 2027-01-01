@@ -1,6 +1,6 @@
 //! The bundled Compressor, a CLAP effect built directly on
-//! `dynamics_core::DynamicsProcessor`: detect, curve, smooth, calculated makeup, mix, output gain. Implements `clap.state`,
-//! `clap.latency`, `com.slimphonic.dynamics.meter` and
+//! `dynamics_core::DynamicsProcessor`: detect, curve, smooth, calculated makeup, mix, output
+//! gain. Implements `clap.state`, `clap.latency`, `com.slimphonic.dynamics.meter` and
 //! `clap.mini-curve-display/3` (its transfer curve, `mini_curve.rs`). The
 //! external-sidechain port is declared and handled honestly.
 //!
@@ -13,7 +13,8 @@
 //! the Threshold, Amount and Knee alone (`makeup_db`: the curve's
 //! reduction at `MAKEUP_REFERENCE_DB`, off with the Sidechain, so ducking
 //! gets quieter), so the same settings give the same loudness whatever
-//! the material; the Output knob trims the whole result. Stereo is fully linked and the RMS detector's window fixed.
+//! the material; the Output knob trims the whole result. Stereo is fully linked and the RMS
+//! detector's window fixed.
 //!
 //! The hidden "Sidechain" param is not the user's: the host sets it to
 //! follow its sidechain-source dropdown (Slimphonic's

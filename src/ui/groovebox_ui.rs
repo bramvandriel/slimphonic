@@ -15,8 +15,7 @@ use eframe::egui;
 
 use super::drumkit_ui::{
     draw_pad, envelope_indices, kit_window, start_pad_rename, DragState, KitSource, MODE_BASE_ID,
-    MODE_ENVELOPE, MODE_HELP, MODE_NAMES, PARAM_COUNT, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE,
-    SLOT_VOLUME_DB,
+    MODE_ENVELOPE, MODE_HELP, MODE_NAMES, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
 };
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP, BAR_WIDTH};
@@ -831,9 +830,7 @@ fn draw_row(
             GEOMETRY.note(ui.ctx(), "ctl3", _r.rect);
         });
         cell(ui, row_rect, controls[MODE_AT].0, cols.mode, |ui| {
-            if handle.controls.len() >= PARAM_COUNT {
-                mode_dropdown(ui, handle, track, i, cols.mode, row.salt);
-            }
+            mode_dropdown(ui, handle, track, i, cols.mode, row.salt);
         });
 
         let accent = ui.visuals().selection.bg_fill;
