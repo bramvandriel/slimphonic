@@ -67,8 +67,8 @@ const TWICE_SLEW_SECS: f64 = 0.010;
 
 /// Everything only a param changes, once per block, for every voice.
 /// Unison voice k of n takes its detune and side from
-/// `dsp::unison_voice`; one voice is exactly the oscillator's own tune and
-/// pan, with no loudness penalty.
+/// `dsp::unison_voice`; one voice is exactly the oscillator's own
+/// tune in the centre, with no loudness penalty.
 pub(crate) struct BlockSettings {
     /// Per oscillator, with the curve exponents worked out once for the block.
     adsr: [AdsrParams; NUM_OSC],
@@ -1113,7 +1113,7 @@ impl Voice {
         true
     }
 
-    /// One frame of the three oscillators, each at its Level and pan,
+    /// One frame of the three oscillators, each at its Level,
     /// summed: (left, right), pre-filter.
     fn oscillators(
         &mut self,
@@ -1241,7 +1241,7 @@ impl Voice {
         }
     }
 
-    /// Chaos oscillator `o`'s frame, added to `out` at its Level and pan
+    /// Chaos oscillator `o`'s frame, added to `out` at its Level, centred
     /// (its L and R); returns its mid, (L + R)/2, for the next
     /// oscillator's cross-mod. 0 while its generator isn't run.
     #[allow(clippy::too_many_arguments)]
@@ -1479,14 +1479,14 @@ pub(crate) struct ModChain {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct UnisonSpread {
     ratio: [f64; MAX_UNISON],
-    gain_l: [f64; MAX_UNISON],
-    gain_r: [f64; MAX_UNISON],
+    pub(crate) gain_l: [f64; MAX_UNISON],
+    pub(crate) gain_r: [f64; MAX_UNISON],
 }
 
 impl UnisonSpread {
     /// `n` voices at Detune `detune` cents and Width `width` %, spread
     /// evenly over the centre +/- Width (one voice sits in the centre).
-    fn new(n: usize, detune: f64, width: f64) -> Self {
+    pub(crate) fn new(n: usize, detune: f64, width: f64) -> Self {
         let mut s = Self::default();
         for k in 0..n {
             let (position, side) = dsp::unison_voice(n, k);

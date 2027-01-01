@@ -317,3 +317,13 @@ fn a_voices_change_in_process_reaches_changed_on_the_main_thread() {
     plugin.on_main_thread();
     assert_eq!(plugin.voice_info_changed(), (1, 0), "no change, no call");
 }
+
+/// Width is how far the pairs sit from the centre: at 50 % halfway to each side.
+#[test]
+fn a_unison_stack_spreads_as_far_as_its_width() {
+    let spread = render::UnisonSpread::new(3, 0.0, 50.0);
+    for (k, pan) in [0.0, -0.5, 0.5].into_iter().enumerate() {
+        let gains = (spread.gain_l[k], spread.gain_r[k]);
+        assert_eq!(gains, dsp::pan_gains(pan), "voice {k}");
+    }
+}
