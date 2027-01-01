@@ -470,11 +470,6 @@ impl WummsgeberEngine {
     pub fn reduction_db_at_phase(&self, phase: f32) -> f32 {
         -(1.0 - self.level_at_phase(self.curve_phase(phase)) / 100.0) * self.mix_db.max(0.0)
     }
-
-    /// Convenience: `gain_linear_at_phase(phase_at(song_pos_beats))`.
-    pub fn gain_linear_at_song_pos(&self, song_pos_beats: f64) -> f32 {
-        self.gain_linear_at_phase(self.phase_at(song_pos_beats))
-    }
 }
 
 #[cfg(test)]

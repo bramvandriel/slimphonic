@@ -10,6 +10,11 @@ fn alloc_events() -> usize {
     alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count()
 }
 
+/// One signal through both channels, read back from the left.
+fn mono(w: &mut Warmth, x: &mut [f32], amount: f32) {
+    w.process_stereo(x, &mut x.to_vec(), amount);
+}
+
 // Test signals
 
 /// A deterministic white-noise source (xorshift), uniform in -1..1.
@@ -202,10 +207,6 @@ fn amount_zero_is_a_bit_identical_passthrough() {
     let (mut l, mut r) = (dry.0.clone(), dry.1.clone());
     process_blocks(&mut w, &mut l, &mut r, 0.0);
     assert!(l == dry.0 && r == dry.1);
-
-    let mut mono = dry.0.clone();
-    Warmth::new(SR).process_mono(&mut mono, 0.0);
-    assert!(mono == dry.0);
 }
 
 #[test]
@@ -262,7 +263,7 @@ fn harmonics_grow_with_amount() {
     let mut last_second = 0.0;
     for amount in [0.2, 0.4, 0.6, 0.8, 1.0] {
         let mut x = sine(1000.0, 0.5, settle + n);
-        Warmth::new(SR).process_mono(&mut x, amount);
+        mono(&mut Warmth::new(SR), &mut x, amount);
         let x = &x[settle..];
         let fundamental = bin_magnitude(x, 100);
         let second = bin_magnitude(x, 200) / fundamental;
@@ -283,11 +284,9 @@ fn harmonics_grow_with_amount() {
 #[test]
 fn processing_never_allocates() {
     let (mut l, mut r) = drum_loop(0.5, 0.0);
-    let mut mono = l.clone();
     let mut w = Warmth::new(SR);
     let before = alloc_events();
     w.process_stereo(&mut l, &mut r, 0.7);
-    w.process_mono(&mut mono, 0.3);
     w.reset();
     w.set_sample_rate(96_000.0);
     w.process_stereo(&mut l, &mut r, 0.0);
@@ -306,9 +305,9 @@ fn jumping_and_sweeping_the_knob_does_not_click() {
     let frames = 48_000;
     // Steady-state references at both ends of the knob.
     let mut ref_off = sine(110.0, 0.8, frames);
-    Warmth::new(SR).process_mono(&mut ref_off, 0.0);
+    mono(&mut Warmth::new(SR), &mut ref_off, 0.0);
     let mut ref_full = sine(110.0, 0.8, frames);
-    Warmth::new(SR).process_mono(&mut ref_full, 1.0);
+    mono(&mut Warmth::new(SR), &mut ref_full, 1.0);
     let bound = max_curvature(&ref_off).max(max_curvature(&ref_full[frames / 2..]));
 
     // Hard jumps 0 <-> 1 every 100 ms, block-granular like a param event.
@@ -316,7 +315,7 @@ fn jumping_and_sweeping_the_knob_does_not_click() {
     let mut w = Warmth::new(SR);
     for (i, block) in x.chunks_mut(480).enumerate() {
         let amount = if (i / 10) % 2 == 0 { 1.0 } else { 0.0 };
-        w.process_mono(block, amount);
+        mono(&mut w, block, amount);
     }
     let jumped = max_curvature(&x);
     assert!(jumped < bound * 1.25, "jumps: {jumped} vs steady {bound}");
@@ -327,7 +326,7 @@ fn jumping_and_sweeping_the_knob_does_not_click() {
     let blocks = frames / 64;
     for (i, block) in x.chunks_mut(64).enumerate() {
         let pos = i as f32 / blocks as f32;
-        w.process_mono(block, 1.0 - (2.0 * pos - 1.0).abs());
+        mono(&mut w, block, 1.0 - (2.0 * pos - 1.0).abs());
     }
     let swept = max_curvature(&x);
     assert!(swept < bound * 1.25, "sweep: {swept} vs steady {bound}");
@@ -467,19 +466,17 @@ fn the_reported_latency_is_where_an_impulse_comes_out_active_or_bypassed() {
     let mut plain = Warmth::new(SR);
     let mut l = vec![0.0f32; 64];
     l[10] = 0.5;
-    plain.process_mono(&mut l, 0.8);
+    mono(&mut plain, &mut l, 0.8);
     assert_eq!(peak_index(&l), 10);
 }
 
 #[test]
 fn the_oversampled_path_never_allocates_and_survives_a_sample_rate_change() {
     let (mut l, mut r) = drum_loop(0.5, 0.0);
-    let mut mono = l.clone();
     let mut w = Warmth::new(SR);
     w.set_oversampled(true);
     let before = alloc_events();
     w.process_stereo(&mut l, &mut r, 0.7);
-    w.process_mono(&mut mono, 0.3);
     w.process_stereo(&mut l, &mut r, 0.0);
     w.reset();
     assert_eq!(alloc_events(), before);
@@ -539,18 +536,6 @@ fn a_block_split_anywhere_gives_the_same_bits_with_the_makeup_grid() {
                 whole,
                 "stereo, 2x {over}, block {block}"
             );
-        }
-        let (src, _) = drum_loop(0.5, -1.0);
-        let mono = |block: usize| {
-            let mut x = src.clone();
-            let mut w = Warmth::new(SR);
-            w.set_oversampled(over);
-            x.chunks_mut(block).for_each(|b| w.process_mono(b, 0.8));
-            x
-        };
-        let whole = mono(src.len());
-        for block in [1, 31, 100] {
-            assert_eq!(mono(block), whole, "mono, 2x {over}, block {block}");
         }
     }
 }

@@ -579,7 +579,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   smoothing run once per 32 frames, its gain ramps linearly between grid points). Amount 0 is a bit-identical
   bypass. To reuse it: own a `warmth::Warmth` in the plugin's audio
   state, `set_sample_rate` at activate, `reset` in `reset`, and call
-  `process_stereo`/`process_mono(.., amount 0..1)` once per block (it
+  `process_stereo(.., amount 0..1)` once per block (it
   smooths the amount itself); draw the param with `ui/widgets/`'s
   `warmth_knob` (label, 0-100 % of the control's range, hover help).
 - `xorshift` — the one public seeded RNG (`XorShift64Star`, a zero seed

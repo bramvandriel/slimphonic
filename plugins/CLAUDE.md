@@ -233,9 +233,8 @@ Luthier's residual table). What each returns, and why:
   a `TailCell`). A delay's repeats have silent gaps, so the output going
   quiet can't decide; the tail is the predelay plus the fall to -120 dBFS
   of the tank, plus the input diffuser at its longest (Reverb), or the
-  repeats' fall at the loop gain, Diffusion's worst boost included, from
-  what the loop builds up to (Delay; at a loop gain of 1 or more it is
-  infinite). Both catch their modulation LFOs up on the time the host let
+  repeats' fall at the loop gain from
+  what the loop builds up to (Delay). Both catch their modulation LFOs up on the time the host let
   them sleep (`SleepGap` reads it from `steady_time`, which a muted track
   or a dry-bypassed slot doesn't advance, so there the LFO waits, as it
   always did), and their parameter glides stand on their targets after a

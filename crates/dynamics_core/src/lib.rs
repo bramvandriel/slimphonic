@@ -146,22 +146,11 @@ impl GainComputer {
 /// Smooths a target gain (dB) toward itself: attack when the target is
 /// lower, release when higher. Smoothing the gain, not the level, is
 /// what makes Attack/Release mean what they do on a real compressor.
-/// `Topology::FeedBack` is declared but not implemented (feedforward
-/// only for now).
 #[derive(Clone, Copy, Debug)]
 pub struct EnvelopeFollower {
     attack_coeff: f32,
     release_coeff: f32,
     state_db: f32,
-}
-
-/// See [`EnvelopeFollower`]'s own doc comment for why only
-/// `FeedForward` does anything yet.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Topology {
-    #[default]
-    FeedForward,
-    FeedBack,
 }
 
 impl EnvelopeFollower {
@@ -504,13 +493,6 @@ impl Default for SidechainFilter {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Which signal the detector measures: the main input or an external
-/// sidechain. Feeding the right samples each block is the caller's job.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct SidechainInput {
-    pub external: bool,
 }
 
 /// The pieces wired together for one stereo sample pair: detect (with

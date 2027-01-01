@@ -366,32 +366,6 @@ impl Warmth {
         }
     }
 
-    /// Processes a mono block in place (channel 0's state).
-    pub fn process_mono(&mut self, samples: &mut [f32], amount: f32) {
-        let target = sanitize(amount);
-        if self.bypassed(target) {
-            if self.oversampled.is_some() {
-                samples
-                    .iter_mut()
-                    .for_each(|s| *s = self.delays[0].push(*s));
-            }
-            return;
-        }
-        let c = self.coeffs;
-        for s in samples.iter_mut() {
-            let a = self.step_amount(target, &c);
-            let dry = *s;
-            let os = match &mut self.oversampled {
-                Some([os, _]) => Some((os, &mut self.delays[0])),
-                None => None,
-            };
-            let wet = self.channels[0].process(dry, a, &c, os);
-            let (dry_e, wet_e) = self.channels[0].weighted_energy(dry, wet, &c);
-            let g = self.step_makeup(dry_e, wet_e, a, &c);
-            *s = wet * g;
-        }
-    }
-
     /// True (and the state cleared on entry) while the knob is at 0 and
     /// the smoothed amount has arrived there.
     fn bypassed(&mut self, target: f32) -> bool {

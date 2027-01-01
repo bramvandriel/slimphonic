@@ -4,8 +4,7 @@
 //! first-order Antiderivative Antialiasing ([`Adaa`], Parker et al.),
 //! which approximates oversample/distort/filter/downsample cheaply.
 //! [`Bitcrusher`] is a separate, deliberately non-antialiased path.
-//! [`DcBlocker`] removes the DC the asymmetric curves add. No Drive is
-//! baked into any curve; the caller applies pre-gain to `x`.
+//! No Drive is baked into any curve; the caller applies pre-gain to `x`.
 
 mod sparse_halfband;
 pub use sparse_halfband::{HalfbandStage, SparseHalfband};
@@ -391,36 +390,6 @@ impl Bitcrusher {
     }
 }
 
-// DC blocking
-
-/// The DC-block high-pass cutoff: low enough to leave bass alone, high
-/// enough to remove an offset within tens of milliseconds.
-const DC_BLOCK_HZ: f32 = 10.0;
-
-/// A maximally flat high-pass at [`DC_BLOCK_HZ`], wrapping
-/// `crates/biquad` rather than a second hand-rolled blocker.
-pub struct DcBlocker {
-    filter: biquad::Biquad,
-}
-
-impl DcBlocker {
-    pub fn new(sample_rate: f32) -> Self {
-        let params = biquad::FilterParams {
-            kind: biquad::FilterKind::HighPass,
-            freq_hz: DC_BLOCK_HZ,
-            gain_db: 0.0,
-            q: biquad::BUTTERWORTH_Q,
-        };
-        Self {
-            filter: biquad::Biquad::new(biquad::BiquadCoeffs::from_params(&params, sample_rate)),
-        }
-    }
-
-    pub fn process(&mut self, x: f32) -> f32 {
-        self.filter.process(x)
-    }
-}
-
 // Custom curve mode: a Waveshaper built from crates/curve points
 
 /// Table resolution for [`CustomCurveWaveshaper`]: the curve is sampled
@@ -744,7 +713,7 @@ impl<const TAPS: usize> HalfbandFilter<TAPS> {
 /// oversampled sample; an even `DOWN_TAPS` (exactly linear phase, delay k + 0.5)
 /// then lands the whole chain on a whole base sample.
 #[derive(Clone, Debug)]
-pub struct Oversampler<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize = TAPS> {
+pub struct Oversampler<const TAPS: usize, const DOWN_TAPS: usize = TAPS> {
     up: HalfbandFilter<TAPS>,
     down: HalfbandFilter<DOWN_TAPS>,
 }
@@ -752,23 +721,20 @@ pub struct Oversampler<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: 
 /// The playback oversampler: 15-tap halfbands, cheap, exactly 7 samples of
 /// latency (the output sample kept is the one on the input's own grid; the
 /// other one, half a sample later, made it 6.5 against the 7 reported).
-pub type Oversampler2x = Oversampler<HALFBAND_TAPS, true>;
+pub type Oversampler2x = Oversampler<HALFBAND_TAPS>;
 
 /// The offline-render oversampler: 63-tap halfbands, exactly 31 samples.
-pub type OfflineOversampler2x = Oversampler<OFFLINE_HALFBAND_TAPS, true>;
+pub type OfflineOversampler2x = Oversampler<OFFLINE_HALFBAND_TAPS>;
 
 /// [`Oversampler2x`] for a first-order ADAA `f`: 14-tap decimator, the ADAA's
 /// half sample included, exactly 7 samples of latency.
-pub type AdaaOversampler2x = Oversampler<HALFBAND_TAPS, true, ADAA_HALFBAND_TAPS>;
+pub type AdaaOversampler2x = Oversampler<HALFBAND_TAPS, ADAA_HALFBAND_TAPS>;
 
 /// [`OfflineOversampler2x`] for a first-order ADAA `f`: 62-tap decimator,
 /// exactly 31 samples.
-pub type OfflineAdaaOversampler2x =
-    Oversampler<OFFLINE_HALFBAND_TAPS, true, OFFLINE_ADAA_HALFBAND_TAPS>;
+pub type OfflineAdaaOversampler2x = Oversampler<OFFLINE_HALFBAND_TAPS, OFFLINE_ADAA_HALFBAND_TAPS>;
 
-impl<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize>
-    Oversampler<TAPS, ON_GRID, DOWN_TAPS>
-{
+impl<const TAPS: usize, const DOWN_TAPS: usize> Oversampler<TAPS, DOWN_TAPS> {
     pub fn new() -> Self {
         Self {
             up: HalfbandFilter::new(),
@@ -786,12 +752,8 @@ impl<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize>
         // Filter both (a decimating filter must see every sample), keep
         // one of each pair.
         let y0 = self.down.process(w0);
-        let y1 = self.down.process(w1);
-        if ON_GRID {
-            y0
-        } else {
-            y1
-        }
+        self.down.process(w1);
+        y0
     }
 
     pub fn reset(&mut self) {
@@ -842,9 +804,7 @@ impl LatencyDelay {
     }
 }
 
-impl<const TAPS: usize, const ON_GRID: bool, const DOWN_TAPS: usize> Default
-    for Oversampler<TAPS, ON_GRID, DOWN_TAPS>
-{
+impl<const TAPS: usize, const DOWN_TAPS: usize> Default for Oversampler<TAPS, DOWN_TAPS> {
     fn default() -> Self {
         Self::new()
     }
@@ -1125,47 +1085,6 @@ mod bitcrusher_tests {
     }
 }
 
-#[cfg(test)]
-mod dc_blocker_tests {
-    use super::*;
-    use std::f32::consts::PI;
-
-    #[test]
-    fn removes_a_steady_dc_offset() {
-        let mut blocker = DcBlocker::new(48_000.0);
-        let mut last = 0.0;
-        // A DC-blocking high-pass needs real settling time — run it
-        // for a couple of seconds of constant input.
-        for _ in 0..(48_000 * 2) {
-            last = blocker.process(0.5);
-        }
-        assert!(
-            last.abs() < 0.01,
-            "steady 0.5 DC input should have settled near 0, got {last}"
-        );
-    }
-
-    #[test]
-    fn passes_a_mid_frequency_tone_through_close_to_unchanged() {
-        // 10Hz is far below any audible tone; a 440Hz sine survives intact.
-        let mut blocker = DcBlocker::new(48_000.0);
-        let freq = 440.0;
-        let mut peak = 0.0f32;
-        for n in 0..48_000 {
-            let x = (2.0 * PI * freq * n as f32 / 48_000.0).sin();
-            let y = blocker.process(x);
-            // Skip the initial settling transient.
-            if n > 4_800 {
-                peak = peak.max(y.abs());
-            }
-        }
-        assert!(
-            peak > 0.95,
-            "440Hz peak should survive close to unity, got {peak}"
-        );
-    }
-}
-
 /// Sine-sweep aliasing comparison: a waveshaper driven directly vs
 /// through [`Adaa`], checking ADAA reduces energy at a specific aliased
 /// product. A 9kHz tone at 48kHz puts the 3rd harmonic at 27kHz, folding
@@ -1295,9 +1214,7 @@ mod oversampling_tests {
         assert!(max_error < 0.05, "identity round-trip through Oversampler2x drifted too far from the delayed input, max_error={max_error}");
     }
 
-    fn impulse_peak<const TAPS: usize, const G: bool, const D: usize>(
-        os: &mut Oversampler<TAPS, G, D>,
-    ) -> usize {
+    fn impulse_peak<const TAPS: usize, const D: usize>(os: &mut Oversampler<TAPS, D>) -> usize {
         let out: Vec<f32> = (0..200)
             .map(|n| os.process(if n == 20 { 1.0 } else { 0.0 }, |s| s))
             .collect();
@@ -1695,9 +1612,9 @@ mod custom_curve_tests {
     }
 
     fn adaa_identity_phase_error_to_15_khz<const T: usize, const D: usize>(
-        os: &mut Oversampler<T, true, D>,
+        os: &mut Oversampler<T, D>,
     ) -> (f32, f32) {
-        let latency = Oversampler::<T, true, D>::latency_samples() as usize;
+        let latency = Oversampler::<T, D>::latency_samples() as usize;
         let mut worst = (0.0f32, 0.0f32);
         for freq in [96.0, 1008.0, 5004.0, 10_008.0, 15_000.0] {
             os.reset();

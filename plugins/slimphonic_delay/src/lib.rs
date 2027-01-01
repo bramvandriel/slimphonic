@@ -287,9 +287,6 @@ impl PluginTail for Shared {
     }
 }
 
-/// The most the Diffusion's all-pass sections can raise a frequency in the
-/// loop: none (their magnitude is exactly flat).
-const DIFFUSER_PEAK_GAIN: f64 = 1.0;
 /// How far the input may sit over full scale, and the -120 dBFS the
 /// repeats fall to: the dB a tail falls, before the loop's own build-up.
 const TAIL_FALL_DB: f64 = 10.0 + 120.0;
@@ -443,9 +440,8 @@ impl AudioState {
     /// frames (`clap.tail`): `TAIL_FALL_DB` plus what the loop builds up to
     /// (1 / (1 - g) under a steady input) at the loop's gain per repeat,
     /// one longest delay each, and one more for the first. The loop gain is
-    /// the larger Feedback (where it is gliding to, or from) times
-    /// `DIFFUSER_PEAK_GAIN` (1: the diffuser is level-neutral); at 1 or more
-    /// the tail is infinite (the soft clip keeps such a loop ringing). The
+    /// the larger Feedback (where it is gliding to, or from), under 1
+    /// (`MAX_FEEDBACK`); the diffuser is level-neutral and the
     /// filters, the soft clip and the ducker only ever take gain away. The
     /// diffuser's sections ring on after each repeat, so the margin adds
     /// their fall to -120 dBFS at the current Diffusion.
@@ -461,12 +457,8 @@ impl AudioState {
         };
         let g = feedback(&self.left, PARAM_FEEDBACK_L).max(feedback(&self.right, PARAM_FEEDBACK_R));
         let diffusion = shared.unit(PARAM_DIFFUSION) as f64;
-        let loop_gain = g * (1.0 + diffusion * (DIFFUSER_PEAK_GAIN - 1.0));
-        if loop_gain >= 1.0 {
-            return INFINITE_TAIL;
-        }
-        let build_up_db = -decibel::gain_to_db_f64(1.0 - loop_gain);
-        match passes_to_fall(loop_gain, TAIL_FALL_DB + build_up_db) {
+        let build_up_db = -decibel::gain_to_db_f64(1.0 - g);
+        match passes_to_fall(g, TAIL_FALL_DB + build_up_db) {
             Some(passes) => tail_frames(
                 (passes + 1) as f64 * delay_s + TAIL_MARGIN_S + diffuser_ring_s(diffusion),
                 sr,
