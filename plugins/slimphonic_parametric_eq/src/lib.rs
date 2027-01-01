@@ -196,28 +196,33 @@ impl AudioState {
     /// from the params, with the hysteresis of a held latency: a restart that lands with a band
     /// between 11.4 and 12.6 kHz keeps the 2x path and its 31 frames.
     fn build_paths(&mut self, shared: &Shared) {
-        self.oversampling_active = self.sticky_latency;
-        self.oversampling_active = self.wants_oversampling(shared);
-        self.sticky_latency = self.oversampling_active;
-        self.delay_l.reset();
-        self.delay_r.reset();
         self.paths = Some(Box::new([
             BandSet::new(shared, self.sample_rate, MAX_BLOCK_FRAMES),
             BandSet::new(shared, self.sample_rate * 2.0, MAX_BLOCK_FRAMES * 2),
         ]));
-        self.snap_mid_side_gains(shared);
+        self.crossfade_len = ((SWITCH_CROSSFADE_MS / 1000.0 * self.sample_rate) as usize).max(1);
+        self.settle(shared);
+        self.sticky_latency = self.oversampling_active;
+    }
+
+    /// The start-up state the params call for (`activate`, `reset`): the path chosen with the
+    /// hysteresis of a held latency, every band and gain at its stored value with no glide or
+    /// fade on its way, and nothing left in a delay or filter. No allocation.
+    fn settle(&mut self, shared: &Shared) {
+        self.oversampling_active = self.sticky_latency;
+        self.oversampling_active = self.wants_oversampling(shared);
+        if let Some(paths) = self.paths.as_mut() {
+            paths.iter_mut().for_each(|path| path.rebuild(shared));
+        }
+        self.delay_l.reset();
+        self.delay_r.reset();
         self.oversample_l.reset();
         self.oversample_r.reset();
         self.crossfade_remaining = 0;
-        self.crossfade_len = ((SWITCH_CROSSFADE_MS / 1000.0 * self.sample_rate) as usize).max(1);
         for i in 0..BAND_COUNT {
             self.last_band_type[i] =
                 BandType::from_param_value(shared.band_params[i].band_type.get() as f64);
         }
-    }
-
-    /// Mid Gain and Side Gain jump to their stored values (activate, reset).
-    fn snap_mid_side_gains(&mut self, shared: &Shared) {
         let rate = self.sample_rate as f32;
         let gain = |db: &AtomicF32| decibel::db_to_gain(db.get());
         self.mid_gain =
@@ -572,18 +577,10 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         let inst = Plugin::audio_of(plugin);
         let shared = Plugin::shared_of(plugin);
-        if let Some(paths) = inst.paths.as_mut() {
-            for path in paths.iter_mut() {
-                path.reset(shared);
-            }
-        }
-        inst.snap_mid_side_gains(shared);
-        inst.oversample_l.reset();
-        inst.oversample_r.reset();
-        inst.delay_l.reset();
-        inst.delay_r.reset();
+        // The latency, once reached, is held until the next activation.
         inst.sticky_latency |= inst.oversampling_active;
-        inst.crossfade_remaining = 0;
+        inst.settle(shared);
+        inst.sticky_latency |= inst.oversampling_active;
     })
 }
 

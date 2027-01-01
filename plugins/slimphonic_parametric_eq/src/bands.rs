@@ -127,22 +127,6 @@ impl BandSet {
         self.fades[band].target = Channel::from_param_value(shared.band_params[band].channel.get());
     }
 
-    /// Clears every band's state and ends every fade at the stored Channel.
-    pub(crate) fn reset(&mut self, shared: &Shared) {
-        self.rendered = false;
-        for band in 0..BAND_COUNT {
-            let stored = Channel::from_param_value(shared.band_params[band].channel.get());
-            if self.fades[band].channel == stored {
-                self.l[band].reset();
-                self.r[band].reset();
-                self.fades[band].target = stored;
-                self.fades[band].pos = self.fade_len;
-            } else {
-                self.rebuild_band(shared, band);
-            }
-        }
-    }
-
     /// Runs every band that isn't Off over `l`/`r` in place. `events` are
     /// the ones landing on the first frame (a segment's own). A band whose
     /// Channel is changing is cut where its fade reaches bypass and again where

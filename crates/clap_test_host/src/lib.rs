@@ -1305,11 +1305,14 @@ type LeftOut = [(&'static CStr, &'static str, &'static str)];
 /// What [`assert_reset_renders_as_fresh`] leaves out.
 const RESET_LEFT_OUT: &LeftOut = &[
     (c"com.slimphonic.arpeggiatore", "", NO_AUDIO),
-    (
-        c"com.slimphonic.parametric-eq",
-        "",
-        "the 2x latency, once reached, stays until the next activation, by design",
-    ),
+    (c"com.slimphonic.parametric-eq", "Band 1 Freq", LATCHES_2X),
+    (c"com.slimphonic.parametric-eq", "Band 2 Freq", LATCHES_2X),
+    (c"com.slimphonic.parametric-eq", "Band 3 Freq", LATCHES_2X),
+    (c"com.slimphonic.parametric-eq", "Band 4 Freq", LATCHES_2X),
+    (c"com.slimphonic.parametric-eq", "Band 5 Freq", LATCHES_2X),
+    (c"com.slimphonic.parametric-eq", "Band 6 Freq", LATCHES_2X),
+    // Off by default at 20 kHz.
+    (c"com.slimphonic.parametric-eq", "Band 7 Type", LATCHES_2X),
     (
         c"com.slimphonic.luthier",
         "",
@@ -1337,6 +1340,8 @@ const BLOCK_SIZE_LEFT_OUT: &LeftOut = &[
 ];
 
 const NO_AUDIO: &str = "it puts out notes, not audio; its own tests compare them";
+const LATCHES_2X: &str =
+    "it turns 2x on, whose latency is then held until the next activation, by design";
 const REBUILD: &str = "the sample is rebuilt for it, which lands at the next block, by design";
 
 /// `moves` without the parameters `table` leaves out; none when it leaves the plugin out.
