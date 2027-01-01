@@ -84,8 +84,7 @@ impl Output {
             if !self.open() {
                 self.tone_frame(l, r);
             } else {
-                self.rest();
-                self.last = (*l, *r);
+                (self.filter, self.last, self.phase) = (None, (*l, *r), 0);
             }
             if !self.level.settled() || self.level.target() != 1.0 {
                 let gain = self.level.tick();

@@ -1490,6 +1490,14 @@ fn tone_starts_moves_and_opens_without_a_step() {
     };
     let (open, closed) = (first(20_000.0), first(1_000.0));
     assert!(closed < 0.9 * open, "{closed} of {open}");
+    // Level ramps with Tone open.
+    let mut e = engine(vec![looped(1_000, |_| {})], flat(0.5));
+    on(&mut e, 0, 60, 1);
+    let full = render(&mut e, 500).0[499];
+    e.set_level(0.25);
+    let out = render(&mut e, 600).0;
+    assert!(out[0] > 0.9 * full, "{} of {full}", out[0]);
+    assert!((out[599] - 0.25 * full).abs() < 1e-3);
 }
 
 #[test]
