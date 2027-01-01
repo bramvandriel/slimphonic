@@ -393,7 +393,8 @@ impl SlimphonicApp {
     pub(crate) fn open_plugin_manager_at(&mut self, catalog_id: String) {
         self.open_plugin_manager();
         if let Some(manager) = &mut self.web_tab.manager {
-            manager.nav.selected = Some(NavItem::Item(ManagedItem::Entry(catalog_id)));
+            let entry = NavItem::Item(ManagedItem::Entry(catalog_id));
+            manager.nav.go_to(Some(entry));
             manager.filter.clear();
         }
     }

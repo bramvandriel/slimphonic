@@ -197,6 +197,22 @@ fn the_arrows_step_through_the_filtered_list_of_every_folder() {
 }
 
 #[test]
+fn it_opens_on_the_loaded_preset_far_down_the_list() {
+    with_temp_config_home(|| {
+        for n in 10..70 {
+            preset(&user_dir(), &format!("P{n}"));
+        }
+        let target = triadic();
+        let w = Window::new(&target);
+        w.click("\u{25C2}");
+        assert_eq!(w.loaded(), "P69");
+        w.click("P69");
+        w.wait_for(&row("P69"));
+        assert!(!w.shows(&row("P10")));
+    });
+}
+
+#[test]
 fn escape_clears_the_filter_then_closes() {
     with_temp_config_home(|| {
         preset(&user_dir(), "Aa");

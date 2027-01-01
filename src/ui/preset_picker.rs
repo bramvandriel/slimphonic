@@ -176,7 +176,7 @@ pub(super) fn open(ui: &egui::Ui, source: &dyn PickerSource, last_id: egui::Id) 
     search.lock_ignore_poison().mark_all_stale();
     state.details = None;
     state.dir.get_or_insert_with(|| home_dir(source));
-    state.nav.selected = state.tried.clone();
+    state.nav.go_to(state.tried.clone());
     keep(ui, last_id, state);
     ui.memory_mut(|m| m.data.insert_temp(open_id(last_id), true));
     ui.ctx().request_repaint();
