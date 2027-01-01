@@ -232,7 +232,9 @@ fn a_wastebasket_that_cannot_be_written_says_which_files_stayed() {
             };
             let said = r.app.status.text().unwrap_or_default();
             assert!(
-                said.starts_with("Couldn't move ") && said.contains(&named),
+                said.starts_with("Couldn't move ")
+                    && said.contains(&named)
+                    && said.contains("wastebasket"),
                 "{said}"
             );
             assert!(stray(&r).exists() && r.kept.exists());
@@ -258,7 +260,7 @@ fn undo_brings_back_what_it_can_and_names_the_files_it_could_not() {
             r.app.undo();
 
             assert_eq!(std::fs::read(&other).unwrap(), b"other", "{taken}");
-            let said = "Couldn't move stray.wav (a file is in the way or it is gone).";
+            let said = "Couldn't move stray.wav back (a file is in the way or it is gone).";
             assert_eq!(r.app.status.text(), Some(said), "{taken}");
             assert_eq!(binned(&r).exists(), taken);
             r.app.redo();

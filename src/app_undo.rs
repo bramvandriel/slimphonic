@@ -185,6 +185,10 @@ enum DiskStep {
     RemoveFolder(PathBuf),
 }
 
+/// How a file that would not move is named in the Status line (`say_unmoved`).
+const TO_WASTEBASKET: &str = "to the wastebasket";
+const BACK: &str = "back (a file is in the way or it is gone)";
+
 /// Puts `file`, or a SoundFont's folder, into the wastebasket; where it lies now.
 fn put_in_wastebasket(file: &Path) -> Option<PathBuf> {
     crate::platform::trash::put(file, &crate::settings::trash_home()?).ok()
@@ -1793,7 +1797,7 @@ impl SlimphonicApp {
                 None => failed.push(file),
             }
         }
-        self.say_unmoved(&failed);
+        self.say_unmoved(&failed, TO_WASTEBASKET);
         let count = moved.len();
         if let Some(step) = self.undo.undo_stack.last_mut() {
             step.removed_files = moved;
@@ -1842,12 +1846,12 @@ impl SlimphonicApp {
         }
         self.sample_dir_cache.clear();
         self.preview_decoder.clear();
-        self.say_unmoved(&failed);
+        self.say_unmoved(&failed, if undo { BACK } else { TO_WASTEBASKET });
         back
     }
 
     /// Names the files of a removal, or of its way back, that stayed where they were.
-    fn say_unmoved(&mut self, failed: &[PathBuf]) {
+    fn say_unmoved(&mut self, failed: &[PathBuf], way: &str) {
         if failed.is_empty() {
             return;
         }
@@ -1858,9 +1862,7 @@ impl SlimphonicApp {
         if failed.len() > 3 {
             names = format!("{names} and {} more", failed.len() - 3);
         }
-        self.status.error(format!(
-            "Couldn't move {names} (a file is in the way or it is gone)."
-        ));
+        self.status.error(format!("Couldn't move {names} {way}."));
     }
 
     /// Makes the folder `dir` as an undo step of its own: undo removes it while it is empty.
