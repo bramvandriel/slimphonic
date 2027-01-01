@@ -211,17 +211,9 @@ impl SlimphonicApp {
             .filter(|c| c.is_generated())
             .map(|c| c.id)
             .collect();
-        let pin = |inst: &mut AutomationClipInstance| {
+        for inst in self.all_automation_instances_mut() {
             if generated.contains(&inst.clip_id) {
                 inst.placement.trim_start = 0.0;
-            }
-        };
-        for track in &mut self.tracks {
-            track.automation_instances.iter_mut().for_each(pin);
-        }
-        for clip in &mut self.midi_library {
-            for lane in &mut clip.automation_lanes {
-                lane.instances.iter_mut().for_each(pin);
             }
         }
     }
@@ -243,17 +235,9 @@ impl SlimphonicApp {
             return;
         };
         let minimum = lfo.minimal_length_beats(bar_beats);
-        let grow = |inst: &mut AutomationClipInstance| {
+        for inst in self.all_automation_instances_mut() {
             if inst.clip_id == clip_id && inst.placement.effective_length(natural) < minimum {
                 inst.placement.length = PlacementLength::Pinned(minimum);
-            }
-        };
-        for track in &mut self.tracks {
-            track.automation_instances.iter_mut().for_each(grow);
-        }
-        for clip in &mut self.midi_library {
-            for lane in &mut clip.automation_lanes {
-                lane.instances.iter_mut().for_each(grow);
             }
         }
     }

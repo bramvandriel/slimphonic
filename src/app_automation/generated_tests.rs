@@ -257,7 +257,15 @@ fn growing_lifts_a_short_pinned_instance_and_leaves_the_rest() {
         .find(|c| c.id == id)
         .unwrap()
         .set_generator(faded(), 4.0);
+    // One on the tempo row, which a generated clip may sit on too.
+    let mut on_row = app.tracks[track].automation_instances[0].clone();
+    on_row.id = crate::app_state::new_id();
+    app.tempo_row.instances.push(on_row);
     app.grow_instances_to_minimum(id);
+    assert_eq!(
+        app.tempo_row.instances[0].placement.length,
+        PlacementLength::Pinned(16.0)
+    );
     let lengths: Vec<_> = app.tracks[track]
         .automation_instances
         .iter()

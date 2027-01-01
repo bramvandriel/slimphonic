@@ -17,6 +17,21 @@ pub(crate) enum LaneOwner {
     TempoRow,
 }
 
+impl SlimphonicApp {
+    /// `all_automation_instances`, to change them.
+    pub(crate) fn all_automation_instances_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut AutomationClipInstance> {
+        let on_tracks = (self.tracks.iter_mut()).flat_map(|t| t.automation_instances.iter_mut());
+        let in_clips = (self.midi_library.iter_mut())
+            .flat_map(|c| c.automation_lanes.iter_mut())
+            .flat_map(|lane| lane.instances.iter_mut());
+        on_tracks
+            .chain(in_clips)
+            .chain(self.tempo_row.instances.iter_mut())
+    }
+}
+
 impl LaneOwner {
     pub(crate) fn track_idx(&self) -> Option<usize> {
         match self {
