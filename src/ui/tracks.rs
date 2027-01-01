@@ -439,6 +439,18 @@ impl SlimphonicApp {
                 let held = |p| self.save.locks.refuses(p);
                 (plan.members).retain(|m| !self.owner_piece(&m.0).is_some_and(held));
             }
+            // Instance ids are unique, so a row hides these without asking whose they are.
+            let mut hidden_clips = std::collections::HashSet::new();
+            if let Some(DragPayload::Instance {
+                kind, instance_id, ..
+            }) = &self.dragging
+            {
+                hidden_clips.insert((*kind, *instance_id));
+            }
+            if let Some(plan) = &set_drag_plan {
+                let members = plan.members.iter();
+                hidden_clips.extend(members.map(|(_, sel, _)| (sel.kind, sel.instance_id)));
+            }
             // The dragged placement, drawn at its landing spot (a set's members draw their
             // own); its length also snaps the move.
             let dragging_copy = match &self.dragging {
@@ -584,6 +596,7 @@ impl SlimphonicApp {
                     .audio
                     .as_ref()
                     .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
+                hidden_clips: &hidden_clips,
                 declick_clip_edges: self.declick_clip_edges,
                 clip_audio: &self.clip_audio,
                 automation_target_params: &automation_target_params,

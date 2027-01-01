@@ -11,10 +11,10 @@ use super::header::RowId;
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
-use crate::lane_owner::LaneOwner;
 use crate::track_selection::{ClickMods, RowVisual};
 use crate::ui::icons;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// A selecting click on row `i`, classified by the control scheme (the
 /// selection modifier toggles, Shift adds the range).
@@ -146,6 +146,8 @@ pub(super) struct RowCtx<'a> {
     /// A drag of one placement of a selected set: the set, and the beats
     /// the pane worked out this frame that every member moves by.
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
+    /// The placements being dragged (the one, or a set's members).
+    pub hidden_clips: &'a HashSet<(ClipKind, u64)>,
     pub automation_target_params: &'a [parameters::Parameter],
     /// Why each automation target not in effect is not (lane track, place in the lane, reason).
     pub target_whys: &'a [(u64, usize, String)],
@@ -347,7 +349,7 @@ pub(super) fn draw_collapsed_lane(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let has_lane = !track.kind.is_bus_like() || row.midi_lanes.contains(&track.id);
     if has_lane {
-        draw_lane_contents(ui, 0, track, lane_rect, None, row);
+        draw_lane_contents(ui, track, lane_rect, None, row);
     }
     lane_rect
 }
@@ -609,7 +611,7 @@ pub(super) fn draw_track_lane(
         {
             row.actions.frozen_refused = Some(i);
         }
-        draw_lane_contents(ui, i, track, lane_rect, None, row);
+        draw_lane_contents(ui, track, lane_rect, None, row);
         super::lane_gestures::lane_listen(ui, i, track, lane_rect, &lane_response, row);
         return lane_rect;
     }
@@ -636,7 +638,7 @@ pub(super) fn draw_track_lane(
         lane_drag_continue(ui, i, track, lane_rect, &lane_response, row);
     }
     let active = super::lane_gestures::dragged_handle(ui, &lane_response);
-    draw_lane_contents(ui, i, track, lane_rect, active, row);
+    draw_lane_contents(ui, track, lane_rect, active, row);
     if edits {
         paint_lit_edge(ui, track, lane_rect, &lane_response, hovered_edge, row);
         super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
@@ -715,100 +717,36 @@ fn draw_lane_tags(painter: &egui::Painter, track_id: u64, lane_rect: egui::Rect,
     }
 }
 
+/// `all` without the clips being dragged; borrowed while nothing is.
+fn not_dragged<'a, T: PlacedClip + Clone>(
+    all: &'a [T],
+    kind: ClipKind,
+    hidden: &HashSet<(ClipKind, u64)>,
+) -> Cow<'a, [T]> {
+    if hidden.is_empty() {
+        return Cow::Borrowed(all);
+    }
+    let shown = all.iter().filter(|c| !hidden.contains(&(kind, c.id())));
+    Cow::Owned(shown.cloned().collect())
+}
+
 /// The lane's painted content: its clips (a dragged one hidden in its old
 /// spot), a live take in progress, and the drop highlight/landing preview.
 fn draw_lane_contents(
     ui: &mut egui::Ui,
-    i: usize,
     track: &Track,
     lane_rect: egui::Rect,
     active: Option<InstanceHit>,
     row: &mut RowCtx<'_>,
 ) {
-    // Hide a dragged instance in its old spot; the landing
-    // preview under the cursor is the one shadow.
-    let dragging_this_instance = match row.dragging.as_ref() {
-        Some(DragPayload::Instance {
-            kind: ClipKind::Midi,
-            source,
-            instance_id,
-            ..
-        }) if *source == LaneOwner::Track(i) => Some(*instance_id),
-        _ => None,
-    };
-    // A dragged set hides every member here; the shadows are drawn below.
-    let set_members: Vec<(ClipKind, u64)> = match row.set_drag {
-        Some((plan, _)) => plan
-            .members
-            .iter()
-            .filter(|(_, sel, _)| sel.track_id() == Some(track.id))
-            .map(|(_, sel, _)| (sel.kind, sel.instance_id))
-            .collect(),
-        None => Vec::new(),
-    };
-    let hidden = |kind: ClipKind, id: u64| set_members.contains(&(kind, id));
-    let lane_instances: std::borrow::Cow<[MidiClipInstance]> = match dragging_this_instance {
-        Some(hide_id) => std::borrow::Cow::Owned(
-            track
-                .midi_instances
-                .iter()
-                .filter(|inst| inst.id != hide_id && !hidden(ClipKind::Midi, inst.id))
-                .cloned()
-                .collect(),
-        ),
-        None if !set_members.is_empty() => std::borrow::Cow::Owned(
-            track
-                .midi_instances
-                .iter()
-                .filter(|inst| !hidden(ClipKind::Midi, inst.id))
-                .cloned()
-                .collect(),
-        ),
-        None => std::borrow::Cow::Borrowed(&track.midi_instances),
-    };
-    let dragging_this_sample = match row.dragging.as_ref() {
-        Some(DragPayload::Instance {
-            kind: ClipKind::Sample,
-            source,
-            instance_id,
-            ..
-        }) if *source == LaneOwner::Track(i) => Some(*instance_id),
-        _ => None,
-    };
-    // This lane part's own clips (a dragged one hidden in its old spot).
+    // A dragged clip is hidden in its old spot; its shadow is drawn where it will land.
+    let hidden = row.hidden_clips;
+    let lane_instances = not_dragged(&track.midi_instances, ClipKind::Midi, hidden);
     let mut lane_sample_instances = lane_sample_clips(track, row);
-    lane_sample_instances
-        .retain(|inst| Some(inst.id) != dragging_this_sample && !hidden(ClipKind::Sample, inst.id));
+    lane_sample_instances.retain(|inst| !hidden.contains(&(ClipKind::Sample, inst.id)));
     let on_row = row.lane_clips.on_row();
-    let dragging_this_automation = match row.dragging.as_ref() {
-        Some(DragPayload::Instance {
-            kind: ClipKind::Automation,
-            source,
-            instance_id,
-            ..
-        }) if *source == LaneOwner::Track(i) => Some(*instance_id),
-        _ => None,
-    };
-    let lane_automation_instances: std::borrow::Cow<[AutomationClipInstance]> =
-        match dragging_this_automation {
-            Some(hide_id) => std::borrow::Cow::Owned(
-                track
-                    .automation_instances
-                    .iter()
-                    .filter(|inst| inst.id != hide_id && !hidden(ClipKind::Automation, inst.id))
-                    .cloned()
-                    .collect(),
-            ),
-            None if !set_members.is_empty() => std::borrow::Cow::Owned(
-                track
-                    .automation_instances
-                    .iter()
-                    .filter(|inst| !hidden(ClipKind::Automation, inst.id))
-                    .cloned()
-                    .collect(),
-            ),
-            None => std::borrow::Cow::Borrowed(&track.automation_instances),
-        };
+    let lane_automation_instances =
+        not_dragged(&track.automation_instances, ClipKind::Automation, hidden);
     let selected_here = row.selected_on(track.id);
     // A row resolves the whole track (a row's subset would lose the handover fades).
     let resolved_clips = if on_row {
@@ -966,9 +904,12 @@ fn draw_lane_contents(
         draw_groovebox_ghost(ui, row.view, lane_rect, anchor, len, track_color(track));
     }
     // The shadows and the take are the lane's, not a row's.
-    if let Some((_, delta)) = row.set_drag.filter(|_| !on_row) {
-        for (kind, id) in &set_members {
-            if let Some(copy) = track.clip_instance_copy(*kind, *id) {
+    if let Some((plan, delta)) = row.set_drag.filter(|_| !on_row) {
+        let here = |(_, sel, _): &&(_, crate::app_clips::SelectedClipInstance, _)| {
+            sel.track_id() == Some(track.id)
+        };
+        for (_, sel, _) in plan.members.iter().filter(here) {
+            if let Some(copy) = track.clip_instance_copy(sel.kind, sel.instance_id) {
                 draw_landed_copy(ui, row, track, lane_rect, &copy, copy.start_beat() + delta);
             }
         }
