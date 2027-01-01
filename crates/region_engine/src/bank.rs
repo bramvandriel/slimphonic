@@ -204,9 +204,4 @@ impl Bank {
     pub fn regions(&self) -> &[Region] {
         &self.regions
     }
-
-    /// The `sw_last` keys: they choose and are silent.
-    pub fn is_switch_key(&self, key: u8) -> bool {
-        self.switch_keys.get(key as usize) == Some(&true)
-    }
 }

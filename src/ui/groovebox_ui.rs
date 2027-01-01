@@ -831,7 +831,6 @@ fn draw_row(
             GEOMETRY.note(ui.ctx(), "ctl3", _r.rect);
         });
         cell(ui, row_rect, controls[MODE_AT].0, cols.mode, |ui| {
-            // A build of the kit from before pads had a Mode has none to show.
             if handle.controls.len() >= PARAM_COUNT {
                 mode_dropdown(ui, handle, track, i, cols.mode, row.salt);
             }

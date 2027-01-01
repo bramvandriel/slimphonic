@@ -368,29 +368,8 @@ impl SincTable {
         (a, b, t)
     }
 
-    /// The band-limited sample at `pos`; the table's counterpart of [`sinc_interpolate`].
-    #[inline]
-    pub fn interpolate<S: PlaybackSource + ?Sized>(
-        &self,
-        source: &S,
-        pos: f64,
-        release_anchor: Option<i64>,
-    ) -> f32 {
-        let (first, a, b, t) = self.locate(pos);
-        let mut acc = 0.0f32;
-        if let Some((samples, stride)) = source.contiguous(first, a.len(), release_anchor) {
-            for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
-                acc += samples[k * stride] * (wa + (wb - wa) * t);
-            }
-            return acc;
-        }
-        for (k, (&wa, &wb)) in a.iter().zip(b).enumerate() {
-            acc += source.read(first + k as i64, release_anchor) * (wa + (wb - wa) * t);
-        }
-        acc
-    }
-
-    /// [`Self::interpolate`] for a stereo pair at the same position, one row lookup for both.
+    /// The band-limited stereo pair at `pos`, one row lookup for both; the table's counterpart
+    /// of [`sinc_interpolate_stereo`].
     #[inline]
     pub fn interpolate_stereo<L: PlaybackSource + ?Sized, R: PlaybackSource + ?Sized>(
         &self,
@@ -959,35 +938,21 @@ impl Voice {
         table: Option<&SincTable>,
         cutoff_scale: f32,
     ) -> (f32, f32) {
-        if let (InterpolationQuality::Sinc, Some(table)) = (quality, table) {
-            table.interpolate_stereo(left, right, self.playhead, self.release_started_at)
-        } else if quality == InterpolationQuality::Sinc {
-            // One kernel for both channels.
-            sinc_interpolate_stereo(
-                left,
-                right,
-                self.playhead,
-                cutoff_scale,
-                8,
-                self.release_started_at,
-            )
-        } else {
-            (
-                Self::read_at(
-                    left,
-                    self.playhead,
-                    quality,
-                    cutoff_scale,
-                    self.release_started_at,
-                ),
-                Self::read_at(
-                    right,
-                    self.playhead,
-                    quality,
-                    cutoff_scale,
-                    self.release_started_at,
-                ),
-            )
+        let (pos, anchor) = (self.playhead, self.release_started_at);
+        match quality {
+            InterpolationQuality::None => (
+                nearest_interpolate(left, pos, anchor),
+                nearest_interpolate(right, pos, anchor),
+            ),
+            InterpolationQuality::Cubic => (
+                cubic_interpolate(left, pos, anchor),
+                cubic_interpolate(right, pos, anchor),
+            ),
+            InterpolationQuality::Sinc => match table {
+                Some(table) => table.interpolate_stereo(left, right, pos, anchor),
+                // One kernel for both channels.
+                None => sinc_interpolate_stereo(left, right, pos, cutoff_scale, 8, anchor),
+            },
         }
     }
 
@@ -996,23 +961,6 @@ impl Voice {
             1.0 / self.ratio()
         } else {
             1.0
-        }
-    }
-
-    #[inline]
-    fn read_at<S: PlaybackSource + ?Sized>(
-        source: &S,
-        pos: f64,
-        quality: InterpolationQuality,
-        cutoff_scale: f32,
-        release_anchor: Option<i64>,
-    ) -> f32 {
-        match quality {
-            InterpolationQuality::None => nearest_interpolate(source, pos, release_anchor),
-            InterpolationQuality::Cubic => cubic_interpolate(source, pos, release_anchor),
-            InterpolationQuality::Sinc => {
-                sinc_interpolate(source, pos, cutoff_scale, 8, release_anchor)
-            }
         }
     }
 }
@@ -2363,9 +2311,8 @@ mod tests {
             let (cutoff, table) = &tables[(rand() * 4.999) as usize];
             let reference_l = sinc_interpolate_reference(&left[..], pos, *cutoff, 8, None);
             let reference_r = sinc_interpolate_reference(&right[..], pos, *cutoff, 8, None);
-            let mono = table.interpolate(&left[..], pos, None);
             let (l, r) = table.interpolate_stereo(&left[..], &right[..], pos, None);
-            for diff in [mono - reference_l, l - reference_l, r - reference_r] {
+            for diff in [l - reference_l, r - reference_r] {
                 max_diff = max_diff.max(diff.abs());
             }
         }
@@ -2450,9 +2397,6 @@ mod tests {
             // Spans both edges so the fast and the fallback path both run.
             let pos = -12.0 + rand() as f64 * 624.0;
             let table = bank.pick(0.3 + rand() * 0.7);
-            let fast = table.interpolate(&left[..], pos, None);
-            let slow = table.interpolate(&ReadOnly(&left), pos, None);
-            assert_eq!(fast.to_bits(), slow.to_bits(), "mono at {pos}");
             let fast = table.interpolate_stereo(&left[..], &right[..], pos, None);
             let slow = table.interpolate_stereo(&ReadOnly(&left), &ReadOnly(&right), pos, None);
             assert_eq!(fast.0.to_bits(), slow.0.to_bits(), "left at {pos}");

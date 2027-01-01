@@ -137,9 +137,9 @@ impl SampleAsset {
     }
 
     /// Frames (`data.len() / channels`); `0` if `channels == 0`. Thin
-    /// wrapper over the free `safe_frame_count` below, which every
-    /// free editing function in this file (`apply_gain_range` and
-    /// friends) also routes through, rather than each repeating its own
+    /// wrapper over the free `safe_frame_count` below, which the
+    /// free range functions in this file (`apply_fade_range` and
+    /// `reverse_range`) also route through, rather than each repeating its own
     /// copy of the same guarded division.
     pub fn frame_count(&self) -> usize {
         safe_frame_count(self.data.len(), self.channels)
@@ -180,11 +180,6 @@ impl SampleAsset {
         let from = first as usize * stride + channel;
         let to = from + (len - 1) * stride + 1;
         Some((&self.data[from..to], stride))
-    }
-
-    /// Resets every edit to its default ("reset to original").
-    pub fn reset_edits(&mut self) {
-        self.set_edits(SampleEdits::default());
     }
 
     pub fn edits(&self) -> SampleEdits {
@@ -750,20 +745,6 @@ fn clamp_range(start: usize, end: usize, frame_count: usize) -> Option<(usize, u
     }
 }
 
-/// Multiplies every sample in `[start, end)` (frame indices, every
-/// channel) by `gain_db`, in place.
-pub fn apply_gain_range(data: &mut [f32], channels: u16, start: usize, end: usize, gain_db: f32) {
-    let frame_count = safe_frame_count(data.len(), channels);
-    let channels = channels.max(1) as usize;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else {
-        return;
-    };
-    let gain = decibel::db_to_gain(gain_db);
-    for frame in &mut data[start * channels..end * channels] {
-        *frame *= gain;
-    }
-}
-
 /// Which end of the range fades from/to silence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FadeDirection {
@@ -803,18 +784,6 @@ pub fn apply_fade_range(
     }
 }
 
-/// Silences `[start, end)` in place — every sample becomes `0.0`.
-pub fn silence_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
-    let frame_count = safe_frame_count(data.len(), channels);
-    let channels = channels.max(1) as usize;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else {
-        return;
-    };
-    for s in &mut data[start * channels..end * channels] {
-        *s = 0.0;
-    }
-}
-
 /// Reverses the frame order within `[start, end)` in place; channel
 /// order is untouched.
 pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) {
@@ -831,38 +800,6 @@ pub fn reverse_range(data: &mut [f32], channels: u16, start: usize, end: usize) 
             region.swap(lo + c, hi + c);
         }
     }
-}
-
-/// Removes `[start, end)` entirely, splicing the remainder together —
-/// shortens `data` by `(end - start) * channels` samples.
-pub fn delete_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
-    let frame_count = safe_frame_count(data.len(), channels);
-    let channels = channels.max(1) as usize;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else {
-        return;
-    };
-    data.drain(start * channels..end * channels);
-}
-
-/// Keeps only `[start, end)`, discarding everything before and after —
-/// the wave editor's "Trim to Selection".
-pub fn trim_to_range(data: &mut Vec<f32>, channels: u16, start: usize, end: usize) {
-    let frame_count = safe_frame_count(data.len(), channels);
-    let channels = channels.max(1) as usize;
-    let Some((start, end)) = clamp_range(start, end, frame_count) else {
-        data.clear();
-        return;
-    };
-    *data = data[start * channels..end * channels].to_vec();
-}
-
-/// Inserts `frames` frames of silence at `at` (clamped).
-pub fn insert_silence(data: &mut Vec<f32>, channels: u16, at: usize, frames: usize) {
-    let frame_count = safe_frame_count(data.len(), channels);
-    let channels = channels.max(1) as usize;
-    let at = at.min(frame_count);
-    let silence = vec![0.0f32; frames * channels];
-    data.splice(at * channels..at * channels, silence);
 }
 
 #[cfg(test)]
@@ -946,9 +883,6 @@ mod tests {
                     let slow = table.interpolate_stereo(&slow_l, &slow_r, pos, anchor);
                     assert!((fast.0 - slow.0).abs() <= 1e-6, "{mode:?} left at {pos}");
                     assert!((fast.1 - slow.1).abs() <= 1e-6, "{mode:?} right at {pos}");
-                    let fast = table.interpolate(&l, pos, anchor);
-                    let slow = table.interpolate(&slow_l, pos, anchor);
-                    assert!((fast - slow).abs() <= 1e-6, "{mode:?} mono at {pos}");
                 }
             }
         }
@@ -1015,49 +949,10 @@ mod tests {
     // --- Region-level destructive edits ------------------------------
 
     #[test]
-    fn trim_to_range_keeps_only_the_given_frames() {
-        let mut data = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        trim_to_range(&mut data, 1, 1, 3);
-        assert_eq!(data, vec![1.0, 2.0]);
-    }
-
-    #[test]
-    fn delete_range_splices_out_the_given_frames() {
-        let mut data = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        delete_range(&mut data, 1, 1, 3);
-        assert_eq!(data, vec![0.0, 3.0, 4.0]);
-    }
-
-    #[test]
-    fn silence_range_zeroes_only_the_given_frames() {
-        let mut data = vec![1.0, 1.0, 1.0, 1.0];
-        silence_range(&mut data, 1, 1, 3);
-        assert_eq!(data, vec![1.0, 0.0, 0.0, 1.0]);
-    }
-
-    #[test]
     fn reverse_range_reverses_only_the_given_stereo_frames() {
         let mut data = vec![0.0, 0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0];
         reverse_range(&mut data, 2, 1, 3);
         assert_eq!(data, vec![0.0, 0.0, 2.0, -2.0, 1.0, -1.0, 3.0, -3.0]);
-    }
-
-    #[test]
-    fn apply_gain_range_scales_only_the_given_frames() {
-        let mut data = vec![1.0, 1.0, 1.0, 1.0];
-        apply_gain_range(&mut data, 1, 1, 3, -6.0206);
-        assert!((data[0] - 1.0).abs() < 1e-6);
-        assert!(
-            (data[1] - 0.5).abs() < 1e-3,
-            "expected ~0.5, got {}",
-            data[1]
-        );
-        assert!(
-            (data[2] - 0.5).abs() < 1e-3,
-            "expected ~0.5, got {}",
-            data[2]
-        );
-        assert!((data[3] - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1072,19 +967,12 @@ mod tests {
     }
 
     #[test]
-    fn insert_silence_lengthens_the_buffer_at_the_given_point() {
-        let mut data = vec![1.0, 2.0];
-        insert_silence(&mut data, 1, 1, 2);
-        assert_eq!(data, vec![1.0, 0.0, 0.0, 2.0]);
-    }
-
-    #[test]
     fn region_edits_clamp_out_of_range_input_instead_of_panicking() {
         let mut data = vec![1.0, 2.0, 3.0];
-        delete_range(&mut data, 1, 5, 10); // fully out of range -> no-op
+        reverse_range(&mut data, 1, 5, 10); // fully out of range -> no-op
         assert_eq!(data, vec![1.0, 2.0, 3.0]);
-        silence_range(&mut data, 1, 2, 100); // clamps the end
-        assert_eq!(data, vec![1.0, 2.0, 0.0]);
+        reverse_range(&mut data, 1, 1, 100); // clamps the end
+        assert_eq!(data, vec![1.0, 3.0, 2.0]);
     }
 
     // --- SampleEdits: reverse / swap stereo -------------------------------
@@ -1201,20 +1089,6 @@ mod tests {
             ..normalized(NormalizeMode::Peak)
         });
         assert!((asset.normalize_gain.unwrap() - 0.98855).abs() < 1e-3);
-    }
-
-    #[test]
-    fn reset_edits_restores_original_reads() {
-        let mut asset = mono_asset(&[1.0, 2.0, 4.0], 1000);
-        asset.set_edits(SampleEdits {
-            reverse: true,
-            remove_dc_offset: true,
-            ..Default::default()
-        });
-        assert_ne!(asset.read_edited(0, 0), 1.0);
-        asset.reset_edits();
-        assert_eq!(asset.read_edited(0, 0), 1.0);
-        assert_eq!(asset.read_edited(0, 2), 4.0);
     }
 
     // --- zero-crossing snap --------------------------------------------------

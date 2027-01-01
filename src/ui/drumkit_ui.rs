@@ -151,7 +151,7 @@ pub(crate) fn pad_control(
     handle.controls.get(pad * SLOTS_PER_PAD + slot)
 }
 
-/// Pad `pad`'s Mode parameter; `None` for a pad past the first 16 or a kit from before pads had a Mode.
+/// Pad `pad`'s Mode parameter; `None` for a pad past the first 16 or a plugin without it.
 pub(crate) fn pad_mode_control(
     handle: &InstrumentHandle,
     pad: usize,
@@ -1281,7 +1281,6 @@ fn pad_settings_contents(
     });
     ui.separator();
 
-    // A build of the kit from before pads had a Mode has none to show.
     if let (true, Some(mode)) = (
         handle.controls.len() >= PARAM_COUNT,
         pad_mode_control(handle, pad),

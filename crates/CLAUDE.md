@@ -280,8 +280,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `dither` — TPDF dither (`TpdfDither`: the export and the piano set) and the noise-shaped quantiser.
 - `envelope` — the one AHDSR amplitude envelope (`Envelope`,
   `AdsrParams`, the tension curve `envelope_curve`) every bundled
-  instrument plays: the Triadic Synth directly, the Sampler and Drum Kit
-  through `resampling`'s voices (which re-export it); the Sampler's
+  instrument plays: the Triadic Synth directly, the Sampler through
+  `resampling`'s voices (which re-export it); the Sampler's
   drawn curve (`ui/widgets/waveform.rs`'s `envelope_curve_points`) mirrors it. A
   note-off before Sustain releases to the lower of the release curve
   and the curve the held note would have followed, so a tap never rings
