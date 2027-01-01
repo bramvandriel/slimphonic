@@ -140,16 +140,7 @@ struct Shared {
     latency: LatencyCell,
     /// Offline (Export) renders oversample 4x instead of 2x.
     render: RenderMode,
-    character: AtomicF32,
-    drive_db: AtomicF32,
-    tone: AtomicF32,
-    mix_pct: AtomicF32,
-    output_db: AtomicF32,
-    auto_gain: AtomicF32,
-    punish: AtomicF32,
-    custom_point_count: AtomicF32,
-    /// Per point slot: In, Out, Tension.
-    custom_slots: [[AtomicF32; 3]; CUSTOM_CURVE_MAX_POINTS],
+    params: [AtomicF32; TOTAL_PARAM_COUNT as usize],
     /// Bumped (after the store) by every Custom curve param change, so the
     /// audio thread re-samples the curve only when it actually changed.
     custom_curve_generation: AtomicU32,
@@ -162,19 +153,20 @@ impl Shared {
         self.custom_curve_generation.fetch_add(1, Ordering::Release);
     }
 
-    fn custom_slot(&self, slot: usize, field: SlotField) -> &AtomicF32 {
-        &self.custom_slots[slot][field as usize]
+    /// A parameter's value, always inside its range (`set_value`).
+    fn get(&self, id: u32) -> f32 {
+        self.params[id as usize].get()
     }
 
     /// The Custom curve as the params hold it, sanitized into `out`
     /// (`waveshaping::sanitize_custom_curve`); returns the point count.
     /// Allocation-free, for the audio thread.
     fn custom_points(&self, out: &mut [curve::CurvePoint; CUSTOM_CURVE_MAX_POINTS]) -> usize {
-        let count = (self.custom_point_count.get().round() as usize)
-            .clamp(CUSTOM_CURVE_MIN_POINTS, CUSTOM_CURVE_MAX_POINTS);
-        let raw: [(f32, f32, f32); CUSTOM_CURVE_MAX_POINTS] = std::array::from_fn(|i| {
-            let [input, output, tension] = &self.custom_slots[i];
-            (input.get(), output.get(), tension.get())
+        let count = self.get(PARAM_CUSTOM_POINTS).round() as usize;
+        let raw: [(f32, f32, f32); CUSTOM_CURVE_MAX_POINTS] = std::array::from_fn(|slot| {
+            // Per slot: In, Out, Tension (`SlotField`).
+            let at = PARAM_CUSTOM_SLOT_BASE + 3 * slot as u32;
+            (self.get(at), self.get(at + 1), self.get(at + 2))
         });
         waveshaping::sanitize_custom_curve(&raw[..count], out)
     }
@@ -215,43 +207,21 @@ impl PluginParams for Shared {
         ))
     }
 
+    /// Every value is clamped into its range: a loaded state may hold anything.
     fn set_value(&self, id: u32, value: f64) {
-        match id {
-            PARAM_CHARACTER => self.character.set(value as f32),
-            PARAM_DRIVE_DB => self.drive_db.set(value as f32),
-            PARAM_TONE => self.tone.set(value as f32),
-            PARAM_MIX => self.mix_pct.set(value as f32),
-            PARAM_OUTPUT_DB => self.output_db.set(value as f32),
-            PARAM_AUTO_GAIN => self.auto_gain.set(value as f32),
-            PARAM_PUNISH => self.punish.set(value as f32),
-            PARAM_CUSTOM_POINTS => {
-                self.custom_point_count.set(value as f32);
+        let (Some(p), Some(spec)) = (self.params.get(id as usize), param_spec(id)) else {
+            return;
+        };
+        if value.is_finite() {
+            p.set(value.clamp(spec.min, spec.max) as f32);
+            if id >= PARAM_CUSTOM_POINTS {
                 self.bump_custom_curve_generation();
-            }
-            _ => {
-                if let Some((slot, field)) = custom_slot_param(id) {
-                    self.custom_slot(slot, field).set(value as f32);
-                    self.bump_custom_curve_generation();
-                }
             }
         }
     }
 
     fn value(&self, id: u32) -> Option<f64> {
-        Some(match id {
-            PARAM_CHARACTER => self.character.get() as f64,
-            PARAM_DRIVE_DB => self.drive_db.get() as f64,
-            PARAM_TONE => self.tone.get() as f64,
-            PARAM_MIX => self.mix_pct.get() as f64,
-            PARAM_OUTPUT_DB => self.output_db.get() as f64,
-            PARAM_AUTO_GAIN => self.auto_gain.get() as f64,
-            PARAM_PUNISH => self.punish.get() as f64,
-            PARAM_CUSTOM_POINTS => self.custom_point_count.get() as f64,
-            _ => {
-                let (slot, field) = custom_slot_param(id)?;
-                self.custom_slot(slot, field).get() as f64
-            }
-        })
+        self.params.get(id as usize).map(|p| p.get() as f64)
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
@@ -312,7 +282,7 @@ impl AudioState {
     fn catch_up(&mut self, shared: &Shared) {
         self.dry_rms.reset();
         self.wet_rms.reset();
-        let rest = if shared.auto_gain.get() >= 0.5 {
+        let rest = if shared.get(PARAM_AUTO_GAIN) >= 0.5 {
             dsp::AUTO_GAIN_MIN
         } else {
             1.0
@@ -320,35 +290,39 @@ impl AudioState {
         self.auto_gain_smoother.snap(rest);
     }
 
-    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        let kind = CurveKind::resolve(Character::from_param(shared.character.get()));
-        self.left = SaturationChannel::new(sr, kind);
-        self.right = SaturationChannel::new(sr, kind);
-        self.current_curve_kind = kind;
-        self.built_custom_generation = None;
-        self.drive_smoother = OnePoleSmoother::new(shared.drive_db.get(), DRIVE_SMOOTH_MS, sr);
-        self.output_smoother = OnePoleSmoother::new(shared.output_db.get(), OUTPUT_SMOOTH_MS, sr);
-        self.mix_smoother = OnePoleSmoother::new(
-            (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
-            MIX_SMOOTH_MS,
-            sr,
-        );
-        self.auto_gain_smoother = OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sr);
-        self.dry_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
-        self.wet_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
-        self.sleep_gap.forget();
+    /// Everything sized and snapped to the atomics: allocates, never on the callback.
+    fn new(shared: &Shared, sample_rate: f64) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        let sr = sample_rate as f32;
+        let kind = CurveKind::resolve(Character::from_param(shared.get(PARAM_CHARACTER)));
         // Fixed until the next activation; a render-mode change asks the host for one.
-        self.oversampling = Oversampling::for_render(shared.render.is_offline());
-        let latency = self.oversampling.latency_samples();
-        self.left.dry_delay = dsp::AlignDelay::new(latency);
-        self.right.dry_delay = dsp::AlignDelay::new(latency);
-        self.left.driven_delay = dsp::AlignDelay::new(latency);
-        self.right.driven_delay = dsp::AlignDelay::new(latency);
-        self.left.crush_delay = dsp::AlignDelay::new(latency);
-        self.right.crush_delay = dsp::AlignDelay::new(latency);
-        shared.latency.set(latency);
+        let oversampling = Oversampling::for_render(shared.render.is_offline());
+        let channel = || SaturationChannel::new(sr, kind, oversampling.latency_samples());
+        let glide = |value, ms| OnePoleSmoother::new(value, ms, sr);
+        Self {
+            sample_rate,
+            oversampling,
+            left: channel(),
+            right: channel(),
+            current_curve_kind: kind,
+            built_custom_generation: None,
+            #[cfg(test)]
+            custom_rebuilds: 0,
+            drive_smoother: glide(shared.get(PARAM_DRIVE_DB), DRIVE_SMOOTH_MS),
+            output_smoother: glide(shared.get(PARAM_OUTPUT_DB), OUTPUT_SMOOTH_MS),
+            mix_smoother: glide(shared.get(PARAM_MIX) / 100.0, MIX_SMOOTH_MS),
+            auto_gain_smoother: glide(1.0, AUTO_GAIN_SMOOTH_MS),
+            dry_rms: RmsFollower::new(sr, RMS_TIME_CONSTANT_MS),
+            wet_rms: RmsFollower::new(sr, RMS_TIME_CONSTANT_MS),
+            sleep_gap: SleepGap::default(),
+            events: ParamEvents::new(),
+        }
+    }
+
+    /// `new` at the host's rate, publishing the latency it was built with.
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        *self = Self::new(shared, sample_rate);
+        shared.latency.set(self.oversampling.latency_samples());
     }
 
     fn deactivate(&mut self) {
@@ -376,7 +350,7 @@ impl AudioState {
         out_r: &mut [f32],
     ) {
         let sr = self.sample_rate as f32;
-        let character = Character::from_param(shared.character.get());
+        let character = Character::from_param(shared.get(PARAM_CHARACTER));
         let desired_kind = CurveKind::resolve(character);
         if desired_kind != self.current_curve_kind {
             self.left.curve.switch_to(desired_kind);
@@ -405,33 +379,24 @@ impl AudioState {
             }
         }
 
-        let punish = shared.punish.get() >= 0.5;
-        let drive_db_target = shared
-            .drive_db
-            .get()
-            .clamp(DRIVE_MIN_DB as f32, DRIVE_MAX_DB as f32)
+        let punish = shared.get(PARAM_PUNISH) >= 0.5;
+        let drive_db_target = shared.get(PARAM_DRIVE_DB)
             + if punish {
                 dsp::PUNISH_EXTRA_DRIVE_DB
             } else {
                 0.0
             };
         self.drive_smoother.set_target(drive_db_target);
-        self.output_smoother.set_target(
-            shared
-                .output_db
-                .get()
-                .clamp(OUTPUT_MIN_DB as f32, OUTPUT_MAX_DB as f32),
-        );
-        self.mix_smoother
-            .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        self.output_smoother.set_target(shared.get(PARAM_OUTPUT_DB));
+        self.mix_smoother.set_target(shared.get(PARAM_MIX) / 100.0);
 
         let oversampling = self.oversampling;
         let needs_dc_block = character.needs_dc_block();
         let slope = self.left.curve.small_signal_slope();
-        let auto_gain_on = shared.auto_gain.get() >= 0.5;
+        let auto_gain_on = shared.get(PARAM_AUTO_GAIN) >= 0.5;
 
         // Tone coefficients once per block, a shape control.
-        let (lo_coeffs, hi_coeffs) = dsp::tone_shelf_coeffs(shared.tone.get(), sr);
+        let (lo_coeffs, hi_coeffs) = dsp::tone_shelf_coeffs(shared.get(PARAM_TONE), sr);
         self.left.tone_lo_shelf.set_coeffs(lo_coeffs);
         self.right.tone_lo_shelf.set_coeffs(lo_coeffs);
         self.left.tone_hi_shelf.set_coeffs(hi_coeffs);
@@ -440,7 +405,7 @@ impl AudioState {
         // Crush's bit depth/downsample factor are driven by Drive, applied in
         // place via `set_params` so there's no click at the block boundary.
         if is_crush {
-            let drive_norm = (shared.drive_db.get() / DRIVE_MAX_DB as f32).clamp(0.0, 1.0);
+            let drive_norm = shared.get(PARAM_DRIVE_DB) / DRIVE_MAX_DB as f32;
             let bit_depth = 16.0 - drive_norm * 13.0;
             let downsample = 1 + (drive_norm * 15.0) as u32;
             self.left.bitcrusher.set_params(bit_depth, downsample);
@@ -524,58 +489,17 @@ impl AudioState {
 type Plugin = Instance<Shared, AudioState>;
 
 fn new_instance(host: *const ClapHost) -> Plugin {
-    // A placeholder rate; real sizing happens in `activate()`.
-    let sample_rate = 48_000.0f32;
-    let default_kind = CurveKind::resolve(Character::from_param(
-        PARAM_SPECS[PARAM_CHARACTER as usize].default as f32,
-    ));
-    let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
-    Instance::new(
-        host,
-        Shared {
-            latency: LatencyCell::new(0),
-            render: RenderMode::default(),
-            character: default(PARAM_CHARACTER),
-            drive_db: default(PARAM_DRIVE_DB),
-            tone: default(PARAM_TONE),
-            mix_pct: default(PARAM_MIX),
-            output_db: default(PARAM_OUTPUT_DB),
-            auto_gain: default(PARAM_AUTO_GAIN),
-            punish: default(PARAM_PUNISH),
-            custom_point_count: default(PARAM_CUSTOM_POINTS),
-            custom_slots: std::array::from_fn(|slot| {
-                let (input, output, tension) = default_custom_curve_slot(slot);
-                [input, output, tension].map(AtomicF32::new)
-            }),
-            custom_curve_generation: AtomicU32::new(0),
-        },
-        AudioState {
-            sample_rate: sample_rate as f64,
-            oversampling: Oversampling::X2,
-            left: SaturationChannel::new(sample_rate, default_kind),
-            right: SaturationChannel::new(sample_rate, default_kind),
-            current_curve_kind: default_kind,
-            built_custom_generation: None,
-            #[cfg(test)]
-            custom_rebuilds: 0,
-            drive_smoother: OnePoleSmoother::new(
-                PARAM_SPECS[PARAM_DRIVE_DB as usize].default as f32,
-                DRIVE_SMOOTH_MS,
-                sample_rate,
-            ),
-            output_smoother: OnePoleSmoother::new(0.0, OUTPUT_SMOOTH_MS, sample_rate),
-            mix_smoother: OnePoleSmoother::new(
-                (PARAM_SPECS[PARAM_MIX as usize].default / 100.0) as f32,
-                MIX_SMOOTH_MS,
-                sample_rate,
-            ),
-            auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
-            dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
-            wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
-            sleep_gap: SleepGap::default(),
-            events: ParamEvents::new(),
-        },
-    )
+    let shared = Shared {
+        latency: LatencyCell::new(0),
+        render: RenderMode::default(),
+        params: std::array::from_fn(|i| {
+            AtomicF32::new(param_spec(i as u32).map_or(0.0, |s| s.default) as f32)
+        }),
+        custom_curve_generation: AtomicU32::new(0),
+    };
+    // A placeholder rate: `activate` sizes for the host's.
+    let audio = AudioState::new(&shared, 48_000.0);
+    Instance::new(host, shared, audio)
 }
 
 /// Test conveniences over the split state: the tests drive the DSP

@@ -302,7 +302,8 @@ pub(crate) struct SaturationChannel {
 }
 
 impl SaturationChannel {
-    pub(crate) fn new(sample_rate: f32, kind: CurveKind) -> Self {
+    /// `latency` is what the delayed paths wait for (`Oversampling::latency_samples`).
+    pub(crate) fn new(sample_rate: f32, kind: CurveKind, latency: u32) -> Self {
         Self {
             curve: ActiveCurve::new(kind),
             bitcrusher: Bitcrusher::new(16.0, 1),
@@ -313,9 +314,9 @@ impl SaturationChannel {
             os4x: Oversampler4x::new(),
             tone_lo_shelf: Biquad::new(BiquadCoeffs::default()),
             tone_hi_shelf: Biquad::new(BiquadCoeffs::default()),
-            dry_delay: AlignDelay::new(0),
-            driven_delay: AlignDelay::new(0),
-            crush_delay: AlignDelay::new(0),
+            dry_delay: AlignDelay::new(latency),
+            driven_delay: AlignDelay::new(latency),
+            crush_delay: AlignDelay::new(latency),
         }
     }
 
