@@ -153,21 +153,7 @@ const GAIN_CELL_FRAMES: usize = 64;
 
 /// What both threads touch: atomics (and other `Sync` state) only.
 struct Shared {
-    predelay_ms: AtomicF32,
-    size: AtomicF32,
-    decay_s: AtomicF32,
-    distance_pct: AtomicF32,
-    diffusion_pct: AtomicF32,
-    width_pct: AtomicF32,
-    mod_rate_hz: AtomicF32,
-    mod_depth_pct: AtomicF32,
-    hf_damping_pct: AtomicF32,
-    lf_damping_pct: AtomicF32,
-    shimmer_pct: AtomicF32,
-    mix_pct: AtomicF32,
-    duck_amount_db: AtomicF32,
-    duck_attack_ms: AtomicF32,
-    duck_release_ms: AtomicF32,
+    params: [AtomicF32; TOTAL_PARAM_COUNT as usize],
     /// `clap.tail`'s answer, worked out at `activate` and by every block.
     tail: TailCell,
 }
@@ -183,6 +169,16 @@ impl PluginTail for Shared {
 /// decays to: the dB a tail has to fall.
 const TAIL_FALL_DB: f64 = 30.0 + 120.0;
 impl Shared {
+    /// A parameter's value, always inside its range (`set_value`).
+    fn get(&self, id: u32) -> f32 {
+        self.params[id as usize].get()
+    }
+
+    /// A percent parameter as 0 to 1.
+    fn unit(&self, id: u32) -> f32 {
+        self.get(id) / 100.0
+    }
+
     /// How long after the input stopped the output can still be heard:
     /// the predelay and the input diffuser at its longest (it has no feedback, so it only
     /// delays, and the early sound is a tap of it, so it ends with it), then `TAIL_FALL_DB`
@@ -192,21 +188,11 @@ impl Shared {
     /// to be quiet, so a tail longer than this is never cut
     /// (`the_reported_tail_covers_the_ring_out` measures it).
     fn tail_seconds(&self) -> f64 {
-        let predelay = self
-            .predelay_ms
-            .get()
-            .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32) as f64
-            / 1000.0;
-        let rt60 = self
-            .decay_s
-            .get()
-            .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32) as f64;
+        let predelay = self.get(PARAM_PREDELAY_MS) as f64 / 1000.0;
+        let rt60 = self.get(PARAM_DECAY_S) as f64;
         let shimmer = self.shimmer_amount() as f64;
-        let duck_release = if self.duck_amount_db.get() > 0.0 {
-            self.duck_release_ms
-                .get()
-                .clamp(DUCK_RELEASE_MIN_MS as f32, DUCK_RELEASE_MAX_MS as f32) as f64
-                / 1000.0
+        let duck_release = if self.get(PARAM_DUCK_AMOUNT_DB) > 0.0 {
+            self.get(PARAM_DUCK_RELEASE_MS) as f64 / 1000.0
         } else {
             0.0
         };
@@ -222,7 +208,7 @@ impl Shared {
 
     /// Mod Depth, 0 to 1, held off 0 while Shimmer sounds.
     fn mod_depth(&self) -> f32 {
-        let depth = (self.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
+        let depth = self.unit(PARAM_MOD_DEPTH);
         if self.shimmer_amount() > 0.0 {
             depth.max(SHIMMER_MIN_MOD_DEPTH)
         } else {
@@ -232,10 +218,8 @@ impl Shared {
 
     /// The feedback amount the Shimmer knob stands for, 0 to what the Decay allows.
     fn shimmer_amount(&self) -> f32 {
-        let decay = self.decay_s.get();
-        let decay = decay.clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
-        let top = (SHIMMER_LOOP / decay - SHIMMER_LOSS).min(SHIMMER_RANGE);
-        (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0) * top
+        let top = (SHIMMER_LOOP / self.get(PARAM_DECAY_S) - SHIMMER_LOSS).min(SHIMMER_RANGE);
+        self.unit(PARAM_SHIMMER) * top
     }
 
     fn update_tail(&self, sample_rate: f64) {
@@ -250,46 +234,19 @@ impl PluginParams for Shared {
         PARAM_SPECS.get(id as usize).cloned()
     }
 
-    fn set_value(&self, param_id: u32, value: f64) {
-        match param_id {
-            PARAM_PREDELAY_MS => self.predelay_ms.set(value as f32),
-            PARAM_SIZE => self.size.set(value as f32),
-            PARAM_DECAY_S => self.decay_s.set(value as f32),
-            PARAM_DISTANCE => self.distance_pct.set(value as f32),
-            PARAM_DIFFUSION => self.diffusion_pct.set(value as f32),
-            PARAM_WIDTH => self.width_pct.set(value as f32),
-            PARAM_MOD_RATE_HZ => self.mod_rate_hz.set(value as f32),
-            PARAM_MOD_DEPTH => self.mod_depth_pct.set(value as f32),
-            PARAM_HF_DAMPING => self.hf_damping_pct.set(value as f32),
-            PARAM_LF_DAMPING => self.lf_damping_pct.set(value as f32),
-            PARAM_SHIMMER => self.shimmer_pct.set(value as f32),
-            PARAM_MIX => self.mix_pct.set(value as f32),
-            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.set(value as f32),
-            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.set(value as f32),
-            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.set(value as f32),
-            _ => {}
-        }
+    fn value(&self, id: u32) -> Option<f64> {
+        self.params.get(id as usize).map(|p| p.get() as f64)
     }
 
-    fn value(&self, param_id: u32) -> Option<f64> {
-        Some(match param_id {
-            PARAM_PREDELAY_MS => self.predelay_ms.get() as f64,
-            PARAM_SIZE => self.size.get() as f64,
-            PARAM_DECAY_S => self.decay_s.get() as f64,
-            PARAM_DISTANCE => self.distance_pct.get() as f64,
-            PARAM_DIFFUSION => self.diffusion_pct.get() as f64,
-            PARAM_WIDTH => self.width_pct.get() as f64,
-            PARAM_MOD_RATE_HZ => self.mod_rate_hz.get() as f64,
-            PARAM_MOD_DEPTH => self.mod_depth_pct.get() as f64,
-            PARAM_HF_DAMPING => self.hf_damping_pct.get() as f64,
-            PARAM_LF_DAMPING => self.lf_damping_pct.get() as f64,
-            PARAM_SHIMMER => self.shimmer_pct.get() as f64,
-            PARAM_MIX => self.mix_pct.get() as f64,
-            PARAM_DUCK_AMOUNT_DB => self.duck_amount_db.get() as f64,
-            PARAM_DUCK_ATTACK_MS => self.duck_attack_ms.get() as f64,
-            PARAM_DUCK_RELEASE_MS => self.duck_release_ms.get() as f64,
-            _ => return None,
-        })
+    /// Every value is clamped into its range: a loaded state may hold anything.
+    fn set_value(&self, id: u32, value: f64) {
+        let (Some(p), Some(spec)) = (self.params.get(id as usize), PARAM_SPECS.get(id as usize))
+        else {
+            return;
+        };
+        if value.is_finite() {
+            p.set(value.clamp(spec.min, spec.max) as f32);
+        }
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
@@ -370,48 +327,52 @@ impl AudioState {
         }
     }
 
-    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
-        self.sample_rate = sample_rate.max(1.0);
-        let sr = self.sample_rate as f32;
-        self.predelay_l = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
-        self.predelay_r = DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
+    /// Everything sized and snapped to the atomics: allocates, never on the callback.
+    fn new(shared: &Shared, sample_rate: f64) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        let sr = sample_rate as f32;
+        let predelay = || DelayLine::new(((PREDELAY_MAX_MS / 1000.0) as f32 * sr) as usize + 8);
         let cut = biquad::Biquad::new(dsp::input_cut_coeffs(sr));
-        (self.input_cut_l, self.input_cut_r) = (cut, cut);
-        self.diffuser_l = Diffuser::new(0, sr);
-        self.diffuser_r = Diffuser::new(1, sr);
-        self.tank = Tank::new(sr);
-        self.pitch_shifter = PitchShifterUp::new(sr);
-        self.shimmer_feedback = 0.0;
-        self.ducker = Ducker::new(sr);
-        self.sleep_gap.forget();
-        self.cell_left = 0;
-        self.predelay_smoother = smoothing::OnePoleSmoother::new(
-            shared
-                .predelay_ms
-                .get()
-                .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
-                * 0.001
-                * sr,
-            PREDELAY_SMOOTH_MS,
-            sr,
-        );
-        self.size_smoother = smoothing::OnePoleSmoother::new(
-            shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32),
-            SIZE_SMOOTH_MS,
-            sr,
-        );
-        self.diffusion_smoother = smoothing::OnePoleSmoother::new(
-            (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0),
-            SIZE_SMOOTH_MS,
-            sr,
-        );
-        self.mix_smoother = smoothing::OnePoleSmoother::new(
-            (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
-            MIX_SMOOTH_MS,
-            sr,
-        );
-        self.mod_depth_smoother =
-            smoothing::OnePoleSmoother::new(shared.mod_depth(), SIZE_SMOOTH_MS, sr);
+        let glide = |value, ms| smoothing::OnePoleSmoother::new(value, ms, sr);
+        Self {
+            sample_rate,
+            predelay_l: predelay(),
+            predelay_r: predelay(),
+            input_cut_l: cut,
+            input_cut_r: cut,
+            diffuser_l: Diffuser::new(0, sr),
+            diffuser_r: Diffuser::new(1, sr),
+            tank: Tank::new(sr),
+            pitch_shifter: PitchShifterUp::new(sr),
+            shimmer_feedback: 0.0,
+            ducker: Ducker::new(sr),
+            sleep_gap: SleepGap::default(),
+            snap_glides: false,
+            cell_gains: [0.0; NUM_CHANNELS],
+            cell_steps: [0.0; NUM_CHANNELS],
+            cell_left: 0,
+            events: ParamEvents::new(),
+            #[cfg(test)]
+            early_muted: false,
+            #[cfg(test)]
+            tail_muted: false,
+            predelay_smoother: glide(
+                shared.get(PARAM_PREDELAY_MS) * 0.001 * sr,
+                PREDELAY_SMOOTH_MS,
+            ),
+            size_smoother: glide(shared.get(PARAM_SIZE), SIZE_SMOOTH_MS),
+            diffusion_smoother: glide(shared.unit(PARAM_DIFFUSION), SIZE_SMOOTH_MS),
+            mix_smoother: glide(shared.unit(PARAM_MIX), MIX_SMOOTH_MS),
+            mod_depth_smoother: glide(shared.mod_depth(), SIZE_SMOOTH_MS),
+        }
+    }
+
+    /// `new` at the host's rate, keeping a reset's pending glide snap.
+    fn activate(&mut self, shared: &Shared, sample_rate: f64) {
+        *self = Self {
+            snap_glides: self.snap_glides,
+            ..Self::new(shared, sample_rate)
+        };
     }
 
     fn deactivate(&mut self) {
@@ -432,11 +393,8 @@ impl AudioState {
     /// Catches the modulation up on the frames the host let the reverb
     /// sleep (`SleepGap`).
     fn catch_up(&mut self, shared: &Shared, frames: u64) {
-        let mod_rate = shared
-            .mod_rate_hz
-            .get()
-            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        self.tank.advance_modulation(frames, mod_rate);
+        self.tank
+            .advance_modulation(frames, shared.get(PARAM_MOD_RATE_HZ));
         self.pitch_shifter.advance(frames);
         // A change that woke it alone may have left a glide halfway; with
         // nothing sounding since, it stands on its target, unheard.
@@ -475,20 +433,12 @@ impl AudioState {
     ) {
         let sr = self.sample_rate as f32;
 
-        self.predelay_smoother.set_target(
-            shared
-                .predelay_ms
-                .get()
-                .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32)
-                * 0.001
-                * sr,
-        );
-        self.size_smoother
-            .set_target(shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
+        self.predelay_smoother
+            .set_target(shared.get(PARAM_PREDELAY_MS) * 0.001 * sr);
+        self.size_smoother.set_target(shared.get(PARAM_SIZE));
         self.diffusion_smoother
-            .set_target((shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0));
-        self.mix_smoother
-            .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+            .set_target(shared.unit(PARAM_DIFFUSION));
+        self.mix_smoother.set_target(shared.unit(PARAM_MIX));
         self.mod_depth_smoother.set_target(shared.mod_depth());
         if std::mem::take(&mut self.snap_glides) {
             for s in [
@@ -503,32 +453,17 @@ impl AudioState {
             self.cell_left = 0;
         }
 
-        let rt60 = shared
-            .decay_s
-            .get()
-            .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32);
-        let hf_damping = (shared.hf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
-        let lf_damping = (shared.lf_damping_pct.get() / 100.0).clamp(0.0, 1.0);
-        let mod_rate = shared
-            .mod_rate_hz
-            .get()
-            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
-        let distance = (shared.distance_pct.get() / 100.0).clamp(0.0, 1.0);
-        let width = (shared.width_pct.get() / 100.0).clamp(0.0, 1.0);
+        let rt60 = shared.get(PARAM_DECAY_S);
+        let hf_damping = shared.unit(PARAM_HF_DAMPING);
+        let lf_damping = shared.unit(PARAM_LF_DAMPING);
+        let mod_rate = shared.get(PARAM_MOD_RATE_HZ);
+        let distance = shared.unit(PARAM_DISTANCE);
+        let width = shared.unit(PARAM_WIDTH);
         let shimmer_amount = shared.shimmer_amount();
         let duck = DuckSettings {
-            amount_db: shared
-                .duck_amount_db
-                .get()
-                .clamp(0.0, DUCK_AMOUNT_MAX_DB as f32),
-            attack_ms: shared
-                .duck_attack_ms
-                .get()
-                .clamp(DUCK_ATTACK_MIN_MS as f32, DUCK_ATTACK_MAX_MS as f32),
-            release_ms: shared
-                .duck_release_ms
-                .get()
-                .clamp(DUCK_RELEASE_MIN_MS as f32, DUCK_RELEASE_MAX_MS as f32),
+            amount_db: shared.get(PARAM_DUCK_AMOUNT_DB),
+            attack_ms: shared.get(PARAM_DUCK_ATTACK_MS),
+            release_ms: shared.get(PARAM_DUCK_RELEASE_MS),
         };
         let duck_ms_to_ticks = Ducker::ms_to_ticks(sr);
 
@@ -630,75 +565,13 @@ impl AudioState {
 type Plugin = Instance<Shared, AudioState>;
 
 fn new_instance(host: *const ClapHost) -> Plugin {
-    // A placeholder rate — real DSP sizing happens in `activate()`,
-    // once the host tells us the real one, same as `slimphonic_delay`.
-    let sample_rate = 48_000.0f32;
-    let default = |id: u32| AtomicF32::new(PARAM_SPECS[id as usize].default as f32);
-    Instance::new(
-        host,
-        Shared {
-            predelay_ms: default(PARAM_PREDELAY_MS),
-            size: default(PARAM_SIZE),
-            decay_s: default(PARAM_DECAY_S),
-            distance_pct: default(PARAM_DISTANCE),
-            diffusion_pct: default(PARAM_DIFFUSION),
-            width_pct: default(PARAM_WIDTH),
-            mod_rate_hz: default(PARAM_MOD_RATE_HZ),
-            mod_depth_pct: default(PARAM_MOD_DEPTH),
-            hf_damping_pct: default(PARAM_HF_DAMPING),
-            lf_damping_pct: default(PARAM_LF_DAMPING),
-            shimmer_pct: default(PARAM_SHIMMER),
-            mix_pct: default(PARAM_MIX),
-            duck_amount_db: default(PARAM_DUCK_AMOUNT_DB),
-            duck_attack_ms: default(PARAM_DUCK_ATTACK_MS),
-            duck_release_ms: default(PARAM_DUCK_RELEASE_MS),
-            tail: TailCell::default(),
-        },
-        AudioState {
-            sample_rate: sample_rate as f64,
-            predelay_l: DelayLine::new(
-                ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
-            ),
-            predelay_r: DelayLine::new(
-                ((PREDELAY_MAX_MS / 1000.0) as f32 * sample_rate) as usize + 8,
-            ),
-            input_cut_l: biquad::Biquad::new(dsp::input_cut_coeffs(sample_rate)),
-            input_cut_r: biquad::Biquad::new(dsp::input_cut_coeffs(sample_rate)),
-            diffuser_l: Diffuser::new(0, sample_rate),
-            diffuser_r: Diffuser::new(1, sample_rate),
-            tank: Tank::new(sample_rate),
-            pitch_shifter: PitchShifterUp::new(sample_rate),
-            shimmer_feedback: 0.0,
-            ducker: Ducker::new(sample_rate),
-            sleep_gap: SleepGap::default(),
-            snap_glides: false,
-            cell_gains: [0.0; NUM_CHANNELS],
-            cell_steps: [0.0; NUM_CHANNELS],
-            cell_left: 0,
-            events: ParamEvents::new(),
-            #[cfg(test)]
-            early_muted: false,
-            #[cfg(test)]
-            tail_muted: false,
-            predelay_smoother: smoothing::OnePoleSmoother::new(
-                PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
-                PREDELAY_SMOOTH_MS,
-                sample_rate,
-            ),
-            size_smoother: smoothing::OnePoleSmoother::new(
-                PARAM_SPECS[PARAM_SIZE as usize].default as f32,
-                SIZE_SMOOTH_MS,
-                sample_rate,
-            ),
-            diffusion_smoother: smoothing::OnePoleSmoother::new(
-                PARAM_SPECS[PARAM_DIFFUSION as usize].default as f32 / 100.0,
-                SIZE_SMOOTH_MS,
-                sample_rate,
-            ),
-            mix_smoother: smoothing::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
-            mod_depth_smoother: smoothing::OnePoleSmoother::new(0.0, SIZE_SMOOTH_MS, sample_rate),
-        },
-    )
+    let shared = Shared {
+        params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
+        tail: TailCell::default(),
+    };
+    // A placeholder rate: `activate` sizes for the host's.
+    let audio = AudioState::new(&shared, 48_000.0);
+    Instance::new(host, shared, audio)
 }
 
 /// Test conveniences over the split state: the tests drive the DSP
