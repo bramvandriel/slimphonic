@@ -1230,9 +1230,13 @@ fn entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<String> {
             return Vec::new();
         }
     };
-    let mut names: Vec<String> = read
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .collect();
+    let mut names = Vec::new();
+    for entry in read.flatten() {
+        match entry.file_name().into_string() {
+            Ok(name) => names.push(name),
+            Err(name) => warnings.push(format!("{}: not a readable name, skipped", name.display())),
+        }
+    }
     names.sort();
     names
 }
@@ -1354,8 +1358,8 @@ pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
 }
 
 /// What `samples/` of the song in `dir` holds, each entry relative to `dir` with its files: a
-/// file by itself, or a SoundFont's folder (`<name>-<hash>`) with everything in it. Links are
-/// not followed; hidden folders (`.cleaned`) are not the song's.
+/// file by itself, or a folder with everything in it, be it a SoundFont's (`<name>-<hash>`) or
+/// one the user made in the Samples tab. Links are not followed; hidden folders (`.cleaned`) are not the song's.
 pub fn sample_entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let is_folder = |p: &Path| std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir());
     let mut found = Vec::new();
@@ -1366,7 +1370,7 @@ pub fn sample_entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<(PathBuf, 
             continue;
         }
         let mut files = Vec::new();
-        if folder && sample_asset::split_trailing_hash(&name).is_some() {
+        if folder {
             let mut folders = vec![entry.clone()];
             while let Some(folder) = folders.pop() {
                 for name in entries(&dir.join(&folder), warnings) {
@@ -1389,7 +1393,7 @@ pub fn sample_entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<(PathBuf, 
 }
 
 /// Every file of the song in `dir`, relative to it and sorted: the pieces, the companion files
-/// their manifests name that exist, and the files in `samples/` and its SoundFont folders
+/// their manifests name that exist, and the files in `samples/` and its folders
 /// (write-once, but for the note names' `notes.json`). Locks, people, versions and the rest are not the song's (a package adds
 /// its kept versions itself:
 /// `app_versions::kept_version_files`). The package, versions, Clean Up and Save As all ask

@@ -119,6 +119,10 @@ fn the_package_lists_exactly_the_songs_files_and_package_json() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"x").unwrap();
         }
+        // A folder made in the Samples tab is the song's, with what was moved into it.
+        let moved = working.join("samples/Drums/Take 2.wav");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        write_test_wav(&moved, 44100, 300);
         app.save_project(SaveTier::Manual).expect("second save");
 
         let mut expected: Vec<String> =
@@ -132,6 +136,7 @@ fn the_package_lists_exactly_the_songs_files_and_package_json() {
         assert_eq!(names, expected);
         assert!(names.contains(&"song.json".to_string()));
         assert!(names.iter().any(|n| n.starts_with("samples/Take 1")));
+        assert!(names.contains(&"samples/Drums/Take 2.wav".to_string()));
         for never in ["frozen", "versions", ".cleaned", "notes.txt", "machine"] {
             assert!(
                 !names.iter().any(|n| n.contains(never)),

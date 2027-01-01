@@ -74,9 +74,11 @@ fn is_stored(path: &Path) -> bool {
 
 /// Writes `files` (paths relative to `root`) as a zip at `dest`, in the order given, each entry
 /// named by its relative path with `/`. The timestamp is the format's fixed neutral one, so the
-/// same files always make the same bytes. Temp-and-rename is the caller's.
+/// same files always make the same bytes. Temp-and-rename is the caller's. A name [`unpack`]
+/// would skip is refused: the file would be in the package and never come out.
 pub fn write(dest: &Path, root: &Path, files: &[PathBuf]) -> io::Result<()> {
     let mut zip = ZipWriter::new(BufWriter::new(File::create(dest)?));
+    let mut seen_lower = HashSet::new();
     for rel in files {
         if !is_plain_relative(rel) {
             return Err(invalid(format!(
@@ -90,6 +92,14 @@ pub fn write(dest: &Path, root: &Path, files: &[PathBuf]) -> io::Result<()> {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| invalid(format!("{}: name is not UTF-8", rel.display())))?
             .join("/");
+        if safe_path(&name, Some(rel.clone())).is_none() {
+            return Err(invalid(format!("{name}: a package cannot hold this name")));
+        }
+        if !seen_lower.insert(name.to_lowercase()) {
+            return Err(invalid(format!(
+                "{name}: another file differs from it only in capitals"
+            )));
+        }
         let mut source = File::open(root.join(rel))
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", rel.display())))?;
         let len = source.metadata()?.len();

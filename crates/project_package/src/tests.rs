@@ -136,6 +136,24 @@ fn writing_a_path_that_leaves_the_root_is_refused() {
     }
 }
 
+/// Each would be packed and then skipped by `unpack`, so a song would lose the file.
+#[test]
+#[cfg(unix)] // Windows makes neither.
+fn writing_a_name_unpack_would_skip_is_refused() {
+    let dir = TestDir::new("package_unsafe_names");
+    for names in [&["Kick.wav", "kick.wav"][..], &["a\\b.wav"][..]] {
+        let files: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+        for file in &files {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        let error = write(&dir.join("p.zip"), dir.path(), &files).expect_err("refused");
+        assert!(
+            error.to_string().starts_with(names[names.len() - 1]),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn a_package_written_here_passes_unzip_and_unpacks_with_it() {
     if !tool_found("unzip", &["-v"]) {
