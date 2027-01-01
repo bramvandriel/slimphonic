@@ -97,6 +97,24 @@ impl Track {
         }
     }
 
+    /// Placement `id` of `kind` on this lane.
+    pub(crate) fn placed(&self, kind: ClipKind, id: u64) -> Option<&dyn PlacedClip> {
+        match kind {
+            ClipKind::Midi => by_id(&self.midi_instances, id),
+            ClipKind::Sample => by_id(&self.sample_instances, id),
+            ClipKind::Automation => by_id(&self.automation_instances, id),
+        }
+    }
+
+    /// [`Self::placed`], to change it.
+    pub(crate) fn placed_mut(&mut self, kind: ClipKind, id: u64) -> Option<&mut dyn PlacedClip> {
+        match kind {
+            ClipKind::Midi => by_id_mut(&mut self.midi_instances, id),
+            ClipKind::Sample => by_id_mut(&mut self.sample_instances, id),
+            ClipKind::Automation => by_id_mut(&mut self.automation_instances, id),
+        }
+    }
+
     /// Puts `parts` (one kind) in the lane's list where placement `old_id` stands, so the
     /// stacking order (the list's order, for sample clips) is kept.
     fn splice_instance_copies(&mut self, old_id: u64, parts: Vec<ClipInstanceCopy>) {
@@ -135,6 +153,16 @@ fn splice_by_id<T: PlacedClip>(list: &mut Vec<T>, old_id: u64, parts: impl Itera
     if let Some(at) = list.iter().position(|c| c.id() == old_id) {
         list.splice(at..=at, parts);
     }
+}
+
+fn by_id<T: PlacedClip>(list: &[T], id: u64) -> Option<&dyn PlacedClip> {
+    let found = list.iter().find(|c| c.id() == id);
+    found.map(|c| c as &dyn PlacedClip)
+}
+
+fn by_id_mut<T: PlacedClip>(list: &mut [T], id: u64) -> Option<&mut dyn PlacedClip> {
+    let found = list.iter_mut().find(|c| c.id() == id);
+    found.map(|c| c as &mut dyn PlacedClip)
 }
 
 /// Who holds a selected placement: a track (by id, not index, so a reorder can't retarget it)
@@ -732,7 +760,7 @@ impl SlimphonicApp {
             .tracks
             .iter()
             .position(|t| Some(t.id) == sel.track_id())?;
-        self.placement_of(&LaneOwner::Track(idx), sel.kind, sel.instance_id)?;
+        self.tracks[idx].placed(sel.kind, sel.instance_id)?;
         Some((idx, sel))
     }
 
@@ -797,7 +825,7 @@ impl SlimphonicApp {
                 if owner == LaneOwner::TempoRow && !self.tempo_row.shown {
                     return None;
                 }
-                let placement = self.placement_of(&owner, sel.kind, sel.instance_id)?;
+                let placement = *self.placed(&owner, sel.kind, sel.instance_id)?.placement();
                 Some((owner, *sel, placement))
             })
             .collect()
@@ -1515,33 +1543,31 @@ impl SlimphonicApp {
         Some(pressed_copy.instance_id)
     }
 
-    /// A placement's `Placement`, by kind.
-    fn placement_of(&self, owner: &LaneOwner, kind: ClipKind, id: u64) -> Option<Placement> {
-        let track = match owner {
-            LaneOwner::Track(idx) => self.tracks.get(*idx)?,
-            LaneOwner::TempoRow => {
-                let inst = self.tempo_row.instances.iter().find(|c| c.id == id)?;
-                return (kind == ClipKind::Automation).then_some(inst.placement);
+    /// A placement on a track or the tempo row, by kind and id.
+    fn placed(&self, owner: &LaneOwner, kind: ClipKind, id: u64) -> Option<&dyn PlacedClip> {
+        match owner {
+            LaneOwner::Track(idx) => self.tracks.get(*idx)?.placed(kind, id),
+            LaneOwner::TempoRow if kind == ClipKind::Automation => {
+                by_id(&self.tempo_row.instances, id)
             }
-            LaneOwner::MidiLane { .. } => return None,
-        };
-        Some(match kind {
-            ClipKind::Midi => track.midi_instances.iter().find(|c| c.id == id)?.placement,
-            ClipKind::Sample => {
-                track
-                    .sample_instances
-                    .iter()
-                    .find(|c| c.id == id)?
-                    .placement
+            LaneOwner::TempoRow | LaneOwner::MidiLane { .. } => None,
+        }
+    }
+
+    /// [`Self::placed`], to change it.
+    fn placed_mut(
+        &mut self,
+        owner: &LaneOwner,
+        kind: ClipKind,
+        id: u64,
+    ) -> Option<&mut dyn PlacedClip> {
+        match owner {
+            LaneOwner::Track(idx) => self.tracks.get_mut(*idx)?.placed_mut(kind, id),
+            LaneOwner::TempoRow if kind == ClipKind::Automation => {
+                by_id_mut(&mut self.tempo_row.instances, id)
             }
-            ClipKind::Automation => {
-                track
-                    .automation_instances
-                    .iter()
-                    .find(|c| c.id == id)?
-                    .placement
-            }
-        })
+            LaneOwner::TempoRow | LaneOwner::MidiLane { .. } => None,
+        }
     }
 
     /// A frame of an edge trim. The press frame opens one undo step and plans who trims; each
@@ -1582,14 +1608,15 @@ impl SlimphonicApp {
                         .and_then(|c| c.audio_end_length(&self.sample_library, &sample_map))
                         .unwrap_or(f32::MAX);
                 }
-                self.with_placement_mut(owner, *kind, state.instance_id, |p| {
+                if let Some(inst) = self.placed_mut(owner, *kind, state.instance_id) {
+                    let p = inst.placement_mut();
                     // The travel is already snapped.
                     if *kind == ClipKind::Sample {
                         resize_placement_on_map(p, &state, travel, pointer.grid, false, &sample_map)
                     } else {
                         resize_placement(p, &state, travel, pointer.grid, false)
                     }
-                });
+                }
             }
         }
         self.tracks_view.clip_trim = Some(plan);
@@ -1635,60 +1662,9 @@ impl SlimphonicApp {
         id: u64,
         start: f32,
     ) {
-        if kind == ClipKind::Sample {
-            let map = self.project_map();
-            let found = self
-                .sample_instances_mut(owner)
-                .and_then(|l| l.iter_mut().find(|c| c.id == id));
-            if let Some(inst) = found {
-                inst.set_start(start, &map);
-            }
-        } else {
-            self.with_placement_mut(owner, kind, id, |p| p.start_beat = start);
-        }
-    }
-
-    pub(crate) fn with_placement_mut(
-        &mut self,
-        owner: &LaneOwner,
-        kind: ClipKind,
-        id: u64,
-        f: impl FnOnce(&mut Placement),
-    ) {
-        let placement = match owner {
-            LaneOwner::TempoRow => self
-                .tempo_row
-                .instances
-                .iter_mut()
-                .find(|c| c.id == id)
-                .filter(|_| kind == ClipKind::Automation)
-                .map(|c| &mut c.placement),
-            LaneOwner::Track(idx) => {
-                let Some(track) = self.tracks.get_mut(*idx) else {
-                    return;
-                };
-                match kind {
-                    ClipKind::Midi => track
-                        .midi_instances
-                        .iter_mut()
-                        .find(|c| c.id == id)
-                        .map(|c| &mut c.placement),
-                    ClipKind::Sample => track
-                        .sample_instances
-                        .iter_mut()
-                        .find(|c| c.id == id)
-                        .map(|c| &mut c.placement),
-                    ClipKind::Automation => track
-                        .automation_instances
-                        .iter_mut()
-                        .find(|c| c.id == id)
-                        .map(|c| &mut c.placement),
-                }
-            }
-            LaneOwner::MidiLane { .. } => None,
-        };
-        if let Some(p) = placement {
-            f(p);
+        let map = self.project_map();
+        if let Some(inst) = self.placed_mut(owner, kind, id) {
+            inst.set_start(start, &map);
         }
     }
 
