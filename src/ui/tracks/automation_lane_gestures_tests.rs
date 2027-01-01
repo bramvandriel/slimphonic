@@ -159,8 +159,6 @@ impl PianoRollRig {
                         &mut snap_enabled,
                         &mut tool,
                         |_note: u8| false,
-                        |_pitch: u8, _vel: u8| {},
-                        |_pitch: u8| {},
                     )
                     .automation_actions;
                     if let Some(r) = ui.ctx().read_response(lane_id) {

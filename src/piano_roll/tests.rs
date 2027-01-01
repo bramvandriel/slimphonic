@@ -241,34 +241,6 @@ fn a_pasted_or_duplicated_note_keeps_its_expressions_and_release_velocity() {
     }
 }
 
-#[test]
-fn apply_preview_only_retriggers_on_an_actual_pitch_change() {
-    use std::cell::RefCell;
-    let mut sounding = Vec::new();
-    let on_calls = RefCell::new(Vec::new());
-    let off_calls = RefCell::new(Vec::new());
-    let mut on = |p: u8, _v: u8| on_calls.borrow_mut().push(p);
-    let mut off = |p: u8| off_calls.borrow_mut().push(p);
-
-    apply_preview(&[60], 100, &mut sounding, &mut on, &mut off);
-    assert_eq!(*on_calls.borrow(), vec![60]);
-    assert!(off_calls.borrow().is_empty());
-
-    // Same pitch again — no retrigger.
-    apply_preview(&[60], 100, &mut sounding, &mut on, &mut off);
-    assert_eq!(*on_calls.borrow(), vec![60]);
-
-    // Different pitch — releases the old one, sounds the new one.
-    apply_preview(&[64], 100, &mut sounding, &mut on, &mut off);
-    assert_eq!(*on_calls.borrow(), vec![60, 64]);
-    assert_eq!(*off_calls.borrow(), vec![60]);
-
-    // Empty set — releases everything, sounds nothing.
-    apply_preview(&[], 100, &mut sounding, &mut on, &mut off);
-    assert_eq!(*off_calls.borrow(), vec![60, 64]);
-    assert!(sounding.is_empty());
-}
-
 /// Regression test for a real, reported bug: Ctrl+C/Ctrl+V did
 /// nothing in the piano roll. The old code checked `ctrl && i.key_
 /// pressed(egui::Key::C)` (and `X`/`V`), but egui-winit's own
@@ -325,8 +297,6 @@ fn with_two_notes_selected_a_click_on_empty_space_deselects_and_the_next_places_
                     &mut snap_enabled,
                     &mut EditTool::Edit,
                     |_note: u8| false,
-                    |_pitch: u8, _vel: u8| {},
-                    |_pitch: u8| {},
                 );
             });
         });
@@ -409,8 +379,6 @@ fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
                         &mut snap_enabled,
                         &mut EditTool::Edit,
                         |_note: u8| false,
-                        |_pitch: u8, _vel: u8| {},
-                        |_pitch: u8| {},
                     );
                 });
             });
@@ -493,8 +461,6 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
                 snap_enabled,
                 &mut EditTool::Edit,
                 |_note: u8| false,
-                |_pitch: u8, _vel: u8| {},
-                |_pitch: u8| {},
             );
         });
     };

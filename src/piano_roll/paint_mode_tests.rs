@@ -491,8 +491,8 @@ fn listened_along(h: &mut Harness, clip: &mut MidiClip, path: &[egui::Pos2]) -> 
     drag_through(h, clip, path)
         .into_iter()
         .map(|mut r| {
-            r.listened.sort();
-            r.listened
+            r.sounding.sort();
+            r.sounding
         })
         .collect()
 }

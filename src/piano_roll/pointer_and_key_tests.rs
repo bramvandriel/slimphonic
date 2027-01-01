@@ -14,6 +14,8 @@ pub(super) struct Harness {
     pub(super) mode: EditTool,
     pub(super) modifiers: egui::Modifiers,
     pub(super) ons: RefCell<Vec<u8>>,
+    /// The set the window holds sounding.
+    held: Vec<(u8, u8)>,
     /// Whether an editor window reporting Escape after the panel drew would have seen one.
     escape_reported: bool,
     /// The window's inner size.
@@ -60,6 +62,7 @@ impl Harness {
             mode: EditTool::Edit,
             modifiers: egui::Modifiers::NONE,
             ons: RefCell::new(Vec::new()),
+            held: Vec::new(),
             escape_reported: false,
             screen,
             played: None,
@@ -100,7 +103,6 @@ impl Harness {
             ..Default::default()
         };
         let mut result = PanelResult::default();
-        let ons = &self.ons;
         let snap_enabled = &mut self.snap_enabled;
         let mode = &mut self.mode;
         let played = self.played.as_ref();
@@ -135,12 +137,17 @@ impl Harness {
                     snap_enabled,
                     mode,
                     |note: u8| sounding.contains(&note),
-                    |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
-                    |_pitch: u8| {},
                 );
             });
             self.escape_reported = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
         });
+        let ons = &self.ons;
+        crate::app_clip_preview::step_held_set(
+            &mut self.held,
+            result.sounding.clone(),
+            |pitch, _| ons.borrow_mut().push(pitch),
+            |_| {},
+        );
         self.shapes = output.shapes;
         self.cursor = output.platform_output.cursor_icon;
         // egui reports a headless viewport's commands under the root.
@@ -226,8 +233,6 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
                     &mut snap_enabled,
                     &mut EditTool::Edit,
                     |_note: u8| false,
-                    |_pitch: u8, _vel: u8| {},
-                    |_pitch: u8| {},
                 );
             });
         });
@@ -293,8 +298,6 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
                     &mut snap_enabled,
                     &mut EditTool::Edit,
                     |_note: u8| false,
-                    |_pitch: u8, _vel: u8| {},
-                    |_pitch: u8| {},
                 );
             });
         });
@@ -1209,8 +1212,6 @@ fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
                     &mut snap_enabled,
                     &mut EditTool::Edit,
                     |_note: u8| false,
-                    |_pitch: u8, _vel: u8| {},
-                    |_pitch: u8| {},
                 );
             });
         });
@@ -1618,8 +1619,6 @@ fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
                     &mut snap,
                     &mut EditTool::Edit,
                     |_| false,
-                    |_, _| {},
-                    |_| {},
                 );
             });
             used_bottom = used.response.rect.bottom();

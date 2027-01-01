@@ -246,11 +246,8 @@ pub(super) struct NoteGridCtx<'a> {
     /// The project's key, whatever the spelling: a note outside it is drawn duller.
     pub(super) project_key: crate::midi_clip::NoteKey,
     pub(super) is_note_active: &'a dyn Fn(u8) -> bool,
-    pub(super) preview_note_on: &'a mut dyn FnMut(u8, u8),
-    pub(super) preview_note_off: &'a mut dyn FnMut(u8),
     pub(super) now: f64,
-    pub(super) sounding: &'a mut Vec<u8>,
-    pub(super) release_at: &'a mut f64,
+    pub(super) ringing: &'a mut Ringing,
     pub(super) transport_playing: bool,
     /// The piano keys at the left; without them the grid is bare and takes the whole width.
     pub(super) key_column: bool,
@@ -295,11 +292,8 @@ pub(super) fn draw_note_grid(
         note_key,
         project_key,
         is_note_active,
-        mut preview_note_on,
-        mut preview_note_off,
         now,
-        sounding,
-        release_at,
+        ringing,
         transport_playing,
         key_column,
     } = ctx;
@@ -919,14 +913,7 @@ pub(super) fn draw_note_grid(
                             length,
                             *default_velocity,
                         );
-                        apply_preview(
-                            &[row],
-                            *default_velocity,
-                            sounding,
-                            &mut preview_note_on,
-                            &mut preview_note_off,
-                        );
-                        *release_at = now + PREVIEW_HOLD_SECS;
+                        ringing.ring(&[row], now);
                         let state = DragState::Resize {
                             notes: vec![(id, first_start, length)],
                             anchor_id: id,
@@ -949,14 +936,7 @@ pub(super) fn draw_note_grid(
                             row,
                         };
                         if paint.paint_to(first_start, row, clip_range, notes, next_note_id) {
-                            apply_preview(
-                                &[row],
-                                paint.velocity,
-                                sounding,
-                                &mut preview_note_on,
-                                &mut preview_note_off,
-                            );
-                            *release_at = now + PREVIEW_HOLD_SECS;
+                            ringing.ring(&[row], now);
                         }
                         ui.memory_mut(|m| {
                             m.data.insert_temp(drag_id, Some(DragState::Paint(paint)))
@@ -1166,14 +1146,7 @@ pub(super) fn draw_note_grid(
                         let row = paint.row;
                         let beat = view.x_to_beat(grid_rect, cur.x);
                         if paint.paint_to(beat, row, clip_range, notes, next_note_id) {
-                            apply_preview(
-                                &[row],
-                                paint.velocity,
-                                sounding,
-                                &mut preview_note_on,
-                                &mut preview_note_off,
-                            );
-                            *release_at = now + PREVIEW_HOLD_SECS;
+                            ringing.ring(&[row], now);
                         }
                         ui.memory_mut(|m| {
                             m.data.insert_temp(drag_id, Some(DragState::Paint(paint)))
@@ -1221,14 +1194,7 @@ pub(super) fn draw_note_grid(
                                 if let Some(anchor_pitch) =
                                     notes.iter().find(|n| n.id == anchor_id).map(|n| n.note)
                                 {
-                                    apply_preview(
-                                        &[anchor_pitch],
-                                        *default_velocity,
-                                        sounding,
-                                        &mut preview_note_on,
-                                        &mut preview_note_off,
-                                    );
-                                    *release_at = now + PREVIEW_HOLD_SECS;
+                                    ringing.ring(&[anchor_pitch], now);
                                 }
                             }
                         }
@@ -1330,13 +1296,7 @@ pub(super) fn draw_note_grid(
         }
         // Letting go always silences the preview immediately, rather
         // than waiting out the rest of `PREVIEW_HOLD_SECS`.
-        apply_preview(
-            &[],
-            *default_velocity,
-            sounding,
-            &mut preview_note_on,
-            &mut preview_note_off,
-        );
+        ringing.pitches.clear();
         if let Some(anchor) = select_box.anchor(ui.ctx()) {
             let cur = ui.input(|i| i.pointer.interact_pos());
             let released = cur.map(|cur| select_box.release(ui.ctx(), cur));
@@ -1482,14 +1442,7 @@ pub(super) fn draw_note_grid(
             *default_length,
             *default_velocity,
         );
-        apply_preview(
-            &[note],
-            *default_velocity,
-            sounding,
-            &mut preview_note_on,
-            &mut preview_note_off,
-        );
-        *release_at = now + PREVIEW_HOLD_SECS;
+        ringing.ring(&[note], now);
     }
 
     // Right button where right-click deletes (plain, or Shift where it

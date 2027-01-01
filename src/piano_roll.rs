@@ -285,26 +285,17 @@ fn scroll_to_reveal(ui: &egui::Ui, axis: PitchAxis, note: u8) {
     }
 }
 
-/// Replaces the auditioning set with `pitches`, only when it changed so
-/// a steady drag doesn't retrigger. A free function so each call site
-/// borrows `on`/`off` briefly.
-fn apply_preview(
-    pitches: &[u8],
-    velocity: u8,
-    sounding: &mut Vec<u8>,
-    on: &mut impl FnMut(u8, u8),
-    off: &mut impl FnMut(u8),
-) {
-    if pitches == sounding.as_slice() {
-        return;
-    }
-    for &p in sounding.iter() {
-        off(p);
-    }
-    sounding.clear();
-    for &p in pitches {
-        on(p, velocity);
-        sounding.push(p);
+/// The pitches an edit just touched, ringing until `until`.
+#[derive(Clone, Default)]
+struct Ringing {
+    pitches: Vec<u8>,
+    until: f64,
+}
+
+impl Ringing {
+    fn ring(&mut self, pitches: &[u8], now: f64) {
+        self.pitches = pitches.to_vec();
+        self.until = now + PREVIEW_HOLD_SECS;
     }
 }
 
@@ -324,10 +315,10 @@ pub struct PanelResult {
     /// caller sounds it and releases whatever it held before, so a closed
     /// window or a changed instrument can't strand a note.
     pub held_piano_key: Option<u8>,
-    /// The `(pitch, velocity)` pairs a Listen press holds sounding (a held note, or the notes
-    /// under the scrub line); empty otherwise. The caller sends the difference to the
-    /// previous frame's set (`app_clip_preview::step_held_set`) and releases all when it ends.
-    pub listened: Vec<(u8, u8)>,
+    /// The `(pitch, velocity)` pairs to hold sounding: a Listen press's notes (a held note, or
+    /// those under the scrub line) and a just-edited note's. The caller sends the difference to
+    /// the previous frame's set (`app_clip_preview::step_held_set`) and releases all when it ends.
+    pub sounding: Vec<(u8, u8)>,
     /// The performance pane's Print was clicked: the caller writes the printed clip after its
     /// window loop (`print_midi_clip`), as it touches the library.
     pub print: bool,
@@ -336,8 +327,7 @@ pub struct PanelResult {
     pub seek_to: Option<f32>,
 }
 
-/// How long an edit's note preview rings before being released; a new
-/// edit retriggers it only when the set of pitches changes.
+/// How long an edit's note preview rings before being released.
 const PREVIEW_HOLD_SECS: f64 = 0.35;
 
 /// The Name field's width: in the `WINDOW_SIZE` window it leaves the Instrument dropdown
@@ -560,10 +550,7 @@ fn handle_edit_shortcuts(
     mode: &mut EditTool,
     meter: TimeSignature,
     now: f64,
-    sounding: &mut Vec<u8>,
-    release_at: &mut f64,
-    preview_note_on: &mut impl FnMut(u8, u8),
-    preview_note_off: &mut impl FnMut(u8),
+    ringing: &mut Ringing,
 ) {
     // Typing in the name field must not edit notes: Backspace there would
     // otherwise delete the selection, the arrows would nudge it.
@@ -580,7 +567,6 @@ fn handle_edit_shortcuts(
         ghost_notes,
         grid_division,
         next_note_id,
-        default_velocity,
         ..
     } = clip;
     // The number row picks the mode; the computer keyboard plays only the letter rows.
@@ -696,14 +682,7 @@ fn handle_edit_shortcuts(
         }
         // Only a lone moved note sounds, the rule the mouse drag follows.
         if pitches.len() == 1 {
-            apply_preview(
-                &pitches,
-                *default_velocity,
-                sounding,
-                preview_note_on,
-                preview_note_off,
-            );
-            *release_at = now + PREVIEW_HOLD_SECS;
+            ringing.ring(&pitches, now);
         }
     }
     if (left_pressed || right_pressed) && !selected_notes.is_empty() {
@@ -830,9 +809,9 @@ pub struct EditorTime {
 /// - Velocity lane: click/drag sets velocity by height; with a selection
 ///   only selected notes are affected.
 ///
-/// `preview_note_on`/`off` ring edits through the resolved instrument;
-/// this module never touches audio state. Returns `Some(name)` when the
-/// name field wants a commit via `rename_midi_clip`.
+/// Edits ring through `PanelResult::sounding`: this module never touches
+/// audio state. Returns `Some(name)` when the name field wants a commit via
+/// `rename_midi_clip`.
 /// The scroll offset that puts `bottom`'s row at the viewport's bottom edge
 /// (0 when the viewport is taller than the rows above it).
 fn bottom_row_offset(axis: PitchAxis, bottom: u8, viewport_h: f32) -> f32 {
@@ -916,11 +895,8 @@ pub fn draw_practice_grid(
                     note_key: None,
                     project_key,
                     is_note_active: &|_| false,
-                    preview_note_on: &mut |_, _| {},
-                    preview_note_off: &mut |_| {},
                     now,
-                    sounding: &mut Vec::new(),
-                    release_at: &mut 0.0,
+                    ringing: &mut Ringing::default(),
                     transport_playing: false,
                     key_column: false,
                 },
@@ -968,8 +944,6 @@ pub fn draw_panel(
     // This window's mode (`EditTool`), kept by the caller per open window.
     mode: &mut EditTool,
     is_note_active: impl Fn(u8) -> bool,
-    mut preview_note_on: impl FnMut(u8, u8),
-    mut preview_note_off: impl FnMut(u8),
 ) -> PanelResult {
     // A generator clip's notes are its renderer's; its editor is not this one.
     debug_assert!(
@@ -977,18 +951,14 @@ pub fn draw_panel(
         "the piano roll got a generator clip"
     );
     let mut result = PanelResult::default();
-    let preview_id = ui.id().with("piano_roll_note_preview");
+    // Per clip: another clip's editor must not ring what this one touched.
+    let preview_id = ui.id().with(("piano_roll_note_preview", clip.id));
     let now = ui.input(|i| i.time);
-    let mut sounding: Vec<u8> = ui
-        .memory(|m| m.data.get_temp::<Vec<u8>>(preview_id))
+    let mut ringing: Ringing = ui
+        .memory(|m| m.data.get_temp(preview_id))
         .unwrap_or_default();
-    let mut release_at: f64 = ui
-        .memory(|m| m.data.get_temp::<f64>(preview_id.with("release")))
-        .unwrap_or(0.0);
-    if !sounding.is_empty() && now >= release_at {
-        for p in sounding.drain(..) {
-            preview_note_off(p);
-        }
+    if now >= ringing.until {
+        ringing.pitches.clear();
     }
     let tool = draw_toolbar(ui, clip, snap_enabled, mode, note_name_overrides);
     // Built once per frame, after the toolbar: a tab clicked now shows now.
@@ -1024,18 +994,7 @@ pub fn draw_panel(
     let natural_length = clip.length_beats(beats_per_bar_f);
     tool.into_iter()
         .for_each(|t| t.apply(clip, meter, quantize_dialog::saved(ui.ctx())));
-    handle_edit_shortcuts(
-        ui,
-        axis,
-        clip,
-        mode,
-        meter,
-        now,
-        &mut sounding,
-        &mut release_at,
-        &mut preview_note_on,
-        &mut preview_note_off,
-    );
+    handle_edit_shortcuts(ui, axis, clip, mode, meter, now, &mut ringing);
     quantize_dialog::show(ui.ctx(), clip, meter);
     // A paste or an undo in the shortcuts above may have brought one back.
     retain_editable(&mut clip.selected_notes, &clip.notes, axis);
@@ -1340,17 +1299,14 @@ pub fn draw_panel(
                         note_key,
                         project_key,
                         is_note_active: &is_note_active,
-                        preview_note_on: &mut preview_note_on,
-                        preview_note_off: &mut preview_note_off,
                         now,
-                        sounding: &mut sounding,
-                        release_at: &mut release_at,
+                        ringing: &mut ringing,
                         transport_playing: editor_time.transport_playing,
                         key_column: true,
                     },
                 )
             });
-            (result.held_piano_key, result.listened) = grid.inner;
+            (result.held_piano_key, result.sounding) = grid.inner;
             #[cfg(test)]
             performance_pane::GEOMETRY.note(ui.ctx(), "grid_viewport", grid.inner_rect);
             let offset = grid.state.offset.y;
@@ -1363,10 +1319,10 @@ pub fn draw_panel(
         });
     });
 
-    ui.memory_mut(|m| {
-        m.data.insert_temp(preview_id, sounding);
-        m.data.insert_temp(preview_id.with("release"), release_at);
-    });
+    let velocity = clip.default_velocity;
+    let rung = ringing.pitches.iter().map(|&p| (p, velocity));
+    result.sounding.extend(rung);
+    ui.memory_mut(|m| m.data.insert_temp(preview_id, ringing));
 
     result
 }

@@ -1,6 +1,6 @@
 //! The Listen tool in the note grid: a primary press held on a note sounds that note, a press
 //! held on empty space scrubs, sounding the notes under a vertical line at the pointer. The
-//! panel only reports the wanted set (`PanelResult::listened`); the window sends the
+//! panel only reports the wanted set (`PanelResult::sounding`); the window sends the
 //! difference to the instrument. Time does not run and nothing is edited.
 
 use crate::midi_clip::MidiNote;

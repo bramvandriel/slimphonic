@@ -286,6 +286,46 @@ fn a_main_window_focus_change_keeps_a_piano_roll_open() {
 }
 
 #[test]
+fn an_edited_note_rings_and_closing_the_editor_releases_it() {
+    use crate::live_events::LiveEvent;
+    let (mut app, ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let clip = clip_with_a_note(&mut app, idx, 0.0);
+    app.midi_library[0].selected_notes = [1].into_iter().collect();
+    let handle = app.tracks[idx].track.clone();
+    let frame = |app: &mut SlimphonicApp, events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            app.draw_piano_roll_windows(&ui.ctx().clone())
+        });
+    };
+    frame(&mut app, Vec::new());
+    let up = egui::Event::Key {
+        key: egui::Key::ArrowUp,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![up]);
+    let on = handle.pop_live_event();
+    assert!(
+        matches!(on, Some(LiveEvent::NoteOn { note: 61, .. })),
+        "{on:?}"
+    );
+    app.close_piano_roll(clip);
+    frame(&mut app, Vec::new());
+    let off = handle.pop_live_event();
+    assert!(
+        matches!(off, Some(LiveEvent::NoteOff { note: 61, .. })),
+        "{off:?}"
+    );
+}
+
+#[test]
 fn a_stray_second_piano_roll_flag_closes_when_the_editor_is_drawn() {
     let (mut app, ctx) = app_with_layout();
     let idx = app.add_track(InstrumentKind::TriadicSynth);

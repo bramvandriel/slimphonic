@@ -201,8 +201,6 @@ impl SlimphonicApp {
                         snap_enabled,
                         &mut held.mode,
                         |note| lit.iter().any(|h| h.is_note_active(note)),
-                        |pitch, vel| preview_tracks.iter().for_each(|t| t.note_on(pitch, vel)),
-                        |pitch| preview_tracks.iter().for_each(|t| t.note_off(pitch)),
                     ));
                 });
                 // After the panel, so a Name field focused this frame keeps its letters. A
@@ -226,10 +224,9 @@ impl SlimphonicApp {
             });
         self.computer_keys.keyboard_feed.absorb(keys);
 
-        // A key-column press and a Listen press sound through the same instrument as the
-        // edit previews.
+        // Edited notes, a Listen press and a key-column press, as one held set.
         let wanted = panel.as_ref().map_or_else(Vec::new, |p| {
-            let mut wanted = p.listened.clone();
+            let mut wanted = p.sounding.clone();
             let velocity = self.midi_library[idx].default_velocity;
             wanted.extend(p.held_piano_key.map(|key| (key, velocity)));
             wanted
