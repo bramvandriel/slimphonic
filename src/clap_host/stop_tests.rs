@@ -166,10 +166,7 @@ mod live {
     }
 
     fn stop_silences(file: &str) {
-        let Some(info) = installed(file) else {
-            eprintln!("skipping: {file} not installed in ~/.clap");
-            return;
-        };
+        let info = installed(file).unwrap_or_else(|| panic!("{file} is not installed"));
         for variant in [
             Variant::NoteOffOnly,
             Variant::ResetOnly,

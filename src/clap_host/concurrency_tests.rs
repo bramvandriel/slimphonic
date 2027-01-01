@@ -145,10 +145,7 @@ fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
 #[test]
 #[ignore = "needs Vital"]
 fn vital_processes_safely_while_the_main_thread_calls_in() {
-    let Some(vital) = installed_vital() else {
-        eprintln!("skipping: Vital not installed in ~/.clap");
-        return;
-    };
+    let vital = installed_vital().expect("Vital is not installed in ~/.clap");
     // Unused: only the Drum Kit loads a pad file.
     run(&vital, std::path::Path::new(""), mask_vital_samples);
 }

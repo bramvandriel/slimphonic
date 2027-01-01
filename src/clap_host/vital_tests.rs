@@ -1,5 +1,5 @@
 //! Headless Vital lifecycle and state tests (`~/.clap/Vital.clap`, each
-//! test skipping itself if absent): the heaviest third-party plugin
+//! `#[ignore]`d, and failing if it is absent): the heaviest third-party plugin
 //! hosted here, loaded straight through its C ABI the way the host loads
 //! it, with no editor.
 
@@ -33,10 +33,7 @@ fn play(plugin: &clap_test_host::TestPlugin, blocks: usize) -> f32 {
 #[test]
 #[ignore = "needs Vital"]
 fn vital_survives_repeated_create_activate_destroy() {
-    let Some(vital) = installed_vital() else {
-        eprintln!("skipping: Vital not installed in ~/.clap");
-        return;
-    };
+    let vital = installed_vital().expect("Vital is not installed in ~/.clap");
     let entry = vital_entry(&vital);
     let id = CString::new(vital.plugin_id.as_str()).unwrap();
     let mut cycle_ms = Vec::new();
@@ -67,10 +64,7 @@ fn vital_survives_repeated_create_activate_destroy() {
 #[test]
 #[ignore = "needs Vital"]
 fn vital_state_round_trips_into_a_fresh_instance() {
-    let Some(vital) = installed_vital() else {
-        eprintln!("skipping: Vital not installed in ~/.clap");
-        return;
-    };
+    let vital = installed_vital().expect("Vital is not installed in ~/.clap");
     let entry = vital_entry(&vital);
     let id = CString::new(vital.plugin_id.as_str()).unwrap();
     let source = clap_test_host::TestPlugin::new(entry, &id);
@@ -258,10 +252,7 @@ impl Tally {
 #[test]
 #[ignore = "needs LD_PRELOAD=target/live/malloc_count_shim.so (see tools/malloc_count_shim.c)"]
 fn vital_audio_thread_allocations() {
-    let Some(vital) = installed_vital() else {
-        eprintln!("skipping: Vital not installed in ~/.clap");
-        return;
-    };
+    let vital = installed_vital().expect("Vital is not installed in ~/.clap");
     let Some(shim) = Shim::find() else {
         eprintln!("skipping: tools/malloc_count_shim.c is not LD_PRELOADed");
         return;
@@ -492,20 +483,20 @@ mod thread_pool_hosting_tests {
 
     /// Against a real plugin that uses `clap.thread-pool` (Vital): the
     /// eager, off-audio-thread pool init must not panic or hang, and
-    /// output must stay finite. Skips if Vital isn't installed.
-    fn find_vital() -> Option<ClapPluginInfo> {
-        scan_plugins().into_iter().find(|p| {
-            p.kind() == crate::HostedKind::Instrument && p.name.to_lowercase().contains("vital")
-        })
+    /// output must stay finite.
+    fn find_vital() -> ClapPluginInfo {
+        scan_plugins()
+            .into_iter()
+            .find(|p| {
+                p.kind() == crate::HostedKind::Instrument && p.name.to_lowercase().contains("vital")
+            })
+            .expect("no Vital CLAP instrument found by scan_plugins")
     }
 
     #[test]
     #[ignore = "needs Vital"]
     fn a_real_thread_pool_using_plugin_instantiates_and_renders_many_blocks_without_panicking() {
-        let Some(info) = find_vital() else {
-            eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
-            return;
-        };
+        let info = find_vital();
         let (mut instrument, _controls) =
             instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
         let transport = crate::instrument::TransportInfo {
@@ -542,10 +533,7 @@ mod thread_pool_hosting_tests {
     #[test]
     #[ignore = "needs Vital"]
     fn dropping_the_audio_half_before_the_main_thread_half_does_not_crash() {
-        let Some(info) = find_vital() else {
-            eprintln!("skipping: no Vital CLAP instrument found by scan_plugins (install it under ~/.clap or a system CLAP dir to exercise this test)");
-            return;
-        };
+        let info = find_vital();
         let (mut instrument, _controls) =
             instantiate_instrument(&info, 48_000, 512).expect("Vital should instantiate cleanly");
         let clap_instrument = instrument

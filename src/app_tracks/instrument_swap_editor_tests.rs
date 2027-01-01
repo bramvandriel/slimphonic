@@ -19,20 +19,17 @@ fn swap_to_clap(app: &mut SlimphonicApp, idx: usize, path: &Path) {
     app.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
 }
 
-fn installed(path: PathBuf) -> Option<PathBuf> {
-    if path.exists() {
-        Some(path)
-    } else {
-        eprintln!("skipping: {} not installed", path.display());
-        None
-    }
+fn installed(path: PathBuf) -> PathBuf {
+    assert!(path.exists(), "{} is not installed", path.display());
+    path
 }
 
-fn vital() -> Option<PathBuf> {
-    installed(PathBuf::from(std::env::var_os("HOME")?).join(".clap/Vital.clap"))
+fn vital() -> PathBuf {
+    let home = std::env::var_os("HOME").expect("HOME is set");
+    installed(PathBuf::from(home).join(".clap/Vital.clap"))
 }
 
-fn surge() -> Option<PathBuf> {
+fn surge() -> PathBuf {
     installed(PathBuf::from("/usr/lib/clap/Surge XT.clap"))
 }
 
@@ -95,7 +92,7 @@ fn undoing_a_swap_gives_the_restored_plugin_its_own_view() {
 #[test]
 #[ignore]
 fn triadic_then_swap_to_vital_shows_vitals_own_gui() {
-    let Some(vital) = vital() else { return };
+    let vital = vital();
     for pick_generic_first in [false, true] {
         let mut app = SlimphonicApp::for_test();
         let idx = add_triadic(&mut app);
@@ -132,9 +129,7 @@ fn triadic_then_swap_to_vital_shows_vitals_own_gui() {
 #[test]
 #[ignore]
 fn swap_from_vital_to_surge_stays_native() {
-    let (Some(vital), Some(surge)) = (vital(), surge()) else {
-        return;
-    };
+    let (vital, surge) = (vital(), surge());
     let mut app = SlimphonicApp::for_test();
     let idx = add_triadic(&mut app);
     swap_to_clap(&mut app, idx, &vital);

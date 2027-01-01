@@ -3,7 +3,7 @@
 //! plugins: Surge XT (`/usr/lib/clap/Surge XT.clap`, `Surge XT
 //! Effects.clap`) and Vital (`~/.clap/Vital.clap`). `#[ignore]`d (heavy
 //! loads); run with `cargo test live_host_ext -- --ignored --nocapture
-//! --test-threads=1`. Each test skips itself if its plugin is missing.
+//! --test-threads=1`. A test fails if Surge XT or Vital is missing; other plugins are skipped.
 //!
 //! As of Surge XT 1.3 and Vital 1.5 (probed by `live_host_ext_probe`):
 //! both query the host's `clap.log`, `clap.track-info/1` and
@@ -13,16 +13,13 @@
 
 use super::*;
 
-fn installed_surge(file: &str) -> Option<ClapPluginInfo> {
+fn installed_surge(file: &str) -> ClapPluginInfo {
     let path = PathBuf::from("/usr/lib/clap").join(file);
-    if !path.exists() {
-        eprintln!("skipping: {} not installed", path.display());
-        return None;
-    }
     plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()
         .next()
+        .unwrap_or_else(|| panic!("{} is not installed", path.display()))
 }
 
 fn installed_user_clap(file: &str) -> Option<ClapPluginInfo> {
@@ -39,12 +36,8 @@ fn installed_user_clap(file: &str) -> Option<ClapPluginInfo> {
         .next()
 }
 
-fn installed_vital() -> Option<ClapPluginInfo> {
-    let vital = super::contract_tests::installed_vital();
-    if vital.is_none() {
-        eprintln!("skipping: Vital not installed in ~/.clap");
-    }
-    vital
+fn installed_vital() -> ClapPluginInfo {
+    super::contract_tests::installed_vital().expect("Vital is not installed in ~/.clap")
 }
 
 fn load(info: &ClapPluginInfo) -> Box<dyn crate::instrument::Instrument> {
@@ -69,7 +62,7 @@ fn live_host_ext_probe() {
         installed_surge("Surge XT Effects.clap"),
         installed_vital(),
     ];
-    for info in plugins.into_iter().flatten() {
+    for info in plugins {
         let mut instrument = load(&info);
         let main = main_half(&mut instrument);
         let plugin = unsafe { &*main.core.plugin_ptr };
@@ -93,9 +86,7 @@ fn live_host_ext_probe() {
 #[test]
 #[ignore]
 fn live_host_ext_surge_xt_reports_its_voices() {
-    let Some(info) = installed_surge("Surge XT.clap") else {
-        return;
-    };
+    let info = installed_surge("Surge XT.clap");
     let mut instrument = load(&info);
     let voices = main_half(&mut instrument)
         .voice_info()
@@ -113,9 +104,7 @@ fn live_host_ext_surge_xt_reports_its_voices() {
 #[ignore]
 fn live_host_ext_vital_is_told_its_track() {
     use crate::plugin_gui::{NativeGui, PluginTrackInfo, TrackRole};
-    let Some(info) = installed_vital() else {
-        return;
-    };
+    let info = installed_vital();
     let mut instrument = load(&info);
     let main = main_half(&mut instrument);
     assert!(
@@ -143,9 +132,7 @@ fn live_host_ext_vital_is_told_its_track() {
 #[test]
 #[ignore]
 fn live_host_ext_surge_xt_params_carry_modules_flags_and_text() {
-    let Some(info) = installed_surge("Surge XT.clap") else {
-        return;
-    };
+    let info = installed_surge("Surge XT.clap");
     let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512).expect("loads");
     let modules: std::collections::BTreeSet<std::sync::Arc<str>> =
         controls.iter().map(|c| c.meta().module).collect();
@@ -172,9 +159,7 @@ fn live_host_ext_surge_xt_params_carry_modules_flags_and_text() {
 #[test]
 #[ignore]
 fn live_host_ext_surge_xt_effects_rename_params_on_a_type_switch() {
-    let Some(info) = installed_surge("Surge XT Effects.clap") else {
-        return;
-    };
+    let info = installed_surge("Surge XT Effects.clap");
     let (mut effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
     let names = |controls: &[EffectControl]| -> Vec<String> {
         controls.iter().map(|c| c.name().to_string()).collect()
@@ -266,9 +251,9 @@ fn live_host_ext_draft_only_extensions_are_found() {
 fn live_host_ext_state_reload_is_not_unsaved_work() {
     use crate::plugin_gui::NativeGui;
     let plugins = [
-        installed_vital(),
-        installed_surge("Surge XT.clap"),
-        installed_surge("Surge XT Effects.clap"),
+        Some(installed_vital()),
+        Some(installed_surge("Surge XT.clap")),
+        Some(installed_surge("Surge XT Effects.clap")),
         installed_user_clap("Odin2.clap"),
         installed_user_clap("OB-Xf.clap"),
     ];
@@ -311,8 +296,8 @@ fn live_host_ext_restart_while_rendering() {
     use crate::plugin_gui::RestartReport;
     use std::sync::atomic::AtomicU64;
     let plugins = [
-        installed_vital(),
-        installed_surge("Surge XT.clap"),
+        Some(installed_vital()),
+        Some(installed_surge("Surge XT.clap")),
         installed_user_clap("Odin2.clap"),
     ];
     for info in plugins.into_iter().flatten() {
@@ -434,9 +419,7 @@ fn holder(
 #[test]
 #[ignore = "needs Surge XT's CLAP; run with --ignored"]
 fn live_surge_xt_clap_load_racing_the_last_drop_never_hangs() {
-    let Some(info) = installed_surge("Surge XT.clap") else {
-        return;
-    };
+    let info = installed_surge("Surge XT.clap");
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // How long a drop takes, to sweep the release across it.
@@ -508,9 +491,7 @@ fn live_gui_apis_of_installed_plugins() {
 #[test]
 #[ignore]
 fn live_host_ext_surge_xt_renders_offline() {
-    let Some(info) = installed_surge("Surge XT.clap") else {
-        return;
-    };
+    let info = installed_surge("Surge XT.clap");
     let mut instrument = load(&info);
     let main = main_half(&mut instrument);
     eprintln!(

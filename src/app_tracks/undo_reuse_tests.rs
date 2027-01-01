@@ -375,13 +375,10 @@ fn a_clap_instrument_still_loads_its_state_through_native_gui() {
 #[test]
 #[ignore = "needs Surge XT VST3 installed"]
 fn undo_after_repicking_the_same_vst3_instrument_restores_its_state() {
-    let Some(surge) = crate::vst3_host::scan_plugins()
+    let surge = crate::vst3_host::scan_plugins()
         .into_iter()
         .find(|p| p.is_instrument && p.name == "Surge XT")
-    else {
-        eprintln!("skipping: Surge XT VST3 not installed");
-        return;
-    };
+        .expect("Surge XT's VST3 instrument is not installed");
     let info = crate::AnyPluginInfo::from_arc(Arc::new(surge));
     // Global Volume: a knob that is in the patch (the macros and FX parameters are not all).
     undo_after_repicking_restores_the_state(&info.source(), info.name(), 12);

@@ -202,14 +202,15 @@ mod surge_xt_hosting_tests {
     static GUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Against a real third-party plugin (Surge XT Effects under
-    /// `/usr/lib/vst3`); skips if absent. By its exact name: "Surge XT", the
+    /// `/usr/lib/vst3`). By its exact name: "Surge XT", the
     /// instrument, also contains "surge" and scans first.
-    fn find_surge_effects() -> Option<Vst3PluginInfo> {
+    fn find_surge_effects() -> Vst3PluginInfo {
         let info = scan_plugins()
             .into_iter()
-            .find(|p| p.name == "Surge XT Effects")?;
+            .find(|p| p.name == "Surge XT Effects")
+            .expect("Surge XT Effects' VST3 is not installed");
         assert!(!info.is_instrument, "Surge XT Effects is an effect");
-        Some(info)
+        info
     }
 
     /// Surge XT's controller (a JUCE build) implements `ChannelContext::
@@ -220,10 +221,7 @@ mod surge_xt_hosting_tests {
     #[ignore]
     fn live_host_ext_surge_xt_vst3_is_told_its_track() {
         use crate::plugin_gui::{NativeGui, PluginTrackInfo, TrackRole};
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping: no Surge XT VST3 found");
-            return;
-        };
+        let info = find_surge_effects();
         let (mut effect, _) = instantiate(&info, 48_000, 512, None).expect("loads");
         let mut gui = effect
             .as_any_mut()
@@ -251,10 +249,7 @@ mod surge_xt_hosting_tests {
     #[test]
     #[ignore = "needs Surge XT"]
     fn discovers_and_hosts_a_real_surge_xt_effect() {
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
-            return;
-        };
+        let info = find_surge_effects();
         let (mut effect, controls) = instantiate(&info, 48_000, 512, None)
             .expect("Surge XT effect should instantiate cleanly");
         // Not asserted: Surge XT Effects' controller returns
@@ -296,19 +291,17 @@ mod surge_xt_hosting_tests {
 
     /// Same discipline for the full `Surge XT.vst3` instrument bundle;
     /// exercises note delivery end to end.
-    fn find_surge_instrument() -> Option<Vst3PluginInfo> {
+    fn find_surge_instrument() -> Vst3PluginInfo {
         scan_plugins()
             .into_iter()
             .find(|p| p.is_instrument && p.name.to_lowercase().contains("surge"))
+            .expect("Surge XT's VST3 instrument is not installed")
     }
 
     #[test]
     #[ignore = "needs Surge XT"]
     fn discovers_and_hosts_a_real_surge_xt_instrument() {
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
-            return;
-        };
+        let info = find_surge_instrument();
         let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         if controls.is_empty() {
@@ -399,10 +392,7 @@ mod surge_xt_hosting_tests {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
 
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping: no Surge XT Effects VST3 class found by scan_plugins (install it under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
-            return;
-        };
+        let info = find_surge_effects();
         let (mut effect, _controls) = instantiate(&info, 48_000, 512, None)
             .expect("Surge XT effect should instantiate cleanly");
         let vst3_effect = effect
@@ -498,10 +488,7 @@ mod surge_xt_hosting_tests {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
 
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no instrument-capable Surge XT VST3 class found by scan_plugins (install Surge XT under /usr/lib/vst3 or ~/.vst3 to exercise this test)");
-            return;
-        };
+        let info = find_surge_instrument();
         let (mut instrument, _controls) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         let vst3_instrument = instrument
@@ -543,10 +530,7 @@ mod surge_xt_hosting_tests {
     fn live_surge_xt_vst3_editor_scales_once_resizes_and_takes_focus() {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no Surge XT VST3");
-            return;
-        };
+        let info = find_surge_instrument();
         let Some(win) = std::env::var_os("DISPLAY")
             .and_then(|_| crate::embedded_gui::EmbeddedPluginGui::new().ok())
         else {
@@ -620,12 +604,7 @@ mod surge_xt_hosting_tests {
     fn live_surge_xt_vst3_create_edit_drop_cycles_leave_no_fds() {
         use crate::plugin_gui::NativeGui;
         let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
-        let (Some(effect_info), Some(instrument_info)) =
-            (find_surge_effects(), find_surge_instrument())
-        else {
-            eprintln!("skipping: no Surge XT VST3");
-            return;
-        };
+        let (effect_info, instrument_info) = (find_surge_effects(), find_surge_instrument());
         let cycle = || {
             let win = std::env::var_os("DISPLAY")
                 .and_then(|_| crate::embedded_gui::EmbeddedPluginGui::new().ok());
@@ -683,10 +662,7 @@ mod surge_xt_hosting_tests {
     #[test]
     #[ignore = "needs Surge XT"]
     fn surge_xt_reactivates_at_a_new_sample_rate() {
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no Surge XT instrument VST3 class found");
-            return;
-        };
+        let info = find_surge_instrument();
         let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         assert!(instrument.reactivate(44_100), "re-activates at 44.1 kHz");
@@ -715,10 +691,7 @@ mod surge_xt_hosting_tests {
     #[test]
     #[ignore = "needs Surge XT VST3 installed"]
     fn surge_xt_instrument_plays_in_tune_at_48k() {
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no Surge XT instrument VST3 class found");
-            return;
-        };
+        let info = find_surge_instrument();
         let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         let transport = TransportInfo {
@@ -770,10 +743,7 @@ mod surge_xt_hosting_tests {
     #[test]
     #[ignore = "needs Surge XT VST3 installed"]
     fn surge_xt_vst3_maps_mod_wheel_and_pitch_bend_and_hides_its_proxies() {
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no Surge XT instrument VST3 class found");
-            return;
-        };
+        let info = find_surge_instrument();
         let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None)
             .expect("Surge XT instrument should instantiate cleanly");
         let hidden = controls.iter().filter(|c| c.flags().hidden()).count();
@@ -862,10 +832,7 @@ mod surge_xt_hosting_tests {
             use crate::plugin_gui::NativeGui;
             for round in 0..3 {
                 invalidate_scan_cache(crate::plugin_library::Rescan::Everything);
-                let Some(info) = find_surge_instrument() else {
-                    eprintln!("skipping: no Surge XT VST3 instrument");
-                    return;
-                };
+                let info = find_surge_instrument();
                 let effect_info = find_surge_effects();
 
                 // A swap: the old one goes, the new one loads.
@@ -900,14 +867,12 @@ mod surge_xt_hosting_tests {
                 drop(second);
 
                 // Another module (Surge XT Effects) loaded and dropped between.
-                if let Some(effect_info) = &effect_info {
-                    let (effect, _) = instantiate(effect_info, 48_000, 512, None).unwrap();
-                    drop(effect);
-                }
+                let (effect, _) = instantiate(&effect_info, 48_000, 512, None).unwrap();
+                drop(effect);
 
                 // A rescan with no instance alive, then two at once.
                 invalidate_scan_cache(crate::plugin_library::Rescan::Everything);
-                let info = find_surge_instrument().expect("still scanned");
+                let info = find_surge_instrument();
                 let (mut a, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
                 let (mut b, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
                 assert!(
@@ -935,10 +900,7 @@ mod surge_xt_hosting_tests {
     #[test]
     #[ignore = "needs Surge XT's VST3; run with --ignored"]
     fn live_surge_xt_vst3_load_racing_the_last_drop_never_hangs() {
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no Surge XT VST3 instrument");
-            return;
-        };
+        let info = find_surge_instrument();
         within(600, "a load racing the last instance's drop", move || {
             // How long a drop takes, to sweep the release across it.
             let (probe, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
@@ -970,10 +932,7 @@ mod surge_xt_hosting_tests {
     #[test]
     #[ignore = "needs Surge XT"]
     fn surge_xt_instrument_state_reads_run_while_rendering_and_either_half_drops_last() {
-        let Some(info) = find_surge_instrument() else {
-            eprintln!("skipping: no Surge XT instrument VST3 class found");
-            return;
-        };
+        let info = find_surge_instrument();
         use crate::plugin_gui::NativeGui;
         for gui_dropped_first in [true, false] {
             let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512, None)
@@ -1068,10 +1027,10 @@ mod surge_xt_hosting_tests {
                 p.is_instrument && (name.contains("rippler") || name.contains("surge"))
             })
             .collect();
-        if candidates.is_empty() {
-            eprintln!("skipping: neither RipplerX nor Surge XT found");
-            return;
-        }
+        assert!(
+            !candidates.is_empty(),
+            "neither RipplerX nor Surge XT found"
+        );
         for info in candidates {
             let owned = |control: &EffectControl| plugin_owned_param(&info.name, &control.name());
             let (mut first, controls) =
@@ -1188,10 +1147,10 @@ mod surge_xt_hosting_tests {
                 p.is_instrument && (name.contains("rippler") || name.contains("surge"))
             })
             .collect();
-        if candidates.is_empty() {
-            eprintln!("skipping: neither RipplerX nor Surge XT found");
-            return;
-        }
+        assert!(
+            !candidates.is_empty(),
+            "neither RipplerX nor Surge XT found"
+        );
         for info in candidates {
             let (mut instrument, controls) =
                 instantiate_instrument(&info, 48_000, 512, None).expect("loads");
@@ -1250,10 +1209,7 @@ mod surge_xt_hosting_tests {
     #[ignore = "needs Surge XT VST3 installed"]
     fn live_surge_xt_effects_vst3_bypass_is_its_own_param() {
         use crate::plugin_gui::NativeGui;
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping: no Surge XT Effects VST3 found");
-            return;
-        };
+        let info = find_surge_effects();
         let (effect, controls) = instantiate(&info, 48_000, 512, None).expect("loads");
         let slot = crate::effects::EffectSlot::new(
             info.name.clone(),
@@ -1321,10 +1277,7 @@ mod surge_xt_hosting_tests {
     #[ignore = "needs Surge XT VST3 installed"]
     fn surge_xt_effects_vst3_reports_its_own_param_changes() {
         use crate::plugin_gui::NativeGui;
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping: no Surge XT Effects VST3 found");
-            return;
-        };
+        let info = find_surge_effects();
         let (mut effect, controls) = instantiate(&info, 48_000, 512, None).expect("loads");
         let mut gui = effect
             .as_any_mut()
@@ -1473,47 +1426,39 @@ mod surge_xt_hosting_tests {
         };
 
         let clap_path = std::path::Path::new("/usr/lib/clap/Surge XT Effects.clap");
-        match crate::clap_host::plugins_in_file(clap_path)
+        let info = crate::clap_host::plugins_in_file(clap_path)
             .ok()
             .and_then(|p| p.into_iter().next())
-        {
-            None => eprintln!("skipping CLAP: {} not installed", clap_path.display()),
-            Some(info) => {
-                let (mut first, _) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
-                let state = first
+            .expect("Surge XT Effects' CLAP is not installed");
+        let (mut first, _) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
+        let state = first
+            .as_any_mut()
+            .downcast_mut::<crate::clap_host::ClapEffect>()
+            .unwrap()
+            .main_thread_mut()
+            .unwrap()
+            .save_state()
+            .expect("Surge XT Effects saves its state");
+        drop(first);
+        for (tempo, synced) in [(90.0, false), (90.0, true), (150.0, true)] {
+            let (mut effect, controls) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
+            if synced {
+                let main = effect
                     .as_any_mut()
                     .downcast_mut::<crate::clap_host::ClapEffect>()
                     .unwrap()
                     .main_thread_mut()
-                    .unwrap()
-                    .save_state()
-                    .expect("Surge XT Effects saves its state");
-                drop(first);
-                for (tempo, synced) in [(90.0, false), (90.0, true), (150.0, true)] {
-                    let (mut effect, controls) =
-                        crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
-                    if synced {
-                        let main = effect
-                            .as_any_mut()
-                            .downcast_mut::<crate::clap_host::ClapEffect>()
-                            .unwrap()
-                            .main_thread_mut()
-                            .unwrap();
-                        assert!(main.load_state(&surge_delay_synced(&state)));
-                        eprintln!(
-                            "CLAP Delay Time Left reads {:?}",
-                            main.param_text(1, controls[1].value.get())
-                        );
-                    }
-                    check("CLAP", tempo, synced, echo_times(&mut *effect, tempo));
-                }
+                    .unwrap();
+                assert!(main.load_state(&surge_delay_synced(&state)));
+                eprintln!(
+                    "CLAP Delay Time Left reads {:?}",
+                    main.param_text(1, controls[1].value.get())
+                );
             }
+            check("CLAP", tempo, synced, echo_times(&mut *effect, tempo));
         }
 
-        let Some(info) = find_surge_effects() else {
-            eprintln!("skipping VST3: no Surge XT Effects VST3 found");
-            return;
-        };
+        let info = find_surge_effects();
         let (mut first, _) = instantiate(&info, 48_000, 512, None).unwrap();
         let gui = first
             .as_any_mut()
