@@ -2,6 +2,7 @@
 //! shortcut or lane reaches it, and its line has its final look.
 
 use super::edit_ops::tests::note;
+use super::lower_lane::LANE_BAR_HALF_WIDTH;
 use super::paint_mode_tests::{click, drag_through};
 use super::performance_pane::GEOMETRY;
 use super::pointer_and_key_tests::{key, press_move_release, undo_depth, Harness};

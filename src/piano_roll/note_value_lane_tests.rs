@@ -1,4 +1,8 @@
 use super::edit_ops::tests::note;
+use super::lower_lane::{
+    draw_note_value_lane, lane_range, lane_readout, lane_value_at, set_lane_value,
+    LANE_BAR_HALF_WIDTH, VALUE_MARK_LEN, VELOCITY_SCROLL_STEP,
+};
 use super::*;
 
 struct Lane {

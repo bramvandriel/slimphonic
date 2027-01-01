@@ -1,4 +1,6 @@
 use super::edit_ops::tests::note;
+use super::note_grid::{held_key_pitch, note_label_fits};
+use super::rulers::apply_editor_ruler;
 use super::*;
 use std::cell::RefCell;
 

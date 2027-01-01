@@ -1,4 +1,6 @@
 use super::edit_ops::tests::note;
+use super::lower_lane::{reached_notes, velocity_scroll_targets};
+use super::note_grid::{ghost_rows, note_flash};
 use super::*;
 
 /// The actual bug: two overlapping notes (e.g. a chord, sharing

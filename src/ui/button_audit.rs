@@ -25,12 +25,7 @@ const PLUGIN_PANEL_FILES: &[&str] = &[
     "src/ui/widgets/knob.rs",
 ];
 
-const OUTSIDE_UI: &[&str] = &[
-    "src/piano_roll.rs",
-    "src/piano_roll/performance_pane.rs",
-    "src/app_bake.rs",
-    "src/app_freeze.rs",
-];
+const OUTSIDE_UI: &[&str] = &["src/piano_roll.rs", "src/app_bake.rs", "src/app_freeze.rs"];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -43,6 +38,14 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// Every file that draws DAW chrome.
+fn chrome_files(root: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = OUTSIDE_UI.iter().map(|f| root.join(f)).collect();
+    collect(&root.join("src/ui"), &mut files);
+    collect(&root.join("src/piano_roll"), &mut files);
+    files
 }
 
 fn is_bare_button(line: &str) -> bool {
@@ -90,9 +93,7 @@ fn unmarked_stock_widget(lines: &[&str], i: usize) -> bool {
 #[test]
 fn no_bare_button_in_the_daw_chrome() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    collect(&root.join("src/ui"), &mut files);
-    files.extend(OUTSIDE_UI.iter().map(|f| root.join(f)));
+    let files = chrome_files(&root);
     let mut bad = Vec::new();
     for path in files {
         let rel = crate::source_audit::rel_slash(&path, &root);
@@ -389,9 +390,7 @@ fn unmarked_wide_stroke(lines: &[&str], i: usize) -> bool {
 #[test]
 fn no_border_wider_than_one_pixel() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    collect(&root.join("src/ui"), &mut files);
-    files.extend(OUTSIDE_UI.iter().map(|f| root.join(f)));
+    let files = chrome_files(&root);
     let mut bad = Vec::new();
     for path in files {
         let rel = crate::source_audit::rel_slash(&path, &root);
