@@ -687,8 +687,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (no count-in, through `begin_playing`, the start position untouched)
   from the loop range's start when there is one, else from the clip's
   first placement (the song start for an unplaced automation clip).
-  Ctrl+Space is the clip audition. Its `start_notes`, `release_ended` and
-  `release_all` are shared with `app_clip_play.rs`, and so are the notes both play:
+  Ctrl+Space is the clip audition. Its wall-clock player (`AlonePlayer`, which also plays a
+  Listen press) is shared with `app_clip_play.rs`, and so are the notes both play:
   `refresh_alone_notes` builds the clip's notes as the song plays them (expanded,
   performed, swung from content beat 0 at the start tempo) into an `AloneNotes` cache
   on `ClipPreview` / `ClipPlay`, rebuilt only when its key changes.
@@ -903,7 +903,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   the range runs past the audible window the engine's `stop_at_loop_end`
   flag parks the song on the end. *MidiOnly* where it is not: the song is
   parked and the clip's notes fire on the track handle by wall clock
-  (`start_notes`/`release_ended`, as the audition does); at the range end
+  (`AlonePlayer`, as the audition does); at the range end
   the cursor wraps to the range start, and entering audible content seeks
   the song and resumes it. Stop returns the editor playhead to where Play
   began, a second Stop to the range start (or bar 1; `clip_play_parked`).

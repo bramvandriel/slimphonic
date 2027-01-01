@@ -4,21 +4,14 @@
 //! own notes sound by wall clock on its track and the song stays parked
 //! at the end of the audible part.
 
-use std::sync::Arc;
-
 use eframe::egui;
 
-use crate::app_clip_preview::{release_all, release_ended, start_notes, AloneNotes, AloneWindow};
+use crate::app_clip_preview::{AlonePlayer, AloneWindow, EPS};
 use crate::clip_time::ClipTime;
-use crate::{audio, SlimphonicApp};
+use crate::SlimphonicApp;
 
 /// Smallest clip a range may be played over, for a clip with no notes.
 const MIN_PLAY_BEATS: f32 = 0.25;
-/// A note a hair before the cursor still counts as at it, so one at the
-/// range start fires after a wrap.
-const EPS: f32 = 1e-4;
-/// Longest wall-clock step, so a stalled frame does not skip notes.
-const MAX_STEP_SECS: f64 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum ClipPlayMode {
@@ -35,8 +28,6 @@ pub(crate) struct ClipPlay {
     time: ClipTime,
     /// Clip-local beats played in a loop.
     pub(crate) range: (f32, f32),
-    /// Clip-local beats.
-    pub(crate) cursor: f32,
     pub(crate) mode: ClipPlayMode,
     /// Where Play began: Stop puts the editor's playhead back here.
     start_cursor: f32,
@@ -45,14 +36,9 @@ pub(crate) struct ClipPlay {
     /// The range reaches outside the audible content on either side, so
     /// the pass must end in the MIDI-only stretch, not in an engine wrap.
     stop_at_end: bool,
-    handles: Vec<Arc<audio::TrackHandle>>,
-    sounding: Vec<crate::app_clip_preview::SoundingNote>,
-    /// `SlimphonicApp::ui_time` of the last step.
-    last_time: f64,
-    /// Clip notes starting at or before this beat were already fired.
-    fired_to: f32,
-    /// The clip's performed, swung notes on `time`'s content axis, for the MIDI-only stretch.
-    notes: AloneNotes,
+    /// Where it is, in clip-local beats, and the clip's notes on `time`'s content axis for
+    /// the MIDI-only stretch.
+    pub(crate) player: AlonePlayer,
 }
 
 impl ClipPlay {
@@ -131,16 +117,11 @@ impl SlimphonicApp {
             clip_id,
             time,
             range,
-            cursor,
             mode: ClipPlayMode::MidiOnly,
             start_cursor: cursor,
             span,
             stop_at_end,
-            handles: self.note_sink_handles(track_id),
-            sounding: Vec::new(),
-            last_time: self.ui_time,
-            fired_to: cursor - EPS,
-            notes: AloneNotes::default(),
+            player: AlonePlayer::new(self.note_sink_handles(track_id), cursor, self.ui_time),
         };
         self.clip_play_parked = None;
         self.clip_play = Some(play);
@@ -157,7 +138,7 @@ impl SlimphonicApp {
         let Some(play) = &mut self.clip_play else {
             return;
         };
-        release_all(&play.handles, &mut play.sounding);
+        play.player.silence();
         play.mode = ClipPlayMode::SongDriven;
         if let Some(audio) = &self.audio {
             audio.seek(song_beat);
@@ -182,10 +163,7 @@ impl SlimphonicApp {
             .as_mut()
             .filter(|p| p.clip_id == clip_id && p.placed.is_none())
         {
-            release_all(&p.handles, &mut p.sounding);
-            p.loop_start_time =
-                now - f64::from(crate::time::seconds_at_beat_f32(beat, self.tempo_bpm));
-            p.cursor_beat = beat - 0.001;
+            p.player.jump(beat, now);
             return;
         }
         if let Some(play) = self.clip_play.as_mut().filter(|p| p.clip_id == clip_id) {
@@ -199,10 +177,7 @@ impl SlimphonicApp {
                 (Some(song), ClipPlayMode::SongDriven) => self.seek_transport(song),
                 (None, ClipPlayMode::SongDriven) => self.park_midi_only(beat),
                 (song, ClipPlayMode::MidiOnly) => {
-                    release_all(&play.handles, &mut play.sounding);
-                    play.cursor = beat;
-                    play.fired_to = beat - EPS;
-                    play.last_time = now;
+                    play.player.jump(beat, now);
                     if let Some(song) = song {
                         self.enter_song_driven(song);
                     }
@@ -228,7 +203,7 @@ impl SlimphonicApp {
         let Some(mut play) = self.clip_play.take() else {
             return;
         };
-        release_all(&play.handles, &mut play.sounding);
+        play.player.silence();
         if let Some(audio) = &self.audio {
             audio.set_stop_at_loop_end(false);
         }
@@ -262,7 +237,7 @@ impl SlimphonicApp {
             .iter()
             .find(|c| c.id == play.clip_id)
             .and_then(|c| c.loop_region());
-        Some((play.clip_id, shown_cursor(play.cursor, looped)))
+        Some((play.clip_id, shown_cursor(play.player.cursor, looped)))
     }
 
     /// The song span the first open piano roll with a play range plays
@@ -344,12 +319,9 @@ impl SlimphonicApp {
         play.range = range;
         play.span = span;
         play.stop_at_end = stop_at_end;
-        let past_end = play.cursor >= range.1;
+        let past_end = play.player.cursor >= range.1;
         if past_end {
-            release_all(&play.handles, &mut play.sounding);
-            play.cursor = range.0;
-            play.fired_to = range.0 - EPS;
-            play.last_time = self.ui_time;
+            play.player.jump(range.0, self.ui_time);
         }
         let restart = past_end
             .then(|| play.time.content_to_song(range.0))
@@ -374,7 +346,7 @@ impl SlimphonicApp {
         };
         if playing {
             if let Some(content) = play.time.song_to_content(playhead) {
-                play.cursor = content;
+                play.player.cursor = content;
             }
             return;
         }
@@ -395,9 +367,7 @@ impl SlimphonicApp {
             return;
         };
         play.mode = ClipPlayMode::MidiOnly;
-        play.cursor = cursor;
-        play.fired_to = cursor - EPS;
-        play.last_time = self.ui_time;
+        play.player.jump(cursor, self.ui_time);
         self.stop_transport_at(span_end);
     }
 
@@ -418,24 +388,19 @@ impl SlimphonicApp {
         };
         // A repeating placement plays its unrolled loop; otherwise every written note
         // sounds once at its content beat, past a loop end too.
-        let axis = if play.time.repeats() {
-            AloneWindow {
-                window: play.time.natural_length,
-                region: clip.loop_region(),
-                first_pass: play.notes.first_pass,
-            }
-        } else {
-            AloneWindow {
-                window: play.time.natural_length.max(play.range.1),
-                region: None,
-                first_pass: play.notes.first_pass,
-            }
+        let repeats = play.time.repeats();
+        let axis = AloneWindow {
+            window: if repeats {
+                play.time.natural_length
+            } else {
+                play.time.natural_length.max(play.range.1)
+            },
+            region: clip.loop_region().filter(|_| repeats),
+            first_pass: play.player.notes.first_pass,
         };
-        self.refresh_alone_notes(&mut play.notes, clip, axis);
-        let dt = (now - play.last_time).clamp(0.0, MAX_STEP_SECS) as f32;
-        play.last_time = now;
-        let old = play.cursor;
-        let mut new = old + crate::time::beat_at_seconds_f32(dt, self.tempo_bpm.max(1.0));
+        self.refresh_alone_notes(&mut play.player.notes, clip, axis);
+        let old = play.player.cursor;
+        let mut new = play.player.clock(now, self.tempo_bpm);
         let wrapped = new >= play.range.1;
         let audible = play.time.audible();
         // The song takes over at the audible start when the cursor crosses
@@ -448,31 +413,15 @@ impl SlimphonicApp {
         } else {
             new
         };
-        release_ended(&play.handles, &mut play.sounding, fire_to);
-        let from = play.fired_to;
-        start_notes(&play.handles, &mut play.sounding, &play.notes.notes, |s| {
-            s > from && s <= fire_to
-        });
-        play.fired_to = fire_to;
+        play.player.play_to(fire_to);
         let resume = if wrapped {
-            release_all(&play.handles, &mut play.sounding);
-            // The next play of the range draws as the next passes.
-            play.notes.wrapped(clip, axis);
-            let axis = AloneWindow {
-                first_pass: play.notes.first_pass,
-                ..axis
-            };
-            self.refresh_alone_notes(&mut play.notes, clip, axis);
             new = play.range.0;
-            play.fired_to = new - EPS;
+            // The next play of the range draws as the next passes.
+            self.wrap_alone(&mut play.player, clip, axis, new);
             let song = play.time.content_to_song(new);
             if song.is_none() {
                 // The pass restarts with the notes at the range start.
-                let from = new - EPS;
-                start_notes(&play.handles, &mut play.sounding, &play.notes.notes, |s| {
-                    s > from && s <= new
-                });
-                play.fired_to = new;
+                play.player.play_to(new);
             }
             song
         } else if let Some(a) = entry {
@@ -481,7 +430,7 @@ impl SlimphonicApp {
         } else {
             None
         };
-        play.cursor = new;
+        play.player.cursor = new;
         self.clip_play = Some(play);
         if let Some(song_beat) = resume {
             self.enter_song_driven(song_beat);
@@ -549,7 +498,7 @@ mod tests {
 
     fn sounding(app: &SlimphonicApp) -> Vec<u8> {
         let play = app.clip_play.as_ref().unwrap();
-        let mut pitches: Vec<u8> = play.sounding.iter().map(|s| s.pitch).collect();
+        let mut pitches: Vec<u8> = play.player.sounding.iter().map(|s| s.pitch).collect();
         pitches.sort_unstable();
         pitches
     }
@@ -580,7 +529,7 @@ mod tests {
         app.toggle_clip_play(clip);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!(play.mode, ClipPlayMode::SongDriven);
-        assert_eq!(play.cursor, 8.0);
+        assert_eq!(play.player.cursor, 8.0);
         assert!(app.playing);
         assert_eq!(app.playhead_beats, 40.0, "song bar 9 plus two bars");
         assert_eq!(
@@ -596,14 +545,14 @@ mod tests {
         app.step_clip_play(&ctx);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!(play.mode, ClipPlayMode::MidiOnly);
-        assert_eq!(play.cursor, 16.0, "the cropped end, four bars in");
+        assert_eq!(play.player.cursor, 16.0, "the cropped end, four bars in");
         assert!(!app.audio.as_ref().unwrap().is_playing());
         assert_eq!(app.audio.as_ref().unwrap().playhead_beats(), 48.0, "parked");
         assert_eq!(sounding(&app), vec![61], "the bar-5 note starts at once");
 
         // Two seconds are four beats: the bar-6 note.
         advance(&mut app, &ctx, 2.0);
-        assert_eq!(app.clip_play.as_ref().unwrap().cursor, 20.0);
+        assert_eq!(app.clip_play.as_ref().unwrap().player.cursor, 20.0);
         assert_eq!(sounding(&app), vec![62]);
         assert!(!app.audio.as_ref().unwrap().is_playing(), "still parked");
 
@@ -611,7 +560,7 @@ mod tests {
         advance(&mut app, &ctx, 2.0);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!(play.mode, ClipPlayMode::SongDriven);
-        assert_eq!(play.cursor, 8.0);
+        assert_eq!(play.player.cursor, 8.0);
         assert!(app.playing);
         assert_eq!(app.playhead_beats, 40.0);
         assert!(sounding(&app).is_empty());
@@ -657,7 +606,7 @@ mod tests {
         assert_eq!(sounding(&app), vec![61]);
         advance(&mut app, &ctx, 2.0);
         let play = app.clip_play.as_ref().unwrap();
-        assert_eq!(play.cursor, 8.0, "wrapped");
+        assert_eq!(play.player.cursor, 8.0, "wrapped");
         assert_eq!(play.mode, ClipPlayMode::MidiOnly);
         assert_eq!(sounding(&app), vec![60], "the first note again");
         assert!(!app.playing);
@@ -688,7 +637,10 @@ mod tests {
 
         app.seek_editor_to(clip, 10.0, None);
         let play = app.clip_play.as_ref().unwrap();
-        assert_eq!((play.cursor, play.mode), (10.0, ClipPlayMode::MidiOnly));
+        assert_eq!(
+            (play.player.cursor, play.mode),
+            (10.0, ClipPlayMode::MidiOnly)
+        );
         assert!(sounding(&app).is_empty(), "held notes let go");
         assert_eq!(app.playhead_beats, 0.0);
         assert!(!app.playing);
@@ -720,7 +672,7 @@ mod tests {
             assert_eq!(play.mode, mode, "{beat}");
             assert_eq!(app.playhead_beats, engine, "{beat}");
             if mode == ClipPlayMode::MidiOnly {
-                assert_eq!(play.cursor, beat);
+                assert_eq!(play.player.cursor, beat);
             }
             app.stop_clip_play();
             let held = app.midi_library.iter().find(|c| c.id == clip).unwrap();
@@ -789,7 +741,7 @@ mod tests {
 
     /// The note-ons clip play has sent since the last call, as (pitch, velocity).
     fn note_ons(app: &SlimphonicApp) -> Vec<(u8, u8)> {
-        let handle = &app.clip_play.as_ref().unwrap().handles[0];
+        let handle = &app.clip_play.as_ref().unwrap().player.handles[0];
         std::iter::from_fn(|| handle.pop_live_event())
             .filter_map(|e| match e {
                 crate::live_events::LiveEvent::NoteOn { note, velocity, .. } => {
@@ -836,7 +788,7 @@ mod tests {
             app.toggle_clip_play(clip);
             app.step_clip_play(&ctx);
             advance(&mut app, &ctx, 2.0);
-            let handle = &app.clip_play.as_ref().unwrap().handles[0];
+            let handle = &app.clip_play.as_ref().unwrap().player.handles[0];
             let events: Vec<_> = std::iter::from_fn(|| handle.pop_live_event_timed())
                 .map(|(event, _, source)| (event, source.bypass_midi_effects))
                 .collect();
@@ -941,14 +893,14 @@ mod tests {
             assert!(driver.pump(BEAT));
         }
         app.step_clip_play(&ctx);
-        let cursor = app.clip_play.as_ref().unwrap().cursor;
+        let cursor = app.clip_play.as_ref().unwrap().player.cursor;
         assert!(cursor > 0.0, "the loop is running");
 
         write_note(&mut app, clip, 2, 5.0);
         app.step_clip_play(&ctx);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!(play.range, (0.0, 8.0));
-        assert_eq!(play.cursor, cursor, "no jump");
+        assert_eq!(play.player.cursor, cursor, "no jump");
         assert_eq!(app.audio.as_ref().unwrap().loop_push(), ((0.0, 8.0), false));
 
         // Past the old end (beat 4) the pass goes on into bar 2.
@@ -956,7 +908,7 @@ mod tests {
             assert!(driver.pump(BEAT));
         }
         app.step_clip_play(&ctx);
-        let cursor = app.clip_play.as_ref().unwrap().cursor;
+        let cursor = app.clip_play.as_ref().unwrap().player.cursor;
         assert!((4.0..8.0).contains(&cursor), "cursor {cursor}");
     }
 
@@ -991,7 +943,7 @@ mod tests {
         advance(&mut app, &ctx, 1.0);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!(play.mode, ClipPlayMode::MidiOnly);
-        assert!(play.cursor > 4.0, "cursor {}", play.cursor);
+        assert!(play.player.cursor > 4.0, "cursor {}", play.player.cursor);
 
         clip_mut(&mut app, clip)
             .notes
@@ -999,7 +951,7 @@ mod tests {
         app.step_clip_play(&ctx);
         let play = app.clip_play.as_ref().unwrap();
         assert_eq!(play.range, (0.0, 4.0));
-        assert_eq!(play.cursor, 0.0, "wrapped to the range start");
+        assert_eq!(play.player.cursor, 0.0, "wrapped to the range start");
         assert_eq!(play.mode, ClipPlayMode::SongDriven);
     }
 

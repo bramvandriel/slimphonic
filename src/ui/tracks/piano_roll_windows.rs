@@ -65,7 +65,7 @@ impl SlimphonicApp {
         let preview_beat = self
             .clip_preview
             .as_ref()
-            .map(|p| (p.clip_id, p.cursor_beat))
+            .map(|p| (p.clip_id, p.player.cursor))
             .or_else(|| self.clip_play_cursor())
             .filter(|(id, _)| *id == midi_id)
             .map(|(_, beat)| beat);

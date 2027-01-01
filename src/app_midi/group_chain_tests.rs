@@ -130,7 +130,7 @@ fn live_keys_clip_play_and_the_audition_of_a_group_whose_chain_runs_go_to_the_gr
     );
     app.start_clip_preview(7);
     assert_eq!(
-        ptrs(&app.clip_preview.as_ref().unwrap().handles),
+        ptrs(&app.clip_preview.as_ref().unwrap().player.handles),
         ptrs(&[handle]),
         "the audition"
     );

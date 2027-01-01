@@ -317,21 +317,11 @@ struct ClipPreview {
     /// The track the clip previews on: an Instrument, or a Group whose
     /// instruments all sound.
     track_id: u64,
-    /// Each instrument that target plays through.
-    handles: Vec<Arc<audio::TrackHandle>>,
-    /// `SlimphonicApp::ui_time` when the current loop iteration's beat 0
-    /// last occurred.
-    loop_start_time: f64,
-    /// Beats into the current loop iteration as of the last step; starts
-    /// slightly negative so a note at beat 0 fires.
-    cursor_beat: f32,
-    /// Pitches sounding because of this preview, with their release beat.
-    sounding: Vec<app_clip_preview::SoundingNote>,
-    /// The clip's performed, swung notes, on the preview's content axis.
-    notes: app_clip_preview::AloneNotes,
-    /// A Listen press on a placement: `notes` are its song-beat notes and this the stretch
-    /// they play once; none for the audition's looping clip content.
-    placed: Option<app_clip_preview::PlacedSpan>,
+    /// The clip's notes on that target, at a beat of the preview's content axis.
+    player: app_clip_preview::AlonePlayer,
+    /// A Listen press on a placement: the player holds its song-beat notes and this is the
+    /// beat they play once up to; none for the audition's looping clip content.
+    placed: Option<f32>,
 }
 
 /// One placement of a library MIDI clip on a track's lane. Its position

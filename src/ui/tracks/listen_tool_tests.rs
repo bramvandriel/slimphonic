@@ -452,7 +452,7 @@ fn a_midi_note_held_at_the_press_sounds_from_it_to_its_own_end_and_one_that_ende
         beat: 5.25,
         clip: Some((0, crate::ClipKind::Midi, id)),
     });
-    let held = app.clip_preview.as_ref().unwrap().notes.notes.iter();
+    let held = app.clip_preview.as_ref().unwrap().player.notes.notes.iter();
     let held: Vec<_> = held
         .map(|n| (n.note.note, n.note.start_beat, n.note.length_beats))
         .collect();

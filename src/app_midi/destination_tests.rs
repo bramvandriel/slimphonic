@@ -187,6 +187,7 @@ fn the_audition_plays_the_destination_and_lights_the_keys() {
             .clip_preview
             .as_ref()
             .unwrap()
+            .player
             .handles
             .iter()
             .map(Arc::as_ptr)

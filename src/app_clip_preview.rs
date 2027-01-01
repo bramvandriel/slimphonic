@@ -67,14 +67,6 @@ pub(crate) struct AloneWindow {
     pub(crate) first_pass: u32,
 }
 
-/// The stretch of the song a Listen press on a MIDI placement plays, in song beats: from the
-/// press to the placement's trimmed end, once.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PlacedSpan {
-    pub(crate) from: f32,
-    pub(crate) end: f32,
-}
-
 /// A clip's notes as it plays alone, kept by clip play and the audition between frames:
 /// rebuilt only when `key` (everything they are built from) changes.
 #[derive(Default)]
@@ -88,7 +80,7 @@ pub(crate) struct AloneNotes {
 impl AloneNotes {
     /// The player wrapped back over `axis`: with Vary per pass on, the next play of the
     /// window draws as the passes after the ones just played, as a placement's would.
-    pub(crate) fn wrapped(&mut self, clip: &MidiClip, axis: AloneWindow) {
+    fn wrapped(&mut self, clip: &MidiClip, axis: AloneWindow) {
         if clip.performance.vary_per_pass {
             let passes = crate::midi_clip::content_segments(0.0, axis.window, axis.region).len();
             self.first_pass = self.first_pass.wrapping_add(passes as u32);
@@ -96,59 +88,95 @@ impl AloneNotes {
     }
 }
 
-/// Note-offs for the `sounding` notes whose end is at or before `beat`.
-pub(crate) fn release_ended(
-    handles: &[Arc<TrackHandle>],
-    sounding: &mut Vec<SoundingNote>,
-    beat: f32,
-) {
-    sounding.retain(|note| {
-        let done = note.off_beat <= beat;
-        if done {
-            note.end(handles);
-        }
-        !done
-    });
+/// A note a hair before the cursor still counts as at it, so one at the start (or at a
+/// range start after a wrap) fires.
+pub(crate) const EPS: f32 = 1e-4;
+/// Longest wall-clock step, so a stalled frame does not skip notes.
+const MAX_STEP_SECS: f64 = 0.5;
+
+/// Notes played by wall clock on a track's instruments: the audition, a Listen press and the
+/// stretch of clip play outside its placement.
+pub(crate) struct AlonePlayer {
+    pub(crate) handles: Vec<Arc<TrackHandle>>,
+    pub(crate) sounding: Vec<SoundingNote>,
+    pub(crate) notes: AloneNotes,
+    /// Where it is, in beats on the notes' axis.
+    pub(crate) cursor: f32,
+    /// Notes starting at or before this beat have fired.
+    fired_to: f32,
+    /// `SlimphonicApp::ui_time` of the last step.
+    last_time: f64,
 }
 
-/// Note-ons for the notes whose start `onset` accepts, each followed by its start
-/// expressions, remembered in `sounding`. A note of a clip whose "MIDI effects" box is off
-/// (`PlacedMidiNote::bypass`) goes around the track's MIDI effects, its expressions and its
-/// note-off with it.
-pub(crate) fn start_notes(
-    handles: &[Arc<TrackHandle>],
-    sounding: &mut Vec<SoundingNote>,
-    notes: &[CurvedNote],
-    onset: impl Fn(f32) -> bool,
-) {
-    for n in notes
-        .iter()
-        .map(|c| &c.note)
-        .filter(|n| onset(n.start_beat))
-    {
-        let source = LiveSource::clip_alone(n.bypass);
-        for handle in handles {
-            handle.push_live(LiveEvent::note_on(n.note, n.velocity, 0), source);
-            n.expressions.for_each(|kind, value| {
-                let expression = LiveEvent::note_expression(n.note, 0, kind, value);
-                handle.push_live(expression, source)
+impl AlonePlayer {
+    pub(crate) fn new(handles: Vec<Arc<TrackHandle>>, cursor: f32, now: f64) -> Self {
+        Self {
+            handles,
+            sounding: Vec::new(),
+            notes: AloneNotes::default(),
+            cursor,
+            fired_to: cursor - EPS,
+            last_time: now,
+        }
+    }
+
+    /// Releases what sounds and goes on from `at`, a note starting there still to fire.
+    pub(crate) fn jump(&mut self, at: f32, now: f64) {
+        self.silence();
+        self.cursor = at;
+        self.fired_to = at - EPS;
+        self.last_time = now;
+    }
+
+    /// Where the wall clock since the last step takes the cursor at `bpm`; the caller says
+    /// how much of that plays.
+    pub(crate) fn clock(&mut self, now: f64, bpm: f32) -> f32 {
+        let secs = (now - self.last_time).clamp(0.0, MAX_STEP_SECS) as f32;
+        self.last_time = now;
+        self.cursor + crate::time::beat_at_seconds_f32(secs, bpm.max(1.0))
+    }
+
+    /// Plays on to beat `to`: note-offs for what has ended by then, note-ons for what starts
+    /// up to it, each followed by its start expressions. A note of a clip whose "MIDI
+    /// effects" box is off (`PlacedMidiNote::bypass`) goes around the track's MIDI effects,
+    /// its expressions and its note-off with it.
+    pub(crate) fn play_to(&mut self, to: f32) {
+        self.sounding.retain(|note| {
+            let done = note.off_beat <= to;
+            if done {
+                note.end(&self.handles);
+            }
+            !done
+        });
+        let from = self.fired_to;
+        let starting = (self.notes.notes.iter())
+            .map(|c| &c.note)
+            .filter(|n| n.start_beat > from && n.start_beat <= to);
+        for n in starting {
+            let source = LiveSource::clip_alone(n.bypass);
+            for handle in &self.handles {
+                handle.push_live(LiveEvent::note_on(n.note, n.velocity, 0), source);
+                n.expressions.for_each(|kind, value| {
+                    let expression = LiveEvent::note_expression(n.note, 0, kind, value);
+                    handle.push_live(expression, source)
+                });
+            }
+            self.sounding.push(SoundingNote {
+                pitch: n.note,
+                off_beat: n.start_beat + n.length_beats,
+                release: n.release_velocity,
+                bypass: n.bypass,
             });
         }
-        sounding.push(SoundingNote {
-            pitch: n.note,
-            off_beat: n.start_beat + n.length_beats,
-            release: n.release_velocity,
-            bypass: n.bypass,
-        });
+        self.fired_to = to;
     }
-}
 
-/// Note-offs for everything in `sounding`, which it then empties.
-pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<SoundingNote>) {
-    for note in sounding.iter() {
-        note.end(handles);
+    /// Note-offs for everything sounding.
+    pub(crate) fn silence(&mut self) {
+        for note in self.sounding.drain(..) {
+            note.end(&self.handles);
+        }
     }
-    sounding.clear();
 }
 
 impl SlimphonicApp {
@@ -199,6 +227,22 @@ impl SlimphonicApp {
         }
     }
 
+    /// A pass of `axis` is over: `player` is silenced and stands at `at`, its next pass drawn
+    /// as the passes after those played.
+    pub(crate) fn wrap_alone(
+        &self,
+        player: &mut AlonePlayer,
+        clip: &MidiClip,
+        axis: AloneWindow,
+        at: f32,
+    ) {
+        player.notes.wrapped(clip, axis);
+        let first_pass = player.notes.first_pass;
+        let axis = AloneWindow { first_pass, ..axis };
+        self.refresh_alone_notes(&mut player.notes, clip, axis);
+        player.jump(at, self.ui_time);
+    }
+
     /// The track a piano roll's preview and note entry play through: the
     /// clip's dropdown override if still valid, else the first track
     /// placing it. An Instrument track, or a Group with instruments below
@@ -247,29 +291,25 @@ impl SlimphonicApp {
         self.swing.apply(&mut notes, self.time_sig(), &map);
         crate::audio::cut_same_key_overlaps(&mut notes);
         let end = inst.start_beat + inst.effective_length(&self.midi_library, bar);
-        let span = PlacedSpan {
-            from: from.clamp(inst.start_beat, end),
-            end,
-        };
+        let from = from.clamp(inst.start_beat, end);
         // A note already held at the press sounds from it.
         for n in &mut notes {
-            if n.note.start_beat < span.from && span.from < n.note.start_beat + n.note.length_beats
-            {
-                n.note.length_beats -= span.from - n.note.start_beat;
-                n.note.start_beat = span.from;
+            if n.note.start_beat < from && from < n.note.start_beat + n.note.length_beats {
+                n.note.length_beats -= from - n.note.start_beat;
+                n.note.start_beat = from;
             }
         }
         let (clip_id, track_id) = (inst.midi_id, t.id);
-        self.begin_preview(clip_id, Some(track_id), Some((span, notes)));
+        self.begin_preview(clip_id, Some(track_id), Some((from, end, notes)));
     }
 
     /// Starts (or restarts) the preview on `track_id` (none: nothing plays); a placement's
-    /// span and notes make it play those once instead of the clip's own content.
+    /// stretch (from, end, notes) makes it play those once instead of the clip's own content.
     fn begin_preview(
         &mut self,
         clip_id: u64,
         track_id: Option<u64>,
-        placed: Option<(PlacedSpan, Vec<CurvedNote>)>,
+        placed: Option<(f32, f32, Vec<CurvedNote>)>,
     ) {
         self.stop_clip_preview();
         self.stop_clip_play();
@@ -283,23 +323,17 @@ impl SlimphonicApp {
                 "Previewing the first {MAX_MIDI_DESTINATION} of {total} instruments in this Group."
             ));
         }
-        let mut notes = AloneNotes::default();
-        let (span, cursor_beat) = match placed {
-            Some((span, built)) => {
-                notes.notes = built;
-                (Some(span), span.from - 0.001)
-            }
-            None => (None, -0.001),
+        let (placed, from, built) = match placed {
+            Some((from, end, built)) => (Some(end), from, built),
+            None => (None, 0.0, Vec::new()),
         };
+        let mut player = AlonePlayer::new(self.note_sink_handles(track_id), from, self.ui_time);
+        player.notes.notes = built;
         self.clip_preview = Some(ClipPreview {
             clip_id,
             track_id,
-            handles: self.note_sink_handles(track_id),
-            loop_start_time: self.ui_time,
-            cursor_beat,
-            sounding: Vec::new(),
-            notes,
-            placed: span,
+            player,
+            placed,
         });
     }
 
@@ -307,7 +341,7 @@ impl SlimphonicApp {
     /// `clip_preview`, if any is active. Safe to call unconditionally.
     pub(crate) fn stop_clip_preview(&mut self) {
         if let Some(mut preview) = self.clip_preview.take() {
-            release_all(&preview.handles, &mut preview.sounding);
+            preview.player.silence();
         }
     }
 
@@ -377,100 +411,38 @@ impl SlimphonicApp {
             self.midi_library.iter().find(|c| c.id == preview.clip_id),
             self.tracks.iter().any(|c| c.id == preview.track_id),
         ) else {
-            release_all(&preview.handles, &mut preview.sounding);
+            preview.player.silence();
             return;
         };
-        if let Some(span) = preview.placed {
-            let beat = span.from
-                + crate::time::beat_at_seconds_f32(
-                    (self.ui_time - preview.loop_start_time) as f32,
-                    self.tempo_bpm.max(1.0),
-                );
-            let (from, upto) = (preview.cursor_beat, beat.min(span.end));
-            release_ended(&preview.handles, &mut preview.sounding, upto);
-            start_notes(
-                &preview.handles,
-                &mut preview.sounding,
-                &preview.notes.notes,
-                |start| start > from && start <= upto && start < span.end,
-            );
-            if beat >= span.end {
-                release_all(&preview.handles, &mut preview.sounding);
-                return;
-            }
-            preview.cursor_beat = beat;
-            self.clip_preview = Some(preview);
-            crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
-            return;
-        }
-        let beats_per_bar = self.bar_beats();
-        // Loop only with an explicit loop end; otherwise a single
-        // play-through. A loop plays the intro before its start once,
-        // like a placed instance (`midi_clip::content_beat_at`).
-        let region = clip.loop_region();
-        let looping = region.is_some();
-        let (loop_start, loop_end) = region
-            .map(|r| (r.start, r.end))
-            .unwrap_or((0.0, clip.length_beats(beats_per_bar).max(0.25)));
-        // The intro and one loop cycle (offsets are content beats), or the whole clip.
-        let axis = AloneWindow {
-            window: loop_end,
-            region,
-            first_pass: preview.notes.first_pass,
-        };
-        self.refresh_alone_notes(&mut preview.notes, clip, axis);
-        let elapsed = crate::time::beat_at_seconds_f32(
-            (self.ui_time - preview.loop_start_time) as f32,
-            self.tempo_bpm.max(1.0),
-        );
-        let cur_beat = if looping {
-            crate::midi_clip::content_beat_at(0.0, region, elapsed)
-        } else {
-            elapsed.rem_euclid(loop_end)
-        };
-        let wrapped = cur_beat < preview.cursor_beat;
-
-        if wrapped && !looping {
-            // Reached the end with no loop point to repeat — stop
-            // cleanly rather than wrapping back to the start.
-            release_all(&preview.handles, &mut preview.sounding);
-            self.clip_preview = None;
-            return;
-        }
-
-        let from = preview.cursor_beat;
-        if wrapped {
-            // The cycle's tail, then everything released: a note ends at the loop end.
-            start_notes(
-                &preview.handles,
-                &mut preview.sounding,
-                &preview.notes.notes,
-                |start| start > from && start < loop_end,
-            );
-            release_all(&preview.handles, &mut preview.sounding);
-            // The next cycle plays the next pass.
-            preview.notes.wrapped(clip, axis);
+        let player = &mut preview.player;
+        let mut new = player.clock(self.ui_time, self.tempo_bpm);
+        // A pressed placement plays its stretch once. The audition loops only with an explicit
+        // loop end (the intro before the loop once, like a placed instance), else plays once.
+        let mut looped = None;
+        let end = preview.placed.unwrap_or_else(|| {
+            let region = clip.loop_region();
+            let end =
+                region.map_or_else(|| clip.length_beats(self.bar_beats()).max(0.25), |r| r.end);
             let axis = AloneWindow {
-                first_pass: preview.notes.first_pass,
-                ..axis
+                window: end,
+                region,
+                first_pass: player.notes.first_pass,
             };
-            self.refresh_alone_notes(&mut preview.notes, clip, axis);
-            start_notes(
-                &preview.handles,
-                &mut preview.sounding,
-                &preview.notes.notes,
-                |start| start >= loop_start && start <= cur_beat,
-            );
-        } else {
-            release_ended(&preview.handles, &mut preview.sounding, cur_beat);
-            start_notes(
-                &preview.handles,
-                &mut preview.sounding,
-                &preview.notes.notes,
-                |start| start > from && start <= cur_beat,
-            );
+            self.refresh_alone_notes(&mut player.notes, clip, axis);
+            looped = region.map(|r| (r, axis));
+            end
+        });
+        player.play_to(new.min(end - EPS));
+        if new >= end {
+            let Some((region, axis)) = looped else {
+                player.silence();
+                return;
+            };
+            self.wrap_alone(player, clip, axis, region.start);
+            new = region.start + (new - region.start).rem_euclid(region.end - region.start);
+            player.play_to(new);
         }
-        preview.cursor_beat = cur_beat;
+        player.cursor = new;
         self.clip_preview = Some(preview);
         crate::ui::pace::keep_moving(ctx, crate::ui::pace::Pace::Motion);
     }
@@ -586,14 +558,13 @@ mod audition_expression_tests {
             expressions: Vec::new(),
             ..shaped.clone()
         };
-        let handles = vec![handle.clone()];
-        let mut sounding = Vec::new();
-        let notes = crate::placed_curved_notes(
+        let mut player = AlonePlayer::new(vec![handle.clone()], 0.0, 0.0);
+        player.notes.notes = crate::placed_curved_notes(
             0.0,
             crate::midi_clip::expand_notes(&[shaped, plain], 0.0, 4.0, None),
         );
-        start_notes(&handles, &mut sounding, &notes, |_| true);
-        release_all(&handles, &mut sounding);
+        player.play_to(0.0);
+        player.silence();
 
         let mut events = Vec::new();
         while let Some(e) = handle.pop_live_event() {
@@ -654,14 +625,12 @@ mod audition_overlap_tests {
             region: None,
             first_pass: 0,
         };
-        let notes = app.clip_alone_notes(&clip, axis);
         let handle = TrackHandle::new(1);
-        let handles = vec![handle.clone()];
-        let mut sounding = Vec::new();
+        let mut player = AlonePlayer::new(vec![handle.clone()], 0.0, 0.0);
+        player.notes.notes = app.clip_alone_notes(&clip, axis);
         let mut heard = Vec::new();
         for beat in [0.0, 1.0, 2.0, 4.0] {
-            release_ended(&handles, &mut sounding, beat);
-            start_notes(&handles, &mut sounding, &notes, |s| s == beat);
+            player.play_to(beat);
             while let Some(e) = handle.pop_live_event() {
                 heard.push((beat, e));
             }
@@ -1057,7 +1026,7 @@ mod audition_performance_tests {
     }
 
     fn events(app: &SlimphonicApp) -> Vec<LiveEvent> {
-        let handle = &app.clip_preview.as_ref().unwrap().handles[0];
+        let handle = &app.clip_preview.as_ref().unwrap().player.handles[0];
         std::iter::from_fn(|| handle.pop_live_event()).collect()
     }
 
@@ -1068,7 +1037,7 @@ mod audition_performance_tests {
 
     fn sounding(app: &SlimphonicApp) -> Vec<u8> {
         let preview = app.clip_preview.as_ref().unwrap();
-        preview.sounding.iter().map(|s| s.pitch).collect()
+        preview.player.sounding.iter().map(|s| s.pitch).collect()
     }
 
     fn builds() -> usize {
@@ -1077,7 +1046,7 @@ mod audition_performance_tests {
 
     /// Every event the audition queued, with whether it bypasses the MIDI effects.
     fn bypassing_events(app: &SlimphonicApp) -> Vec<(LiveEvent, bool)> {
-        let handle = &app.clip_preview.as_ref().unwrap().handles[0];
+        let handle = &app.clip_preview.as_ref().unwrap().player.handles[0];
         std::iter::from_fn(|| handle.pop_live_event_timed())
             .map(|(event, _, source)| (event, source.bypass_midi_effects))
             .collect()
@@ -1123,6 +1092,29 @@ mod audition_performance_tests {
         clip_mut(&mut app, clip).performance.velocity.offset = -20;
         step(&mut app, 0.0);
         assert_eq!(events(&app), [LiveEvent::note_on(60, 80, 0)]);
+    }
+
+    #[test]
+    fn a_tempo_change_during_an_audition_goes_on_from_where_it_is() {
+        let (mut app, _) = auditioned(&[0.0, 1.0, 2.0]);
+        step(&mut app, 0.0);
+        for _ in 0..3 {
+            step(&mut app, 0.25);
+        }
+        events(&app);
+        // A beat and a half in; at half the tempo a quarter second is a quarter beat.
+        app.tempo_bpm = 60.0;
+        for _ in 0..3 {
+            step(&mut app, 0.25);
+        }
+        assert_eq!(
+            events(&app)
+                .iter()
+                .filter(|e| matches!(e, LiveEvent::NoteOn { .. }))
+                .collect::<Vec<_>>(),
+            [&LiveEvent::note_on(62, 100, 0)],
+            "the third note once, nothing again"
+        );
     }
 
     #[test]
@@ -1206,6 +1198,7 @@ mod audition_performance_tests {
     fn cycle_velocities(app: &SlimphonicApp) -> Vec<u8> {
         let preview = app.clip_preview.as_ref().unwrap();
         preview
+            .player
             .notes
             .notes
             .iter()
