@@ -32,10 +32,10 @@ use super::widgets::{
 };
 use super::widgets::{
     knob_column, knob_control_ui, labeled_knob_width, on_floor, pan_knob_control_ui, pane_heading,
-    pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
-    push_to_floor, right_aligned_knob, styled_pane, text_width, top_row_gap, with_full_name,
-    KnobFormat, KnobSize, PaneHeading, ADSR_KNOB_SPACING, FINE_FORMAT, KNOB_SPACING, PANEL_ROW_GAP,
-    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
+    pane_heading_width, percent_of_control, pill_width_padded, push_to_floor, right_aligned_knob,
+    styled_pane, text_width, top_row_gap, with_full_name, KnobFormat, KnobSize, PaneHeading,
+    ADSR_KNOB_SPACING, FINE_FORMAT, KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING,
+    PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
 use crate::{effects, parameters, texts, InstrumentHandle};
 
@@ -132,14 +132,14 @@ const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 const FILTER_PROBE_SALT: usize = 0x27D4_EB2F;
 const OUTPUT_PROBE_SALT: usize = 0x1656_67B1;
 const LEFT_PROBE_SALT: usize = 0x85EB_CA6B;
-/// The room either side of a label in Mod's type pills and its wheel
-/// toggle: every pill is the widest label plus this twice, so the four
-/// read as one matrix of equal cells.
+/// The room either side of a label in Mod's type pills: every pill is
+/// the widest label plus this twice, so the four read as one matrix of
+/// equal cells.
 const MOD_PILL_PAD: f32 = 3.0;
 /// The gap between Mod's matrix cells, both ways.
 const MOD_GRID_GAP: f32 = 2.0;
-/// The wider gap between the type matrix and the wheel/Amount column:
-/// those two set how much, not which kind of, modulation.
+/// The wider gap between the type matrix and the Amount knob, which sets
+/// how much, not which kind of, modulation.
 const MOD_AMOUNT_GAP: f32 = 8.0;
 /// One type pill's width: the widest of Off/FM/AM/RM plus
 /// `MOD_PILL_PAD` either side.
@@ -154,23 +154,10 @@ fn mod_cell_width(ui: &egui::Ui) -> f32 {
     .ceil()
 }
 
-/// The wheel/Amount column's width: "wheel" at its small font plus
-/// `MOD_PILL_PAD` either side, never narrower than the knob.
-fn mod_amount_column_width(ui: &egui::Ui) -> f32 {
-    pill_width_padded(
-        ui,
-        &["wheel"],
-        &crate::fonts::small_font(),
-        2.0 * MOD_PILL_PAD,
-        KnobSize::M.px(),
-    )
-    .ceil()
-}
-
 /// Mod's content width, no margins: the 2x2 type matrix, the wider gap,
-/// then the wheel/Amount column.
+/// then the Amount knob.
 fn mod_content_width(ui: &egui::Ui) -> f32 {
-    2.0 * mod_cell_width(ui) + MOD_GRID_GAP + MOD_AMOUNT_GAP + mod_amount_column_width(ui)
+    2.0 * mod_cell_width(ui) + MOD_GRID_GAP + MOD_AMOUNT_GAP + KnobSize::M.px()
 }
 
 /// Draws the panel's three rows and returns the real measured size (the
@@ -735,9 +722,8 @@ fn mod_heading(target: usize) -> String {
 }
 
 /// The "Mod `source` -> Osc `target`" section: Off/FM/AM/RM as a 2x2
-/// matrix of equal cells, then a third column with the mod-wheel toggle
-/// over the Amount knob, inline inside oscillators 1 and 2's own row.
-/// Plain ASCII `->`.
+/// matrix of equal cells, then the Amount knob, inline inside
+/// oscillators 1 and 2's own row. Plain ASCII `->`.
 fn mod_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -747,12 +733,10 @@ fn mod_contents(
 ) {
     let ty = find(c, &format!("Mod Osc {source} -> Osc {target} Type"));
     let amount = find(c, &format!("Mod Osc {source} -> Osc {target} Amount"));
-    let mod_wheel = find(c, &format!("Mod Osc {source} -> Osc {target} Mod Wheel"));
     let (Some(ty), Some(amount)) = (ty, amount) else {
         return;
     };
     let cell = mod_cell_width(ui);
-    let amount_col = mod_amount_column_width(ui);
     ui.vertical(|ui| {
         ui.set_width(mod_unison_column_width(ui));
         // Ruled across the column exactly like `unison_contents`' heading
@@ -764,42 +748,18 @@ fn mod_contents(
                 ui.spacing_mut().item_spacing = egui::vec2(MOD_GRID_GAP, MOD_GRID_GAP);
                 mod_type_grid(ui, ty, cell);
                 ui.add_space(MOD_AMOUNT_GAP - MOD_GRID_GAP);
-                // Set apart from the type matrix: the wheel toggle over
-                // the Amount knob, centred in their column.
+                // Set apart from the type matrix: the Amount knob, centred
+                // in height against it.
                 ui.vertical(|ui| {
-                    ui.set_width(amount_col);
-                    if let Some(mod_wheel) = mod_wheel {
-                        let on = mod_wheel.value.get() >= 0.5;
-                        // The type pills' own look and behaviour, at the
-                        // wheel's smaller font.
-                        if pill_button_look_font(
-                            ui,
-                            "wheel",
-                            on,
-                            amount_col,
-                            crate::fonts::SMALL_FONT_SIZE,
-                        )
-                        .on_hover_text(texts::text("triadic.mod_wheel"))
-                        .clicked()
-                        {
-                            parameters::apply_user_edit(mod_wheel, if on { 0.0 } else { 1.0 });
-                        }
-                    } else {
-                        ui.add_space(PILL_HEIGHT + MOD_GRID_GAP);
-                    }
-                    // Not `vertical_centered`: it needs an explicit width
-                    // during the invisible measurement pass or balloons.
-                    ui.horizontal(|ui| {
-                        ui.add_space(((amount_col - KnobSize::M.px()) / 2.0).max(0.0));
-                        knob_control_ui(
-                            ui,
-                            egui::Id::new((salt, "modamt", source)),
-                            amount,
-                            KnobSize::M,
-                            percent_of_control(amount),
-                        )
-                        .on_hover_text(texts::text("triadic.mod_amount"));
-                    });
+                    ui.add_space(((content_height - KnobSize::M.px()) / 2.0).max(0.0));
+                    knob_control_ui(
+                        ui,
+                        egui::Id::new((salt, "modamt", source)),
+                        amount,
+                        KnobSize::M,
+                        percent_of_control(amount),
+                    )
+                    .on_hover_text(texts::text("triadic.mod_amount"));
                 });
             });
         });
@@ -1349,8 +1309,8 @@ mod pane_height_regression_probe {
         assert!(height <= target_min_height + slack, "Mod contents grew to {height}px, well past its {target_min_height}px target plus slack (an Osc row's own height)");
     }
 
-    /// The four type pills share one width, and they and the wheel toggle
-    /// fit their labels with `MOD_PILL_PAD` either side.
+    /// The four type pills share one width and fit their labels with
+    /// `MOD_PILL_PAD` either side.
     #[test]
     fn mod_cells_are_equal_and_fit_every_label_with_its_padding() {
         let ctx = crate::fonts::context();
@@ -1371,14 +1331,9 @@ mod pane_height_regression_probe {
                 for label in MOD_TYPE_LABELS {
                     assert!(cell >= width(label, crate::UI_FONT_SIZE) + 2.0 * MOD_PILL_PAD);
                 }
-                let amount = mod_amount_column_width(ui);
-                assert!(
-                    amount >= width("wheel", crate::fonts::SMALL_FONT_SIZE) + 2.0 * MOD_PILL_PAD
-                );
-                assert!(amount >= KnobSize::M.px());
                 assert_eq!(
                     mod_content_width(ui),
-                    2.0 * cell + MOD_GRID_GAP + MOD_AMOUNT_GAP + amount
+                    2.0 * cell + MOD_GRID_GAP + MOD_AMOUNT_GAP + KnobSize::M.px()
                 );
             });
         });

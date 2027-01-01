@@ -28,6 +28,9 @@ const PITCH_BEND_RANGE_SEMITONES: f64 = 2.0;
 /// Cycles of extra phase an FM Amount of 100 % adds: picked to span
 /// barely-there to clangorous.
 pub(crate) const FM_MOD_INDEX: f64 = 4.0;
+/// What the mod wheel at full adds to both routes' Amounts: enough to hear, too little to take
+/// over from the knob.
+const WHEEL_AMOUNT: f64 = 0.25;
 /// The most an oscillator advances per sample, in cycles: 0.45 of the sample rate, just under
 /// Nyquist. Note, Step, Fine, the bends, the LFO and glide only add up, so without it a high key
 /// reaches past Nyquist, where the band-limited shapes' clamps (bounds computed from the step) had
@@ -126,9 +129,6 @@ pub(crate) struct BlockSettings {
     /// never a source.
     mod_type_into: [i32; NUM_OSC],
     mod_amount_into: [f64; NUM_OSC],
-    /// What the Amount knob of the route into each oscillator is scaled by
-    /// (the mod wheel, or 1), for an LFO -> Osc Mod amount row's offset.
-    mod_amount_scale: [f64; NUM_OSC],
     osc_levels: [f64; NUM_OSC],
     /// What a basic oscillator's heard signal is scaled by: its Level times
     /// its waveform's balance gain (`balance::basic_gain`).
@@ -488,22 +488,10 @@ impl AudioState {
             UnisonSpread::new(unison_n[o], unison_detune, unison_width, p[osc_pan(o)])
         });
 
-        // With its Mod Wheel switch on, a slot's Amount is scaled by the
-        // wheel (down mutes it).
+        // The mod wheel adds to both routes' Amounts.
         let mod_type_into = [0, p[mod_type(0)] as i32, p[mod_type(1)] as i32];
-        let scale = |slot: usize| {
-            if p[mod_wheel_enabled(slot)] >= 0.5 {
-                self.mod_wheel
-            } else {
-                1.0
-            }
-        };
-        let mod_amount_scale = [0.0, scale(0), scale(1)];
-        let mod_amount_into = [
-            0.0,
-            p[mod_amount(0)] * scale(0),
-            p[mod_amount(1)] * scale(1),
-        ];
+        let wheeled = |slot: usize| (p[mod_amount(slot)] + WHEEL_AMOUNT * self.mod_wheel).min(1.0);
+        let mod_amount_into = [0.0, wheeled(0), wheeled(1)];
         let osc_levels = [p[osc_level(0)], p[osc_level(1)], p[osc_level(2)]];
         // An LFO -> Osc row that may raise a Level or an Amount from 0 makes
         // that oscillator or route count as heard.
@@ -644,7 +632,6 @@ impl AudioState {
             unison_pan: p[osc_pan(UNISON_OSC)],
             mod_type_into,
             mod_amount_into,
-            mod_amount_scale,
             osc_levels,
             stacked_mod,
             chaos_needed,
@@ -1190,8 +1177,9 @@ impl Voice {
         let m = self.lfo.mods();
         chain.osc_dt = std::array::from_fn(|o| base_dt[o] * m.ratio[o]);
         for o in 1..NUM_OSC {
+            // The row moves from the knob, so with the wheel's share on top it can pass 1.
             chain.amount[o] =
-                block.mod_amount_into[o] + block.mod_amount_scale[o] * m.mod_amount_offset[o - 1];
+                (block.mod_amount_into[o] + m.mod_amount_offset[o - 1]).clamp(0.0, 1.0);
         }
         chain.mods = m;
         if let Some((from, to)) = &chain.unison_lfo {

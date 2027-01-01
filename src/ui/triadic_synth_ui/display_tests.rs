@@ -625,7 +625,6 @@ fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
         ("Osc 2 Waveform", 9.0),
         ("Osc 3 Unison Voices", 7.0),
         ("Mod Osc 1 -> Osc 2 Type", 1.0),
-        ("Mod Osc 1 -> Osc 2 Mod Wheel", 1.0),
         ("Osc 1 Freedom", 1.0),
     ] {
         h.control(name).value.set(value);
@@ -1369,10 +1368,9 @@ fn a_target_row_lights_only_when_something_can_move() {
             &[
                 ("Mod Osc 1 -> Osc 2 Type", 1.0),
                 ("Mod Osc 1 -> Osc 2 Amount", 1.0),
-                ("Mod Osc 1 -> Osc 2 Mod Wheel", 1.0),
             ],
             50.0,
-            true,
+            false,
         ),
         (0, "Fine", &[], 0.0, false),
         (

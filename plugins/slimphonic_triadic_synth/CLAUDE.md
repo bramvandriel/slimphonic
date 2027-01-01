@@ -171,8 +171,9 @@ Preset management"). The design, from its record (plan A and later):
   Detune and Width span their knob's whole range (`OscTarget::reach`, from
   `PARAM_SPECS`) and act as that knob turned: the row is an offset added
   to the Level (times the waveform's balance gain) or to the Amount
-  (times the mod wheel when it scales the route), so a row that may raise
-  a Level or an Amount at 0 makes that oscillator or route run
+  (with the mod wheel's share on top, the sum kept in 0..1: the wheel adds
+  up to 25 points to both routes, `render::WHEEL_AMOUNT`), so a row that may
+  raise a Level or an Amount at 0 makes that oscillator or route run
   (`OscLfoSettings::may_raise`). Pan is the balance law on top of where
   the oscillator sits (its pan, or a unison stack's spread), one side
   fully at 100 %; Fine a bend of up to 100 cents from the pitch, as a

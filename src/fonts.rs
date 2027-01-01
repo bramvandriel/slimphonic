@@ -46,7 +46,7 @@ pub(crate) fn apply_text_style_sizes(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
-/// The one small text size across the DAW: the Triadic's "wheel" toggle, a knob's centre value,
+/// The one small text size across the DAW: a knob's centre value,
 /// axis and lane labels. A size, not a `TextStyle`, because these labels are painted with a
 /// `FontId` in place and no widget looks a style up.
 pub(crate) const SMALL_FONT_SIZE: f32 = 9.0;

@@ -579,10 +579,9 @@ extract, don't reimplement":
   two sequential blocks will differ from each other regardless of
   whether the state change under test does anything at all — a test
   shaped to pass even if the feature were never wired up, proving
-  nothing. `triadic_synth_mod_wheel_toggle_scales_modulation_by_the_
-  wheel` (`app_tracks.rs`) configures two identical fresh notes on two
-  separate track instances, differing only in the one CC value under
-  test, *before* either one's first render — isolating the one real
+  nothing. `the_mod_wheel_adds_to_both_mod_amounts` (the Triadic
+  Synth's `plugin_tests.rs`) renders each case on a fresh instance,
+  differing only in the values under test — isolating the one real
   variable. The same reasoning applies to any plugin-wide (not
   per-voice) state: pitch bend, mod wheel, aftertouch, sustain pedal.
 

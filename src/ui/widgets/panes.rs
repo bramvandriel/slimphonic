@@ -1000,33 +1000,21 @@ pub(crate) fn button_pill(
     pill_button_look(ui, text, selected, width)
 }
 
-/// A hand-painted pill `width` wide.
+/// A hand-painted pill `width` wide. Selected: the accent fill with white
+/// text; hovered: the accent muted the way a track row is
+/// ([`crate::theme::muted_accent`]).
 pub(crate) fn pill_button_look(
     ui: &mut egui::Ui,
     text: &str,
     selected: bool,
     width: f32,
 ) -> egui::Response {
-    pill_button_look_font(ui, text, selected, width, crate::UI_FONT_SIZE)
-}
-
-/// [`pill_button_look`] with its label at `font_size` (the Triadic
-/// Synth's small "wheel" toggle). Selected: the accent fill with white
-/// text; hovered: the accent muted the way a
-/// track row is ([`crate::theme::muted_accent`]).
-pub(crate) fn pill_button_look_font(
-    ui: &mut egui::Ui,
-    text: &str,
-    selected: bool,
-    width: f32,
-    font_size: f32,
-) -> egui::Response {
     let lit = if selected {
         PillLit::Selected
     } else {
         PillLit::Off
     };
-    pill_button_lit_font(ui, text, lit, egui::vec2(width, PILL_HEIGHT), font_size)
+    pill_button_lit_sized(ui, text, lit, egui::vec2(width, PILL_HEIGHT))
 }
 
 /// The thin line under an instrument panel's selector, `width` wide, the panel's row gap above
@@ -1045,16 +1033,6 @@ pub(crate) fn pill_button_lit_sized(
     lit: PillLit,
     size: egui::Vec2,
 ) -> egui::Response {
-    pill_button_lit_font(ui, text, lit, size, crate::UI_FONT_SIZE)
-}
-
-fn pill_button_lit_font(
-    ui: &mut egui::Ui,
-    text: &str,
-    lit: PillLit,
-    size: egui::Vec2,
-    font_size: f32,
-) -> egui::Response {
     let accent = ui.visuals().selection.bg_fill;
     super::pill_core(
         ui,
@@ -1068,7 +1046,7 @@ fn pill_button_lit_font(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 text,
-                egui::FontId::proportional(font_size),
+                egui::FontId::proportional(crate::UI_FONT_SIZE),
                 color,
             );
         },

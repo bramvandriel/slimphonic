@@ -759,8 +759,7 @@
       "comb_all": "Comb on every harmonic: keeps the note, cleans what's in between. Click again for two, then off.",
       "comb_odd": "Comb on the odd harmonics: hollow, like a clarinet. Click again for two, then off."
     },
-    "mod_wheel": "Connect to mod wheel of midi keyboard",
-    "mod_amount": "Amount",
+    "mod_amount": "Amount. The mod wheel adds up to 25 points.",
     "filter_lfo": {
       "rate": "Rate",
       "pitch": "Pitch depth",

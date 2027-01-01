@@ -45,7 +45,6 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(mod_amount(0), 0.4),
         param(mod_type(1), MOD_RM as f64),
         param(mod_amount(1), 0.7),
-        param(mod_wheel_enabled(1), 1.0),
         param(PARAM_FILTER_TYPE, 1.0),
         param(PARAM_FILTER_CUTOFF, 1200.0),
         param(PARAM_FILTER_RESONANCE, 60.0),
@@ -726,6 +725,36 @@ pub(super) fn hold_c3(
         out_r.extend_from_slice(&r);
     }
     (out_l, out_r)
+}
+
+/// The mod wheel adds up to 25 points to both routes' Amounts, never past 100 % (a Mod amount
+/// row on top included); at the bottom the knob plays alone.
+#[test]
+fn the_mod_wheel_adds_to_both_mod_amounts() {
+    let mod_amount_row = crate::lfo::OscTarget::MOD_ROW
+        .iter()
+        .position(|t| *t == crate::lfo::OscTarget::ModAmount)
+        .unwrap() as f64;
+    for slot in 0..2 {
+        let render = |knob: f64, wheel: u8, row_depth: f64| {
+            let patch = [
+                param(osc_level(slot + 1), 1.0),
+                param(mod_type(slot), MOD_FM as f64),
+                param(mod_amount(slot), knob),
+                param(osc_lfo_target(slot), mod_amount_row),
+                param(osc_lfo_depth(slot), row_depth),
+                TimedEvent::Midi(0, 0xB0, 1, wheel),
+            ];
+            hold_c3(&new_synth(), &patch, 20).0
+        };
+        let knob = render(0.5, 0, 0.0);
+        let full = render(0.5, 127, 0.0);
+        assert!(knob != full, "slot {slot}: the wheel is heard");
+        assert_bit_identical(&full, &render(0.75, 0, 0.0), "full wheel is 25 points");
+        let top = render(1.0, 0, 0.0);
+        assert_bit_identical(&render(0.9, 127, 0.0), &top, "it stops at 100 %");
+        assert_bit_identical(&render(0.75, 127, 100.0), &top, "with a row on top too");
+    }
 }
 
 fn power_db(x: &[f32]) -> f64 {

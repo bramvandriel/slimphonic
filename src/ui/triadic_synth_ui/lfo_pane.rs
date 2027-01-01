@@ -119,9 +119,7 @@ pub(super) fn row_moves(c: &[effects::EffectControl], o: usize, label: &str, dep
         "Mod amt" => {
             let route = format!("Mod Osc {osc} -> Osc {}", osc + 1);
             let typed = value(format!("{route} Type")).is_some_and(|t| t != 0.0);
-            // The mod wheel may move the Amount whatever the knob reads.
-            let wheel = value(format!("{route} Mod Wheel")).is_some_and(|w| w >= 0.5);
-            ((!wheel).then(|| format!("{route} Amount")), typed)
+            (Some(format!("{route} Amount")), typed)
         }
         "Detune" | "Width" => {
             let voices = value(format!("Osc {osc} Unison Voices")).is_some_and(|v| v >= 2.0);
