@@ -489,3 +489,76 @@ fn the_filter_lfo_ignores_the_osc_lfo_s_start() {
         assert!(filter_lfo_only(shape) == reference, "shape {shape}");
     }
 }
+
+/// One block, then `com.slimphonic.param.motion` as the host reads it: (param id, value).
+fn motion_after(synth: &TestPlugin, events: &[TimedEvent]) -> Vec<(usize, f64)> {
+    synth.render(events, 256, 256);
+    let mut m = [ClapParamMotionEntry::default(); PARAM_MOTION_MAX];
+    let count = unsafe {
+        let ext = synth.extension::<ClapPluginParamMotion>(CLAP_EXT_PARAM_MOTION);
+        (ext.expect("the extension").get)(synth.ptr(), &mut m)
+    };
+    let entries = m.iter().take(count as usize);
+    entries
+        .map(|e| (e.param_id as usize, f64::from(e.value)))
+        .collect()
+}
+
+/// A Level row, a Fine row and the Filter LFO report where they have their knobs, for the
+/// newest voice, until the last release ends.
+#[test]
+fn the_motion_readout_follows_the_rows_of_the_newest_sounding_voice() {
+    let synth = new_synth();
+    let patch = [
+        // A release that outlasts the note-off's block.
+        param(osc_env(0, ENV_RELEASE), 100.0),
+        param(osc_level(0), 0.4),
+        param(osc_level(1), 0.3),
+        param(osc_fine(1), 10.0),
+        param(PARAM_FILTER_CUTOFF, 1000.0),
+        param(PARAM_LFO_RATE, 11.0),
+        param(PARAM_LFO_FILTER_DEPTH, 50.0),
+        param(PARAM_OSC_LFO_RATE, 9.0),
+        param(PARAM_OSC_LFO_RETRIG, 1.0),
+        param(osc_lfo_target(0), target_value(OscTarget::Level)),
+        param(osc_lfo_depth(0), 50.0),
+        param(osc_lfo_target(1), target_value(OscTarget::Fine)),
+        param(osc_lfo_depth(1), 50.0),
+        TimedEvent::On(0, 57, 1.0),
+    ];
+    let first = motion_after(&synth, &patch);
+    let mut moved = [false; 3];
+    for _ in 0..20 {
+        let m = motion_after(&synth, &[]);
+        let ids: Vec<usize> = m.iter().map(|e| e.0).collect();
+        assert_eq!(ids, [osc_level(0), osc_fine(1), PARAM_FILTER_CUTOFF]);
+        for (i, (lo, hi)) in [(0.4, 0.9), (10.0, 60.0), (500.0, 2000.0)]
+            .iter()
+            .enumerate()
+        {
+            assert!((*lo - 1e-6..=*hi + 1e-6).contains(&m[i].1), "{i}: {m:?}");
+            moved[i] |= (m[i].1 - first[i].1).abs() > 1e-3;
+        }
+    }
+    assert_eq!(moved, [true; 3]);
+
+    let m = motion_after(&synth, &[TimedEvent::On(0, 64, 1.0)]);
+    // SAFETY: no `process` runs while the test looks.
+    let voices = unsafe { &Plugin::audio_of(synth.ptr()).voices };
+    let played = |note: u8| {
+        let voice = voices.iter().find(|v| v.alive && v.note == note).unwrap();
+        let mods = voice.lfo.mods();
+        (
+            0.4 + mods.level_offset[0],
+            10.0 + 1200.0 * mods.ratio[1].log2(),
+        )
+    };
+    let (newer, older) = (played(64), played(57));
+    assert!((m[0].1 - newer.0).abs() < 1e-6 && (m[1].1 - newer.1).abs() < 1e-4);
+    assert!((m[0].1 - older.0).abs() > 1e-3, "{m:?} {older:?}");
+
+    let off = [TimedEvent::Off(0, 57), TimedEvent::Off(0, 64)];
+    assert!(!motion_after(&synth, &off).is_empty(), "the release sounds");
+    synth.render(&[], 24_000, 256);
+    assert_eq!(motion_after(&synth, &[]), []);
+}

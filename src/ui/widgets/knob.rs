@@ -314,11 +314,11 @@ fn stepped_knob_control(
     (resp, current, value)
 }
 
-/// The value a parameter knob draws: the heard one while an adjustment lane moves the control
-/// (`EffectControl::shown_value`). The knob keeps repainting while a lane moves it, so every
+/// The value a parameter knob draws: the moved one while a lane or the plugin's own modulation
+/// moves the control (`EffectControl::shown_value`). The knob keeps repainting meanwhile, so every
 /// panel with one animates without asking. Edits start from the base `value`.
 pub(crate) fn heard_shown(ui: &egui::Ui, control: &effects::EffectControl) -> f32 {
-    if control.is_adjusted() {
+    if control.is_adjusted() || control.motion_value().is_some() {
         crate::ui::pace::keep_moving(ui.ctx(), crate::ui::pace::Pace::Motion);
     }
     control.shown_value()

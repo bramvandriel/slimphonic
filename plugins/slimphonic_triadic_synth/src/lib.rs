@@ -98,6 +98,7 @@ mod comb;
 mod dsp;
 mod filter_chaos;
 mod lfo;
+mod motion;
 mod params;
 mod render;
 mod voice;
@@ -111,6 +112,7 @@ use clap_plugin_support::{
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
+use lfo::OscTarget;
 use note_expression::NoteStack;
 use params::*;
 use std::ffi::{c_char, c_void, CStr};
@@ -283,6 +285,11 @@ struct AudioState {
     /// `output_gain_follow` (`AudioState::apply_output_gain`).
     output_gain: f64,
     output_gain_follow: f64,
+    /// Each LFO -> Osc row's target in the block just rendered, None when not heard.
+    heard_rows: [OscTarget; NUM_OSC],
+    /// Where the LFOs have the knobs after the last block (`motion.rs`).
+    motion: [ClapParamMotionEntry; PARAM_MOTION_MAX],
+    motion_count: usize,
 }
 
 impl AudioState {
@@ -318,6 +325,9 @@ impl AudioState {
             poly_glide_from: None,
             output_gain: decibel::db_to_gain_f64(balance::DEFAULT_OUTPUT_GAIN_DB),
             output_gain_follow: decibel::db_to_gain_f64(balance::DEFAULT_OUTPUT_GAIN_DB),
+            heard_rows: [OscTarget::None; NUM_OSC],
+            motion: Default::default(),
+            motion_count: 0,
         }
     }
 
@@ -418,6 +428,7 @@ impl AudioState {
         self.note_stack.clear();
         self.mono_voice = None;
         self.poly_glide_from = None;
+        self.motion_count = 0;
         let output_gain = decibel::db_to_gain_f64(self.p[PARAM_OUTPUT_GAIN]);
         self.output_gain = output_gain;
         self.output_gain_follow = output_gain;
@@ -577,6 +588,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
         shared.request_voice_info_report();
+        inst.publish_motion();
         // With every voice idle the output is exact silence until the next
         // note: the host may stop calling `process` until then.
         if inst.voices.iter().all(|v| !v.alive) {
@@ -599,6 +611,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_VOICE_INFO, ext(&VOICE_INFO_EXT)),
+            (CLAP_EXT_PARAM_MOTION, ext(&motion::MOTION_EXT)),
         ],
     )
 }

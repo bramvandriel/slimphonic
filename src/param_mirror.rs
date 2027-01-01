@@ -582,6 +582,29 @@ mod tests {
         assert_eq!(sent_at(&m, &mut in_flight, 4), vec![]);
     }
 
+    /// A plugin's own modulation is drawn and nothing else: not sent, not in the value a
+    /// save or a read-back sees, gone once the blocks move on.
+    #[test]
+    fn a_motion_value_is_drawn_but_never_sent_and_lapses() {
+        let value = Arc::new(AtomicF32::new(0.25));
+        let control = crate::effects::EffectControl::new("Level".into(), value, 0.0, 1.0, 0.0);
+        let m = ParamMirror::new(vec![control.value.clone()]);
+        let mut in_flight = m.in_flight();
+        sent_at(&m, &mut in_flight, 1);
+        let cell = control.cell();
+        cell.stamp_motion(2, 5.0);
+        control.value.mark_dirty();
+        assert_eq!(sent_at(&m, &mut in_flight, 2), vec![]);
+        assert_eq!(control.value.get(), 0.25);
+        let shown = |now| crate::atomic_value::with_shown_block(now, || control.shown_value());
+        assert_eq!(shown(2), 1.0, "kept in the range");
+        assert_eq!(shown(3), 1.0, "block 3 still renders");
+        assert_eq!(shown(4), 0.25);
+        crate::atomic_value::with_shown_block(2, || assert!(!control.is_adjusted()));
+        cell.stamp_motion(5, f32::NAN);
+        assert_eq!(shown(5), 0.25);
+    }
+
     /// A heard value equal to what was sent still arms the fall back: the stamp can lapse
     /// in the block after a walk that sent nothing.
     #[test]

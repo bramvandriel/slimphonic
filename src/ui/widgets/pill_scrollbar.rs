@@ -14,7 +14,7 @@
 
 use eframe::egui;
 
-use super::{claim_wheel, commit_control_edit, value_scroll};
+use super::{claim_wheel, commit_control_edit, heard_shown, value_scroll};
 use crate::effects::EffectControl;
 
 /// The gutter's thickness: the pill's too.
@@ -81,10 +81,9 @@ fn t_at(track: f32, length: f32, pill_start: f32) -> f32 {
     }
 }
 
-/// `ctrl`'s value as a pill position, 0..1.
-fn t_of(ctrl: &EffectControl, entries: Option<usize>) -> f32 {
+/// `ctrl` at value `v` as a pill position, 0..1.
+fn t_of(ctrl: &EffectControl, entries: Option<usize>, v: f32) -> f32 {
     let (min, max) = (ctrl.min(), ctrl.max());
-    let v = ctrl.value.get();
     match entries {
         Some(n) if n > 1 => ((v - min).round() / (n - 1) as f32).clamp(0.0, 1.0),
         Some(_) => 0.0,
@@ -152,7 +151,7 @@ pub(crate) fn control_pill_scrollbar(
     let track = track_length(axis, rect);
     let before = ctrl.value.get();
     let mut after = before;
-    let pill = pill_geometry(track, entries, t_of(ctrl, entries));
+    let pill = pill_geometry(track, entries, t_of(ctrl, entries, before));
     let grab_id = id.with("grab");
 
     let pointer = response.interact_pointer_pos();
@@ -230,7 +229,13 @@ pub(crate) fn control_pill_scrollbar(
     } else {
         accent.gamma_multiply(PILL_REST_DIM)
     };
-    let shown = pill_geometry(track, entries, t_of(ctrl, entries));
+    // As a knob: the moved value, but the edited one in the frames of an edit.
+    let drawn = if response.changed() || response.dragged() {
+        ctrl.value.get()
+    } else {
+        heard_shown(ui, ctrl)
+    };
+    let shown = pill_geometry(track, entries, t_of(ctrl, entries, drawn));
     let rounding = SCROLLBAR_THICKNESS / 2.0;
     let painter = ui.painter();
     painter.rect_filled(rect, rounding, GUTTER_FILL);
@@ -313,5 +318,26 @@ mod tests {
         }
         assert!(texts.iter().any(|t| t == "bee"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "eee"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_moved_bar_draws_its_pill_at_the_moved_value() {
+        let ctrl = EffectControl::new("T".into(), Arc::new(AtomicF32::new(0.0)), 0.0, 1.0, 0.0);
+        ctrl.cell().stamp_motion(10, 1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 8.0));
+        let ctx = egui::Context::default();
+        let out = crate::atomic_value::with_shown_block(10, || {
+            crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+                let (id, axis) = (egui::Id::new("bar"), ScrollAxis::Horizontal);
+                let steps = ScrollSteps::Continuous;
+                control_pill_scrollbar(ui, id, rect, &ctrl, axis, steps, |v| v.to_string());
+            })
+        });
+        // The pill is the last rect painted in the gutter.
+        let pill = out.shapes.iter().rev().find_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if rect.contains_rect(r.rect) => Some(r.rect.left()),
+            _ => None,
+        });
+        assert_eq!(pill, Some(rect.right() - MIN_PILL_LENGTH));
     }
 }

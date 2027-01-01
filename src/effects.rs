@@ -593,6 +593,9 @@ pub struct EffectControl {
     /// What an Add or Multiply automation lane makes of this control in the current block
     /// (`HeardSlot`); `value` stays the base the user owns.
     pub heard: crate::atomic_value::HeardSlot,
+    /// Where the plugin's own modulation (an LFO) has this control in the current block, for
+    /// drawing only: nothing that is sent, saved, undone or read back looks at it.
+    pub motion: crate::atomic_value::StampedF32,
     /// The format's own id of this parameter, fixed for the life of the instance (CLAP
     /// `clap_id`, VST3 `ParamID`, LADSPA port index); `None` for the app's own controls
     /// (a strip's Volume, Pan). See `index_of_stable_id`.
@@ -621,6 +624,7 @@ impl EffectControl {
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
             linked: Arc::new(AtomicBool::new(false)),
             heard: Default::default(),
+            motion: Default::default(),
             stable_id: None,
         }
     }
@@ -707,12 +711,23 @@ impl EffectControl {
         self.heard.delivered(&self.value, serial)
     }
 
-    /// The one read for drawing: the heard value while an adjustment lane moves the control
-    /// (as of the GUI's clock, `atomic_value::shown_block`), else the base. Edits keep
-    /// starting from `value`.
+    /// The one read for drawing: the plugin's own modulation while it moves the control, else
+    /// the heard value while an adjustment lane does (as of the GUI's clock,
+    /// `atomic_value::shown_block`), else the base. Edits keep starting from `value`.
     pub fn shown_value(&self) -> f32 {
-        self.heard
-            .delivered_near(&self.value, crate::atomic_value::shown_block())
+        self.motion_value().unwrap_or_else(|| {
+            self.heard
+                .delivered_near(&self.value, crate::atomic_value::shown_block())
+        })
+    }
+
+    /// The plugin's modulated value, if current. It is stamped after `process`, so while the
+    /// newest block is still rendering the one before counts too.
+    pub fn motion_value(&self) -> Option<f32> {
+        let now = crate::atomic_value::shown_block();
+        self.motion
+            .near(now)
+            .or_else(|| self.motion.at(now.wrapping_sub(1)))
     }
 
     /// The set value moved by what a drag moved the drawn one (`shown` to `new`), clamped to the
@@ -826,6 +841,7 @@ impl EffectControl {
             override_epoch: self.override_epoch.clone(),
             range: self.range.clone(),
             heard: self.heard.clone(),
+            motion: self.motion.clone(),
         }
     }
 }
@@ -846,9 +862,20 @@ pub struct ParamCell {
     pub override_epoch: Arc<AtomicU64>,
     pub range: Arc<ControlRange>,
     pub heard: crate::atomic_value::HeardSlot,
+    pub motion: crate::atomic_value::StampedF32,
 }
 
 impl ParamCell {
+    /// The plugin's own modulation has the control at `value` in block `serial`
+    /// (`EffectControl::motion`). A non-finite value is ignored, the rest kept in the range.
+    pub fn stamp_motion(&self, serial: u64, value: f32) {
+        if value.is_finite() {
+            // Not `clamp`, which panics on a plugin's inverted range.
+            let value = value.max(self.range.min()).min(self.range.max());
+            self.motion.stamp(serial, value);
+        }
+    }
+
     /// See `EffectControl::apply_automated_percent`.
     #[cfg(test)]
     pub fn apply_automated_percent(&self, value_percent: f32) {

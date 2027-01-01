@@ -112,17 +112,45 @@ impl AtomicF32 {
     }
 }
 
+/// An f32 stamped with the audio block it holds for, both in one `AtomicU64`: the serial's low
+/// 32 bits and the f32 bits; 0 is "never stamped" (the engine's serials start at 1). A value
+/// lapses by its serial, so nothing has to clear it. A clone shares the slot.
+#[derive(Clone, Default)]
+pub struct StampedF32(Arc<AtomicU64>);
+
+impl StampedF32 {
+    pub fn stamp(&self, serial: u64, value: f32) {
+        self.0.store(
+            (u64::from(value.to_bits()) << 32) | (serial & 0xFFFF_FFFF),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The value, if it was stamped in block `serial`. Serial 0 (a block outside the engine)
+    /// never matches.
+    pub fn at(&self, serial: u64) -> Option<f32> {
+        let packed = self.0.load(Ordering::Relaxed);
+        (serial != 0 && packed & 0xFFFF_FFFF == serial & 0xFFFF_FFFF)
+            .then(|| f32::from_bits((packed >> 32) as u32))
+    }
+
+    /// The value stamped for block `now` or the one after it: the GUI's read, whose `now` is
+    /// the newest block the audio half is known to have started.
+    pub fn near(&self, now: u64) -> Option<f32> {
+        self.at(now).or_else(|| self.at(now.wrapping_add(1)))
+    }
+}
+
 /// A control's *heard* slot, beside its value (`AtomicF32`): what an Add or Multiply
 /// automation lane makes of the control for one block, stamped with that block's serial and
-/// read through [`HeardSlot::delivered`]. One packed `AtomicU64`: the serial's low 32 bits
-/// and the f32 bits of the heard value; 0 is "never stamped" (the engine's serials start at
-/// 1). A clone shares the slot, as clones of an `EffectControl` share its value.
+/// read through [`HeardSlot::delivered`]. A clone shares the slot, as clones of an
+/// `EffectControl` share its value.
 ///
 /// Beside it, which kinds of lane cover the control (`LANE_*`), kept by the GUI each frame
 /// from the published lanes: the host-side rules for a plugin's own edits and state loads
 /// (`param_mirror`) need it before any block has stamped anything.
 #[derive(Clone, Default)]
-pub struct HeardSlot(Arc<AtomicU64>, Arc<AtomicU32>, Arc<AtomicU32>);
+pub struct HeardSlot(StampedF32, Arc<AtomicU32>, Arc<AtomicU32>);
 
 /// An Absolute automation lane covers the control.
 pub const LANE_ABSOLUTE: u32 = 1;
@@ -169,19 +197,13 @@ impl HeardSlot {
     /// The audio pass's one write: `heard` is what the control sounds like in block
     /// `serial`. Raises `value`'s dirty flag, so a plugin's parameter walk runs for it.
     pub fn stamp(&self, value: &AtomicF32, serial: u64, heard: f32) {
-        self.0.store(
-            (u64::from(heard.to_bits()) << 32) | (serial & 0xFFFF_FFFF),
-            Ordering::Relaxed,
-        );
+        self.0.stamp(serial, heard);
         value.mark_dirty();
     }
 
-    /// The heard value, if it was stamped in block `serial`. Serial 0 (a block outside the
-    /// engine) never matches.
+    /// The heard value, if it was stamped in block `serial` (`StampedF32::at`).
     pub fn at(&self, serial: u64) -> Option<f32> {
-        let packed = self.0.load(Ordering::Relaxed);
-        (serial != 0 && packed & 0xFFFF_FFFF == serial & 0xFFFF_FFFF)
-            .then(|| f32::from_bits((packed >> 32) as u32))
+        self.0.at(serial)
     }
 
     /// The one read of what a plugin or the mix is handed: the heard value if it is current
@@ -194,16 +216,14 @@ impl HeardSlot {
     /// half is known to have started; a heard value stamped for that block or the one after
     /// it is current.
     pub fn delivered_near(&self, value: &AtomicF32, now: u64) -> f32 {
-        self.at(now)
-            .or_else(|| self.at(now.wrapping_add(1)))
-            .unwrap_or_else(|| value.get())
+        self.0.near(now).unwrap_or_else(|| value.get())
     }
 
     /// Whether an adjustment lane stamped this control within the last
     /// `ADJUSTED_WITHIN_BLOCKS` blocks of `now` (the newest block started): the GUI's
     /// test for "the plugin's live value may be a heard sample, not the base".
     pub fn adjusted_near(&self, now: u64) -> bool {
-        let stamped = self.0.load(Ordering::Relaxed) & 0xFFFF_FFFF;
+        let stamped = self.0 .0.load(Ordering::Relaxed) & 0xFFFF_FFFF;
         // Serial 0 is "never stamped"; the stamp keeps the serial's low 32 bits only.
         let age = (now & 0xFFFF_FFFF).wrapping_sub(stamped) & 0xFFFF_FFFF;
         stamped != 0 && now != 0 && (age <= ADJUSTED_WITHIN_BLOCKS || age == 0xFFFF_FFFF)

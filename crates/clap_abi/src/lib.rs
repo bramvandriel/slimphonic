@@ -770,6 +770,32 @@ pub struct ClapPluginSweep {
     pub get: unsafe extern "C" fn(*const ClapPlugin) -> f32,
 }
 
+// com.slimphonic.param.motion: where a plugin's own modulation (an LFO) has its parameters, for
+// the panel's knobs to draw. Only instruments hosted in process are polled, not effects.
+
+pub const CLAP_EXT_PARAM_MOTION: &[u8] = b"com.slimphonic.param.motion\0";
+
+/// The most parameters one reading holds.
+pub const PARAM_MOTION_MAX: usize = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ClapParamMotionEntry {
+    pub param_id: u32,
+    /// In the parameter's units.
+    pub value: f32,
+}
+
+#[repr(C)]
+pub struct ClapPluginParamMotion {
+    /// Writes the last block's values into `*out`, returning how many hold.
+    /// `[audio-thread]`, right after `process()`.
+    pub get: unsafe extern "C" fn(
+        *const ClapPlugin,
+        out: *mut [ClapParamMotionEntry; PARAM_MOTION_MAX],
+    ) -> u32,
+}
+
 // com.slimphonic.soundfont: the SoundFont Player loads in the background; its host picks a
 // file and follows the load through `status`. All `[main-thread]`.
 

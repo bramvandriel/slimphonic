@@ -120,6 +120,23 @@ impl ClapInstrument {
         self.note_dialect
     }
 
+    /// Stamps where the plugin's own modulation has its parameters in block `serial`, for the
+    /// knobs to draw. `[audio-thread]`, right after `process`.
+    fn poll_param_motion(&self, serial: u64) {
+        let Some(ext) = self.core.param_motion_ext else {
+            return;
+        };
+        let mut motion = [ClapParamMotionEntry::default(); PARAM_MOTION_MAX];
+        let count = unsafe { ((*ext).get)(self.core.plugin_ptr, &mut motion) };
+        for entry in motion.iter().take(count as usize) {
+            let ids = &self.core.param_ids;
+            let index = ids.iter().position(|&id| id == entry.param_id);
+            if let Some(cell) = index.and_then(|i| self.param_cells.get(i)) {
+                cell.stamp_motion(serial, entry.value);
+            }
+        }
+    }
+
     /// See `ClapEffect::may_call_plugin`; a restart also brings the note
     /// dialect its note ports now declare.
     fn may_call_plugin(&mut self) -> bool {
@@ -542,6 +559,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                     rattle_impacts_per_s: r.rattle_impacts_per_s,
                 }));
         }
+        self.poll_param_motion(transport.block_serial);
         self.readouts.set_held_keys(self.held.keys_mask());
         let ports = &self.ports;
         self.sleep.after_block(

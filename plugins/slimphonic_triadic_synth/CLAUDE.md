@@ -192,6 +192,8 @@ Preset management"). The design, from its record (plan A and later):
   the heaviest patch with every row heard 1829 µs against 1792 without.
   Tests: `lfo.rs`'s and `lfo_tests.rs` (buffer sizes, reset, depth 0, each
   destination heard).
+  `motion.rs`: after each block the LFO rows' and the Filter LFO's present knob values of the
+  newest sounding voice, for the panel's knobs (`com.slimphonic.param.motion`).
   Jitter (U3c, "Osc LFO Jitter", 0..1, Aparillo's idea): each
   row of each voice reads the LFO apart, a random rate share (up to 10 %)
   and phase (up to half a cycle) per note up to 0.5, the phases moving to

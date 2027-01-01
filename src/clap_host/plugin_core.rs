@@ -35,6 +35,7 @@ pub(super) const QUERIED_EXTENSIONS: &[&[u8]] = &[
     CLAP_EXT_DRUMKIT,
     CLAP_EXT_LUTHIER_READOUTS,
     CLAP_EXT_ZUIVER_READOUTS,
+    CLAP_EXT_PARAM_MOTION,
     CLAP_EXT_MINI_CURVE_DISPLAY,
     CLAP_EXT_RENDER,
     CLAP_EXT_TRACK_INFO,
@@ -197,6 +198,7 @@ pub(crate) struct ClapPluginCore {
     pub(super) soundfont_ext: Option<*const ClapPluginSoundfont>,
     pub(super) luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
     pub(super) zuiver_readouts_ext: Option<*const ClapPluginZuiverReadouts>,
+    pub(super) param_motion_ext: Option<*const ClapPluginParamMotion>,
     /// `clap.track-info` (or its draft id): told when the track changes.
     pub(super) track_info_ext: Option<*const ClapPluginTrackInfo>,
     pub(super) voice_info_ext: Option<*const ClapPluginVoiceInfo>,
@@ -897,6 +899,7 @@ pub(super) unsafe fn create_and_activate(
         soundfont_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SOUNDFONT),
         luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
         zuiver_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ZUIVER_READOUTS),
+        param_motion_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_MOTION),
         track_info_ext: query_ext_any(
             plugin,
             plugin_ptr,

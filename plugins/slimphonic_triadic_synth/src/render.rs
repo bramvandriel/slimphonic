@@ -242,6 +242,7 @@ impl AudioState {
         let lfo_frames = frame_count.min(MAX_BLOCK_FRAMES);
         self.advance_lfo(lfo_frames);
         let block = self.block_settings();
+        self.heard_rows = std::array::from_fn(|o| block.osc_lfo.heard_target(o));
         self.fill_frame_ratios(lfo_frames, &block);
         let drive_on = self.fill_drive_frames(lfo_frames);
 
@@ -277,7 +278,7 @@ impl AudioState {
     }
 
     /// A route's Amount with the mod wheel's share on the knob.
-    fn wheeled_mod_amount(&self, slot: usize) -> f64 {
+    pub(crate) fn wheeled_mod_amount(&self, slot: usize) -> f64 {
         (self.p[mod_amount(slot)] + WHEEL_AMOUNT * self.mod_wheel).min(1.0)
     }
 
@@ -681,14 +682,14 @@ pub(crate) fn bessel_i0(x: f64) -> f64 {
 
 /// The LFO's depths on pitch and cutoff (100 % is ±50 cents of pitch, ±2
 /// octaves of cutoff), with the pitch bend that shares the pitch ratio.
-struct LfoDepths {
+pub(crate) struct LfoDepths {
     pitch_semitones: f64,
     filter_octaves: f64,
     bend_semitones: f64,
 }
 
 impl LfoDepths {
-    fn new(state: &AudioState) -> Self {
+    pub(crate) fn new(state: &AudioState) -> Self {
         let p = &state.p;
         Self {
             pitch_semitones: (p[PARAM_LFO_PITCH_DEPTH] / 100.0) * (50.0 / 100.0),
@@ -701,7 +702,7 @@ impl LfoDepths {
         pow2((lfo_value * self.pitch_semitones + self.bend_semitones) / 12.0)
     }
 
-    fn filter_lfo_at(&self, lfo_value: f64) -> f64 {
+    pub(crate) fn filter_lfo_at(&self, lfo_value: f64) -> f64 {
         pow2(lfo_value * self.filter_octaves)
     }
 }

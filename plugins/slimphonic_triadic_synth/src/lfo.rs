@@ -559,14 +559,23 @@ impl VoiceLfo {
         self.countdown = LFO_GRID;
     }
 
+    /// Row `o`'s target and the value it applies this frame (after [`Self::step`]).
+    #[inline]
+    pub(crate) fn applied_now(&self, o: usize) -> (OscTarget, f64) {
+        let x = match self.target[o] {
+            OscTarget::Chaos => self.from[o],
+            _ => self.from[o] + (self.to[o] - self.from[o]) * self.grid_t(),
+        };
+        (self.target[o], x)
+    }
+
     /// This frame's modulation (after [`Self::step`]).
     #[inline]
     pub(crate) fn mods(&self) -> OscMods {
-        let t = self.grid_t();
         let mut m = OscMods::IDENTITY;
         for o in 0..NUM_OSC {
-            let x = self.from[o] + (self.to[o] - self.from[o]) * t;
-            match self.target[o] {
+            let (target, x) = self.applied_now(o);
+            match target {
                 OscTarget::Level => m.level_offset[o] = x,
                 OscTarget::Fine => m.ratio[o] = x,
                 OscTarget::ModAmount => m.mod_amount_offset[o] = x,

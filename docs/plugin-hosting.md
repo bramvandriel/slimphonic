@@ -228,6 +228,11 @@ it after each `process`, next to the dynamics meter, into `PluginReadouts::zuive
 never sandboxed). It answers `CONTINUE_IF_NOT_QUIET` while idle (no key held, no linger, no latch
 in a playing song) so the host's sleep rule may rest it; a note wakes it as for any effect.
 
+A plugin's own modulation (`com.slimphonic.param.motion`, the Triadic Synth's LFOs) is polled after
+each instrument `process` into `EffectControl::motion`, a second stamped slot beside the heard value
+that only drawing reads (`shown_value`): never sent, saved, undone or read back. Effects and
+sandboxed plugins are not polled.
+
 ### Kinds
 
 A plugin is an instrument, an audio effect or a MIDI effect (`plugin_format::HostedKind`; the

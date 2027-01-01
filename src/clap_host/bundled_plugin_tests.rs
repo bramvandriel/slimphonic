@@ -1301,6 +1301,30 @@ mod piano_hosting_tests {
         }
     }
 
+    /// The synth's `com.slimphonic.param.motion` reaches the control its LFO row aims at.
+    #[test]
+    fn an_lfo_row_moves_the_shown_value_of_its_knob() {
+        let info = super::bundled("slimphonic_triadic_synth", "triadic_synth.clap");
+        let (mut synth, controls) = instantiate_instrument(&info, 48_000, 256).expect("hosts");
+        let find = |name| controls.iter().find(|c| c.has_name(name)).expect(name);
+        let level = find("Osc 1 Level");
+        level.value.set(0.25);
+        find("Osc 1 LFO Target").value.set(2.0); // Level
+        find("Osc 1 LFO Depth").value.set(100.0);
+        find("Osc LFO Rate").value.set(20.0);
+        let transport = TransportInfo {
+            block_serial: 7,
+            ..Default::default()
+        };
+        crate::audio_role::run_as_audio_role(|| {
+            synth.note_on_at(60, 100, 0, 0, false);
+            synth.render(&mut [0.0f32; 256 * 2], 2, 48_000, 1.0, 1.0, &transport);
+        });
+        let shown = crate::atomic_value::with_shown_block(7, || level.shown_value());
+        assert!(shown > 0.26, "moved by the row, got {shown}");
+        assert_eq!(level.value.get(), 0.25);
+    }
+
     /// A bundled winds instance with Instrument set to `value`.
     fn winds_with(value: f32) -> Box<dyn crate::instrument::Instrument> {
         let info = super::bundled("slimphonic_winds", "winds.clap");
