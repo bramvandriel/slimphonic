@@ -10,8 +10,8 @@ use crate::{RouteEdge, RouteTarget};
 /// Whether a connection `from` -> `to` would close a loop in `edges`
 /// (every existing connection as `(source, destination)` track ids:
 /// routes at any gain, a Mixer "Sidechain to this track" gain-0 route
-/// included, plus effect sidechain taps). A track routed to itself is a
-/// loop too.
+/// included, plus effect sidechain taps, take feeds and hardware ropes). A
+/// track routed to itself is a loop too.
 pub(crate) fn would_create_cycle(edges: &[(u64, u64)], from: u64, to: u64) -> bool {
     from == to || reaches(edges, to, from)
 }
@@ -53,14 +53,15 @@ pub(crate) struct RerouteReport {
 /// a sidechain. A connection into a deleted track not in `rerouted` just
 /// goes. A rerouted connection the source already has is merged into it
 /// (the existing gain kept); one that would close a loop is left out.
-/// `routes` is every track's id and routes, top to bottom; `taps` the
-/// effect sidechain taps as `(source, consumer)`, which count for loops.
+/// `routes` is every track's id and routes, top to bottom; `fixed` the
+/// connections no reroute rewrites (`SlimphonicApp::fixed_edges`), which
+/// count for loops.
 /// Returns each surviving track's new routes, in the same order.
 pub(crate) fn reroute_around(
     routes: &[(u64, Vec<RouteEdge>)],
     deleted: &[u64],
     rerouted: &[u64],
-    taps: &[(u64, u64)],
+    fixed: &[(u64, u64)],
 ) -> (Vec<(u64, Vec<RouteEdge>)>, RerouteReport) {
     let routes_of = |id: u64| {
         routes
@@ -97,7 +98,7 @@ pub(crate) fn reroute_around(
     let mut report = RerouteReport::default();
     // The surviving graph, kept current as connections are added, for
     // the loop check.
-    let mut edges: Vec<(u64, u64)> = taps
+    let mut edges: Vec<(u64, u64)> = fixed
         .iter()
         .copied()
         .filter(|(a, b)| !deleted.contains(a) && !deleted.contains(b))
@@ -197,13 +198,13 @@ pub(crate) struct RoutingLoop {
 /// one; leaving for the top level reroutes or breaks its routes into the
 /// Group (`leave`). Every other connection stays. A new connection the
 /// track already has is merged into it (the existing gain kept). `Err`
-/// when any new connection would close a loop (routes plus the effect
-/// sidechain `taps`): the whole change is refused.
+/// when any new connection would close a loop (routes plus the `fixed`
+/// connections): the whole change is refused.
 pub(crate) fn membership_routes(
     routes: &[(u64, Vec<RouteEdge>)],
     changes: &[MembershipChange],
     leave: LeaveMode,
-    taps: &[(u64, u64)],
+    fixed: &[(u64, u64)],
 ) -> Result<Vec<(u64, Vec<RouteEdge>)>, RoutingLoop> {
     let routes_of = |id: u64| {
         routes
@@ -266,7 +267,7 @@ pub(crate) fn membership_routes(
         }
         *track_routes = rebuilt;
     }
-    let mut edges: Vec<(u64, u64)> = taps.to_vec();
+    let mut edges: Vec<(u64, u64)> = fixed.to_vec();
     for (id, track_routes) in &result {
         for edge in track_routes {
             if let RouteTarget::Track(to) = edge.target {

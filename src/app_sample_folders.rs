@@ -119,6 +119,23 @@ impl SlimphonicApp {
         })
     }
 
+    /// Refuses to take `old` from its place in the song's `samples/` while a version saved by
+    /// name uses a file of it.
+    pub(crate) fn refuse_version_named(&self, old: &Path) -> Result<(), String> {
+        let song = self.save.home.dir();
+        if !real_path(old).starts_with(real_path(&crate::project::samples_dir(song))) {
+            return Ok(());
+        }
+        let files = real_files_under(old);
+        match crate::app_versions::kept_version_naming(song, &files) {
+            Some((version, file)) => {
+                let file = name_of(&file);
+                Err(format!("{file} is used by the version \"{version}\""))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Moves the file or folder `old` to the free path `new` as one undo step, the clips, the
     /// Sampler and the Browser following. The one path of a rename and a move; `done` says
     /// which in the refusal of what a plugin's state names, which nothing can follow.
@@ -142,14 +159,7 @@ impl SlimphonicApp {
         if through_a_link || self.named_by_a_plugin(old) {
             return Err(format!("{} is used in this song: not {done}", name_of(old)));
         }
-        let song = self.save.home.dir();
-        if real.starts_with(real_path(&crate::project::samples_dir(song))) {
-            let files = real_files_under(old);
-            if let Some((version, file)) = crate::app_versions::kept_version_naming(song, &files) {
-                let file = name_of(&file);
-                return Err(format!("{file} is used by the version \"{version}\""));
-            }
-        }
+        self.refuse_version_named(old)?;
         let remap = |p: &Path| crate::ui::remap_path(p, old, new);
         self.refuse_held_sample_move(|p| remap(p).is_some())?;
         self.rename_on_disk_with_undo(old, new)?;

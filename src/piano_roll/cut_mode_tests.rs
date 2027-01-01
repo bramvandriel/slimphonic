@@ -315,7 +315,8 @@ fn a_cut_drag_does_not_replay_the_drag_before_it() {
         assert_ne!(before, [note(1, 64, 0.0, 2.0)], "{what} did something");
         h.mode = EditTool::Cut;
         // On an empty row: nothing to cut.
-        let path = [3.0, 3.25, 3.5].map(|beat| at(&h, &clip, beat, 60));
+        // Not the earlier drag's travel, which a replay would land on again.
+        let path = [3.0, 3.25, 3.75].map(|beat| at(&h, &clip, beat, 60));
         drag_through(&mut h, &mut clip, &path);
         assert_eq!(*clip.notes, before, "{what}");
     }

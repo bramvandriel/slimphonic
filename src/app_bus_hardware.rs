@@ -1667,9 +1667,7 @@ impl SlimphonicApp {
             .map(|t| t.id)
             .collect();
         for bus_id in buses {
-            let drains = self
-                .take_track_idx(bus_id)
-                .is_some_and(|take| self.take_track_plays(take));
+            let drains = self.plays_takes(bus_id);
             let bus = self.tracks.iter().find(|t| t.id == bus_id).expect("listed");
             if bus.track.drains_monitor() != drains {
                 self.on_take_track_mute_changed(bus_id);

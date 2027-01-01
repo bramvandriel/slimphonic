@@ -2042,7 +2042,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - **`connection_edges()`** (`app_routing.rs`) appends two computed kinds beside the route and
   sidechain edges: each take track to its Bus (`extend_take_feeds`) and each hardware rope, Output Bus to
   Input Bus (`hardware_rope_edges`), so the three `would_create_cycle` callers (routing, effect
-  moves, project load) refuse a loop back (D14).
+  moves, project load) refuse a loop back (D14). Grouping and the reroute after a delete start from
+  the same edges without the routes (`fixed_edges`: taps, take feeds, ropes).
 - **The project file.** A Bus's `Sound::hardware` (`BusHardwareData`), `returns_from`,
   `latency_base_frames`, `latency_trim`, `latency_measured_for`, and a take track's input as
   `AudioInputData::Parent`. Loading drops a record on a non-Bus, a port that cannot be right or a

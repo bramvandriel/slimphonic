@@ -1094,25 +1094,23 @@ impl SlimphonicApp {
         };
         let owner = LaneOwner::Track(track_idx);
         let map = self.played_map();
-        {
-            let lane = &self.tracks[track_idx].sample_instances;
-            let span_of = |i: &crate::SampleClipInstance| {
-                let start = i.placement.start_beat;
-                (start, start + i.length_beats(&self.sample_library, &map))
-            };
-            let chosen = lane.iter().filter(|i| ids.contains(&i.id)).map(span_of);
-            let lo = chosen.clone().fold(f32::MAX, |a, s| a.min(s.0));
-            let hi = chosen.fold(f32::MIN, |a, s| a.max(s.1));
-            let inside = lane
-                .iter()
-                .filter(|i| !ids.contains(&i.id))
-                .map(span_of)
-                .any(|(s, e)| s < hi && e > lo);
-            if inside {
-                self.status
-                    .warn(crate::texts::text("tracks.consolidate_select_all").to_string());
-                return None;
-            }
+        let lane = &self.tracks[track_idx].sample_instances;
+        let span_of = |i: &crate::SampleClipInstance| {
+            let start = i.placement.start_beat;
+            (start, start + i.length_beats(&self.sample_library, &map))
+        };
+        let chosen = lane.iter().filter(|i| ids.contains(&i.id)).map(span_of);
+        let lo = chosen.clone().fold(f32::MAX, |a, s| a.min(s.0));
+        let hi = chosen.fold(f32::MIN, |a, s| a.max(s.1));
+        let inside = lane
+            .iter()
+            .filter(|i| !ids.contains(&i.id))
+            .map(span_of)
+            .any(|(s, e)| s < hi && e > lo);
+        if inside {
+            self.status
+                .warn(crate::texts::text("tracks.consolidate_select_all").to_string());
+            return None;
         }
         if let Some(note) = self.finish_pending_clip_renders() {
             self.status.warn(note);
@@ -1125,8 +1123,10 @@ impl SlimphonicApp {
             .filter(|i| ids.contains(&i.id))
             .cloned()
             .collect();
+        // Named after the first clip that is heard.
         let first = chosen
             .iter()
+            .filter(|i| i.plays)
             .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))?;
         let name = self
             .sample_library

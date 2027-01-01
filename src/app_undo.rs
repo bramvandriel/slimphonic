@@ -1730,6 +1730,12 @@ impl SlimphonicApp {
             ));
             return Err(true);
         }
+        // Or a version was saved by name since the move.
+        if let Some(Err(refusal)) = (!binned).then(|| self.refuse_version_named(from)) {
+            self.status
+                .error(format!("{refusal}. Undo history cleared."));
+            return Err(true);
+        }
         // A file going into the wastebasket (redo of a delete) leaves the selection on its
         // neighbour, as the delete did; read before the file leaves its folder.
         let neighbour = (trash::is_in_wastebasket(to)

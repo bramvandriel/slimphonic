@@ -158,6 +158,21 @@ fn a_move_out_of_place_is_refused_for_a_file_a_version_saved_by_name_uses() {
             let moved = app.move_sample(&samples.join("a.wav"), &samples.join("dest"));
             assert_eq!(moved.err().as_deref(), refusal, "{why}");
             assert_eq!(samples.join("a.wav").exists(), refusal.is_some(), "{why}");
+            if refusal.is_some() {
+                // Moved before the version was saved: its undo is refused too.
+                std::fs::write(version.join("song.json"), "{}").unwrap();
+                app.move_sample(&samples.join("a.wav"), &samples.join("dest"))
+                    .unwrap();
+                std::fs::write(
+                    version.join("song.json"),
+                    r#"{"path":"samples/dest/a.wav"}"#,
+                )
+                .unwrap();
+                app.undo();
+                let said = format!("{USED}. Undo history cleared.");
+                assert_eq!(app.status.text(), Some(said.as_str()));
+                assert!(samples.join("dest/a.wav").exists());
+            }
         });
     }
 }
