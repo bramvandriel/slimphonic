@@ -20,7 +20,8 @@ const LINK_MS: f32 = 300.0;
 /// fast attack.
 const RMS_MS: (f32, f32) = (2.0, 10.0);
 const FAST_ATTACK_MS: f32 = 1.0;
-/// How long the Mix and Output gains take over a change of 1.
+/// How long the Mix and Output gains take over a change of 1 in linear gain, so Output takes
+/// with the size of the change: 19 ms from +12 to -12 dB.
 const GAIN_SLEW_MS: f32 = 5.0;
 
 /// The 14 plugin parameters in their raw units (the order of the plan's table).

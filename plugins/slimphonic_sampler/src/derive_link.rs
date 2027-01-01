@@ -242,10 +242,13 @@ impl Shared {
 
     /// Audio thread, at `reset`: retires an installed build the params no longer call for. A
     /// voice struck on it would be moved, and faded in, when the right one lands, which no
-    /// fresh instance does. A build that still fits stays, so Stop never loses a stretch.
+    /// fresh instance does. A build that still fits stays, so Stop never loses a stretch. Stop
+    /// during an automated tempo, or just after a knob move, drops a nearly right stretch too, so
+    /// the next note may start unstretched until the new build lands. While the worker has yet
+    /// to free the build retired last, there is no room for another, and this one stays.
     pub(crate) fn drop_stale_build(&self, audio: &mut AudioState) {
         let want = self.wanted(audio, audio.current_key().1);
-        if audio.derived.is_none() || audio.renders(&want) {
+        if audio.derived.is_none() || audio.renders(&want) || !self.derive.results.can_retire() {
             return;
         }
         if let Some(old) = audio.derived.take() {

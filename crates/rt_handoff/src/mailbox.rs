@@ -85,9 +85,15 @@ impl<T> Mailbox<T> {
         !self.incoming.load(Ordering::Acquire).is_null()
     }
 
+    /// Consumer: whether the last retired value has been collected, so a `retire` that follows
+    /// no `take` has room. Once true it stays true until this thread retires. Wait-free.
+    pub fn can_retire(&self) -> bool {
+        self.retired.load(Ordering::Acquire).is_null()
+    }
+
     /// Consumer: hands back the value a successful `take` replaced, to be
     /// dropped by `collect_retired`. Call only right after a successful
-    /// `take`, which guaranteed `retired` was empty.
+    /// `take`, which guaranteed `retired` was empty, or after `can_retire` said so.
     pub fn retire(&self, old: Box<T>) {
         debug_assert!(
             self.retired.load(Ordering::Relaxed).is_null(),

@@ -1337,20 +1337,14 @@ const BLOCK_SIZE_LEFT_OUT: &LeftOut = &[
     (c"com.slimphonic.sampler", "Reverse", REBUILD),
     (c"com.slimphonic.sampler", "Remove DC Offset", REBUILD),
     (c"com.slimphonic.sampler", "Normalize", REBUILD),
+    // The tempo here is not the sample's, so the switch asks for a stretch.
+    (c"com.slimphonic.sampler", "Stretch", REBUILD),
     (
         c"com.slimphonic.luthier",
         "",
         "its velocity and key rows differ by block size, by up to 0.08 from frame 2; on hold",
     ),
 ];
-
-/// `(plugin id, parameter name, largest difference, why)` the block-size check lets pass.
-const TOLERATED: &[(&CStr, &str, f32, &str)] = &[(
-    c"com.slimphonic.flanger",
-    "Sync",
-    5e-5,
-    "differs by 2e-5 (-94 dB) once the free sweep has taken the division's rate; cause open",
-)];
 
 const NO_AUDIO: &str = "it puts out notes, not audio; its own tests compare them";
 const LATCHES_2X: &str =
@@ -1388,8 +1382,8 @@ fn run_frames(plugin_id: &CStr) -> usize {
 /// The largest block a plugin is activated for.
 const MAX_BLOCK: usize = 8192;
 
-/// What the repeatability checks feed a plugin: noise whose level steps, from well over full
-/// scale down to nearly nothing, the two channels apart (an effect), or a chord and a later note
+/// What the repeatability checks feed a plugin: a noisy sine whose level steps, from well over
+/// full scale down to nearly nothing, the two channels apart (an effect), or a chord and a later note
 /// (an instrument), in blocks of `sizes`, cycled, with `events` (frames counted from the start)
 /// added.
 fn run(
@@ -1400,14 +1394,18 @@ fn run(
     frames: usize,
 ) -> StereoBlock {
     let mut seed = 0x9e37_79b9u32;
-    let mut noise = |i: usize| {
+    let mut signal = |i: usize, hz: f32| {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
-        let peak = [1.9, 0.4, 0.05, 0.0005][(i / 1500) % 4];
-        (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * peak
+        let noise = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        let sine = (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin();
+        let peak = [1.9, 0.0005, 0.4, 0.05][(i / 5000) % 4];
+        (0.8 * sine + 0.2 * noise) * peak
     };
-    let (in_l, in_r): StereoBlock = (0..frames).map(|i| (noise(i), noise(i))).unzip();
+    let (in_l, in_r): StereoBlock = (0..frames)
+        .map(|i| (signal(i, 220.0), signal(i, 330.0)))
+        .unzip();
     let mut all = events.to_vec();
     if instrument {
         use TimedEvent::{Off, On};
@@ -1529,9 +1527,12 @@ pub fn assert_reset_renders_as_fresh(
     }
 }
 
+/// The tempo the block-size test gives a plugin that reads one: every frame is then an exact
+/// binary fraction of a beat, so the song position rounds alike however blocks are cut.
+const EXACT_TEMPO: f64 = 175.78125;
+
 /// The shared block-size test: with each parameter in turn moving mid-render (and back), one
-/// whole block and uneven small ones give the same bits; with a transport, within -100 dB, as
-/// the song position it carries rounds differently per block. `new` as for
+/// whole block and uneven small ones give the same bits. `new` as for
 /// [`assert_reset_renders_as_fresh`].
 pub fn assert_block_size_independent(
     new: impl Fn() -> TestPlugin,
@@ -1543,29 +1544,28 @@ pub fn assert_block_size_independent(
     }
     let mut failed = Vec::new();
     let moves = moves_but(&new(), BLOCK_SIZE_LEFT_OUT, plugin_id);
+    let frames = run_frames(plugin_id);
+    let new = || {
+        let plugin = new();
+        if plugin.transport_tempo.load(Ordering::Relaxed) != TRANSPORT_OFF {
+            plugin.set_transport_tempo(Some(EXACT_TEMPO));
+        }
+        plugin
+    };
     for (i, (id, now, far)) in moves.into_iter().enumerate() {
         let events = [
             TimedEvent::Param(1000, id, far),
-            TimedEvent::Param(4001, id, now),
+            TimedEvent::Param(frames as u32 / 2 + 1, id, now),
         ];
         let plugin = new();
-        let frames = run_frames(plugin_id);
         let whole = run(&plugin, instrument, &events, &[MAX_BLOCK], frames);
         if i == 0 {
             assert_audible(&whole);
         }
         let sizes = [1, 53, 64, 700, 256, 3];
         let split = run(&new(), instrument, &events, &sizes, frames);
-        let synced = plugin.transport_tempo.load(Ordering::Relaxed) != TRANSPORT_OFF;
-        let name = plugin.param_name(id).unwrap_or_default();
-        let allowed = TOLERATED
-            .iter()
-            .find(|t| t.0 == plugin_id && t.1 == name)
-            .map(|t| t.2)
-            .or(synced.then_some(1e-5));
-        if let Some((frame, max)) =
-            difference(&whole, &split).filter(|d| allowed.is_none_or(|a| d.1 > a))
-        {
+        if let Some((frame, max)) = difference(&whole, &split) {
+            let name = plugin.param_name(id).unwrap_or_default();
             failed.push(format!("{name} ({id}): from frame {frame}, by up to {max}"));
         }
     }

@@ -61,6 +61,24 @@ fn offer_requested_build(plugin: &TestPlugin) {
     shared.derive.results.offer(Box::new(build));
 }
 
+/// With the build retired last not yet freed there is no room for another: a reset keeps the
+/// stale one.
+#[test]
+fn a_reset_keeps_a_stale_build_while_the_retired_one_waits() {
+    let plugin = crate::repeatability_tests::sampler(4);
+    shared_of(&plugin).stop_worker();
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    for reverse in [1.0, 0.0] {
+        plugin.flush_values(&[(PARAM_REVERSE, reverse)]);
+        plugin.process(None, &mut l, &mut r, &[]);
+        offer_requested_build(&plugin);
+        plugin.process(None, &mut l, &mut r, &[]);
+    }
+    plugin.flush_values(&[(PARAM_REVERSE, 1.0)]);
+    plugin.reset();
+    assert!(audio_of(&plugin).derived.is_some());
+}
+
 /// Whether the build last asked for is installed (nothing in flight).
 fn settled(audio: &AudioState) -> bool {
     audio.requested.is_none()
