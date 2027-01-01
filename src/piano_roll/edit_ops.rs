@@ -437,12 +437,8 @@ pub(super) fn paste_notes(
         selected.insert(id);
         notes.push(MidiNote {
             id,
-            note: n.note,
             start_beat: n.start_beat + offset,
-            length_beats: n.length_beats,
-            velocity: n.velocity,
-            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
-            expressions: Vec::new(),
+            ..n.clone()
         });
     }
 }
@@ -518,12 +514,8 @@ pub(super) fn duplicate_notes(
         new_selected.insert(id);
         notes.push(MidiNote {
             id,
-            note: n.note,
             start_beat: n.start_beat + offset,
-            length_beats: n.length_beats,
-            velocity: n.velocity,
-            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
-            expressions: Vec::new(),
+            ..n
         });
     }
     *selected = new_selected;

@@ -217,6 +217,31 @@ fn undo_after_paste_restores_the_selection_that_existed_before_the_paste() {
 }
 
 #[test]
+fn a_pasted_or_duplicated_note_keeps_its_expressions_and_release_velocity() {
+    let mut original = note(1, 60, 0.0, 1.0);
+    original.release_velocity = 11;
+    original.set_expression(crate::midi_clip::NoteExpressionKind::Tuning, 2.0);
+    for way in ["paste", "duplicate"] {
+        let mut notes = vec![original.clone()];
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        let mut next_id = 2;
+        match way {
+            "paste" => {
+                let clipboard = notes.clone();
+                paste_notes(&mut notes, &mut selected, &clipboard, &mut next_id, 2);
+            }
+            _ => duplicate_notes(&mut notes, &mut selected, &mut next_id, 4.0),
+        }
+        let copy = &notes[1];
+        assert_eq!(
+            (&copy.expressions, copy.release_velocity),
+            (&original.expressions, 11),
+            "{way}"
+        );
+    }
+}
+
+#[test]
 fn apply_preview_only_retriggers_on_an_actual_pitch_change() {
     use std::cell::RefCell;
     let mut sounding = Vec::new();
