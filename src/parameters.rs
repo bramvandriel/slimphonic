@@ -360,21 +360,6 @@ pub(crate) fn parameter(
     found
 }
 
-/// What a touch of the control `id` names is called.
-pub(crate) fn touch_name(
-    tracks: &[Track],
-    master_effects: Option<&effects::EffectChain>,
-    id: ParameterId,
-) -> Option<String> {
-    let mut found = None;
-    for_each_control(tracks, master_effects, |c| {
-        if c.id == id {
-            found = Some(c.touch_name());
-        }
-    });
-    found
-}
-
 /// The last parameter the user touched; `id` is `None` if resolution
 /// failed.
 #[derive(Clone)]

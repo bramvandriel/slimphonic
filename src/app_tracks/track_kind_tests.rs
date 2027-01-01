@@ -246,22 +246,20 @@ pub(crate) fn polling_adopts_a_parameter_the_plugin_changed_itself_and_records_a
         "a change in the plugin's own GUI takes the parameter over from automation"
     );
     let track_id = app.tracks[idx].id;
-    match parameters::take_pending_touch() {
-        Some(parameters::PendingTouch::Resolved(id, name)) => {
-            assert_eq!(
-                id,
-                parameters::ParameterId::PluginParam(
-                    parameters::ParameterOwner::TrackEffect(track_id, slot.id),
-                    1
-                )
-            );
-            assert!(
-                name.ends_with("— Parametric EQ — Band 1 Freq"),
-                "unexpected touch name {name:?}"
-            );
-        }
-        _ => panic!("expected a resolved touch"),
-    }
+    app.drain_touch_mailbox();
+    let touch = app.last_touched_parameter.as_ref().expect("a touch");
+    let (id, name) = (touch.id.expect("resolved"), &touch.display_name);
+    assert_eq!(
+        id,
+        parameters::ParameterId::PluginParam(
+            parameters::ParameterOwner::TrackEffect(track_id, slot.id),
+            1
+        )
+    );
+    assert!(
+        name.ends_with("— Parametric EQ — Band 1 Freq"),
+        "unexpected touch name {name:?}"
+    );
 }
 
 #[test]
@@ -296,22 +294,20 @@ pub(crate) fn polling_follows_an_instrument_parameter_too() {
         "adoption latches the override"
     );
     let track_id = app.tracks[idx].id;
-    match parameters::take_pending_touch() {
-        Some(parameters::PendingTouch::Resolved(id, name)) => {
-            assert_eq!(
-                id,
-                parameters::ParameterId::PluginParam(
-                    parameters::ParameterOwner::Instrument(track_id),
-                    index
-                )
-            );
-            assert!(
-                name.ends_with("— Osc 3 Unison Voices"),
-                "unexpected touch name {name:?}"
-            );
-        }
-        _ => panic!("expected a resolved touch"),
-    }
+    app.drain_touch_mailbox();
+    let touch = app.last_touched_parameter.as_ref().expect("a touch");
+    let (id, name) = (touch.id.expect("resolved"), &touch.display_name);
+    assert_eq!(
+        id,
+        parameters::ParameterId::PluginParam(
+            parameters::ParameterOwner::Instrument(track_id),
+            index
+        )
+    );
+    assert!(
+        name.ends_with("— Osc 3 Unison Voices"),
+        "unexpected touch name {name:?}"
+    );
 }
 
 #[test]

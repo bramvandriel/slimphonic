@@ -2421,7 +2421,8 @@ impl SlimphonicApp {
                 })
                 .expect("cursor is below the summed control count");
             self.param_poll_cursor = (cursor + 1) % total;
-            if self.poll_target_control_flags(target, index).hidden() {
+            let control = self.poll_target_control(target, index);
+            if control.is_some_and(|c| c.flags().hidden()) {
                 continue;
             }
             swept += 1;
@@ -2453,24 +2454,22 @@ impl SlimphonicApp {
             .unwrap_or_default()
     }
 
-    /// `target`'s control `index`'s flags (default when it has none).
-    fn poll_target_control_flags(
-        &self,
-        target: &ParamPollTarget,
+    /// `target`'s control `index`.
+    fn poll_target_control<'a>(
+        &'a self,
+        target: &'a ParamPollTarget,
         index: usize,
-    ) -> effects::ControlFlags {
+    ) -> Option<&'a effects::EffectControl> {
         let controls = match &target.owner {
             ParamPollOwner::Instrument { track_index } => match &self.tracks[*track_index].slot {
                 InstrumentSlot::Plugin(handle) => &handle.controls,
-                InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => {
-                    return Default::default()
-                }
+                InstrumentSlot::Empty | InstrumentSlot::Missing { .. } => return None,
             },
             ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
                 &slot.controls
             }
         };
-        controls.get(index).map(|c| c.flags()).unwrap_or_default()
+        controls.get(index)
     }
 
     /// Acts on each CLAP instance's `clap_host_params` requests
@@ -2621,23 +2620,9 @@ impl SlimphonicApp {
     /// read-only one (a meter the plugin publishes as a param, moving every
     /// block) is its output, not a touch.
     fn record_plugin_param_touch(&self, target: &ParamPollTarget, index: usize) {
-        if self.poll_target_control_flags(target, index).read_only() {
-            return;
-        }
-        use parameters::ParameterOwner as Owner;
-        let owner = match &target.owner {
-            ParamPollOwner::Instrument { track_index } => {
-                Owner::Instrument(self.tracks[*track_index].id)
-            }
-            ParamPollOwner::TrackEffect { track_index, slot } => {
-                Owner::TrackEffect(self.tracks[*track_index].id, slot.id)
-            }
-            ParamPollOwner::MasterEffect { slot } => Owner::MasterEffect(slot.id),
-        };
-        let id = parameters::ParameterId::PluginParam(owner, index);
-        let master = self.audio.as_ref().map(|a| &*a.master_effects);
-        if let Some(name) = parameters::touch_name(&self.tracks, master, id) {
-            parameters::record_resolved_touch(id, name);
+        let control = self.poll_target_control(target, index);
+        if let Some(control) = control.filter(|c| !c.flags().read_only()) {
+            parameters::record_control_touch(control);
         }
     }
 

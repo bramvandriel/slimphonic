@@ -681,7 +681,12 @@ fn a_song_pattern_without_clips_is_built_only_when_an_input_of_it_changes() {
         change(&mut g);
         app.apply_groovebox_edit(id, g, GestureEdge::Instant);
     };
-    edit(&mut app, |g| g.slots[0].rows[0].steps[0] = 100);
+    edit(&mut app, |g| {
+        g.slots[0].rows[0].steps[0] = 100;
+        // Heard only once the second row, or the second slot, plays.
+        g.slots[0].rows[1].steps[2] = 100;
+        g.slots[1].rows[0].steps[1] = 100;
+    });
     let notes = |app: &mut SlimphonicApp| {
         app.publish_midi_notes(4.0);
         app.tracks[idx].track.published_curved_notes()
@@ -691,10 +696,13 @@ fn a_song_pattern_without_clips_is_built_only_when_an_input_of_it_changes() {
     assert_eq!((notes(&mut app), builds()), (before.clone(), built));
 
     type Change<'a> = &'a dyn Fn(&mut SlimphonicApp);
-    let changes: [(&str, Change); 3] = [
+    let changes: [(&str, Change); 6] = [
         ("a step", &|app| {
             edit(app, |g| g.slots[0].rows[0].steps[4] = 100)
         }),
+        ("the rows", &|app| edit(app, |g| g.rows = 2)),
+        ("the length", &|app| edit(app, |g| g.length = 8)),
+        ("the slot", &|app| edit(app, |g| g.selected = 1)),
         ("the song's end", &|app| {
             let other = app.add_empty_instrument_track();
             let clip = app.create_kept_midi_clip(Some(other));
