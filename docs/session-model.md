@@ -818,7 +818,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   recording or a file and is not edited: the piano roll draws it in the note
   (`note_grid::expression_lines`; a single value draws nothing, Pan is never drawn). In edits it is cropped, never slid: `MidiNote::crop` (`NoteExpression::cut`) serves
   every change of a note's span that keeps the rest in place (split, edge resize, legato,
-  quantize with the end kept, playback), `join_curves` serves Glue, Stretch scales, a move
+  quantize with Ends on or the end kept, playback), `join_curves` serves Glue, Stretch scales, a move
   carries it. A tempo change keeps curves in beats; `curves_follow_tempo` words say so.
   A MIDI take records curves from MPE input and poly aftertouch (`MidiTake::apply`:
   each `NoteExpression` for an open (channel, note) appends a point, a curve's first point

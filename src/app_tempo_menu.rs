@@ -193,7 +193,10 @@ impl SlimphonicApp {
             return;
         }
         self.tempo_edit_from = tap.from.take();
-        self.finish_start_tempo_edit();
+        // A drag begun within the run's two seconds asks for both when it is let go.
+        if !self.tempo_drag_open {
+            self.finish_start_tempo_edit();
+        }
     }
 }
 
