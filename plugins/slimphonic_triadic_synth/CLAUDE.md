@@ -79,8 +79,7 @@ Preset management"). The design, from its record (plan A and later):
   are the whole app's), 10 fps while the audio engine is busy (the CPU
   light's reading from 70 % until it falls under 50 %, `ui/audio_load.rs`,
   which the light publishes each frame); unfocused it holds its last
-  frame. An oscillator that cannot be heard (`osc_used`: Level 0, no LFO row raising it, not
-  modulating a used one) is drawn in the weak text colour and held still. The panes'
+  frame. An oscillator whose Level reads 0 % (`osc_used`; an LFO row or a cross-mod it drives changes nothing) is drawn in the weak text colour and held still. The panes'
   shared sizes are measured once per panel (`panel_layout`). A basic waveform
   is one still cycle (clean at Chaos 0; with Chaos, a fixed note's
   `AnalogOsc` settled at 220 Hz, so a Block's sag and moved edge show), Noise a still stretch with its slope
@@ -253,7 +252,7 @@ Preset management"). The design, from its record (plan A and later):
   headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
   since presets store them by name. Each Osc row reads in working
-  order: a large level knob, the display block, step over fine, a separator, its own envelope
+  order: a large, unlabelled level knob, the display block, step over fine, a separator, its own envelope
   as a 2x2 (atk dec over sus rel, no Hold; the tensions are on the Generic tab only; both are
   `knob_grid`, mid knobs), a separator, Mod or Unison.
   Per-frame work is done per frame, not per voice-frame: the vibrato and

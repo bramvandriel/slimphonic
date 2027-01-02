@@ -1256,7 +1256,7 @@ fn each_heard_target_row_ropes_level_to_the_middle_of_its_osc_row() {
     let all = ropes(&out);
     assert_eq!(all.len(), 3);
     let left = |text| find_text(&out.shapes, text).expect(text).left();
-    assert!(left("level") < all[0][0].x && all[0][1].x < left("PITCH"));
+    assert!(left("step") < all[0][0].x && all[0][1].x < left("PITCH"));
     assert!(left("PITCH") < left("FILTER"), "Osc, Pitch and LFO, Filter");
     for [from, to] in &all {
         assert_eq!(from.y, to.y, "level");
@@ -1527,11 +1527,10 @@ fn each_osc_row_reads_level_display_step_over_fine_then_a_two_by_two_envelope() 
         h.frame(vec![])
     };
     let screens = drawn(&out).screens;
-    let level = text_rects(&out, "level");
     let [step, atk, dec] = ["step", "atk", "dec"].map(|l| text_rects(&out, l));
     let [fine, sus, rel] = ["fine", "sus", "rel"].map(|l| text_rects(&out, l));
     let (upper, lower) = ([&step, &atk, &dec], [&fine, &sus, &rel]);
-    for labels in upper.into_iter().chain(lower).chain([&level]) {
+    for labels in upper.into_iter().chain(lower) {
         assert_eq!(labels.len(), 3, "one label per oscillator row");
     }
     let circles: Vec<(egui::Pos2, f32)> = {
@@ -1550,7 +1549,7 @@ fn each_osc_row_reads_level_display_step_over_fine_then_a_two_by_two_envelope() 
     };
     // Text snaps to whole pixels, so label centres differ by up to a pixel.
     let near = |a: f32, b: f32| (a - b).abs() < 1.0;
-    // The face nearest under a label (a knob is several circles: the biggest).
+    // The Level knob has no label: the large face left of the row's display.
     let face = |label: egui::Rect| {
         circles
             .iter()
@@ -1561,12 +1560,13 @@ fn each_osc_row_reads_level_display_step_over_fine_then_a_two_by_two_envelope() 
     };
     for row in 0..3 {
         let screen = screens[row];
-        assert!(level[row].right() < screen.left(), "left of the display");
         assert!(step[row].right() < atk[row].left(), "step before atk");
-        let (centre, radius) = face(level[row]);
-        assert!((radius - KnobSize::L.px() / 2.0).abs() < 2.0, "{radius}");
-        let middle = (level[row].top() + centre.y + radius) / 2.0;
-        assert!((middle - screen.center().y).abs() < 10.0, "centred");
+        let level = circles.iter().find(|(c, radius)| {
+            (radius - KnobSize::L.px() / 2.0).abs() < 2.0
+                && c.x < screen.left()
+                && (c.y - screen.center().y).abs() < 10.0
+        });
+        assert!(level.is_some(), "a large knob, centred");
         for (col, (top, bottom)) in upper.iter().zip(lower).enumerate() {
             let (top, bottom) = (top[row], bottom[row]);
             assert!(
@@ -1646,34 +1646,22 @@ fn each_osc_row_reads_level_display_step_over_fine_then_a_two_by_two_envelope() 
     }
 }
 
-/// `osc_used`, with Osc 1's own level down in every case.
+/// A display goes by its own Level alone: not by a cross-mod it drives or an LFO on the Level.
 #[test]
-fn an_oscillator_is_used_when_its_level_its_lfo_row_or_its_mod_chain_can_be_heard() {
+fn an_oscillator_is_used_when_its_level_reads_above_zero() {
     let h = Harness::new();
-    let (osc_3, lfo) = (("Osc 3 Level", 1.0), ("Osc 3 LFO Target", 2.0));
-    let (fm, am) = (
+    for (name, value) in [
+        ("Osc 1 Level", 0.0),
+        ("Osc 1 LFO Target", 2.0),
+        ("Osc 1 LFO Depth", 50.0),
         ("Mod Osc 1 -> Osc 2 Type", 1.0),
-        ("Mod Osc 2 -> Osc 3 Type", 2.0),
-    );
-    type Case<'a> = (&'a [(&'a str, f32)], [bool; 3]);
-    let cases: [Case; 6] = [
-        (&[("Osc 3 LFO Depth", 10.0)], [false, false, false]),
-        (&[("Osc 2 Level", 0.5)], [false, true, false]),
-        (&[lfo, ("Osc 3 LFO Depth", 10.0)], [false, false, true]),
-        (&[lfo, ("Osc 3 LFO Depth", -10.0)], [false, false, false]),
-        (&[osc_3, fm, am], [true, true, true]),
-        (&[osc_3, fm], [false, false, true]),
-    ];
-    for (settings, expected) in cases {
-        for control in &h.handle.controls {
-            control.value.set(control.default());
-        }
-        for &(name, value) in [("Osc 1 Level", 0.0)].iter().chain(settings) {
-            h.control(name).value.set(value);
-        }
-        let used = [1, 2, 3].map(|o| osc_used(&h.handle.controls, o));
-        assert_eq!(used, expected, "{settings:?}");
+        ("Osc 2 Level", 0.5),
+        ("Osc 3 Level", 0.004),
+    ] {
+        h.control(name).value.set(value);
     }
+    let used = [1, 2, 3].map(|o| osc_used(&h.handle.controls, o));
+    assert_eq!(used, [false, true, false]);
 }
 
 /// An unused chaos display asks for no frames and steps no generator, yet shows a muted trace.

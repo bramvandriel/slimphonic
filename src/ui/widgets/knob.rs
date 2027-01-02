@@ -999,14 +999,21 @@ fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
 }
 
 /// Steps `value` by `frac_delta` (a fraction of the full sweep) under
-/// `format`'s mapping; shared by drag and scroll handling.
+/// `format`'s mapping; shared by drag and scroll handling. A rounding error away from an end is
+/// that end: three wheel notches up and three down left a level at 7e-9, not at 0.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
-    match format.taper() {
+    let stepped = match format.taper() {
         Taper::Linear => (value + frac_delta * (max - min)).clamp(min, max),
         taper => {
             let t = (taper.position_of(value, min, max) + frac_delta).clamp(0.0, 1.0);
             taper.value_at(t, min, max)
         }
+    };
+    let near = (max - min) * 1e-6;
+    match stepped {
+        v if v - min < near => min,
+        v if max - v < near => max,
+        v => v,
     }
 }
 
@@ -1067,6 +1074,16 @@ mod frequency_knob_tests {
                 "step {step}: {got} Hz, want ~{want}"
             );
         }
+    }
+
+    #[test]
+    fn three_notches_up_and_three_down_end_on_zero() {
+        let format = KnobFormat::Percent {
+            hundred_percent_at: 1.0,
+        };
+        let step = |v, d| step_knob_value(v, 0.0, 1.0, d, format);
+        let up = (0..3).fold(0.0, |v, _| step(v, 0.05));
+        assert_eq!((0..3).fold(up, |v, _| step(v, -0.05)), 0.0);
     }
 
     /// The same drag distance moves the bass by exactly as many octaves

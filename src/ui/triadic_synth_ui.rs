@@ -476,17 +476,10 @@ fn reaches_chaos(waveform: &effects::EffectControl) -> bool {
     waveform.max() > (waveform::waveforms(false).len() - 1) as f32 + 0.5
 }
 
-/// Whether oscillator `o` (1-3) can be heard; the wheel opens a Mod Amount from 0.
+/// Whether oscillator `o` (1-3) has a Level above what reads 0 %; an LFO that raises it or a
+/// cross-mod it drives does not count (Bram, 2027-01-02).
 fn osc_used(c: &[effects::EffectControl], o: usize) -> bool {
-    let value = |name: String| find(c, &name).map_or(0.0, |k| k.automated_value());
-    let target = value(format!("Osc {o} LFO Target")).round() as usize;
-    let lfo_level = lfo_pane::row_targets(o - 1)
-        .get(target)
-        .is_some_and(|t| t.0 == "Level");
-    value(format!("Osc {o} Level")) > 0.0
-        || (lfo_level && value(format!("Osc {o} LFO Depth")) > 0.0)
-        || (value(format!("Mod Osc {o} -> Osc {} Type", o + 1)).round() != 0.0
-            && osc_used(c, o + 1))
+    find(c, &format!("Osc {o} Level")).is_some_and(|level| level.automated_value() >= 0.005)
 }
 
 /// One oscillator's display block, `side` square: the scope of what the
@@ -638,10 +631,11 @@ fn osc_row_contents(
         let strip = reserve_osc_name(ui, osc_num, block_side);
         ui.add_space(OSC_COLUMN_GAP - KNOB_SPACING);
         ui.vertical(|ui| {
-            let label = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
-            ui.add_space(((block_side - label - KnobSize::L.px()) / 2.0).max(0.0));
-            let level = ("level", "Level", None);
-            osc_knob(ui, c, osc_num, salt, level, KnobSize::L);
+            ui.add_space(((block_side - KnobSize::L.px()) / 2.0).max(0.0));
+            if let Some(level) = find(c, &format!("Osc {osc_num} Level")) {
+                let id = egui::Id::new((salt, "level", osc_num));
+                knob_control_ui(ui, id, level, KnobSize::L, percent_of_control(level));
+            }
         });
         ui.add_space(OSC_COLUMN_GAP - KNOB_SPACING);
         let mut block = egui::Rect::NOTHING;
@@ -697,7 +691,7 @@ fn knob_grid(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
                     for &knob in row {
-                        osc_knob(ui, c, osc_num, salt, knob, KnobSize::M);
+                        osc_knob(ui, c, osc_num, salt, knob);
                     }
                 });
             }
@@ -705,25 +699,24 @@ fn knob_grid(
     });
 }
 
-/// One of oscillator `osc_num`'s knobs under its label.
+/// One of oscillator `osc_num`'s mid knobs under its label.
 fn osc_knob(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     osc_num: usize,
     salt: usize,
     (label, name, format): OscKnob,
-    size: KnobSize,
 ) {
     let Some(ctrl) = find(c, &format!("Osc {osc_num} {name}")) else {
         return;
     };
     let format = format.unwrap_or_else(|| percent_of_control(ctrl));
     let id = egui::Id::new((salt, label, osc_num));
-    knob_column(ui, label, labeled_knob_width(size), |ui| {
+    knob_column(ui, label, labeled_knob_width(KnobSize::M), |ui| {
         let knob = if ctrl.min() < 0.0 {
-            pan_knob_control_ui(ui, id, ctrl, size, format)
+            pan_knob_control_ui(ui, id, ctrl, KnobSize::M, format)
         } else {
-            knob_control_ui(ui, id, ctrl, size, format)
+            knob_control_ui(ui, id, ctrl, KnobSize::M, format)
         };
         with_full_name(knob, label);
     });
