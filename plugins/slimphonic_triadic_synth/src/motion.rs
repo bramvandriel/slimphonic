@@ -12,7 +12,7 @@ impl AudioState {
     /// The values at the last frame of the piece just rendered, `frames` long.
     pub(crate) fn fill_motion(&mut self, block: &BlockSettings, frames: usize) {
         self.motion_count = 0;
-        let filter = block.filter_mode != FilterMode::Off && self.p[PARAM_LFO_FILTER_DEPTH] != 0.0;
+        let filter = block.filter_mode != FilterMode::Off && self.p[PARAM_FILTER_LFO_DEPTH] != 0.0;
         if !block.osc_lfo_active && !filter {
             return;
         }
@@ -36,7 +36,7 @@ impl AudioState {
                 None => {}
             }
         }
-        if let (true, Some(&ratio)) = (filter, self.filter_lfo_buf[..frames].last()) {
+        if let (true, Some(&ratio)) = (filter, self.filter_lfo.ratios[..frames].last()) {
             self.push_motion(PARAM_FILTER_CUTOFF, self.p[PARAM_FILTER_CUTOFF] * ratio);
         }
     }

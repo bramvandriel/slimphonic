@@ -1,8 +1,8 @@
 //! Rendering a block: what its params set, worked out once
-//! ([`BlockSettings`]), the LFO and its per-frame ratios, then each
+//! ([`BlockSettings`]), the global LFOs' per-frame ratios, then each
 //! sounding voice frame by frame: its oscillators (a basic waveform,
 //! unison and cross-mod included, or a chaos generator), the filter, the
-//! envelope and tremolo, and a steal's fade-out.
+//! envelope, and a steal's fade-out.
 
 use chaos_osc::basic::BasicWave;
 use chaos_osc::waveform::OscWave;
@@ -106,8 +106,7 @@ pub(crate) struct BlockSettings {
     /// The LFO -> Osc (`lfo.rs`), and whether any row does something.
     pub(crate) osc_lfo: OscLfoSettings,
     pub(crate) osc_lfo_active: bool,
-    lfo_amp_depth_frac: f64,
-    /// The vibrato and cutoff ratios for frames past the LFO buffer.
+    /// The vibrato and cutoff ratios for frames past the LFO buffers.
     vibrato_rest: f64,
     filter_lfo_rest: f64,
     /// What each oscillator plays.
@@ -181,10 +180,9 @@ impl BlockSettings {
     }
 }
 
-/// The current block's per-frame values: the LFO, and the ratios
-/// `AudioState::fill_frame_ratios` made of it.
+/// The current block's per-frame values: the global LFOs' ratios and
+/// Drive's law.
 struct Frames<'a> {
-    lfo: &'a [f64],
     vibrato: &'a [f64],
     filter_lfo: &'a [f64],
     /// `None` while Drive rests at 0: no voice runs its stage.
@@ -240,7 +238,6 @@ impl AudioState {
         out_l.fill(0.0);
         out_r.fill(0.0);
         let lfo_frames = frame_count.min(MAX_BLOCK_FRAMES);
-        self.advance_lfo(lfo_frames);
         let block = self.block_settings();
         self.fill_frame_ratios(lfo_frames, &block);
         let drive_on = self.fill_drive_frames(lfo_frames);
@@ -249,17 +246,15 @@ impl AudioState {
             voices,
             chaos_rng,
             calibrations,
-            lfo_buf,
-            vibrato_buf,
-            filter_lfo_buf,
+            vibrato,
+            filter_lfo,
             drive_buf,
             comb_lines,
             ..
         } = self;
         let frames = Frames {
-            lfo: &lfo_buf[..lfo_frames],
-            vibrato: &vibrato_buf[..lfo_frames],
-            filter_lfo: &filter_lfo_buf[..lfo_frames],
+            vibrato: &vibrato.ratios[..lfo_frames],
+            filter_lfo: &filter_lfo.ratios[..lfo_frames],
             drive: drive_on.then(|| &drive_buf[..lfo_frames]),
         };
         for (idx, voice) in voices.iter_mut().enumerate() {
@@ -360,70 +355,37 @@ impl AudioState {
         }
     }
 
-    /// The LFO's value for each of the block's first `frames` frames.
-    /// Advanced once per output frame here, not per voice, or it would run
-    /// faster with every voice sounding.
-    ///
-    /// With every depth at 0, or no voice sounding, nothing reads the
-    /// values, so only the phase moves (by the same steps, so a depth
-    /// turned up later picks the LFO up exactly where it would have been).
-    fn advance_lfo(&mut self, frames: usize) {
-        let sr = self.sample_rate_or_default();
-        let lfo_rate = self.p[PARAM_LFO_RATE];
-        let p = &self.p;
-        let read = [
-            PARAM_LFO_PITCH_DEPTH,
-            PARAM_LFO_FILTER_DEPTH,
-            PARAM_LFO_AMP_DEPTH,
-        ]
-        .iter()
-        .any(|&id| p[id] != 0.0)
-            && self.voices.iter().any(|v| v.alive);
-        let step = lfo_rate / sr;
-        if !read {
-            for _ in 0..frames {
-                self.lfo.advance(step);
-            }
-            return;
-        }
-        for value in &mut self.lfo_buf[..frames] {
-            *value = self.lfo.value(LfoShape::Sine, step);
-            self.lfo.advance(step);
-        }
-    }
-
-    /// The pitch ratio of vibrato and pitch bend (one for every
-    /// oscillator and unison voice, summed in semitones before one pow)
-    /// and the LFO's cutoff ratio, per frame rather than per voice-frame:
-    /// they depend on the frame alone. Filled only while a voice sounds,
-    /// the cutoff only with the filter on.
+    /// Runs the two global LFOs over the block's first `frames` frames: the
+    /// pitch ratio of vibrato and pitch bend (one for every oscillator and
+    /// unison voice, summed in semitones before one pow) and the Filter
+    /// LFO's cutoff ratio, per frame rather than per voice-frame: they
+    /// depend on the frame alone.
     fn fill_frame_ratios(&mut self, frames: usize, block: &BlockSettings) {
-        if !self.voices.iter().any(|v| v.alive) {
-            return;
-        }
+        let sounding = self.voices.iter().any(|v| v.alive);
+        // A voice still fading out a comb after Filter Type went Off reads
+        // the cutoff too.
+        let filter_heard = sounding
+            && (block.filter_mode != FilterMode::Off
+                || self
+                    .voices
+                    .iter()
+                    .any(|v| v.alive && v.filter_kind.is_comb()));
         let depths = LfoDepths::new(self);
-        let lfo = &self.lfo_buf[..frames];
-        fill_lfo_ratios(
-            &mut self.vibrato_buf[..frames],
-            lfo,
+        let sr = self.sample_rate_or_default();
+        self.vibrato.run(
+            frames,
+            self.p[PARAM_VIBRATO_RATE] / sr,
+            sounding,
             depths.pitch_semitones,
             |v| depths.vibrato_at(v),
         );
-        // A voice still fading out a comb after Filter Type went Off reads
-        // the cutoff too.
-        let filter_heard = block.filter_mode != FilterMode::Off
-            || self
-                .voices
-                .iter()
-                .any(|v| v.alive && v.filter_kind.is_comb());
-        if filter_heard {
-            fill_lfo_ratios(
-                &mut self.filter_lfo_buf[..frames],
-                lfo,
-                depths.filter_octaves,
-                |v| depths.filter_lfo_at(v),
-            );
-        }
+        self.filter_lfo.run(
+            frames,
+            self.p[PARAM_FILTER_LFO_RATE] / sr,
+            filter_heard,
+            depths.filter_octaves,
+            |v| depths.filter_lfo_at(v),
+        );
     }
 
     /// Drive's law for each of the block's first `frames` frames, from the knob smoothed once
@@ -620,7 +582,6 @@ impl AudioState {
             filter_chaos: FilterChaos::new(p[PARAM_FILTER_CHAOS], filter_resonance, sr),
             osc_lfo,
             osc_lfo_active: osc_lfo.active(),
-            lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
             vibrato_rest: depths.vibrato_at(0.0),
             filter_lfo_rest: depths.filter_lfo_at(0.0),
             wave,
@@ -680,8 +641,8 @@ pub(crate) fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-/// The LFO's depths on pitch and cutoff (100 % is ±50 cents of pitch, ±2
-/// octaves of cutoff), with the pitch bend that shares the pitch ratio.
+/// The global LFOs' depths on pitch (cents each way) and cutoff (100 % is
+/// ±2 octaves), with the pitch bend that shares the pitch ratio.
 struct LfoDepths {
     pitch_semitones: f64,
     filter_octaves: f64,
@@ -692,8 +653,8 @@ impl LfoDepths {
     fn new(state: &AudioState) -> Self {
         let p = &state.p;
         Self {
-            pitch_semitones: (p[PARAM_LFO_PITCH_DEPTH] / 100.0) * (50.0 / 100.0),
-            filter_octaves: (p[PARAM_LFO_FILTER_DEPTH] / 100.0) * 2.0,
+            pitch_semitones: p[PARAM_VIBRATO_DEPTH] / 100.0,
+            filter_octaves: (p[PARAM_FILTER_LFO_DEPTH] / 100.0) * 2.0,
             bend_semitones: state.pitch_bend * PITCH_BEND_RANGE_SEMITONES,
         }
     }
@@ -704,19 +665,6 @@ impl LfoDepths {
 
     fn filter_lfo_at(&self, lfo_value: f64) -> f64 {
         pow2(lfo_value * self.filter_octaves)
-    }
-}
-
-/// `at(lfo_value)` for every frame's LFO value into `ratios`. At `depth`
-/// 0 the LFO term is ±0 whatever the LFO does, so every frame gets
-/// `at(0.0)`'s bits and one call does.
-fn fill_lfo_ratios(ratios: &mut [f64], lfo: &[f64], depth: f64, at: impl Fn(f64) -> f64) {
-    if depth == 0.0 {
-        ratios.fill(at(0.0));
-    } else {
-        for (ratio, &lfo_value) in ratios.iter_mut().zip(lfo) {
-            *ratio = at(lfo_value);
-        }
     }
 }
 
@@ -808,7 +756,6 @@ impl Voice {
             {
                 self.steal_left = block.steal_frames as u32;
             }
-            let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);
             // The pitch fade multiplies every consumer of the vibrato ratio (not the keytrack,
             // which reads `self.pitch`). At offset 0 its ratio is exactly 1.0 and `x * 1.0 == x`
             // bit for bit in f64, so the Pitch module at 0 semitones changes nothing.
@@ -992,14 +939,6 @@ impl Voice {
 
             let mut voice_l = sample_l * self.velocity;
             let mut voice_r = sample_r * self.velocity;
-            if block.lfo_amp_depth_frac != 0.0 {
-                // Tremolo: 1 at the LFO's peak, 1 - depth at its trough
-                // (exactly 1 at depth 0, so skipped there).
-                let lfo_unipolar = lfo_value * 0.5 + 0.5;
-                let amp_mod = (1.0 - block.lfo_amp_depth_frac * (1.0 - lfo_unipolar)) as f32;
-                voice_l *= amp_mod;
-                voice_r *= amp_mod;
-            }
             if self.steal_left > 0 {
                 // Linear to silence; the last frame is 1/n, then idle.
                 let fade = (self.steal_left as f32 / block.steal_frames).min(1.0);

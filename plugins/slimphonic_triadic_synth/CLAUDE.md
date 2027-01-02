@@ -144,15 +144,15 @@ Preset management"). The design, from its record (plan A and later):
   `lfo::LfoCursor` (phase, cycle count, a salt for its noise values),
   whose shapes are the oscillators' own clean functions (Sine, Triangle,
   Saw, Block as Square, through `chaos_osc::basic::waveform_sample`) and
-  the Noise hash read per cycle (`smooth_noise`: value noise); the old LFO (vibrato, filter, tremolo) is
-  one global cursor on Sine, its sleep catch-up `LfoCursor::advance` over
-  the slept frames; it changed from the f64 sine only by f32 rounding.
-  Its module (the Generic tab's heading) is "Filter LFO" (2026-11-14,
-  Bram; it was "LFO→Voice"); the param names stayed, so presets keep
-  their values. The LFO -> Osc (U3b):
+  the Noise hash read per cycle (`smooth_noise`: value noise). Vibrato
+  ("Vibrato Rate/Depth", module "Pitch", depth 0..50 cents each way) and
+  the Filter LFO ("Filter LFO Rate/Depth", module "Filter LFO", 100 % is 2
+  octaves each way) are two free-running sine `lfo::GlobalLfo`s, each at
+  its own rate, shared by every voice; their sleep catch-up is
+  `LfoCursor::advance` over the slept frames. The LFO -> Osc (U3b):
   params ("Osc LFO Shape/Rate/Retrig", "Osc n LFO Target/Depth", module
   "LFO -> Osc"; Shape is TRI, SAW, SQR, RND (smooth noise) through
-  `LfoShape::OSC_ROW`, the Filter LFO playing Sine; each row its own target list,
+  `LfoShape::OSC_ROW`, the global LFOs playing Sine; each row its own target list,
   `OscTarget::row`: Osc 1 and 2 end in Mod amount, Osc 3 (which sends no
   cross-mod and holds the unison) in Detune and Width);
   `lfo::VoiceLfo` per voice, evaluated every `LFO_GRID` (64) frames from
@@ -233,8 +233,8 @@ Preset management"). The design, from its record (plan A and later):
   `src/ui/triadic_synth_ui/lfo_pane.rs`): the middle pane right of the
   Osc rows, as wide as the Filter column (T6, 2026-12-14): a Pitch block (one
   cycle pill reading Legato (off look, Poly), Legato (lit) and Mono (bright), values 0, 2, 1, with the unlabelled Glide knob
-  right-aligned on its row, then the "bend in" and "bend out" rows of the pitch time and
-  semitone knobs), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
+  right-aligned on its row, then the "bend in" row of the pitch time and semitone knobs,
+  "vibrato" (rate and depth) and "bend out"), then LFO→Osc: the shape row TRI SAW SQR RND (RND smooth noise), four
   equal pills filling the width; one line with the Sync pill (lit: a note length, off: Hz),
   the Retrig pill, then "rate" (the label centred between Retrig and the knob; Hz or the division
   through `widgets::rate_control`, no value line, `DIVISION_LABELS` mirroring the plugin) with its
@@ -249,7 +249,7 @@ Preset management"). The design, from its record (plan A and later):
   the panel is 853 x 374 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
   column is Filter (a "drive" knob row under the heading, a separator, then the filter's own
   rows), Filter LFO, a separator, then an "Out" heading over the Gain knob ("Output Gain"). The
-  Filter pane's LFO row reads "Filter LFO", as its params' module does;
+  Filter pane's LFO row (rate and depth) reads "Filter LFO", as its params' module does;
   the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
   since presets store them by name. Each Osc row reads in working
@@ -257,7 +257,7 @@ Preset management"). The design, from its record (plan A and later):
   as a 2x2 (atk dec over sus rel, no Hold; the tensions are on the Generic tab only; both are
   `knob_grid`, mid knobs), a separator, Mod or Unison.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
-  filter-LFO ratios fill buffers beside the LFO's, both SVF channels
+  filter-LFO ratios fill a buffer each, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a
   block; bit-identical to before. `bench_triadic_synth_voices` prices 16
   voices from C3 and C6 (and note-on bursts) against a baseline: the
@@ -311,8 +311,8 @@ Preset management"). The design, from its record (plan A and later):
   and always runs (`Shape::keeps_state`). A route at Amount 0 runs no
   modulation code (`mod_active`: FM adds 0, AM scales by exactly 1); RM
   at 0 silences its target, which then runs nothing. Unison 1 takes a
-  single-voice path. All three LFO depths at 0 (or no voice sounding):
-  only the LFO's phase moves, no sine, no tremolo. A voice not on a comb
+  single-voice path. A global LFO at depth 0 (or no voice sounding):
+  only its phase moves, no sine. A voice not on a comb
   keeps the comb onset's clock running. Filter Off already
   ran nothing, and a chaos generator only runs while heard or modulating
   (it keeps running under a route at Amount 0: its state would otherwise
@@ -446,7 +446,7 @@ Preset management"). The design, from its record (plan A and later):
   Level 0.03 sine at 1 kHz +0.58, +3.58, +7.18, +11.94 dB. Accepted: past the blend the whole voice
   goes through first-order ADAA, a two-tap average (-2 dB at 10 kHz, half a sample late); no DC
   blocker for a lopsided wave. The knob is smoothed once per frame (20 ms, `tick_arriving`, exactly
-  0 at rest) into `drive_buf`, beside `vibrato_buf`, so no `powf` runs per voice-sample (nor per
+  0 at rest) into `drive_buf`, beside the global LFOs' ratios, so no `powf` runs per voice-sample (nor per
   frame while the knob rests: one law for the block); at 0 nothing is filled and each voice resets
   its ADAA, so the output is bit for bit the build before. `start_voice` resets the histories and,
   with nothing sounding, snaps the smoother to the knob (a note on frame 0 is as one on frame 1);

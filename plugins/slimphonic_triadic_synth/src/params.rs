@@ -80,10 +80,12 @@ pub(crate) const PARAM_FILTER_FADE_IN_TIME: usize = 44;
 pub(crate) const PARAM_FILTER_FADE_IN_SEMITONES: usize = 45;
 pub(crate) const PARAM_FILTER_FADE_OUT_TIME: usize = 46;
 pub(crate) const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 47;
-pub(crate) const PARAM_LFO_RATE: usize = 48;
-pub(crate) const PARAM_LFO_PITCH_DEPTH: usize = 49;
-pub(crate) const PARAM_LFO_FILTER_DEPTH: usize = 50;
-pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 51;
+/// The two global LFOs' rates in Hz and depths: vibrato's in cents each way,
+/// the Filter LFO's in % of 2 octaves each way.
+pub(crate) const PARAM_VIBRATO_RATE: usize = 48;
+pub(crate) const PARAM_VIBRATO_DEPTH: usize = 49;
+pub(crate) const PARAM_FILTER_LFO_RATE: usize = 50;
+pub(crate) const PARAM_FILTER_LFO_DEPTH: usize = 51;
 /// Freedom per oscillator: the chaos generators' tuning, the basic five's
 /// analog character (Chaos), Noise's spectral slope (white, pink at 0.5, brown at 1).
 pub(crate) const PARAM_OSC1_FREEDOM: usize = 52;
@@ -416,10 +418,10 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::in_module("Filter", "Filter Fade In Semitones", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::in_module("Filter", "Filter Fade Out Time", 0.0, MAX_STAGE_MS, 200.0),
     ParamSpec::in_module("Filter", "Filter Fade Out Semitones", -48.0, 48.0, 0.0).stepped(),
-    ParamSpec::in_module("Filter LFO", "LFO Rate", 0.05, 20.0, 2.0),
-    ParamSpec::in_module("Filter LFO", "LFO Pitch Depth", 0.0, 100.0, 0.0),
-    ParamSpec::in_module("Filter LFO", "LFO Filter Depth", 0.0, 100.0, 0.0),
-    ParamSpec::in_module("Filter LFO", "LFO Amp Depth", 0.0, 100.0, 0.0),
+    ParamSpec::in_module("Pitch", "Vibrato Rate", 0.05, 20.0, 5.0),
+    ParamSpec::in_module("Pitch", "Vibrato Depth", 0.0, 50.0, 0.0),
+    ParamSpec::in_module("Filter LFO", "Filter LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::in_module("Filter LFO", "Filter LFO Depth", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Osc 1", "Osc 1 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 2", "Osc 2 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Osc 3", "Osc 3 Freedom", 0.0, 1.0, 0.0),

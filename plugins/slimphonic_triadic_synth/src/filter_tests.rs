@@ -403,8 +403,8 @@ fn comb_changes_do_not_click() {
             "vibrato",
             c1.to_vec(),
             vec![
-                param(PARAM_LFO_PITCH_DEPTH, 100.0),
-                param(PARAM_LFO_RATE, 7.0),
+                param(PARAM_VIBRATO_DEPTH, 50.0),
+                param(PARAM_VIBRATO_RATE, 7.0),
             ],
         ),
     ];

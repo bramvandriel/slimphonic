@@ -4074,6 +4074,7 @@ detailed description; this is the why):
   separator, Gain (Output Gain keeps -24..+12 dB, default -9). "max voices" has no control; the
   Voices parameter stays on the Generic tab. Legato stays a pill, glide is not coupled to it.
 - **No factory presets**: the 33 files and their generator are deleted; Init resets to defaults.
+- **2027-01-02** (Bram, "we must group better"): vibrato is its own LFO in the Pitch pane, between "bend in" and "bend out"; the Filter LFO is rate and depth on the cutoff; the amp LFO (tremolo) is gone.
 
 **What shipped** (merged 2026-12-13 to 12-14):
 

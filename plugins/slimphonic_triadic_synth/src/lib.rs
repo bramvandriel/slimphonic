@@ -5,8 +5,8 @@
 //! keytracking and a per-voice cutoff fade in/out, or a comb tuned to the
 //! note that cleans up chaos (C1 every harmonic, C2 the odd ones, once or
 //! twice in series; `comb`), with a Filter Mix from dry to filtered for
-//! every type; one free-running Filter LFO (vibrato, filter,
-//! tremolo) and an LFO -> Osc per voice; an ADSR with tension per
+//! every type; two free-running sine LFOs (vibrato and the
+//! Filter LFO) and an LFO -> Osc per voice; an ADSR with tension per
 //! oscillator; a Pitch module and Drive. Raw MIDI pitch bend (±2 semitones)
 //! and mod wheel (CC 1, adding up to 25 points to each cross-mod Amount) arrive
 //! as `CLAP_EVENT_MIDI`. `clap.state` saves every param (the app saves them
@@ -126,8 +126,8 @@ use xorshift::XorShift64Star;
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-/// The host's `effects::MAX_BLOCK_FRAMES`: the LFO buffer's size. Frames
-/// past it (never requested) render with the LFO at 0.
+/// The host's `effects::MAX_BLOCK_FRAMES`: the LFO buffers' size. Frames
+/// past it (never requested) render with the LFOs at 0.
 pub(crate) const MAX_BLOCK_FRAMES: usize = 8192;
 
 /// The chaos generators' seed source, restored by `reset`.
@@ -221,9 +221,10 @@ struct AudioState {
     voices: [Voice; VOICE_SLOTS],
     /// Note-ons so far, each voice's `age`; restarted by `reset`.
     notes_started: u64,
-    /// The Filter LFO's cursor (pitch, filter, amp): free-running, shared
-    /// by every voice.
-    lfo: lfo::LfoCursor,
+    /// Vibrato, its ratio with the pitch bend's (filled only while a voice
+    /// sounds), and the Filter LFO, the cutoff's (only with the filter on).
+    vibrato: lfo::GlobalLfo,
+    filter_lfo: lfo::GlobalLfo,
     /// The LFO -> Osc's shared Free cursor, read as where it was at its
     /// last rate change (`osc_lfo_base`, at frame `osc_lfo_base_frame`, at
     /// `osc_lfo_rate`) plus the frames since, counted by `osc_lfo_frames`
@@ -237,18 +238,11 @@ struct AudioState {
     transport: HostTransport,
     block_offset: usize,
     /// The frames the host let the synth sleep (it returns
-    /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFO
-    /// catches up on as if it had run through the sleep
+    /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFOs
+    /// catch up on as if they had run through the sleep
     /// (`SleepGap`, from `steady_time`); a muted track or a dry bypass
-    /// doesn't advance `steady_time`, so the LFO waits out those as before.
+    /// doesn't advance `steady_time`, so the LFOs wait out those as before.
     sleep_gap: SleepGap,
-    /// The LFO's value per frame of the current block.
-    lfo_buf: Box<[f64]>,
-    /// Per frame of the current block, the pitch ratio of the LFO's
-    /// vibrato and the pitch bend, and the LFO's cutoff ratio (filled only
-    /// while a voice sounds, the second only with the filter on).
-    vibrato_buf: Box<[f64]>,
-    filter_lfo_buf: Box<[f64]>,
     /// Drive's knob (0..1), smoothed once per frame, and its law per frame of the current
     /// block (`render::DriveFrame`, filled only while the knob is off 0).
     drive: smoothing::OnePoleSmoother,
@@ -296,7 +290,8 @@ impl AudioState {
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             voices: [Voice::default(); VOICE_SLOTS],
             notes_started: 0,
-            lfo: lfo::LfoCursor::default(),
+            vibrato: lfo::GlobalLfo::new(),
+            filter_lfo: lfo::GlobalLfo::new(),
             osc_lfo_base: lfo::LfoCursor::default(),
             osc_lfo_base_frame: 0,
             osc_lfo_rate: 0.0,
@@ -304,9 +299,6 @@ impl AudioState {
             transport: HostTransport::default(),
             block_offset: 0,
             sleep_gap: SleepGap::default(),
-            lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
-            vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
-            filter_lfo_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             drive: smoothing::OnePoleSmoother::new(0.0, render::DRIVE_SMOOTH_MS, 44_100.0),
             drive_buf: vec![render::DriveFrame::default(); MAX_BLOCK_FRAMES].into_boxed_slice(),
             pitch_bend: 0.0,
@@ -411,7 +403,8 @@ impl AudioState {
         self.voices = [Voice::default(); VOICE_SLOTS];
         self.drive.snap(0.0);
         self.notes_started = 0;
-        self.lfo = lfo::LfoCursor::default();
+        self.vibrato.cursor = lfo::LfoCursor::default();
+        self.filter_lfo.cursor = lfo::LfoCursor::default();
         self.osc_lfo_base = lfo::LfoCursor::default();
         self.osc_lfo_base_frame = 0;
         self.osc_lfo_rate = 0.0;
@@ -531,13 +524,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for (value, param) in inst.p.iter_mut().zip(&shared.params) {
             *value = f64::from_bits(param.load(Ordering::Relaxed));
         }
-        // The host let it sleep: the LFO picks up where it would be had it
-        // run through the sleep (not through a mute or bypass).
+        // The host let it sleep: the LFOs pick up where they would be had
+        // they run through the sleep (not through a mute or bypass).
         let slept = inst.sleep_gap.skipped(proc.steady_time, proc.frames_count);
         if slept > 0 {
             let sr = inst.sample_rate_or_default();
             if sr > 0.0 {
-                inst.lfo.advance(inst.p[PARAM_LFO_RATE] * slept as f64 / sr);
+                for (lfo, rate) in [
+                    (&mut inst.vibrato, PARAM_VIBRATO_RATE),
+                    (&mut inst.filter_lfo, PARAM_FILTER_LFO_RATE),
+                ] {
+                    lfo.cursor.advance(inst.p[rate] * slept as f64 / sr);
+                }
             }
             inst.osc_lfo_frames += slept;
         }

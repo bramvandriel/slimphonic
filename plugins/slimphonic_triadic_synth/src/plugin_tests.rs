@@ -30,8 +30,7 @@ const FRAMES: usize = 256;
 
 /// A patch using everything at once: three oscillators with unison, both
 /// cross-mod slots, a resonant filter with keytracking and both fades,
-/// the Filter LFO on pitch, filter and amp, and the LFO -> Osc on every
-/// row.
+/// vibrato, the Filter LFO, and the LFO -> Osc on every row.
 fn busy_patch() -> Vec<TimedEvent> {
     let mut patch = vec![
         param(osc_level(1), 0.8),
@@ -51,9 +50,8 @@ fn busy_patch() -> Vec<TimedEvent> {
         param(PARAM_FILTER_KEYTRACK, 50.0),
         param(PARAM_FILTER_FADE_IN_SEMITONES, 7.0),
         param(PARAM_FILTER_FADE_OUT_SEMITONES, -12.0),
-        param(PARAM_LFO_PITCH_DEPTH, 40.0),
-        param(PARAM_LFO_FILTER_DEPTH, 30.0),
-        param(PARAM_LFO_AMP_DEPTH, 50.0),
+        param(PARAM_VIBRATO_DEPTH, 20.0),
+        param(PARAM_FILTER_LFO_DEPTH, 30.0),
         param(osc_freedom(0), 0.5),
         param(osc_freedom(1), 0.3),
         // The LFO -> Osc on every row, Free.
@@ -485,7 +483,7 @@ fn a_pitch_above_the_ceiling_renders_as_the_ceiling() {
 #[test]
 fn mid_block_events_match_a_block_split_at_their_frames() {
     let setup = [
-        param(PARAM_LFO_PITCH_DEPTH, 40.0),
+        param(PARAM_VIBRATO_DEPTH, 20.0),
         param(PARAM_DRIVE, 60.0),
         TimedEvent::On(0, 57, 0.8),
     ];
@@ -635,8 +633,8 @@ fn zero_fades_follow_a_moving_cutoff_exactly() {
                     param(PARAM_FILTER_TYPE, filter_type),
                     param(PARAM_FILTER_CUTOFF, 1500.0),
                     param(PARAM_FILTER_KEYTRACK, 60.0),
-                    param(PARAM_LFO_FILTER_DEPTH, 50.0),
-                    param(PARAM_LFO_RATE, 3.0),
+                    param(PARAM_FILTER_LFO_DEPTH, 50.0),
+                    param(PARAM_FILTER_LFO_RATE, 3.0),
                     param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
                     param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
                 ],
@@ -1341,14 +1339,18 @@ fn it_sleeps_only_while_every_voice_is_idle() {
     assert!(l.iter().chain(&r).all(|&s| s == 0.0), "and silent");
 }
 
-/// The LFO runs on while the host lets the synth sleep: a note after a
-/// gap in `steady_time` sounds as it does after the same time processed.
+/// Vibrato and the Filter LFO run on while the host lets the synth sleep:
+/// a note after a gap in `steady_time` sounds as it does after the same
+/// time processed.
 #[test]
-fn the_lfo_catches_up_on_the_time_it_slept() {
+fn the_lfos_catch_up_on_the_time_they_slept() {
     let patch = EventList::new(&[
-        param(PARAM_LFO_RATE, 3.7),
-        param(PARAM_LFO_PITCH_DEPTH, 80.0),
-        param(PARAM_LFO_AMP_DEPTH, 60.0),
+        param(PARAM_VIBRATO_RATE, 3.7),
+        param(PARAM_VIBRATO_DEPTH, 40.0),
+        param(PARAM_FILTER_TYPE, 1.0),
+        param(PARAM_FILTER_CUTOFF, 900.0),
+        param(PARAM_FILTER_LFO_RATE, 2.3),
+        param(PARAM_FILTER_LFO_DEPTH, 60.0),
     ]);
     let none = EventList::new(&[]);
     let note = EventList::new(&[TimedEvent::On(0, 57, 0.8)]);
@@ -1436,7 +1438,8 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let mut blocks = [
         vec![
-            param(PARAM_LFO_PITCH_DEPTH, 40.0),
+            param(PARAM_VIBRATO_RATE, 2.0),
+            param(PARAM_VIBRATO_DEPTH, 20.0),
             param(osc_level(0), 0.7),
             TimedEvent::On(0, 60, 0.9),
             TimedEvent::On(0, 64, 0.5),

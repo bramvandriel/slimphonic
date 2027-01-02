@@ -711,17 +711,27 @@ fn the_middle_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
         at("PITCH").top(),
         centre,
         at("bend in").center().y,
+        at("vibrato").center().y,
         at("bend out").center().y,
         at(&format!("LFO{}OSC", LEADS_TO)).top(),
     ];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    for label in ["bend in", "bend out", "cutoff fade-in", "cutoff fade-out"] {
+    let columns = |label| [0, 1].map(|n| knob_on_line(&d, at(label), n).center().x);
+    for (label, like) in [
+        ("bend in", "bend in"),
+        ("vibrato", "bend in"),
+        ("bend out", "bend in"),
+        ("cutoff fade-in", "cutoff fade-in"),
+        ("cutoff fade-out", "cutoff fade-in"),
+        (FILTER_LFO_TITLE, "cutoff fade-in"),
+    ] {
         assert!(at(label).height() < 16.0, "{label} wraps");
         let knob = knob_on_line(&d, at(label), 0);
         assert!(
             at(label).right() < knob.left(),
             "{label} runs into its knobs"
         );
+        assert_eq!(columns(label), columns(like), "{label}'s columns");
     }
 }
 
@@ -814,6 +824,8 @@ fn each_pitch_knob_and_the_gain_knob_moves_its_parameter_in_one_undo_step() {
     for (label, n, name) in [
         ("bend in", 0, "Pitch Start Time"),
         ("bend in", 1, "Pitch Start Semitones"),
+        ("vibrato", 0, "Vibrato Rate"),
+        ("vibrato", 1, "Vibrato Depth"),
         ("bend out", 0, "Pitch End Time"),
         ("bend out", 1, "Pitch End Semitones"),
         ("Gain", 0, "Output Gain"),
@@ -1444,12 +1456,7 @@ fn the_filter_pane_s_lfo_row_reads_filter_lfo() {
         "the row's title"
     );
     assert_eq!(FILTER_LFO_TITLE, "Filter LFO");
-    for name in [
-        "LFO Rate",
-        "LFO Pitch Depth",
-        "LFO Filter Depth",
-        "LFO Amp Depth",
-    ] {
+    for name in ["Filter LFO Rate", "Filter LFO Depth"] {
         assert_eq!(&*h.control(name).meta().module, FILTER_LFO_TITLE, "{name}");
     }
 }

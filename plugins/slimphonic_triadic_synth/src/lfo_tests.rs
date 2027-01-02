@@ -1,8 +1,8 @@
 //! The LFO -> Osc as the synth plays it (`lfo.rs`): independent of the
 //! buffer size, replayed after a reset, a zero depth bit-identical to no
 //! row, and each destination heard, moved up from its setting by a
-//! positive depth and down by a negative one; the Filter LFO untouched by
-//! the rows' start.
+//! positive depth and down by a negative one. And vibrato and the Filter
+//! LFO: each at its own rate, both untouched by the rows' start.
 
 use super::plugin_tests::{new_synth, param};
 use super::*;
@@ -464,30 +464,50 @@ fn the_division_param_indexes_the_division_table() {
     );
 }
 
-/// The Filter LFO alone (vibrato, a low-pass swept, tremolo) over a held
-/// A3, with the LFO -> Osc's Shape at `shape` but no row heard.
-fn filter_lfo_only(shape: f64) -> StereoBlock {
+/// Vibrato and a swept low-pass alone over a held A3, with the LFO -> Osc's
+/// Shape at `shape` but no row heard.
+fn global_lfos_only(shape: f64) -> StereoBlock {
     let patch = vec![
         param(PARAM_OSC_LFO_SHAPE, shape),
         param(PARAM_FILTER_TYPE, 1.0),
         param(PARAM_FILTER_CUTOFF, 1200.0),
-        param(PARAM_LFO_RATE, 5.0),
-        param(PARAM_LFO_PITCH_DEPTH, 40.0),
-        param(PARAM_LFO_FILTER_DEPTH, 60.0),
-        param(PARAM_LFO_AMP_DEPTH, 70.0),
+        param(PARAM_VIBRATO_DEPTH, 20.0),
+        param(PARAM_FILTER_LFO_RATE, 5.0),
+        param(PARAM_FILTER_LFO_DEPTH, 60.0),
         TimedEvent::On(0, 57, 1.0),
     ];
     new_synth().render(&patch, 24_000, 256)
 }
 
-/// The LFO -> Osc's start is its own: the Filter LFO renders bit for bit
-/// the same whatever its Shape.
+/// The LFO -> Osc's start is its own: vibrato and the Filter LFO render bit
+/// for bit the same whatever its Shape.
 #[test]
-fn the_filter_lfo_ignores_the_osc_lfo_s_start() {
-    let reference = filter_lfo_only(0.0);
+fn the_global_lfos_ignore_the_osc_lfo_s_start() {
+    let reference = global_lfos_only(0.0);
     for shape in [1.0, 2.0, 3.0] {
-        assert!(filter_lfo_only(shape) == reference, "shape {shape}");
+        assert!(global_lfos_only(shape) == reference, "shape {shape}");
     }
+}
+
+/// At 8 Hz and 2 Hz their first peaks are 1500 and 6000 frames in: 50 cents
+/// of pitch, 2 octaves of cutoff.
+#[test]
+fn vibrato_and_the_filter_lfo_each_run_at_their_own_rate() {
+    let synth = new_synth();
+    let patch = [
+        param(PARAM_FILTER_TYPE, 1.0),
+        param(PARAM_VIBRATO_RATE, 8.0),
+        param(PARAM_VIBRATO_DEPTH, 50.0),
+        param(PARAM_FILTER_LFO_RATE, 2.0),
+        param(PARAM_FILTER_LFO_DEPTH, 100.0),
+        TimedEvent::On(0, 57, 1.0),
+    ];
+    synth.render(&patch, 8192, 8192);
+    // SAFETY: no `process` runs while the test looks.
+    let audio = unsafe { Plugin::audio_of(synth.ptr()) };
+    let peak = pow2(50.0 / 1200.0);
+    assert!((audio.vibrato.ratios[1500] - peak).abs() < 1e-4);
+    assert!((audio.filter_lfo.ratios[6000] - 4.0).abs() < 1e-4);
 }
 
 /// One block, then `com.slimphonic.param.motion` as the host reads it: (param id, value).
@@ -517,8 +537,8 @@ fn the_motion_readout_follows_the_rows_of_the_newest_sounding_voice() {
         param(osc_fine(1), 10.0),
         param(PARAM_FILTER_TYPE, 1.0),
         param(PARAM_FILTER_CUTOFF, 1000.0),
-        param(PARAM_LFO_RATE, 11.0),
-        param(PARAM_LFO_FILTER_DEPTH, 50.0),
+        param(PARAM_FILTER_LFO_RATE, 11.0),
+        param(PARAM_FILTER_LFO_DEPTH, 50.0),
         param(PARAM_OSC_LFO_RATE, 9.0),
         param(PARAM_OSC_LFO_RETRIG, 1.0),
         param(osc_lfo_target(0), target_value(OscTarget::Level)),
@@ -539,7 +559,7 @@ fn the_motion_readout_follows_the_rows_of_the_newest_sounding_voice() {
     assert_eq!(ids, [osc_level(0), osc_fine(1), PARAM_FILTER_CUTOFF]);
     // SAFETY: no `process` runs while the test looks.
     let audio = unsafe { Plugin::audio_of(synth.ptr()) };
-    let cutoff = 1000.0 * audio.filter_lfo_buf[255];
+    let cutoff = 1000.0 * audio.filter_lfo.ratios[255];
     assert_eq!(m[2].1, f64::from(cutoff as f32));
     let played = |note: u8| {
         let voice = audio.voices.iter().find(|v| v.alive && v.note == note);

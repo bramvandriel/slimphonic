@@ -57,10 +57,10 @@ params 78
   #45 id=45 name="Filter Fade In Semitones" module="Filter" min=-48.0 max=48.0 flags=0x21
   #46 id=46 name="Filter Fade Out Time" module="Filter" min=0.0 max=32000.0 flags=0x20
   #47 id=47 name="Filter Fade Out Semitones" module="Filter" min=-48.0 max=48.0 flags=0x21
-  #48 id=48 name="LFO Rate" module="Filter LFO" min=0.05 max=20.0 flags=0x20
-  #49 id=49 name="LFO Pitch Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
-  #50 id=50 name="LFO Filter Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
-  #51 id=51 name="LFO Amp Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
+  #48 id=48 name="Vibrato Rate" module="Pitch" min=0.05 max=20.0 flags=0x20
+  #49 id=49 name="Vibrato Depth" module="Pitch" min=0.0 max=50.0 flags=0x20
+  #50 id=50 name="Filter LFO Rate" module="Filter LFO" min=0.05 max=20.0 flags=0x20
+  #51 id=51 name="Filter LFO Depth" module="Filter LFO" min=0.0 max=100.0 flags=0x20
   #52 id=52 name="Osc 1 Freedom" module="Osc 1" min=0.0 max=1.0 flags=0x20
   #53 id=53 name="Osc 2 Freedom" module="Osc 2" min=0.0 max=1.0 flags=0x20
   #54 id=54 name="Osc 3 Freedom" module="Osc 3" min=0.0 max=1.0 flags=0x20

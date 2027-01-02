@@ -289,7 +289,7 @@ fn set_control(controls: &[EffectControl], name: &str, value: f32) {
 /// A TriadicSynth patch with every oscillator, 5 unison voices on Osc 3,
 /// FM then RM cross-mod, a resonant keytracked low-pass with both fades
 /// and the LFO on pitch, filter and amp: its most expensive settings.
-const SYNTH_FULL_PATCH: [(&str, f32); 22] = [
+const SYNTH_FULL_PATCH: [(&str, f32); 21] = [
     ("Osc 2 Level", 0.8),
     ("Osc 3 Level", 0.6),
     ("Osc 2 Waveform", 2.0),
@@ -306,9 +306,8 @@ const SYNTH_FULL_PATCH: [(&str, f32); 22] = [
     ("Filter Keytrack", 50.0),
     ("Filter Fade In Semitones", 12.0),
     ("Filter Fade Out Semitones", -12.0),
-    ("LFO Pitch Depth", 40.0),
-    ("LFO Filter Depth", 30.0),
-    ("LFO Amp Depth", 50.0),
+    ("Vibrato Depth", 20.0),
+    ("Filter LFO Depth", 30.0),
     ("Osc 1 Release", 50.0),
     ("Osc 2 Release", 50.0),
     ("Osc 3 Release", 50.0),
@@ -989,9 +988,9 @@ fn bench_triadic_synth_voices() {
         .as_deref()
         .and_then(|b| plugin_path(dir, file, Some(b)));
     let lfo_lp: Vec<(&str, f32)> = vec![
-        ("LFO Pitch Depth", 50.0),
-        ("LFO Filter Depth", 50.0),
-        ("LFO Rate", 5.0),
+        ("Vibrato Depth", 25.0),
+        ("Filter LFO Depth", 50.0),
+        ("Filter LFO Rate", 5.0),
         ("Filter Type", 1.0),
         ("Filter Cutoff", 2000.0),
     ];
@@ -1022,7 +1021,8 @@ fn bench_triadic_synth_voices() {
         ("Osc 3 Unison Voices", 7.0),
         ("Mod Osc 1 -> Osc 2 Type", 1.0),
         ("Mod Osc 2 -> Osc 3 Type", 1.0),
-        ("LFO Rate", 5.0),
+        ("Vibrato Rate", 5.0),
+        ("Filter LFO Rate", 5.0),
         ("Filter Cutoff", 1500.0),
         ("Filter Resonance", 50.0),
     ];

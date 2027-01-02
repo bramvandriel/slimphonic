@@ -937,40 +937,55 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         );
         // The LFO last, set apart: it is not a filter setting.
         ui.separator();
-        let lfo: Vec<RowKnob> = [
-            ("LFO Rate", "lrate", "triadic.filter_lfo.rate"),
-            ("LFO Pitch Depth", "lpit", "triadic.filter_lfo.pitch"),
-            ("LFO Filter Depth", "lflt", "triadic.filter_lfo.filter"),
-            ("LFO Amp Depth", "lamp", "triadic.filter_lfo.amp"),
-        ]
-        .into_iter()
-        .filter_map(|(name, tag, hover)| {
-            let control = find(c, name)?;
-            let format = if name == "LFO Rate" {
-                KnobFormat::Raw {
-                    decimals: 1,
-                    suffix: " Hz",
-                }
-            } else {
-                percent_of_control(control)
-            };
-            Some(RowKnob {
-                tag,
-                control,
-                format,
-                hover: texts::text(hover),
-                centered: false,
-            })
-        })
-        .collect();
-        knob_row(ui, FILTER_LFO_TITLE, salt, &lfo);
+        lfo_row(
+            ui,
+            c,
+            salt,
+            FILTER_LFO_TITLE,
+            "Filter LFO",
+            ["triadic.filter_lfo_rate", "triadic.filter_lfo_depth"],
+            KnobFormat::Percent {
+                hundred_percent_at: 100.0,
+            },
+        );
         heading
     })
     .inner
 }
 
-/// The Filter pane's LFO row: the one global LFO on pitch, filter and amp.
+/// The Filter pane's LFO row: the global LFO on the cutoff.
 pub(super) const FILTER_LFO_TITLE: &str = "Filter LFO";
+
+/// One global LFO's row: the knobs of `{prefix} Rate` and `{prefix} Depth`,
+/// `hovers` their text keys (also their widget ids).
+fn lfo_row(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    label: &str,
+    prefix: &str,
+    hovers: [&'static str; 2],
+    depth_format: KnobFormat,
+) {
+    let rate = find(c, &format!("{prefix} Rate"));
+    let depth = find(c, &format!("{prefix} Depth"));
+    let (Some(rate), Some(depth)) = (rate, depth) else {
+        return;
+    };
+    let rate_format = KnobFormat::Raw {
+        decimals: 1,
+        suffix: " Hz",
+    };
+    let knobs = [(rate, rate_format), (depth, depth_format)];
+    let knobs: [RowKnob; 2] = std::array::from_fn(|i| RowKnob {
+        tag: hovers[i],
+        control: knobs[i].0,
+        format: knobs[i].1,
+        hover: texts::text(hovers[i]),
+        centered: false,
+    });
+    knob_row(ui, label, salt, &knobs);
+}
 
 /// The filter's type buttons: Off, then LP, HP, BP and the combs, each
 /// cycling off, once, twice.
@@ -1052,7 +1067,8 @@ fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 }
 
 /// The Pitch block of the middle pane: its heading, one row of the Mono switch
-/// (Poly, Legato, Mono) with Glide right-aligned, then where a note's pitch starts and ends.
+/// (Poly, Legato, Mono) with Glide right-aligned, then where a note's pitch starts, its vibrato
+/// and where the pitch ends.
 fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     pane_heading(ui, "Pitch").finish(ui, ui.max_rect().right());
     ui.horizontal(|ui| {
@@ -1097,6 +1113,18 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
         "bend in",
         "Pitch Start",
         ["triadic.pitch_start_time", "triadic.pitch_start_semitones"],
+    );
+    lfo_row(
+        ui,
+        c,
+        salt,
+        "vibrato",
+        "Vibrato",
+        ["triadic.vibrato_rate", "triadic.vibrato_depth"],
+        KnobFormat::Raw {
+            decimals: 0,
+            suffix: "\u{a2}",
+        },
     );
     fade_row(
         ui,
@@ -1380,10 +1408,8 @@ mod output_pane_regression_probe {
             ("Filter Resonance", 0.0, 100.0, 0.0),
             ("Filter Keytrack", 0.0, 100.0, 0.0),
             ("Filter Mix", 0.0, 100.0, 100.0),
-            ("LFO Rate", 0.05, 20.0, 2.0),
-            ("LFO Pitch Depth", 0.0, 100.0, 0.0),
-            ("LFO Filter Depth", 0.0, 100.0, 0.0),
-            ("LFO Amp Depth", 0.0, 100.0, 0.0),
+            ("Filter LFO Rate", 0.05, 20.0, 2.0),
+            ("Filter LFO Depth", 0.0, 100.0, 0.0),
             ("Filter Fade In Time", 0.0, 32000.0, 200.0),
             ("Filter Fade In Semitones", -48.0, 48.0, 0.0),
             ("Filter Fade Out Time", 0.0, 32000.0, 200.0),

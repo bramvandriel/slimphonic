@@ -1,6 +1,6 @@
-//! The synth's one LFO type: a cursor running through a shape. The Filter
-//! LFO (vibrato, filter, tremolo) is one global cursor; the LFO -> Osc is
-//! built on the same type. Its shapes are the oscillators' own clean
+//! The synth's one LFO type: a cursor running through a shape. Vibrato and
+//! the Filter LFO are one global cursor each ([`GlobalLfo`]); the LFO -> Osc
+//! is built on the same type. Its shapes are the oscillators' own clean
 //! functions (`chaos_osc::basic`, Chaos 0: at LFO rates analog character
 //! cannot be heard), so no second waveform table exists; the noise
 //! shape hashes the cycle number with the oscillators' Noise hash.
@@ -28,6 +28,7 @@ use crate::params::{
     mod_amount, osc_freedom, osc_level, NUM_OSC, PARAM_SPECS, PARAM_UNISON_DETUNE,
     PARAM_UNISON_WIDTH, UNISON_OSC,
 };
+use crate::MAX_BLOCK_FRAMES;
 
 /// Frames between the LFO -> Osc's evaluations (the analog drift's step).
 pub(crate) const LFO_GRID: u32 = analog_character::DRIFT_STEP_FRAMES;
@@ -58,8 +59,8 @@ pub(crate) enum LfoShape {
 }
 
 impl LfoShape {
-    /// The LFO -> Osc's shapes in its Shape param's order (the Filter LFO
-    /// plays Sine, which is not among them).
+    /// The LFO -> Osc's shapes in its Shape param's order (the global LFOs
+    /// play Sine, which is not among them).
     pub(crate) const OSC_ROW: [LfoShape; 4] = [
         LfoShape::Triangle,
         LfoShape::Saw,
@@ -137,6 +138,53 @@ impl LfoCursor {
             LfoShape::SmoothNoise => smooth_noise(key, self.phase),
         };
         v as f64
+    }
+}
+
+/// One of the two global sine LFOs (vibrato, filter): a free-running cursor
+/// shared by every voice, and the pitch or cutoff ratio it makes of each
+/// frame of the block.
+pub(crate) struct GlobalLfo {
+    pub(crate) cursor: LfoCursor,
+    pub(crate) ratios: Box<[f64]>,
+}
+
+impl GlobalLfo {
+    pub(crate) fn new() -> Self {
+        Self {
+            cursor: LfoCursor::default(),
+            ratios: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
+        }
+    }
+
+    /// Moves the cursor once per output frame (not per voice, or it would
+    /// run faster with every voice sounding) and, when `heard`, writes
+    /// `at(value)` into each of the first `frames` ratios. At `depth` 0 the
+    /// LFO's term is ±0 whatever it does, so one `at(0.0)` does and only the
+    /// phase moves (by the same steps, so a depth turned up later picks the
+    /// LFO up exactly where it would have been).
+    pub(crate) fn run(
+        &mut self,
+        frames: usize,
+        step: f64,
+        heard: bool,
+        depth: f64,
+        at: impl Fn(f64) -> f64,
+    ) {
+        let ratios = &mut self.ratios[..frames];
+        if heard && depth != 0.0 {
+            for ratio in ratios {
+                *ratio = at(self.cursor.value(LfoShape::Sine, step));
+                self.cursor.advance(step);
+            }
+            return;
+        }
+        if heard {
+            ratios.fill(at(0.0));
+        }
+        for _ in 0..frames {
+            self.cursor.advance(step);
+        }
     }
 }
 
