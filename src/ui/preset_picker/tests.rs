@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::presets::PresetFile;
 use crate::settings::with_temp_config_home;
 use crate::ui::drumkit_ui::KitSource;
 use crate::ui::effects_ui::InstrumentPresetHost;
@@ -11,6 +12,9 @@ use crate::ui::preset_ui::{load_dropped_preset, preset_bar, BarSnapshot};
 use test_tmp::TestDir;
 
 const SALT: usize = 7;
+
+/// A synth without factory presets: the lists hold only what a test puts there.
+const SYNTH: &str = "com.slimphonic.test_synth";
 
 /// A window drawing one preset bar over `source`.
 struct Window<'a> {
@@ -89,13 +93,12 @@ impl<'a> Window<'a> {
 
 /// Presets need no plugin to be listed and loaded: a host over an empty track keeps the
 /// bar's state. Leaked, so the target can be handed around.
-fn triadic() -> PresetTarget<'static> {
+fn synth() -> PresetTarget<'static> {
     let track = Box::leak(Box::new(crate::audio::TrackHandle::new(1)));
-    let id = crate::BUNDLED_TRIADIC_SYNTH_ID;
-    let handle = crate::ui::panel_probe::probe_instrument_handle(id, "Synth", Vec::new());
+    let handle = crate::ui::panel_probe::probe_instrument_handle(SYNTH, "Synth", Vec::new());
     let handle = Box::leak(Box::new(handle));
     PresetTarget {
-        plugin_id: id,
+        plugin_id: SYNTH,
         controls: &[],
         host: Some(Box::leak(Box::new(InstrumentPresetHost::new(
             track,
@@ -106,9 +109,13 @@ fn triadic() -> PresetTarget<'static> {
 }
 
 fn preset(dir: &Path, name: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    let json = r#"{"format_version":1,"plugin_id":"com.slimphonic.triadic_synth","params":{}}"#;
-    std::fs::write(dir.join(format!("{name}.triadic")), json).unwrap();
+    preset_of(SYNTH, dir, name, "");
+}
+
+fn preset_of(id: &str, dir: &Path, name: &str, author: &str) {
+    let file = PresetFile::new(id, author.into(), "".into(), "".into(), Default::default());
+    let path = dir.join(format!("{name}.{}", presets::preset_extension(id)));
+    presets::save_preset(&path, &file).unwrap();
 }
 
 /// A preset's row in the list: its icon and name.
@@ -117,17 +124,16 @@ fn row(name: &str) -> String {
 }
 
 fn user_dir() -> PathBuf {
-    presets::user_preset_dir(crate::BUNDLED_TRIADIC_SYNTH_ID)
+    presets::user_preset_dir(SYNTH)
 }
 
 #[test]
 fn a_click_or_an_arrow_key_loads_at_once_and_enter_also_closes() {
     with_temp_config_home(|| {
         preset(&user_dir(), "Aa");
-        let by = r#"{"format_version":1,"plugin_id":"com.slimphonic.triadic_synth",
-            "author":"Somebody with a very long name indeed","params":{}}"#;
-        std::fs::write(user_dir().join("Bb.triadic"), by).unwrap();
-        let target = triadic();
+        let author = "Somebody with a very long name indeed";
+        preset_of(SYNTH, &user_dir(), "Bb", author);
+        let target = synth();
         let w = Window::new(&target);
         let save = || find_text(&w.frame(Vec::new()), "Save").unwrap();
         let bare = save();
@@ -174,11 +180,8 @@ fn the_arrows_step_through_the_filtered_list_of_every_folder() {
             name: "Mine".to_string(),
             path: library.to_path_buf(),
         };
-        crate::ui::preset_ui::apply_preset_library_edits(
-            crate::BUNDLED_TRIADIC_SYNTH_ID,
-            vec![edit],
-        );
-        let target = triadic();
+        crate::ui::preset_ui::apply_preset_library_edits(SYNTH, vec![edit]);
+        let target = synth();
         let w = Window::new(&target);
         w.click("No preset");
         w.click("Filter");
@@ -202,7 +205,7 @@ fn it_opens_on_the_loaded_preset_far_down_the_list() {
         for n in 10..70 {
             preset(&user_dir(), &format!("P{n}"));
         }
-        let target = triadic();
+        let target = synth();
         let w = Window::new(&target);
         w.click("\u{25C2}");
         assert_eq!(w.loaded(), "P69");
@@ -216,7 +219,7 @@ fn it_opens_on_the_loaded_preset_far_down_the_list() {
 fn escape_clears_the_filter_then_closes() {
     with_temp_config_home(|| {
         preset(&user_dir(), "Aa");
-        let target = triadic();
+        let target = synth();
         // With the keyboard in the filter field, and after a click elsewhere took it away.
         for elsewhere in [None, Some("Details")] {
             let w = Window::new(&target);
@@ -374,7 +377,12 @@ fn a_reopened_song_shows_the_loaded_preset_and_the_arrow_steps_on_from_it() {
         };
         app.save_project_as(song.clone()).unwrap();
         for name in ["Aa", "Bb"] {
-            preset(&song.join("presets"), name);
+            preset_of(
+                crate::BUNDLED_TRIADIC_SYNTH_ID,
+                &song.join("presets"),
+                name,
+                "",
+            );
         }
         bar(&app, &|target| {
             load_dropped_preset(&song.join("presets/Aa.triadic"), target)
@@ -493,7 +501,7 @@ fn the_picker_fits_the_synth_panel() {
         };
         let handle = handle.clone();
         let panel = crate::ui::triadic_synth_ui::measure_panel_size(&handle);
-        let target = triadic();
+        let target = synth();
         let w = Window::new(&target);
         w.click("No preset");
         w.wait_for("Nothing found");

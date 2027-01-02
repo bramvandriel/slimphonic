@@ -1289,19 +1289,21 @@ mod tests {
             &crate::bundled_triadic_synth_path(),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
+        // A synth without factory presets: the list holds only these.
+        let id = "com.slimphonic.test_synth";
         let host = InstrumentPresetHost::new(&track, None, Some(&handle));
         let target = PresetTarget {
-            plugin_id: handle.plugin_id(),
+            plugin_id: id,
             controls: &handle.controls,
             host: Some(&host),
         };
         let control = &handle.controls[0];
         let at = |t: f32| control.min() + t * (control.max() - control.min());
-        let dir = presets::user_preset_dir(handle.plugin_id());
-        let ext = presets::preset_extension(handle.plugin_id());
+        let dir = presets::user_preset_dir(id);
+        let ext = presets::preset_extension(id);
         for (name, t) in [("B", 0.75), ("A", 0.25)] {
             let preset = presets::PresetFile::new(
-                handle.plugin_id().to_string(),
+                id,
                 String::new(),
                 String::new(),
                 String::new(),
