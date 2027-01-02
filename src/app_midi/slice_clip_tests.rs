@@ -99,7 +99,7 @@ fn to_midi_clip_places_one_selected_clip_at_the_bar_under_the_playhead_in_one_un
         let idx = app.add_track(InstrumentKind::Sampler);
         let track_id = app.tracks[idx].id;
         // A clip already where the new one lands: it stays, the new one over it.
-        let other = app.push_library_midi_clip("Other".to_string(), Vec::new(), Vec::new());
+        let other = app.push_library_midi_clip("Other".to_string(), Vec::new());
         app.create_midi_instance(idx, other, 4.0);
         app.playhead_beats = 5.5;
         let library = app.midi_library.len();

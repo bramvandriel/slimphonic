@@ -214,21 +214,14 @@ fn the_audition_plays_the_destination_and_lights_the_keys() {
 #[test]
 fn clip_bound_cc_reaches_every_destination() {
     for mut case in both() {
-        let lib_id = case.app.create_automation_clip(4.0);
         let clip = case
             .app
             .midi_library
             .iter_mut()
             .find(|c| c.id == case.clip)
             .unwrap();
-        clip.automation_lanes.push(midi_clip::MidiAutomationLane {
-            target: midi_clip::MidiAutomationTarget::Cc(74),
-            instances: vec![crate::AutomationClipInstance {
-                id: 1,
-                clip_id: lib_id,
-                placement: crate::clip_placement::Placement::at(0.0),
-            }],
-        });
+        let cc = midi_clip::MidiAutomationTarget::Cc(74);
+        clip.controllers = vec![midi_clip::curve(cc, &[(0.0, 50.0)])];
         let recipients: Vec<u64> = case
             .app
             .resolve_midi_automation()

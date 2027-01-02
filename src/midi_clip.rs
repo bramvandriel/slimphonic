@@ -1,11 +1,13 @@
 //! A MIDI clip's data model: `MidiClip` (a library clip's notes, its
-//! clip-bound automation lanes and the piano roll's per-clip view state),
+//! controller curves and the piano roll's per-clip view state),
 //! `MidiNote`, and note naming. The audio engine, automation, MIDI I/O and
 //! the project file build on it; the editor itself is `piano_roll.rs`.
 
+use crate::automation::{evaluate_curve, AutomationPoint, HOLD_BEATS};
 use crate::midi_performance::Performance;
 use crate::time_signature::TimeSignature;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// A per-note expression the piano roll can set (CLAP note expressions).
 /// Release velocity is not one of these: it is a plain `MidiNote` field.
@@ -465,15 +467,10 @@ pub struct MidiClip {
     pub editor_playhead: f32,
     /// F1 toggles this; Esc or F1 again closes it. See `SHORTCUTS`.
     pub show_shortcuts_help: bool,
-    /// Clip-bound automation lanes: CC/pitch-bend/mod-wheel curves that
-    /// travel with the clip and re-route with whatever instrument plays
-    /// it. Each lane places instances from the shared
-    /// `automation_library`, the same curve data a track-bound Automation
-    /// track uses.
-    pub automation_lanes: Vec<MidiAutomationLane>,
-    /// What the piano roll's bottom pane shows: a per-note value lane or one
-    /// clip-bound automation lane. Selecting an absent target creates an empty
-    /// lane on demand.
+    /// CC, pitch-bend and mod-wheel curves, one per target at most: they travel with the clip
+    /// and play through whatever instrument plays it.
+    pub controllers: Vec<ControllerCurve>,
+    /// What the piano roll's bottom pane shows: a per-note value lane or one controller.
     pub lower_lane: LowerLane,
     /// `Some` when the clip's content is computed: `notes`, `loop_start` (0) and
     /// `loop_end` (the cycle) are then a cache `rerender_generator` rewrites, and
@@ -496,7 +493,7 @@ pub struct MidiClip {
     pub(crate) root_cache: crate::midi_performance::RootCache,
 }
 
-/// Which MIDI concept a clip-bound lane drives; deliberately not a
+/// Which MIDI concept a controller curve drives; deliberately not a
 /// `ParameterId`, so a clip never points at a specific track/plugin.
 /// `ModWheel` is its own variant only so the picker can offer it by name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -589,37 +586,98 @@ impl LowerLane {
     }
 }
 
-/// One clip-bound automation lane: its MIDI target and its clip-relative
-/// placements.
-#[derive(Clone)]
-pub(crate) struct MidiAutomationLane {
+/// One controller's curve in a clip: points in clip content beats, values 0..100, never empty.
+/// Shared, so playback and undo hand it on without copying; an edit replaces it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ControllerCurve {
     pub target: MidiAutomationTarget,
-    pub instances: Vec<crate::AutomationClipInstance>,
+    pub points: Arc<[AutomationPoint]>,
+}
+
+/// A curve of straight segments through `points` (beat, value), for tests.
+#[cfg(test)]
+pub(crate) fn curve(target: MidiAutomationTarget, points: &[(f32, f32)]) -> ControllerCurve {
+    let point = |(i, &(time_beats, value)): (usize, &(f32, f32))| AutomationPoint {
+        id: i as u64 + 1,
+        time_beats,
+        value,
+        tension: 0.0,
+    };
+    ControllerCurve {
+        target,
+        points: points.iter().enumerate().map(point).collect(),
+    }
+}
+
+/// The curves of `parts` as one clip's: each part's curves as played over its
+/// `content_segments` stretches, from beat `at` of the new clip. A later part wins over an
+/// earlier one it overlaps, and each value holds to where the next stretch starts. Known edges:
+/// before a controller's first stretch it has that stretch's first value, and a bent segment
+/// cut by a stretch's start keeps its tension, not its exact shape.
+pub(crate) fn controllers_over(
+    parts: &[(f32, Vec<ControllerCurve>, Vec<ContentSegment>)],
+) -> Vec<ControllerCurve> {
+    let mut curves: Vec<(MidiAutomationTarget, Vec<AutomationPoint>)> = Vec::new();
+    for (at, controllers, segments) in parts {
+        for curve in controllers {
+            let index = curves.iter().position(|c| c.0 == curve.target);
+            let index = index.unwrap_or_else(|| {
+                curves.push((curve.target, Vec::new()));
+                curves.len() - 1
+            });
+            let out = &mut curves[index].1;
+            let point = |time_beats: f32, value: f32, tension: f32| AutomationPoint {
+                id: 0,
+                time_beats,
+                value,
+                tension,
+            };
+            let source = &curve.points;
+            for s in segments {
+                let value_at = |t| evaluate_curve(source, t).unwrap_or_default();
+                let from = at + s.offset;
+                // Going back in time is the next, overlapping part: it wins from here on.
+                let mut held = out.last().map(|l| l.value);
+                while out.last().is_some_and(|l| l.time_beats >= from) {
+                    held = out.pop().map(|l| l.value);
+                }
+                let first = value_at(s.content_start);
+                let gap = out.last().is_some_and(|l| from - HOLD_BEATS > l.time_beats);
+                if let Some(value) = held.filter(|v| gap && *v != first) {
+                    out.push(point(from - HOLD_BEATS, value, 0.0));
+                }
+                let cut = source.iter().rfind(|p| p.time_beats <= s.content_start);
+                out.push(point(from, first, cut.map_or(0.0, |p| p.tension)));
+                // One value just short of the end, where the next stretch starts and drops the
+                // end's own; the end's stays where none follows.
+                let to = (s.content_end - HOLD_BEATS).max(s.content_start);
+                for p in source.iter() {
+                    if p.time_beats > s.content_start && p.time_beats < to {
+                        let time = from + p.time_beats - s.content_start;
+                        out.push(point(time, p.value, p.tension));
+                    }
+                }
+                for t in [to, s.content_end] {
+                    out.push(point(from + t - s.content_start, value_at(t), 0.0));
+                }
+            }
+        }
+    }
+    curves
+        .into_iter()
+        .map(|(target, mut points)| {
+            for (i, p) in points.iter_mut().enumerate() {
+                p.id = i as u64 + 1;
+            }
+            ControllerCurve {
+                target,
+                points: points.into(),
+            }
+        })
+        .collect()
 }
 
 impl MidiClip {
-    /// The clip-bound lane for `target`, created empty on first use.
-    pub(crate) fn lane_mut_or_insert(
-        &mut self,
-        target: MidiAutomationTarget,
-    ) -> &mut MidiAutomationLane {
-        let idx = match self
-            .automation_lanes
-            .iter()
-            .position(|l| l.target == target)
-        {
-            Some(idx) => idx,
-            None => {
-                self.automation_lanes.push(MidiAutomationLane {
-                    target,
-                    instances: Vec::new(),
-                });
-                self.automation_lanes.len() - 1
-            }
-        };
-        &mut self.automation_lanes[idx]
-    }
-
     /// On the editor's first open, take the main window's grid so the two
     /// agree, but never coarser than 1/4 (a note grid of whole or half
     /// notes is useless to edit on): a finer main grid (8, or a triplet 6 or
@@ -669,7 +727,7 @@ impl MidiClip {
             play_range: self.play_range,
             editor_playhead: self.editor_playhead,
             show_shortcuts_help: self.show_shortcuts_help,
-            automation_lanes: self.automation_lanes.clone(),
+            controllers: self.controllers.clone(),
             lower_lane: self.lower_lane,
             generator: self.generator.clone(),
             bar: self.bar.clone(),
@@ -713,7 +771,7 @@ impl MidiClip {
             play_range: None,
             editor_playhead: 0.0,
             show_shortcuts_help: false,
-            automation_lanes: Vec::new(),
+            controllers: Vec::new(),
             lower_lane: LowerLane::Velocity,
             generator: None,
             bar: Default::default(),
@@ -827,6 +885,7 @@ impl MidiClip {
             selected: self.selected_notes.clone(),
             loop_markers: Some(self.loop_markers()),
             performance: Some((self.performance.clone(), self.skips_midi_effects)),
+            controllers: Some(self.controllers.clone()),
         }
     }
 
@@ -849,6 +908,9 @@ impl MidiClip {
         if let Some((performance, skips_midi_effects)) = entry.performance {
             self.performance = performance;
             self.skips_midi_effects = skips_midi_effects;
+        }
+        if let Some(controllers) = entry.controllers {
+            self.controllers = controllers;
         }
     }
 
@@ -1159,6 +1221,9 @@ pub(crate) struct UndoSnapshot {
     /// The performance settings and the skip flag before the edit, `None` for an
     /// edit that leaves them as they are (sound for the same reason as `loop_markers`).
     pub(crate) performance: Option<(Performance, bool)>,
+    /// The controller curves before the edit, `None` for an edit that leaves them (sound
+    /// for the same reason as `loop_markers`).
+    pub(crate) controllers: Option<Vec<ControllerCurve>>,
 }
 
 /// Every pitch class in sharps: the spelling crate's table.
@@ -1359,6 +1424,7 @@ mod tests {
             selected: HashSet::new(),
             loop_markers: None,
             performance: None,
+            controllers: None,
         });
         clip.performance.velocity.offset = 5;
         clip.step_history(UndoStep::Undo);

@@ -897,7 +897,6 @@ impl SlimphonicApp {
                 LaneOwner::TempoRow => self.tempo_row.instances.iter().any(|c| {
                     c.id == menu.instance_id && ClipRef::Automation(c.clip_id) == menu.clip
                 }),
-                LaneOwner::MidiLane { .. } => false,
             };
         if !still_there {
             self.dialogs.clip_menu = None;

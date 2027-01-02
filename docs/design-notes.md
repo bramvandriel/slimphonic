@@ -4871,6 +4871,15 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 The cause log's report, the Online libraries' page benchmark and the drag-and-drop debug state
 machine are removed on Bram's word; the last version is in commit `3a2e333f`.
 
+## Controller curves belong to the MIDI clip (2027-01-02)
+
+- **The ask** (Bram): "wheel movements: make them like you propose (A): part of the midi clip
+  itself. No need to hide it if it has no data as it is somewhat hidden 'be default' for
+  inexperienced users. Remove the ability to reuse such cuves; they are not clips in the normal
+  sense and do not need to be shared between clips anyway".
+- One curve per target in `MidiClip::controllers`, played, consolidated and printed over the
+  notes' own `content_segments` stretches. Detail: `docs/session-model.md`, "Controller curves".
+
 ## Guitar picking and Guitar strum (2027-01-02)
 
 - **The ask** (Bram): a guitar option in the Arp menu rather than a new button; "keep simple

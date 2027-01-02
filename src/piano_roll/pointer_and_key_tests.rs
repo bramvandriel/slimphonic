@@ -8,7 +8,7 @@ use std::cell::RefCell;
 /// every preview note-on it sends.
 pub(super) struct Harness {
     pub(super) ctx: egui::Context,
-    time: f64,
+    pub(super) time: f64,
     pub(super) snap_enabled: bool,
     /// What the caller keeps as the window's mode.
     pub(super) mode: EditTool,
@@ -129,7 +129,6 @@ impl Harness {
                     time,
                     played,
                     120.0,
-                    &[],
                     note_names,
                     4,
                     None,
@@ -226,7 +225,6 @@ fn the_key_column_labels_its_c_rows_by_the_key() {
                     None,
                     120.0,
                     &[],
-                    &[],
                     4,
                     key,
                     crate::computer_keyboard::DEFAULT_KEY,
@@ -290,7 +288,6 @@ fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
                     EditorTime::default(),
                     None,
                     120.0,
-                    &[],
                     names,
                     4,
                     key,
@@ -652,6 +649,7 @@ mod loop_ruler {
             selected: clip.selected_notes.clone(),
             loop_markers: Some(clip.loop_markers()),
             performance: None,
+            controllers: None,
         };
         let prev = clip.history.undo(current).expect("an undo step");
         *clip.notes = prev.notes;
@@ -1105,6 +1103,7 @@ fn delete_and_backspace_each_remove_the_selection_in_one_undo_step() {
             selected: clip.selected_notes.clone(),
             loop_markers: Some(clip.loop_markers()),
             performance: None,
+            controllers: None,
         };
         let restored = clip.history.undo(current).expect("one undo step");
         assert_eq!(restored.notes.len(), 3, "{k:?}: one undo restores both");
@@ -1204,7 +1203,6 @@ fn painted_rects(clip: &mut MidiClip) -> Vec<egui::epaint::RectShape> {
                     EditorTime::default(),
                     None,
                     120.0,
-                    &[],
                     &[],
                     4,
                     None,
@@ -1611,7 +1609,6 @@ fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
                     EditorTime::default(),
                     None,
                     120.0,
-                    &[],
                     &[],
                     4,
                     None,

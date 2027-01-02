@@ -27,9 +27,7 @@ pub(crate) fn automation_point_snap(
 #[derive(Clone, Copy)]
 /// Purely `egui::Rect`-driven -- every method reads only `clip_rect`
 /// (plus `trim_start`/`window_length`), never a fixed row height, so
-/// this maps just as correctly onto a tall rect (the
-/// piano roll's own clip-bound automation lane, `piano_roll.rs`) as it
-/// does onto a Tracks-pane row -- confirmed by `lane_map_scales_to_a_
+/// this maps just as correctly onto a tall row as onto a standard one -- confirmed by `lane_map_scales_to_a_
 /// much_taller_rect_than_a_tracks_pane_row` below rather than assumed.
 pub(crate) struct AutomationLaneMap {
     clip_rect: egui::Rect,
@@ -258,13 +256,8 @@ pub(crate) fn clip_content_color() -> egui::Color32 {
 /// `automation::evaluate_track`), then each instance's own dimmed,
 /// box in the clip colour, precise curve (`automation_ui::segment_screen_
 /// points`, not an approximation) and hover-only point dots. Shared
-/// verbatim between a Tracks-pane row's own lane (`draw_lane`, below)
-/// and the piano roll's clip-bound automation lane (`piano_roll.rs`'s
-/// `draw_panel`) -- both call this with their own `rect`/`view`, which is
-/// all the geometry this needs (`AutomationLaneMap`'s own doc comment
-/// explains why that's enough to make it height-agnostic). `curve_color`
-/// draws the curve and its dots: [`clip_content_color`] on a Tracks-pane
-/// lane, the accent in the piano roll's own lane. Without `show_curves`
+/// between a Tracks-pane row's lane and the tempo row. `curve_color`
+/// draws the curve and its dots. Without `show_curves`
 /// (a row too short for content, `track_layout::shows_clip_content`) each
 /// clip is its box alone.
 /// The points `inst` plays: a generated clip's render at the song's tempo where it starts.
@@ -294,7 +287,7 @@ pub(crate) fn draw_automation_instances(
     curve_color: egui::Color32,
     show_curves: bool,
     // The song's map, for a generated clip's render at the tempo where each placement starts;
-    // `None` (the piano roll's lane, whose clip has no song position) renders at the default.
+    // `None` (the tempo row) renders at the default.
     song_map: Option<&crate::tempo_map::TempoMap>,
 ) {
     // Between clips, and after the last one, an Automation track holds

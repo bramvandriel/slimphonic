@@ -241,11 +241,11 @@ impl SlimphonicApp {
         for (rank, &i) in load_order.iter().enumerate() {
             loaded_id.insert(clip.notes[i].id, rank as u64 + 1);
         }
-        let automation_lanes = clip
-            .automation_lanes
+        let controllers = clip
+            .controllers
             .iter()
-            .map(|lane| project::MidiAutomationLaneData {
-                target: match lane.target {
+            .map(|curve| project::ControllerCurveData {
+                target: match curve.target {
                     midi_clip::MidiAutomationTarget::Cc(number) => {
                         project::MidiAutomationTargetData::Cc { number }
                     }
@@ -256,7 +256,7 @@ impl SlimphonicApp {
                         project::MidiAutomationTargetData::ModWheel
                     }
                 },
-                instances: instances(&lane.instances),
+                points: project::points_to_data(&curve.points),
             })
             .collect();
         placed(
@@ -266,7 +266,7 @@ impl SlimphonicApp {
                 id: clip.id,
                 name: clip.name.clone(),
                 midi_file: project::pieces::clip_notes_file(clip.id),
-                automation_lanes,
+                controllers,
                 generator: clip.generator.as_ref().map(project::generator_to_data),
                 preset: clip.generator.as_ref().and(clip.bar.to_stored(dir)),
                 note_expressions: if clip.generator.is_some() {
@@ -318,16 +318,7 @@ impl SlimphonicApp {
                 domain: Some(clip.domain.project_str().to_string()),
                 mode: Some(clip.mode.project_str().to_string()),
                 // A generated clip's points are a stub, re-rendered on load.
-                points: clip
-                    .editable_points()
-                    .iter()
-                    .map(|p| project::AutomationPointData {
-                        id: p.id,
-                        time_beats: p.time_beats,
-                        value: p.value,
-                        tension: p.tension,
-                    })
-                    .collect(),
+                points: project::points_to_data(clip.editable_points()),
                 length_beats: clip.length_beats,
                 generator: clip.generator().map(project::lfo_to_data),
             }),

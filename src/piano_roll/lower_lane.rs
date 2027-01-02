@@ -1,7 +1,12 @@
 //! The note-value lanes under the grid (Velocity, Release, Pan, Tuning) and the
-//! automation lane: their gestures, the wheel, the drawing and the readouts.
+//! controller lane: their gestures, the wheel, the drawing and the readouts.
 
 use super::*;
+use crate::automation::AutomationPoint;
+use crate::ui::automation_ui::{
+    automation_value_axis, curve_polyline, edit_curve_points, CurveEditRules, CurveMapping,
+    EndPointTimes,
+};
 
 /// Velocity units per wheel notch (`velocity_scroll_targets`'s own
 /// callers). `1` read as sluggish against a 0-127 range -- reported
@@ -46,11 +51,8 @@ pub(super) struct LowerLaneCtx<'a> {
     pub(super) default_velocity: &'a mut u8,
     pub(super) grid_division: &'a mut u32,
     pub(super) snap_enabled: &'a mut bool,
-    pub(super) midi_clip_id: u64,
-    pub(super) automation_lanes: &'a mut Vec<MidiAutomationLane>,
+    pub(super) controllers: &'a mut Vec<ControllerCurve>,
     pub(super) lower_lane: &'a mut LowerLane,
-    pub(super) automation_library: &'a [crate::automation::AutomationLibraryClip],
-    pub(super) result: &'a mut PanelResult,
     pub(super) content_width: f32,
     pub(super) lane_height: f32,
     pub(super) view: TimelineView,
@@ -504,10 +506,8 @@ pub(super) fn draw_note_value_lane(
     ui.memory_mut(|m| m.data.insert_temp(gesture_id, gesture));
 }
 
-/// The fixed strip under the note grid: its Vel/automation mode picker,
-/// then either the note-value lanes (`draw_note_value_lane`) or
-/// the clip-bound automation lane (the Tracks pane's own lane drawing and
-/// point editing, reused).
+/// The fixed strip under the note grid: its mode picker, then either the note-value lanes
+/// (`draw_note_value_lane`) or a controller's curve (`draw_controller_lane`).
 pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     let LowerLaneCtx {
         lane_id,
@@ -518,11 +518,8 @@ pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         default_velocity,
         grid_division,
         snap_enabled,
-        midi_clip_id,
-        automation_lanes,
+        controllers,
         lower_lane,
-        automation_library,
-        result,
         content_width,
         lane_height,
         view,
@@ -543,8 +540,7 @@ pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     );
     let visuals = ui.visuals().clone();
 
-    // The pane's mode button, switching between Velocity and a
-    // clip-bound automation lane.
+    // The pane's mode button, switching between Velocity and a controller.
     let mode_popup_id = ui.id().with("piano_roll_vel_mode_popup");
     let mode_label = lower_lane.short_label();
     let mode_button = ui.interact(
@@ -587,7 +583,6 @@ pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 .clicked()
             {
                 *lower_lane = LowerLane::Automation(target);
-                result.newly_selected_automation_target = Some(target);
             }
         }
         ui.separator();
@@ -645,7 +640,6 @@ pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         });
         if let Some(n) = picked {
             *lower_lane = LowerLane::Automation(MidiAutomationTarget::Cc(n));
-            result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(n));
         }
     });
 
@@ -694,58 +688,135 @@ pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             )
         }
         LowerLane::Automation(target) => {
-            // The clip-bound automation mini-timeline: clip-relative instances drawn and
-            // edited with the Tracks pane's own lane code.
-            let lane = automation_lanes.iter().find(|l| l.target == target);
-            let empty_instances = Vec::new();
-            let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
-            let effective_snap =
-                ui.input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers));
             // Points snap in clip content beats, bars from content 0.
-            let lane_grid = SnapGrid::new(*grid_division, meter);
-
-            crate::ui::tracks::draw_automation_instances(
-                &lane_painter,
-                view,
-                lane_grid_rect,
-                instances,
-                automation_library,
-                ui.input(|i| i.pointer.hover_pos()),
-                crate::theme::palette().clip_fill,
-                crate::theme::palette().waveform_selected,
-                true,
-                None,
-            );
-
-            // The lane's clicks, drags and eraser are the Tracks lane's own gestures; the app
-            // applies the actions after the window loop.
-            let geo = crate::ui::tracks::LaneGeometry {
-                view,
-                rect: lane_grid_rect,
-                library: automation_library,
-                grid: lane_grid,
-                snap: effective_snap,
-            };
-            let eraser = (lane_response.secondary_clicked()
-                && ui.input(|i| crate::controls::current().rmb_deletes(&i.modifiers)))
-            .then(|| ui.input(|i| i.pointer.interact_pos()))
-            .flatten()
-            .map(|pos| crate::ui::tracks::EraserStroke {
-                stroke: (pos, pos),
-                click: true,
-            });
-            result.automation_actions = crate::ui::tracks::automation_lane_gestures(
+            let snap = ui
+                .input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers))
+                .then(|| SnapGrid::new(*grid_division, meter));
+            draw_controller_lane(
                 ui,
-                &lane_response,
-                &crate::lane_owner::LaneOwner::MidiLane {
-                    midi_clip_id,
-                    target,
-                },
-                instances,
-                &geo,
-                eraser,
+                lane_id.with("curve"),
+                lane_grid_rect,
+                view,
+                target,
+                controllers,
+                history,
+                notes,
+                selected_notes,
+                snap,
+                edits,
             );
-            result.automation_actions.retain(|a| a.stands(edits));
+        }
+    }
+}
+
+/// One controller's curve over the whole clip, edited with the automation editor's gestures;
+/// a curve left without points is removed.
+#[allow(clippy::too_many_arguments)]
+fn draw_controller_lane(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    view: TimelineView,
+    target: MidiAutomationTarget,
+    controllers: &mut Vec<ControllerCurve>,
+    history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
+    notes: &[MidiNote],
+    selected_notes: &HashSet<u64>,
+    snap: Option<SnapGrid>,
+    edits: bool,
+) {
+    let index = controllers.iter().position(|c| c.target == target);
+    let mut points = index.map_or_else(Vec::new, |i| controllers[i].points.to_vec());
+    let beat_to_x = |t: f32| view.beat_to_x(rect, t);
+    let (top, bottom) = (rect.top() + 4.0, rect.bottom() - 4.0);
+    let value_to_y = |v: f32| bottom - v / 100.0 * (bottom - top);
+    if edits {
+        let mapping = CurveMapping {
+            time_to_x: &beat_to_x,
+            x_to_time: &|x| view.x_to_beat(rect, x),
+            value_to_y: &value_to_y,
+            y_to_value: &|y| ((bottom - y) / (bottom - top) * 100.0).clamp(0.0, 100.0),
+        };
+        let rules = CurveEditRules {
+            time_range: (0.0, f32::INFINITY),
+            end_times: EndPointTimes::Free,
+            max_points: None,
+            snap,
+            min_time_gap: 0.01,
+            linked_end_values: false,
+            wrap_period: None,
+            new_point_id: points.iter().map(|p| p.id).max().unwrap_or(0) + 1,
+            value_axis: automation_value_axis(),
+        };
+        let mut before_edit = |_: &[AutomationPoint]| {
+            history.push(UndoSnapshot {
+                notes: notes.to_vec(),
+                selected: selected_notes.clone(),
+                loop_markers: None,
+                performance: None,
+                controllers: Some(controllers.clone()),
+            });
+        };
+        let result = edit_curve_points(
+            ui,
+            id,
+            rect,
+            &mut points,
+            &mapping,
+            &rules,
+            &mut before_edit,
+        );
+        if result.edit.is_some() {
+            let curve = ControllerCurve {
+                target,
+                points: points.as_slice().into(),
+            };
+            match index {
+                Some(i) if points.is_empty() => drop(controllers.remove(i)),
+                Some(i) => controllers[i] = curve,
+                None => controllers.push(curve),
+            }
+        }
+    }
+
+    let painter = ui.painter().with_clip_rect(rect);
+    if target == MidiAutomationTarget::PitchBend {
+        let y = value_to_y(50.0);
+        let stroke = egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color());
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            stroke,
+        );
+    }
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return;
+    };
+    let color = crate::theme::palette().waveform_selected;
+    let visible = (
+        view.x_to_beat(rect, rect.left()),
+        view.x_to_beat(rect, rect.right()),
+    );
+    let mut line = curve_polyline(&points, visible, &beat_to_x, &value_to_y);
+    // The value is held beyond both ends.
+    let held = |x: f32, p: &AutomationPoint| egui::pos2(x, value_to_y(p.value));
+    let from = held(rect.left().min(beat_to_x(first.time_beats)), first);
+    line.insert(0, from);
+    line.push(held(rect.right().max(beat_to_x(last.time_beats)), last));
+    painter.add(egui::Shape::line(line, egui::Stroke::new(2.0_f32, color))); // line, not a border: the controller curve
+    let shown: Vec<egui::Pos2> = points
+        .iter()
+        .filter(|p| p.time_beats >= visible.0 && p.time_beats <= visible.1)
+        .map(|p| held(beat_to_x(p.time_beats), p))
+        .collect();
+    // A dense recording would be one smear of circles.
+    if shown.len() as f32 <= rect.width() / 8.0 {
+        for center in shown {
+            painter.circle_filled(center, 4.0, color);
+            painter.circle_stroke(
+                center,
+                4.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
+            );
         }
     }
 }

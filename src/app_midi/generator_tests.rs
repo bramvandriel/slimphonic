@@ -403,19 +403,15 @@ fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
 fn cloning_a_generator_clip_keeps_the_generator_loop_markers_and_lanes() {
     let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
-    app.midi_library[0]
-        .automation_lanes
-        .push(midi_clip::MidiAutomationLane {
-            target: midi_clip::MidiAutomationTarget::ModWheel,
-            instances: Vec::new(),
-        });
+    let wheel = midi_clip::MidiAutomationTarget::ModWheel;
+    app.midi_library[0].controllers = vec![midi_clip::curve(wheel, &[(0.0, 50.0)])];
     app.clone_midi_clip(id);
 
     let (source, copy) = (&app.midi_library[0], &app.midi_library[1]);
     assert_eq!(copy.generator, source.generator);
     assert_eq!(copy.loop_markers(), (0.0, 4.0));
     assert_eq!(note_tuples(copy), note_tuples(source));
-    assert_eq!(copy.automation_lanes.len(), 1);
+    assert_eq!(copy.controllers.len(), 1);
     assert_ne!(copy.name, source.name);
 }
 

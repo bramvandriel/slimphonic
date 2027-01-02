@@ -657,7 +657,7 @@ impl SlimphonicApp {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "MIDI".to_string());
         let notes = contents.notes.into_iter().map(|n| n.into_note(0)).collect();
-        let id = self.push_library_midi_clip(desired, notes, Vec::new());
+        let id = self.push_library_midi_clip(desired, notes);
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
             clip.set_loop_markers(
                 contents.loop_start_beat.unwrap_or(0.0),
@@ -668,13 +668,11 @@ impl SlimphonicApp {
     }
 
     /// A new library clip (closed, no undo step of its own) holding `notes`
-    /// (their ids are reassigned) and the clip-bound `lanes`, named `name`
-    /// made unique. Returns its id.
+    /// (their ids are reassigned), named `name` made unique. Returns its id.
     pub(crate) fn push_library_midi_clip(
         &mut self,
         name: String,
         mut notes: Vec<midi_clip::MidiNote>,
-        lanes: Vec<midi_clip::MidiAutomationLane>,
     ) -> u64 {
         let name = make_unique_name(&name, |n| self.midi_library.iter().any(|c| c.name == n))
             .unwrap_or(name);
@@ -685,7 +683,6 @@ impl SlimphonicApp {
         }
         clip.next_note_id = notes.len() as u64 + 1;
         *clip.notes_mut() = notes;
-        clip.automation_lanes = lanes;
         self.midi_library.push(clip);
         id
     }
@@ -702,7 +699,7 @@ impl SlimphonicApp {
         pass_beats: f32,
     ) -> Option<u64> {
         self.as_one_undo_step(|app| {
-            let id = app.push_library_midi_clip(name, notes, Vec::new());
+            let id = app.push_library_midi_clip(name, notes);
             if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == id) {
                 clip.set_loop_markers(0.0, pass_beats);
             }
@@ -809,7 +806,7 @@ impl SlimphonicApp {
             clip.editor_playhead = 0.0;
             std::mem::take(&mut clip.discard_if_closed_empty)
                 && clip.notes.is_empty()
-                && clip.automation_lanes.is_empty()
+                && clip.controllers.is_empty()
         } else {
             false
         };
@@ -902,7 +899,7 @@ impl SlimphonicApp {
         clip.bar = source.bar.clone();
         // Its notes and loop are that meter's render; a stale meter gives the wrong length.
         clip.generator_meter = source.generator_meter;
-        clip.automation_lanes = source.automation_lanes.clone();
+        clip.controllers = source.controllers.clone();
         clip.default_length = source.default_length;
         clip.default_velocity = source.default_velocity;
         clip.grid_division = source.grid_division;
@@ -914,14 +911,15 @@ impl SlimphonicApp {
     }
 
     /// A new unplaced library clip "<clip `source_id`'s name> <suffix>" writing `played` (what
-    /// the song plays, offsets from the clip's start) as plain notes: no loop, no generator,
-    /// everything else of the source kept. Its performance is neutral with the seed kept, so
+    /// the song plays, offsets from the clip's start) as plain notes and `controllers` as its
+    /// curves: no loop, no generator, everything else of the source kept. Its performance is neutral with the seed kept, so
     /// switching a section on draws as the original. Shared by Print and Consolidate; pushes no undo
     /// step. Its id, or `None` without the source.
     pub(crate) fn new_plain_clip(
         &mut self,
         source_id: u64,
         played: &[midi_clip::ExpandedNote],
+        controllers: Vec<midi_clip::ControllerCurve>,
         suffix: &str,
     ) -> Option<u64> {
         let source = self.midi_library.iter().find(|c| c.id == source_id)?;
@@ -939,11 +937,10 @@ impl SlimphonicApp {
             .collect();
         // The new performance is on, so the source's effective bypass is kept as the flag.
         let skips_midi_effects = source.bypasses_midi_effects();
-        // The source's clip-bound automation lanes come along as cloned: over the whole new
-        // clip, ignoring a trim (a known edge, as for Print).
         let id = self.clone_midi_clip_with(source_id, notes, (0.0, 0.0), name)?;
         let clip = self.midi_library.iter_mut().find(|c| c.id == id)?;
         clip.performance = performance;
+        clip.controllers = controllers;
         clip.skips_midi_effects = skips_midi_effects;
         clip.generator = None;
         Some(id)

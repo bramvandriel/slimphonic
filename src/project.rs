@@ -638,9 +638,9 @@ pub struct MidiLibraryData {
     /// Relative path (e.g. "clips/150.mid") to this clip's notes, a
     /// real standalone Standard MIDI File.
     pub midi_file: String,
-    /// Clip-bound automation lanes
-    /// — see `MidiAutomationLaneData`.
-    pub automation_lanes: Vec<MidiAutomationLaneData>,
+    /// The clip's controller curves.
+    #[serde(default)]
+    pub controllers: Vec<ControllerCurveData>,
     /// A generator clip's parameters; its `.mid` is then only an export of the
     /// rendered notes and the clip is rebuilt from these on load.
     pub generator: Option<GeneratorData>,
@@ -969,8 +969,7 @@ fn all_zero(values: &[i8]) -> bool {
     values.iter().all(|&v| v == 0)
 }
 
-/// A clip-bound automation lane's target: a MIDI concept only, never a
-/// track/plugin reference.
+/// A controller curve's target: a MIDI concept only, never a track/plugin reference.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum MidiAutomationTargetData {
@@ -979,11 +978,12 @@ pub enum MidiAutomationTargetData {
     ModWheel,
 }
 
-/// One clip-bound automation lane — see `crate::midi_clip::MidiAutomationLane`.
+/// See `crate::midi_clip::ControllerCurve`; the points as automation clips write them.
 #[derive(Serialize, Deserialize)]
-pub struct MidiAutomationLaneData {
+pub struct ControllerCurveData {
     pub target: MidiAutomationTargetData,
-    pub instances: Vec<AutomationInstanceData>,
+    #[serde(default)]
+    pub points: Vec<AutomationPointData>,
 }
 
 /// One placement of library clip `midi_id`: where it starts and which
@@ -1064,7 +1064,7 @@ pub struct AutomationPointData {
 }
 
 /// One placement of a library automation clip on an Automation track
-/// (or inside a MIDI clip's own automation lane).
+/// (or on the tempo row).
 #[derive(Serialize, Deserialize)]
 pub struct AutomationInstanceData {
     /// The placement's id; absent in a file saved before placements had ids.
@@ -1617,6 +1617,18 @@ const LFO_POLARITIES: [(&str, Polarity); 3] = [
 ];
 const LFO_RATE_HZ: &str = "hz";
 
+pub(crate) fn points_to_data(points: &[AutomationPoint]) -> Vec<AutomationPointData> {
+    points
+        .iter()
+        .map(|p| AutomationPointData {
+            id: p.id,
+            time_beats: p.time_beats,
+            value: p.value,
+            tension: p.tension,
+        })
+        .collect()
+}
+
 pub(crate) fn lfo_to_data(lfo: &LfoGenerator) -> LfoGeneratorData {
     let name_of = |shape: LfoShape| {
         LFO_SHAPES
@@ -1634,16 +1646,7 @@ pub(crate) fn lfo_to_data(lfo: &LfoGenerator) -> LfoGeneratorData {
     };
     LfoGeneratorData {
         shape: name_of(lfo.shape).unwrap_or("sine").to_string(),
-        custom: lfo
-            .custom
-            .iter()
-            .map(|p| AutomationPointData {
-                id: p.id,
-                time_beats: p.time_beats,
-                value: p.value,
-                tension: p.tension,
-            })
-            .collect(),
+        custom: points_to_data(&lfo.custom),
         rate,
         hz,
         phase_deg: lfo.phase_deg,

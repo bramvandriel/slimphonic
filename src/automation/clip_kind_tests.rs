@@ -1,26 +1,7 @@
 use super::*;
 use crate::lane_owner::LaneOwner;
-use crate::midi_clip::MidiAutomationTarget;
 
 const MODES: [ClipMode; 3] = [ClipMode::Absolute, ClipMode::Add, ClipMode::Multiply];
-
-fn piano_roll() -> LaneOwner {
-    LaneOwner::MidiLane {
-        midi_clip_id: 1,
-        target: MidiAutomationTarget::ModWheel,
-    }
-}
-
-#[test]
-fn fits_refuses_tempo_add_and_adjust_modes_on_a_piano_roll_lane() {
-    let lane = piano_roll();
-    assert!(clip_fits(ClipDomain::Knob, ClipMode::Absolute, &lane));
-    assert!(!clip_fits(ClipDomain::Knob, ClipMode::Add, &lane));
-    assert!(!clip_fits(ClipDomain::Knob, ClipMode::Multiply, &lane));
-    for mode in MODES {
-        assert!(!clip_fits(ClipDomain::Tempo, mode, &lane), "{mode:?}");
-    }
-}
 
 #[test]
 fn fits_matches_the_domain_to_the_owner_and_refuses_tempo_add() {

@@ -287,7 +287,7 @@ pub(crate) struct EngineShared {
     /// Track-bound automation, evaluated once per block against the
     /// playhead.
     automation_tracks: Published<Vec<crate::automation::PlacedAutomationTrack>>,
-    /// Clip-bound automation lanes, emitted as MIDI CC/pitch bend to the
+    /// MIDI clips' controller curves, emitted as CC/pitch bend to the
     /// named track's instrument (see `PlacedMidiAutomation`).
     midi_automation: Published<Vec<crate::automation::PlacedMidiAutomation>>,
     /// A pending Stop/seek position in beats (`f64` bits, `NO_SEEK` for

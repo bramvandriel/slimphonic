@@ -74,7 +74,7 @@ pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Opt
 /// What a library clip's values are over, and so where it may be placed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ClipDomain {
-    /// A knob's 0..100 % of travel: Automation tracks' lanes and MIDI clips' own lanes.
+    /// A knob's 0..100 % of travel: Automation tracks' lanes.
     #[default]
     Knob,
     /// Tempo over `TEMPO_RANGE`: the tempo row only.
@@ -133,9 +133,8 @@ impl ClipMode {
     }
 }
 
-/// The one placement rule: the domain matches the owner (knob clips on track and MIDI lanes,
-/// tempo clips on the tempo row), Add has no meaning on the tempo row yet, and a MIDI clip's
-/// lane takes Absolute only.
+/// The one placement rule: the domain matches the owner (knob clips on track lanes, tempo
+/// clips on the tempo row) and Add has no meaning on the tempo row yet.
 pub(crate) fn clip_fits(
     domain: ClipDomain,
     mode: ClipMode,
@@ -144,7 +143,6 @@ pub(crate) fn clip_fits(
     use crate::lane_owner::LaneOwner;
     match owner {
         LaneOwner::Track(_) => domain == ClipDomain::Knob,
-        LaneOwner::MidiLane { .. } => domain == ClipDomain::Knob && mode == ClipMode::Absolute,
         LaneOwner::TempoRow => domain == ClipDomain::Tempo && mode != ClipMode::Add,
     }
 }
@@ -697,7 +695,7 @@ pub(crate) fn replace_span(instances: &[SpanInstance], start: f32, end: f32) -> 
 }
 
 /// How far before a recorded change its hold point sits: one 960th of a beat.
-const HOLD_BEATS: f32 = 1.0 / 960.0;
+pub(crate) const HOLD_BEATS: f32 = 1.0 / 960.0;
 
 /// One placed automation clip, resolved to absolute time; rebuilt every
 /// frame.
@@ -834,7 +832,7 @@ impl PlacedAutomationTrack {
     }
 }
 
-/// One clip-bound automation lane, resolved to absolute time: which
+/// One controller of the MIDI clips' curves, resolved to absolute time: which
 /// track's instrument gets the MIDI message and which MIDI target.
 /// `track.target` is unused here.
 #[derive(Clone, Debug, PartialEq)]
@@ -885,8 +883,8 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
 
 /// An Automation track's value at `time_beats`: [`evaluate_track`], and before the first
 /// clip the value that clip starts on, so the target is automated from the song's start
-/// (Bram, 2026-11-02). Clip-bound MIDI lanes keep [`evaluate_track`]: a MIDI clip's own
-/// controllers say nothing before the clip.
+/// (Bram, 2026-11-02). A MIDI clip's controllers keep [`evaluate_track`]: they say
+/// nothing before the clip.
 pub(crate) fn evaluate_lane(track: &PlacedAutomationTrack, time_beats: f32) -> Option<f32> {
     evaluate_track(track, time_beats).or_else(|| lead_in_value(track))
 }
@@ -1414,7 +1412,7 @@ mod tests {
     }
 
     /// Before its first clip an Automation track holds the value that clip starts on; a
-    /// clip-bound lane (`evaluate_track`) still says nothing there.
+    /// clip's controller (`evaluate_track`) still says nothing there.
     #[test]
     fn before_the_first_clip_the_lane_holds_its_first_value() {
         let track = PlacedAutomationTrack::new(

@@ -341,7 +341,7 @@ fn notes_and_resets(calls: &Mutex<Vec<Spied>>) -> Vec<Spied> {
         .collect()
 }
 
-/// A clip-bound lane on track 1 from `(beat, percent)` points.
+/// A placed controller curve on track 1 from `(beat, percent)` points.
 fn midi_lane(
     target: crate::midi_clip::MidiAutomationTarget,
     points: &[(f32, f32)],

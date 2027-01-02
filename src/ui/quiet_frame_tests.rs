@@ -129,12 +129,12 @@ fn an_open_automation_editor_without_edits_does_not_rebuild_the_notes() {
 }
 
 #[test]
-fn an_open_clip_bound_automation_lane_without_edits_does_not_rebuild_the_notes() {
+fn an_open_controller_lane_without_edits_does_not_rebuild_the_notes() {
     let mut rig = Rig::new();
     let id = rig.note_clip();
     let target = MidiAutomationTarget::ModWheel;
-    rig.app.add_midi_clip_automation_at(id, target, 0.0, 4.0);
     let clip = rig.clip(id);
+    clip.controllers = vec![crate::midi_clip::curve(target, &[(0.0, 50.0)])];
     clip.lower_lane = LowerLane::Automation(target);
     clip.show_piano_roll = true;
     rig.assert_quiet();
@@ -164,8 +164,7 @@ fn a_quiet_app_frame_rebuilds_no_notes() {
     rig.clip(plain).show_piano_roll = true;
     let banked = rig.note_clip();
     let target = MidiAutomationTarget::ModWheel;
-    rig.app
-        .add_midi_clip_automation_at(banked, target, 0.0, 4.0);
+    rig.clip(banked).controllers = vec![crate::midi_clip::curve(target, &[(0.0, 50.0)])];
     rig.clip(banked).lower_lane = LowerLane::Automation(target);
     let init = rig.app.generator_init();
     let generated = rig

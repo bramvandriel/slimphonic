@@ -13,7 +13,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
+| `app_automation.rs` | Automation clip/instance lifecycle; resolving the track lanes and the MIDI clips' controller curves into the audio thread's shapes each frame. |
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_clips/cut_tests.rs` | Test-only: the clip cut (`cut_clips`, `ClipInstanceCopy::split_at`): fades, audio kept across a tempo ramp, an LFO-macher cut, the minimum length, drop-shorter, selection. |
 | `app_clips/consolidate_sample_tests.rs` | Test-only: Ctrl+J on sample clips: the file equals the clip player's mix over the span, the new clip's place in the stack, undo, a clip inside the span refuses, a stretched clip, a tempo change, a read-only song, no engine, an unsaved song. |
@@ -222,7 +222,7 @@ Paths are relative to `src/`.
 | `midi/mpe.rs` | `MpeInput`, per device and pure: MPE zones and RPN tracking turn member-channel bend, pressure and CC74 into note expressions; poly aftertouch into pressure on a plain device. |
 | `midi/mpe/tests.rs` | Test-only: the MPE rules, and the handler end to end on a recording track. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
-| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming; the clip's `performance` and `skips_midi_effects` (`midi_performance.rs`) and its Protect root cache (`root_flags`); `ExpandedNote` with its `source`, `pass`, `step` and `added`.; `pitch_view` (`PitchView`: the piano roll's Piano or Scale tab). |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, the controller curves (`ControllerCurve`, `controllers_over`), note naming; the clip's `performance` and `skips_midi_effects` (`midi_performance.rs`) and its Protect root cache (`root_flags`); `ExpandedNote` with its `source`, `pass`, `step` and `added`.; `pitch_view` (`PitchView`: the piano roll's Piano or Scale tab). |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |
 | `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
 | `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming, the record Strength's move (`RecordQuantize`). |
@@ -409,8 +409,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   bytes, or a channel count outside 1..=64 loads as no input plus one `LoadWarnings` line
   (`project::audio_input_checked`).
 - `app_automation.rs` — both automation binding mechanisms' own
-  session-model glue (track-bound clips, and a MIDI clip's own
-  clip-bound lanes), plus resolving both into the audio thread's
+  session-model glue (track-bound clips, and a MIDI clip's controller
+  curves), plus resolving both into the audio thread's
   flattened `PlacedAutomationTrack`/`PlacedMidiAutomation` shapes
   every frame.
 - `app_project_io.rs` — project file I/O (new/open/save, inside a
@@ -1284,8 +1284,8 @@ the copy (the one `ClipTime::resolve` maps the editor through; others keep the o
 stays in the Clips tab; an unplaced clip prints as a placement of trim 0 over its natural
 length) and moves the editor to it, as one main-window undo step (`push_app_undo`). A Print that
 would write more than `PRINT_NOTE_LIMIT` (200,000) notes changes nothing and says so in the
-Status bar. Known edge (written at `print_midi_clip`): a flat Print leaves clip-bound automation
-lanes as they are, although the trim and the loop change. There is no Print without Arp: Chance
+Status bar. The clip's controller curves are written as the notes go
+(`midi_clip::controllers_over`, which Consolidate shares). There is no Print without Arp: Chance
 rolls on the Arp's output, so the written notes cannot carry it.
 
 *Undo.* Every pane edit is one step in the clip's own history (the piano roll's Ctrl+Z): the
@@ -1512,9 +1512,9 @@ start is recorded from the clip's start. Bounds are rounded to whole bars
 (`take_bounds`, `overdub_bounds` on a wrap). At Stop the take becomes a
 library `MidiClip` named "<Track> take N" (`take_name`) plus an instance on
 the lane (a Group's id for a Group), through `push_library_midi_clip`,
-which import shares. Controllers that no link takes go to clip-bound lanes
-of the same clip (`lane_target_for`; CC 1 is `ModWheel`, pitch bend its
-own lane), as automation clips in percent. Per-note expressions (MPE bend, pressure,
+which import shares. Controllers that no link takes become the clip's
+controller curves (`lane_target_for`; CC 1 is `ModWheel`, pitch bend its
+own target), in percent (`record_points`). Per-note expressions (MPE bend, pressure,
 CC74, poly aftertouch) are not lanes: they become curves on the note itself. Nothing is quantized on
 input; Alt+Q in the piano roll does that afterwards.
 
@@ -1541,7 +1541,7 @@ mechanism (see `plans/D.Automation.md` for the full design):
   then hard-clip — never last-write-wins. An Automation track's value runs from the song's
   start: before its first clip it holds the value that clip starts on, between clips and
   after the last the value the previous clip ended on (`automation::evaluate_lane`; the lane
-  draws both as dotted lines). Clip-bound MIDI lanes say nothing before their clip
+  draws both as dotted lines). A MIDI clip's controller curves say nothing before their clip
   (`evaluate_track`). A **Linked Automation Track**
   (`Track::linked_to`, a child of an Instrument, Samples or Bus track)
   automates only its parent's own parameters: `track_hierarchy::
@@ -1637,7 +1637,7 @@ mechanism (see `plans/D.Automation.md` for the full design):
   it, it never trims (`trim_start` stays 0, `pin_generated_instance_trims`). Every
   point-editing path refuses a generated clip (`is_generated`, `editable_points`:
   lane hit tests, the five `AutomationPointEdit` methods, the eraser's point hits,
-  the lane double-click, the piano roll's clip-bound lane); a split restarts the right part's cycle. Placing: the Browser's Generators group drags `NewLfoMacher` onto
+  the lane double-click); a split restarts the right part's cycle. Placing: the Browser's Generators group drags `NewLfoMacher` onto
   an Automation lane or below the tracks, an empty Automation lane's menu
   (Shift+right-click with the default scheme) offers "New LFO-macher"
   (`add_lfo_macher_at`, one undo step, the editor stays closed), a double-click on a
@@ -1661,8 +1661,8 @@ mechanism (see `plans/D.Automation.md` for the full design):
   plugin's own native GUI, adopted by `poll_plugin_params` (latched
   before its compare-exchange, `EffectControl::latched_for`); (c) a live CC or
   pitch bend from a hardware controller (`TrackHandle::control_change`/
-  `pitch_bend`), which silences that track's clip-bound lane on the same
-  CC number (or pitch bend) — only clip-bound automation can collide
+  `pitch_bend`), which silences that track's controller curve on the same
+  CC number (or pitch bend) — only a clip's curves can collide
   with it. Each latch stores one process-wide epoch
   (`EffectControl::override_epoch`, `TrackHandle::controller_override`)
   that the audio callback alone advances at a loop wrap, a Stop reset
@@ -1672,23 +1672,24 @@ mechanism (see `plans/D.Automation.md` for the full design):
 - **Plugin-side changes are caught, not lost** — a parameter moved inside a
   plugin's own GUI is adopted on the GUI thread: `docs/plugin-hosting.md`,
   "Parameter sync".
-- **Clip-bound** (`midi_clip::MidiAutomationLane`): a MIDI clip's own
-  automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
-  the piano roll's own "Vel" pane once it isn't showing Velocity)
-  travels *with the clip* — clip-relative, resolved to raw MIDI CC/
-  pitch-bend messages (`instrument::Instrument::control_change`/
-  `pitch_bend`, sent as a raw `CLAP_EVENT_MIDI` event by
-  `clap_host.rs`) sent alongside the clip's notes to whatever track
-  currently plays it. Never resolved through `ParameterId` — dragging
-  the clip to a different instrument track re-routes it for free,
-  since it was never bound to a specific track/plugin in the first
-  place.
+- **Controller curves** (`midi_clip::ControllerCurve`, `MidiClip::controllers`): Pitch
+  Bend, Mod Wheel or a CC number, picked in the piano roll's lower-lane menu, are part of the
+  MIDI clip: one curve per target, points in clip content beats, 0..100 %, no library entry,
+  placement or mode, so no sharing between clips. Showing a lane writes nothing; a curve
+  without points is removed. Edited in the lower lane with the automation editor's gestures
+  (`edit_curve_points`, `EndPointTimes::Free`); a step of the roll's own undo. Playback
+  follows the notes: one placed stretch per `content_segments` stretch of each placement
+  (trim, loop), the points shared by `Arc`; nothing is said before the first placement and
+  the last value holds after (`resolve_midi_automation`). Saved inside the clip's own JSON.
+  Resolved to raw MIDI CC/pitch bend (`instrument::Instrument::control_change`/
+  `pitch_bend`) sent alongside the clip's notes to whatever track currently plays it, never
+  through `ParameterId`.
 
 ### The tempo row
 
 The song's tempo is not a number but a `TempoMap` (`tempo_map.rs`) that the GUI compiles and
 publishes (`AudioEngine::publish_map`, on change only). The row is a third lane owner
-(`LaneOwner::TempoRow`) beside the tracks and MIDI clips' lanes: its placements live in
+(`LaneOwner::TempoRow`) beside the tracks: its placements live in
 `SlimphonicApp::tempo_row` (`app_state/tempo_row.rs`: instances and height, both in undo
 snapshots and the project file; `shown`, "Show tempo row", is saved but not an undo step), never in
 `tracks`. The row is selectable (`Selection::TempoRow`, beside `Master`: no track is lit, keyboard and MIDI focus stay with the last focused track); its height buttons and collapsed click are the track rows' shared functions (`ui/tracks/header.rs` `RowId`). Only `shown` shows the row (a clip alone does not; an empty shown row stays); a hidden row

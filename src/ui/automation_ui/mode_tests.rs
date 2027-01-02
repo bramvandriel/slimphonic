@@ -5,7 +5,6 @@ use crate::app_state::new_id;
 use crate::automation::modes::add_offset_of_percent;
 use crate::automation::tempo::factor_of_percent;
 use crate::lane_owner::LaneOwner;
-use crate::midi_clip::MidiAutomationTarget;
 use crate::AutomationClipInstance;
 
 const SCREEN: (f32, f32) = (1200.0, 800.0);
@@ -225,29 +224,6 @@ fn the_tempo_row_offers_no_add() {
     assert_eq!(offers.locked, None);
     assert_eq!(rig.open_dropdown(), ["Absolute", "Multiply"]);
     assert!(!rig.app.set_automation_clip_mode(rig.clip, ClipMode::Add));
-}
-
-#[test]
-fn a_piano_roll_lane_offers_only_absolute() {
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let midi = app.create_midi_clip(None);
-    app.add_midi_clip_automation_at(midi, MidiAutomationTarget::ModWheel, 0.0, 4.0);
-    let inst = app.midi_library[0].automation_lanes[0].instances[0].clone();
-    let offers = app.automation_clip_mode_offers(inst.clip_id);
-    assert_eq!(offers.modes, [ClipMode::Absolute]);
-    assert!(!app.set_automation_clip_mode(inst.clip_id, ClipMode::Add));
-
-    // Placed on a track too, it still fits both owners only as Absolute; and a clip on a
-    // track alone gets all three.
-    let track = app.add_automation_track();
-    app.create_automation_instance(track, inst.clip_id, 0.0);
-    assert_eq!(
-        app.automation_clip_mode_offers(inst.clip_id).modes,
-        [ClipMode::Absolute]
-    );
-    let lone = app.create_automation_clip(4.0);
-    app.create_automation_instance(track, lone, 0.0);
-    assert_eq!(app.automation_clip_mode_offers(lone).modes.len(), 3);
 }
 
 #[test]

@@ -128,6 +128,7 @@ impl Lane {
                 selected: HashSet::new(),
                 loop_markers: None,
                 performance: None,
+                controllers: None,
             })
             .is_some()
         {

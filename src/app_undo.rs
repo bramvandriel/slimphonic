@@ -47,9 +47,8 @@ struct MidiClipSnapshot {
     /// (kind, [(offset, value)]))
     notes: Vec<NoteSnapshot>,
     loop_markers: (f32, f32),
-    /// The clip-bound lanes: label and placements (clip id, start, trim,
-    /// pinned length).
-    lanes: Vec<(String, Vec<PlacementKey>)>,
+    /// The controller curves: label and points (time, value, tension).
+    controllers: Vec<CurveSnapshot>,
     /// A parameter edit that changes no note (a muted row's Note) is still an edit.
     generator: Option<crate::project::GeneratorData>,
     /// How the notes are played: a change is an edit, and moves a freeze's digest.
@@ -58,6 +57,7 @@ struct MidiClipSnapshot {
 }
 
 type NoteSnapshot = (u8, f32, f32, u8, u8, Vec<(String, Vec<(f32, f32)>)>);
+type CurveSnapshot = (String, Vec<(f32, f32, f32)>);
 
 /// One library MIDI clip as the dirty fingerprint sees it.
 fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
@@ -88,17 +88,13 @@ fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
             })
             .collect(),
         loop_markers: c.loop_markers(),
-        lanes: c
-            .automation_lanes
+        controllers: c
+            .controllers
             .iter()
-            .map(|lane| {
-                (
-                    lane.target.label(),
-                    lane.instances
-                        .iter()
-                        .map(|i| placement_key(i.clip_id, &i.placement))
-                        .collect(),
-                )
+            .map(|curve| {
+                let points = curve.points.iter();
+                let points = points.map(|p| (p.time_beats, p.value, p.tension));
+                (curve.target.label(), points.collect())
             })
             .collect(),
         generator: c.generator.as_ref().map(crate::project::generator_to_data),
@@ -107,7 +103,7 @@ fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
     }
 }
 
-/// Streams `clip`'s snapshot (notes, loop markers, lanes, generator, performance) into
+/// Streams `clip`'s snapshot (notes, loop markers, controllers, generator, performance) into
 /// `hasher`, for a freeze's digest.
 pub(crate) fn hash_midi_clip(hasher: &mut impl std::hash::Hasher, clip: &midi_clip::MidiClip) {
     struct Sink<'a, H: std::hash::Hasher>(&'a mut H);
@@ -523,11 +519,6 @@ impl AppSnapshot {
                     track.automation_instances.retain(|i| i.clip_id != id);
                 }
                 self.tempo_row.0.retain(|i| i.clip_id != id);
-                for midi in &mut self.midi_library {
-                    for lane in &mut midi.automation_lanes {
-                        lane.instances.retain(|i| i.clip_id != id);
-                    }
-                }
             }
         }
     }
@@ -3101,7 +3092,6 @@ mod song_settings_tests {
 #[cfg(test)]
 mod name_lane_target_tests {
     use crate::midi::DeviceId;
-    use crate::midi_clip::MidiAutomationTarget;
     use crate::midi_links::{ControllerLink, LinkMode};
     use crate::parameters::{ParameterId, ParameterOwner};
     use crate::ui::automation_targets_ui::AutomationTargetsAction;
@@ -3123,18 +3113,25 @@ mod name_lane_target_tests {
             .clone()
     }
 
-    fn lane_instances(app: &SlimphonicApp, id: u64) -> usize {
-        let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
-        clip.automation_lanes
-            .iter()
-            .map(|l| l.instances.len())
-            .sum()
-    }
-
     /// A real parameter: a new track's Volume.
     fn target_on(app: &mut SlimphonicApp) -> ParameterId {
         let idx = app.add_empty_instrument_track();
         ParameterId::PluginParam(ParameterOwner::TrackStrip(app.tracks[idx].id), 0)
+    }
+
+    #[test]
+    fn a_freeze_digest_moves_with_a_curves_point_and_target() {
+        use crate::midi_clip::{curve, MidiAutomationTarget as Target};
+        let digest = |target, value| {
+            let mut clip = crate::midi_clip::MidiClip::new(1, "a".into());
+            clip.controllers = vec![curve(target, &[(0.0, value)])];
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            crate::app_undo::hash_midi_clip(&mut hasher, &clip);
+            std::hash::Hasher::finish(&hasher)
+        };
+        let base = digest(Target::ModWheel, 50.0);
+        assert_ne!(digest(Target::ModWheel, 60.0), base);
+        assert_ne!(digest(Target::PitchBend, 50.0), base);
     }
 
     #[test]
@@ -3159,59 +3156,6 @@ mod name_lane_target_tests {
         app.mark_saved();
         let steps = app.undo.undo_stack.len();
         app.commit_editor_name(crate::editor_window::EditorWindow::PianoRoll(id), &old);
-        assert_eq!(app.undo.undo_stack.len(), steps);
-        assert!(!app.has_unsaved_work());
-    }
-
-    #[test]
-    fn adding_a_cc_lane_instance_is_one_step() {
-        let mut app = app();
-        let id = app.create_midi_clip(None);
-        app.mark_saved();
-        let steps = app.undo.undo_stack.len();
-        app.add_midi_clip_automation_at(id, MidiAutomationTarget::Cc(74), 0.0, 4.0);
-        assert_eq!(app.undo.undo_stack.len(), steps + 1);
-        assert!(app.has_unsaved_work());
-        app.undo();
-        assert_eq!(lane_instances(&app, id), 0);
-    }
-
-    #[test]
-    fn removing_a_cc_lane_instance_is_one_step() {
-        let mut app = app();
-        let id = app.create_midi_clip(None);
-        app.add_midi_clip_automation_at(id, MidiAutomationTarget::Cc(74), 0.0, 4.0);
-        let instance = app
-            .midi_library
-            .iter()
-            .find(|c| c.id == id)
-            .unwrap()
-            .automation_lanes[0]
-            .instances[0]
-            .id;
-        app.mark_saved();
-        let steps = app.undo.undo_stack.len();
-        app.remove_automation_instance(
-            &crate::lane_owner::LaneOwner::MidiLane {
-                midi_clip_id: id,
-                target: MidiAutomationTarget::Cc(74),
-            },
-            instance,
-        );
-        assert_eq!(app.undo.undo_stack.len(), steps + 1);
-        assert!(app.has_unsaved_work());
-        app.undo();
-        assert_eq!(lane_instances(&app, id), 1);
-    }
-
-    #[test]
-    fn selecting_a_lane_target_makes_no_step() {
-        let mut app = app();
-        let id = app.create_midi_clip(None);
-        app.mark_saved();
-        let steps = app.undo.undo_stack.len();
-        app.ensure_default_midi_clip_automation(id, MidiAutomationTarget::Cc(74));
-        assert_eq!(lane_instances(&app, id), 1);
         assert_eq!(app.undo.undo_stack.len(), steps);
         assert!(!app.has_unsaved_work());
     }

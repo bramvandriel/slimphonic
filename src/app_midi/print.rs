@@ -14,9 +14,6 @@ impl SlimphonicApp {
     /// editor through) switches to, keeping its start and length; the editor moves to it.
     /// Other placements keep the original. One undo step. A Print that would write more than
     /// [`PRINT_NOTE_LIMIT`] notes changes nothing and says so in the Status bar.
-    ///
-    /// Known edge: Print leaves clip-bound automation lanes as they are, although the trim and
-    /// the loop change.
     pub(crate) fn print_midi_clip(&mut self, midi_id: u64) {
         let beats_per_bar = self.time_sig().bar_beats();
         let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else {
@@ -54,6 +51,9 @@ impl SlimphonicApp {
             ));
             return;
         }
+        let segments = crate::midi_clip::content_segments(trim, length, clip.loop_region());
+        let controllers =
+            crate::midi_clip::controllers_over(&[(0.0, clip.controllers.clone(), segments)]);
         // The placement it switches is a clip of that track's Lane.
         let lane = |(track, _): (u64, u64)| crate::project::pieces::PieceName::Lane(track);
         if placement.is_some_and(|p| self.refuse_if_held(lane(p))) {
@@ -63,7 +63,7 @@ impl SlimphonicApp {
         // As every path that creates a clip: the old editor closes before the checkpoint.
         self.close_piano_roll(midi_id);
         self.push_app_undo();
-        let Some(new_id) = self.new_plain_clip(midi_id, &played, "printed") else {
+        let Some(new_id) = self.new_plain_clip(midi_id, &played, controllers, "printed") else {
             return;
         };
         if let Some((track_id, instance_id)) = placement {

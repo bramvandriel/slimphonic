@@ -4,12 +4,11 @@
 //! that Stop or a punch-out turns into library clips, in one undo step.
 //! Audio takes keep their own machinery in `app_inputs.rs`.
 
-use crate::app_state::new_id;
 use crate::live_events::{CapturedEvent, LiveEvent};
-use crate::midi_clip::{MidiAutomationTarget, MidiNote};
+use crate::midi_clip::{ControllerCurve, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake, RecordQuantize};
 use crate::project::pieces::PieceName;
-use crate::{automation, AutomationClipInstance, SlimphonicApp};
+use crate::{automation, SlimphonicApp};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
 pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 960.0;
@@ -393,16 +392,24 @@ impl SlimphonicApp {
             &self.tracks[track_idx].name,
             self.midi_library.iter().map(|c| c.name.as_str()),
         );
-        let midi_id = self.push_library_midi_clip(name, notes, Vec::new());
-        let clip_name = self
-            .midi_library
-            .iter()
-            .find(|c| c.id == midi_id)
-            .map(|c| c.name.clone())
-            .unwrap_or_default();
-        for (target, mut samples) in std::mem::take(&mut take.controllers) {
-            samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-            self.add_recorded_lane(midi_id, &clip_name, target, start, length, &samples);
+        let midi_id = self.push_library_midi_clip(name, notes);
+        let controllers = std::mem::take(&mut take.controllers)
+            .into_iter()
+            .filter_map(|(target, mut samples)| {
+                samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let first = samples.first()?.1;
+                let points =
+                    automation::record_points(f64::from(start), f64::from(length), first, &samples);
+                Some(ControllerCurve {
+                    target,
+                    points: points.into(),
+                })
+            })
+            .collect();
+        let mut clip_name = String::new();
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.controllers = controllers;
+            clip_name.clone_from(&clip.name);
         }
         self.create_midi_instance(track_idx, midi_id, start);
         // The take's bounds stand even where the notes end sooner.
@@ -422,36 +429,6 @@ impl SlimphonicApp {
             range,
         };
         Some((clip_name, made))
-    }
-
-    /// One recorded controller as a clip-bound lane: a library automation
-    /// clip spanning the MIDI clip, placed at its beat 0.
-    fn add_recorded_lane(
-        &mut self,
-        midi_id: u64,
-        clip_name: &str,
-        target: MidiAutomationTarget,
-        clip_start: f32,
-        length: f32,
-        samples: &[(f64, f32)],
-    ) {
-        let Some(first) = samples.first() else { return };
-        let points =
-            automation::record_points(f64::from(clip_start), f64::from(length), first.1, samples);
-        let clip_id = self.push_library_automation_clip(points, length);
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-            clip.name = format!("{clip_name} {}", target.label());
-        }
-        let instance_id = new_id();
-        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.lane_mut_or_insert(target)
-                .instances
-                .push(AutomationClipInstance {
-                    id: instance_id,
-                    clip_id,
-                    placement: crate::clip_placement::Placement::at(0.0),
-                });
-        }
     }
 }
 
@@ -780,30 +757,18 @@ mod midi_record_tests {
         );
         stop(&mut app);
         let clip = &app.midi_library[0];
-        let mut targets: Vec<String> = clip
-            .automation_lanes
-            .iter()
-            .map(|l| l.target.label())
-            .collect();
+        let mut targets: Vec<String> = clip.controllers.iter().map(|c| c.target.label()).collect();
         targets.sort();
         assert_eq!(
             targets,
             vec!["CC 74 Cutoff (Brightness)", "Mod Wheel", "Pitch Bend"]
         );
-        assert!(clip
-            .automation_lanes
-            .iter()
-            .all(|l| l.target != Target::Cc(1)));
-        for lane in &clip.automation_lanes {
-            assert_eq!(lane.instances.len(), 1);
-            assert_eq!(lane.instances[0].start_beat, 0.0);
-            let curve = app
-                .automation_library
-                .iter()
-                .find(|c| c.id == lane.instances[0].clip_id)
-                .unwrap();
+        assert!(clip.controllers.iter().all(|c| c.target != Target::Cc(1)));
+        assert!(app.automation_library.is_empty());
+        let length = app.tracks[0].midi_instances[0].effective_length(&app.midi_library, 4.0);
+        for curve in &clip.controllers {
             assert_eq!(curve.points[0].time_beats, 0.0);
-            assert_eq!(curve.points.last().unwrap().time_beats, curve.length_beats);
+            assert_eq!(curve.points.last().unwrap().time_beats, length);
         }
     }
 

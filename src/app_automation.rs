@@ -1,6 +1,5 @@
-//! Automation clip/instance lifecycle for both binding mechanisms
-//! (track-bound clips and a MIDI clip's clip-bound lanes), plus resolving
-//! both into the audio thread's flattened shapes every frame.
+//! Automation clip/instance lifecycle, plus resolving the track lanes and the MIDI clips'
+//! controller curves into the audio thread's flattened shapes every frame.
 
 use crate::app_state::new_id;
 use crate::automation::{ClipDomain, ClipMode};
@@ -9,9 +8,7 @@ use crate::lane_owner::LaneOwner;
 use crate::names::make_unique_name;
 use crate::ui::automation_ui;
 use crate::ui::tracks::{AutomationPointEdit, EraserHit, LaneAction};
-use crate::{
-    automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
-};
+use crate::{automation, midi_clip, ClipRef, DragPayload, SlimphonicApp, TrackKind};
 #[cfg(test)]
 use crate::{
     clap_host, ladspa, parameters, vst3_host, AnyPluginInfo, InstrumentKind, InstrumentSlot,
@@ -285,68 +282,8 @@ impl SlimphonicApp {
         Some(p.position_percent().clamp(0.0, 100.0))
     }
 
-    /// `add_automation_clip_at` for a clip-bound lane: creates a library
-    /// clip and places it clip-relative on `midi_id`'s `target`
-    /// lane (created on first use). Called with one bar from a click, or the
-    /// whole clip's length from `ensure_default_midi_clip_automation`.
-    pub(crate) fn add_midi_clip_automation_at(
-        &mut self,
-        midi_id: u64,
-        target: midi_clip::MidiAutomationTarget,
-        start_beat: f32,
-        length_beats: f32,
-    ) {
-        self.push_app_undo();
-        self.add_midi_clip_automation_unrecorded(midi_id, target, start_beat, length_beats);
-    }
-
-    /// `add_midi_clip_automation_at` without an undo step.
-    fn add_midi_clip_automation_unrecorded(
-        &mut self,
-        midi_id: u64,
-        target: midi_clip::MidiAutomationTarget,
-        start_beat: f32,
-        length_beats: f32,
-    ) {
-        // No editor opens: it would close the piano roll this lane lives in.
-        let clip_id = self.push_library_automation_clip(Vec::new(), length_beats);
-        let instance_id = new_id();
-        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            let lane = clip.lane_mut_or_insert(target);
-            lane.instances.push(AutomationClipInstance {
-                id: instance_id,
-                clip_id,
-                placement: crate::clip_placement::Placement::at(start_beat),
-            });
-        }
-    }
-
-    /// Defaults a clip-bound lane the first time its target is selected: one
-    /// instance from `0.0` spanning the clip (rounded up to bars), so the
-    /// lane is ready to edit. No-op if the target already has one.
-    pub(crate) fn ensure_default_midi_clip_automation(
-        &mut self,
-        midi_id: u64,
-        target: midi_clip::MidiAutomationTarget,
-    ) {
-        let beats_per_bar = self.bar_beats();
-        let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else {
-            return;
-        };
-        if clip
-            .automation_lanes
-            .iter()
-            .any(|l| l.target == target && !l.instances.is_empty())
-        {
-            return;
-        }
-        let length_beats = clip.length_beats(beats_per_bar);
-        // Selecting a target is not an edit; the first point drawn is one.
-        self.add_midi_clip_automation_unrecorded(midi_id, target, 0.0, length_beats);
-    }
-
-    /// Applies one point-level edit the lane gestures returned, on the Tracks pane or in a
-    /// piano roll's clip-bound lane alike (every variant names a library clip).
+    /// Applies one point-level edit the lane gestures returned (every variant names a library
+    /// clip).
     pub(crate) fn apply_automation_point_edit(&mut self, edit: AutomationPointEdit) {
         let (AutomationPointEdit::Insert { clip_id, .. }
         | AutomationPointEdit::Move { clip_id, .. }
@@ -406,25 +343,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// Applies what the shared lane gestures returned for a lane that is not a Tracks row: a
-    /// piano roll's clip-bound automation lane (after the window loop, which borrows the MIDI
-    /// library) or the tempo row.
+    /// Applies what the shared lane gestures returned for the tempo row.
     pub(crate) fn apply_lane_actions(&mut self, actions: Vec<LaneAction>) {
         for action in actions {
             match action {
-                // A click on empty lane starts a clip there.
-                LaneAction::Click {
-                    owner:
-                        LaneOwner::MidiLane {
-                            midi_clip_id,
-                            target,
-                        },
-                    click,
-                    instance_id: None,
-                    beat,
-                } if click.is_single() => {
-                    self.add_midi_clip_automation_at(midi_clip_id, target, beat, self.bar_beats());
-                }
                 LaneAction::OpenEditor { clip_id, rect } => {
                     let window = EditorWindow::Automation(clip_id);
                     self.open_editor(window);
@@ -506,7 +428,7 @@ impl SlimphonicApp {
     }
 
     /// The Clips browser's "Delete": removes the library clip and every
-    /// placement of it, on Automation tracks and in MIDI clips' own lanes,
+    /// placement of it, on Automation tracks and the tempo row,
     /// as one undo step (like `delete_midi_clip`, no confirmation).
     pub(crate) fn delete_automation_clip(&mut self, clip_id: u64) {
         if self.refuse_clip_delete(ClipRef::Automation(clip_id)) {
@@ -682,58 +604,52 @@ impl SlimphonicApp {
             .collect()
     }
 
-    /// `resolve_automation_tracks` for clip-bound automation: every MIDI
-    /// instance's lanes flattened to absolute time and grouped by
-    /// `(track_id, target)`, several instances folding into one entry.
+    /// Every MIDI placement's controller curves in song beats, one stretch per stretch its
+    /// notes play (`content_segments`), grouped by `(track_id, target)`.
     pub(crate) fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
-        // Several instances fold into one entry per (recipient, target); the
+        // Several placements fold into one entry per (recipient, target); the
         // overlap ramps are worked out once the entry is complete.
-        let map = self.played_map();
+        let bar = self.bar_beats();
         let mut grouped: Vec<(
             u64,
             midi_clip::MidiAutomationTarget,
             Vec<automation::PlacedAutomationClip>,
         )> = Vec::new();
         for track in &self.tracks {
-            // A clip's lanes go where its notes go: the track's MIDI
+            // A clip's controllers go where its notes go: the track's MIDI
             // destination (every instrument below a Group).
             let recipients = crate::track_hierarchy::midi_destination(&self.tracks, track.id);
             if recipients.is_empty() {
                 continue;
             }
             for instance in &track.midi_instances {
-                let Some(clip) = self.midi_library.iter().find(|c| c.id == instance.midi_id) else {
+                let Some((clip, trim, length)) =
+                    crate::instance_window(instance, &self.midi_library, bar)
+                else {
                     continue;
                 };
-                for lane in &clip.automation_lanes {
-                    let placed_clips: Vec<automation::PlacedAutomationClip> = lane
-                        .instances
-                        .iter()
-                        .filter_map(|inst| {
-                            let lib = self
-                                .automation_library
-                                .iter()
-                                .find(|c| c.id == inst.clip_id)?;
-                            let start_beats = instance.start_beat + inst.start_beat;
-                            let length = inst.placement.effective_length(lib.length_beats);
-                            Some(automation::PlacedAutomationClip::placed(
-                                start_beats,
-                                inst.trim_start,
-                                length,
-                                lib.points_at(length, map.bpm_at(f64::from(start_beats)) as f32),
-                            ))
-                        })
-                        .collect();
-                    if placed_clips.is_empty() {
-                        continue;
-                    }
+                if clip.controllers.is_empty() {
+                    continue;
+                }
+                let segments = midi_clip::content_segments(trim, length, clip.loop_region());
+                for curve in &clip.controllers {
+                    let placed = segments.iter().map(|s| {
+                        automation::PlacedAutomationClip::placed(
+                            instance.start_beat + s.offset,
+                            s.content_start,
+                            s.content_end - s.content_start,
+                            curve.points.clone(),
+                        )
+                    });
                     for &recipient in &recipients {
                         match grouped
                             .iter_mut()
-                            .find(|(id, target, _)| *id == recipient && *target == lane.target)
+                            .find(|(id, target, _)| *id == recipient && *target == curve.target)
                         {
-                            Some((_, _, clips)) => clips.extend(placed_clips.clone()),
-                            None => grouped.push((recipient, lane.target, placed_clips.clone())),
+                            Some((_, _, clips)) => clips.extend(placed.clone()),
+                            None => {
+                                grouped.push((recipient, curve.target, placed.clone().collect()))
+                            }
                         }
                     }
                 }
@@ -1097,13 +1013,7 @@ mod delete_automation_clip_tests {
         app.create_automation_instance(a, gone, 0.0);
         app.create_automation_instance(b, gone, 8.0);
         app.create_automation_instance(b, kept, 16.0);
-        let midi_id = app.create_midi_clip(None);
-        let target = crate::midi_clip::MidiAutomationTarget::ModWheel;
-        app.add_midi_clip_automation_at(midi_id, target, 0.0, 4.0);
-        let lane_clip = app.midi_library[0].automation_lanes[0].instances[0].clip_id;
-        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
-            lane_clip,
-        )));
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(gone)));
 
         let count = |app: &SlimphonicApp, id: u64| {
             app.all_automation_instances()
@@ -1116,20 +1026,11 @@ mod delete_automation_clip_tests {
         assert!(!app.automation_library.iter().any(|c| c.id == gone));
         assert_eq!(count(&app, gone), 0, "every track placement goes");
         assert_eq!(count(&app, kept), 1, "another clip's placement stays");
-
-        app.delete_automation_clip(lane_clip);
-        assert_eq!(
-            count(&app, lane_clip),
-            0,
-            "a MIDI clip's lane placement goes"
-        );
         assert!(app.loaded_clip.is_none(), "the cursor no longer stamps it");
 
         app.undo();
-        app.undo();
         assert_eq!(app.automation_library.len(), library_len);
-        assert_eq!(count(&app, gone), 2, "one undo per delete restores it");
-        assert_eq!(count(&app, lane_clip), 1);
+        assert_eq!(count(&app, gone), 2, "one undo restores it");
     }
 }
 
@@ -1399,7 +1300,7 @@ mod automation_persistence_tests {
 
     /// One project exercising as much state as possible without an audio
     /// device: every track kind, both bundled instruments, notes plus a
-    /// clip-bound lane, a sample clip, a track-bound clip, a non-default
+    /// controller curve, a sample clip, a track-bound clip, a non-default
     /// route and an effect chain. Effect chains and routing weren't
     /// persisted at all before this.
     #[test]
@@ -1408,7 +1309,7 @@ mod automation_persistence_tests {
             let ctx = egui::Context::default();
             let mut app = SlimphonicApp::new(ctx, None, None);
 
-            // --- Instrument track 1: TriadicSynth, MIDI clip + clip-bound automation ---
+            // --- Instrument track 1: TriadicSynth, MIDI clip + controller curve ---
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
             let midi_id = app.create_midi_clip(Some(synth_idx));
             if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
@@ -1424,18 +1325,13 @@ mod automation_persistence_tests {
                 clip.next_note_id = 2;
             }
             app.create_midi_instance(synth_idx, midi_id, 0.0);
-            app.ensure_default_midi_clip_automation(
-                midi_id,
-                midi_clip::MidiAutomationTarget::ModWheel,
-            );
-            let clip_automation_id = app.automation_library.last().unwrap().id;
-            if let Some(clip) = app
-                .automation_library
-                .iter_mut()
-                .find(|c| c.id == clip_automation_id)
-            {
-                clip.points[0].value = 77.0;
-                clip.points[0].tension = 0.5;
+            let wheel = midi_clip::MidiAutomationTarget::ModWheel;
+            let mut wheel = midi_clip::curve(wheel, &[(0.0, 77.0), (2.0, 10.0)]);
+            let mut points = wheel.points.to_vec();
+            points[0].tension = 0.5;
+            wheel.points = points.into();
+            if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+                clip.controllers = vec![wheel];
             }
 
             // --- Instrument track 2: Sampler, real decoded WAV + custom ADSR ---
@@ -1600,7 +1496,7 @@ mod automation_persistence_tests {
                 .find(|t| t.kind == TrackKind::Automation)
                 .expect("Automation track should survive reload");
 
-            // MIDI clip + notes + clip-bound automation.
+            // MIDI clip + notes + controller curve.
             assert_eq!(
                 r_synth.midi_instances.len(),
                 1,
@@ -1617,22 +1513,12 @@ mod automation_persistence_tests {
                 "the MIDI clip's own note should survive reload"
             );
             assert_eq!(r_midi_clip.notes[0].note, 60);
-            let r_lane = r_midi_clip
-                .automation_lanes
-                .iter()
-                .find(|l| l.target == midi_clip::MidiAutomationTarget::ModWheel)
-                .expect("the clip-bound Mod Wheel lane should survive reload");
-            assert_eq!(r_lane.instances.len(), 1);
-            let r_clip_auto = reloaded
-                .automation_library
-                .iter()
-                .find(|c| c.id == r_lane.instances[0].clip_id)
-                .expect("the clip-bound automation library entry should survive reload");
-            assert_eq!(
-                r_clip_auto.points[0].value, 77.0,
-                "the edited automation point's own value should survive reload"
-            );
-            assert_eq!(r_clip_auto.points[0].tension, 0.5);
+            let wheel = &r_midi_clip.controllers[0];
+            assert_eq!(wheel.target, midi_clip::MidiAutomationTarget::ModWheel);
+            let points: Vec<_> = (wheel.points.iter())
+                .map(|p| (p.time_beats, p.value, p.tension))
+                .collect();
+            assert_eq!(points, [(0.0, 77.0, 0.5), (2.0, 10.0, 0.0)]);
 
             // Sampler + ADSR param.
             if let InstrumentSlot::Plugin(handle) = &r_sampler.slot {
@@ -1796,49 +1682,58 @@ mod mode_tests;
 mod clip_bound_automation_tests {
     use super::*;
 
-    /// A clip-bound instance lands at the MIDI instance's placement plus
-    /// its own placement within the clip.
     #[test]
-    pub(crate) fn placement_is_midi_instance_start_plus_automation_instance_start() {
-        let ctx = egui::Context::default();
-        let mut app = SlimphonicApp::new(ctx, None, None);
+    fn a_clips_curve_loops_is_cut_by_the_trim_and_holds_between_its_placements() {
+        let mut app = SlimphonicApp::for_test();
         let track_idx = app.add_track(InstrumentKind::Sampler);
-        let track_id = app.tracks[track_idx].id;
-
         let midi_id = app.create_kept_midi_clip(Some(track_idx));
-        app.create_midi_instance(track_idx, midi_id, 8.0);
-
-        let lib_id = app.create_automation_clip(4.0);
-        if let Some(lib) = app.automation_library.iter_mut().find(|c| c.id == lib_id) {
-            lib.points[0].value = 60.0;
-        }
-        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            clip.automation_lanes.push(midi_clip::MidiAutomationLane {
-                target: midi_clip::MidiAutomationTarget::Cc(74),
-                instances: vec![AutomationClipInstance {
-                    id: 1,
-                    clip_id: lib_id,
-                    placement: crate::clip_placement::Placement::at(2.0),
-                }],
-            });
+        let target = midi_clip::MidiAutomationTarget::Cc(74);
+        let clip = app.midi_library.iter_mut().find(|c| c.id == midi_id);
+        let clip = clip.unwrap();
+        clip.controllers = vec![midi_clip::curve(target, &[(0.0, 0.0), (4.0, 100.0)])];
+        clip.set_loop_markers(0.0, 4.0);
+        app.tracks[track_idx].midi_instances.clear();
+        // Eight beats at 8 (two passes), then two beats at 20 trimmed to the second half.
+        for (start, trim, length) in [(8.0, 0.0, 8.0), (20.0, 2.0, 2.0)] {
+            app.create_midi_instance(track_idx, midi_id, start);
+            let placed = app.tracks[track_idx].midi_instances.last_mut().unwrap();
+            placed.placement.trim_start = trim;
+            placed.placement.length = crate::clip_placement::PlacementLength::Pinned(length);
         }
 
-        let resolved = app.resolve_midi_automation();
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].track_id, track_id);
-        assert_eq!(resolved[0].target, midi_clip::MidiAutomationTarget::Cc(74));
-        // 8.0 + 2.0 + 0.0 = 10.0.
-        assert_eq!(
-            automation::evaluate_track(&resolved[0].track, 10.0),
-            Some(60.0)
-        );
-        // Well before the clip starts (session time), nothing has
-        // happened yet.
-        assert_eq!(automation::evaluate_track(&resolved[0].track, 5.0), None);
+        // The same beats after Consolidate: one clip carries what the two placements played.
+        for consolidated in [false, true] {
+            if consolidated {
+                let track = app.tracks[track_idx].id;
+                let picked = app.tracks[track_idx].midi_instances.iter().map(|i| {
+                    let kind = crate::ClipKind::Midi;
+                    crate::app_clips::SelectedClipInstance::on_track(track, kind, i.id)
+                });
+                let picked = picked.collect();
+                app.clip_selection.replace(picked);
+                assert!(app.consolidate_selected_clips());
+                assert_eq!(app.tracks[track_idx].midi_instances.len(), 1);
+            }
+            let resolved = app.resolve_midi_automation();
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(resolved[0].track_id, app.tracks[track_idx].id);
+            assert_eq!(resolved[0].target, target);
+            let value = |beat| automation::evaluate_track(&resolved[0].track, beat);
+            for (beat, expected) in [
+                (5.0, None),
+                (10.0, Some(50.0)),
+                (14.0, Some(50.0)),
+                (18.0, Some(100.0)),
+                (20.0, Some(50.0)),
+                (21.0, Some(75.0)),
+                (30.0, Some(100.0)),
+            ] {
+                assert_eq!(value(beat), expected, "beat {beat}, {consolidated}");
+            }
+        }
     }
 
-    /// Two instances overlapping on a lane crossfade; clip-bound lanes merging
-    /// several instances do the same.
+    /// Two instances overlapping on a lane crossfade.
     #[test]
     pub(crate) fn overlapping_instances_resolve_to_a_crossfade() {
         let ctx = egui::Context::default();
@@ -1866,28 +1761,5 @@ mod clip_bound_automation_tests {
         app.aim_lane(lane, vec![target]);
         let resolved = app.resolve_automation_tracks();
         assert_eq!(automation::evaluate_track(&resolved[0], 3.0), Some(50.0));
-
-        let track_idx = app.add_track(InstrumentKind::Sampler);
-        let midi_id = app.create_kept_midi_clip(Some(track_idx));
-        app.create_midi_instance(track_idx, midi_id, 0.0);
-        let instance = |id, clip_id, start| AutomationClipInstance {
-            id,
-            clip_id,
-            placement: crate::clip_placement::Placement::at(start),
-        };
-        let clip = app
-            .midi_library
-            .iter_mut()
-            .find(|c| c.id == midi_id)
-            .unwrap();
-        clip.automation_lanes.push(midi_clip::MidiAutomationLane {
-            target: midi_clip::MidiAutomationTarget::Cc(74),
-            instances: vec![instance(1, low, 0.0), instance(2, high, 2.0)],
-        });
-        let merged = app.resolve_midi_automation();
-        assert_eq!(
-            automation::evaluate_track(&merged[0].track, 3.0),
-            Some(50.0)
-        );
     }
 }

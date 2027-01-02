@@ -39,9 +39,8 @@ fn window_is_the_trim_start_through_the_effective_length() {
 }
 
 /// `map()` above uses a 40px-tall rect, matching a Standard Tracks-pane
-/// row (38 px). The piano roll's own clip-bound automation
-/// lane (`piano_roll.rs`) hands this same map a much taller rect
-/// (`AUTOMATION_LANE_HEIGHT` = 200.0) -- confirming the round-trips
+/// row (38 px). A row dragged tall hands this same map a much
+/// taller rect -- confirming the round-trips
 /// still hold there, not just at row height, is the concrete proof
 /// that `AutomationLaneMap` is genuinely height-agnostic rather than
 /// merely reviewed-and-assumed to be.

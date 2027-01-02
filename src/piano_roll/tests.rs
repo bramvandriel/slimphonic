@@ -199,6 +199,7 @@ fn undo_after_paste_restores_the_selection_that_existed_before_the_paste() {
             selected: selected.clone(),
             loop_markers: None,
             performance: None,
+            controllers: None,
         })
         .expect("paste pushed one undo entry");
     notes = prev.notes;
@@ -290,7 +291,6 @@ fn with_two_notes_selected_a_click_on_empty_space_deselects_and_the_next_places_
                     None,
                     120.0,
                     &[],
-                    &[],
                     4,
                     None,
                     crate::computer_keyboard::DEFAULT_KEY,
@@ -369,7 +369,6 @@ fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
                         EditorTime::default(),
                         None,
                         120.0,
-                        &[],
                         &[],
                         4,
                         None,
@@ -451,7 +450,6 @@ fn ctrl_c_then_ctrl_v_copies_and_pastes_a_selected_note_through_real_input_event
                 EditorTime::default(),
                 None,
                 120.0,
-                &[],
                 &[],
                 4,
                 None,

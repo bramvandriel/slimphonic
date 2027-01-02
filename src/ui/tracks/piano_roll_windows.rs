@@ -135,7 +135,6 @@ impl SlimphonicApp {
         let project_key = self.key;
         let low_octave = self.computer_keys.low_octave;
         let tempo_bpm = self.played_bpm();
-        let automation_library = &self.automation_library;
         let performed = &self.performed;
         let snap_enabled = &mut self.snap_enabled;
         // The computer keyboard plays from a focused piano roll as from an instrument window;
@@ -193,7 +192,6 @@ impl SlimphonicApp {
                         editor_time,
                         performed.played_view(midi_id),
                         tempo_bpm,
-                        automation_library,
                         &note_name_overrides,
                         low_octave,
                         note_key,
@@ -249,10 +247,6 @@ impl SlimphonicApp {
             self.apply_generator_window_output(midi_id, output);
         }
         if let Some(panel) = panel {
-            self.apply_lane_actions(panel.automation_actions);
-            if let Some(target) = panel.newly_selected_automation_target {
-                self.ensure_default_midi_clip_automation(midi_id, target);
-            }
             if panel.print {
                 self.print_midi_clip(midi_id);
             }

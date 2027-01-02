@@ -21,7 +21,7 @@ mod selection_box;
 mod tools_menu;
 
 use crate::midi_clip::{
-    note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane, MidiAutomationLane,
+    note_name_override, pitch_class_name_in_key, ControllerCurve, GhostNotes, LowerLane,
     MidiAutomationTarget, MidiClip, MidiNote, NoteExpressionKind, PitchView, UndoSnapshot,
 };
 use edit_ops::*;
@@ -161,16 +161,8 @@ pub(crate) const MIN_WINDOW_WIDTH: f32 = 787.0;
 
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
-/// The bottom pane's height while it shows a clip-bound automation curve
-/// instead of Velocity -- deliberately taller than `VELOCITY_LANE_HEIGHT`
-/// (itself a plain Tracks-pane-row-scale strip that's plenty for a bar
-/// chart) so the reused Tracks-pane point/segment-editing hit zones
-/// (`ui/automation_ui.rs`'s `LANE_POINT_HIT_RADIUS`/`LANE_LINE_HIT_
-/// DISTANCE`, both a fixed 3px) have real room to work with, using the
-/// extra vertical space a piano roll window actually has to spare below
-/// its note grid. `AutomationLaneMap` (`ui/tracks.rs`) is verified
-/// height-agnostic (`automation_lane_tests`'s own tall-rect round-trip
-/// tests) rather than assumed to scale correctly to this.
+/// The bottom pane's height while it shows a controller's curve: taller than
+/// `VELOCITY_LANE_HEIGHT`, whose bar chart needs no room to grab points in.
 const AUTOMATION_LANE_HEIGHT: f32 = 200.0;
 /// Visible pitch range: C0 up to MIDI's ceiling (127, G9).
 pub(crate) const LOW_NOTE: u8 = 12; // C0
@@ -231,6 +223,7 @@ fn push_undo(
         selected: selected_notes.clone(),
         loop_markers: None,
         performance: None,
+        controllers: None,
     });
 }
 
@@ -302,14 +295,6 @@ impl Ringing {
 /// `MidiClip`) and hands back to its caller.
 #[derive(Default)]
 pub struct PanelResult {
-    /// What the clip-bound automation lane's gestures asked for (the Tracks lane's own
-    /// `LaneAction`s, owned by this clip's lane); the caller applies them after its window
-    /// loop through `apply_lane_actions`.
-    pub automation_actions: Vec<crate::ui::tracks::LaneAction>,
-    /// The Vel pane just switched to this target: if it has no instances
-    /// yet, the caller defaults one in at `0.0` spanning the clip (rounded
-    /// up to bars). No-op if one exists.
-    pub newly_selected_automation_target: Option<MidiAutomationTarget>,
     /// The key-column key the mouse holds down this frame, if any. The
     /// caller sounds it and releases whatever it held before, so a closed
     /// window or a changed instrument can't strand a note.
@@ -918,7 +903,6 @@ pub fn draw_panel(
     played: Option<&crate::midi_performance::PlayedNotes>,
     // The song's tempo, for the performance pane's times in milliseconds.
     tempo_bpm: f32,
-    automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
     // The computer keyboard's lowest octave: where an empty clip's view opens.
     root_octave: u8,
@@ -1002,7 +986,7 @@ pub fn draw_panel(
         ghost_notes,
         loop_start,
         loop_end,
-        automation_lanes,
+        controllers,
         lower_lane,
         play_range,
         editor_playhead,
@@ -1021,8 +1005,8 @@ pub fn draw_panel(
     // velocity lane (outside) agree on the horizontal span.
     let content_width = ui.available_width();
 
-    // Velocity only ever needs a compact bar-chart strip; a clip-bound
-    // automation curve gets the taller `AUTOMATION_LANE_HEIGHT` instead,
+    // Velocity only ever needs a compact bar-chart strip; a controller's
+    // curve gets the taller `AUTOMATION_LANE_HEIGHT` instead,
     // borrowing from the note grid's own share of the window (see that
     // constant's own doc comment).
     let lane_height = if matches!(lower_lane, LowerLane::Automation(_)) {
@@ -1079,6 +1063,7 @@ pub fn draw_panel(
             selected: selected_notes.clone(),
             loop_markers: Some(markers),
             performance: None,
+            controllers: None,
         });
     }
     let loop_color = crate::theme::palette().loop_point;
@@ -1191,11 +1176,8 @@ pub fn draw_panel(
                 default_velocity: &mut *default_velocity,
                 grid_division: &mut *grid_division,
                 snap_enabled: &mut *snap_enabled,
-                midi_clip_id: clip.id,
-                automation_lanes: &mut *automation_lanes,
+                controllers: &mut *controllers,
                 lower_lane: &mut *lower_lane,
-                automation_library,
-                result: &mut result,
                 content_width,
                 lane_height,
                 view,
@@ -1347,6 +1329,9 @@ mod vertical_middle_drag_scroll_id_tests;
 
 #[cfg(test)]
 mod note_value_lane_tests;
+
+#[cfg(test)]
+mod controller_lane_tests;
 
 #[cfg(test)]
 mod performance_pane_tests;

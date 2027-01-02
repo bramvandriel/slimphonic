@@ -276,6 +276,7 @@ fn undo_and_delete_in_one_frame_never_delete_a_locked_note() {
         selected: HashSet::from([1, 2]),
         loop_markers: None,
         performance: None,
+        controllers: None,
     });
     clip.selected_notes = HashSet::from([1]);
     h.frame(
@@ -602,6 +603,7 @@ fn rig_with_an_earlier_edit(view: PitchView, pitches: &[u8]) -> (Harness, MidiCl
         selected: HashSet::new(),
         loop_markers: None,
         performance: None,
+        controllers: None,
     });
     h.frame(&mut clip, Vec::new());
     (h, clip)

@@ -349,6 +349,38 @@ fn placement_beats_ok(v: f32, lo: f32) -> Result<(), String> {
     }
 }
 
+/// A curve's points from their on-disk records: a non-finite point is dropped, a time outside
+/// `0..=MAX_PLACEMENT_BEATS` (and with `clamp_value` a value outside 0..100) clamped, each
+/// counted in `fixed`.
+fn points_from_data(
+    data: Vec<project::AutomationPointData>,
+    clamp_value: bool,
+    fixed: &mut usize,
+) -> Vec<automation::AutomationPoint> {
+    data.into_iter()
+        .filter_map(|p| {
+            if !(p.time_beats.is_finite() && p.value.is_finite() && p.tension.is_finite()) {
+                *fixed += 1;
+                return None;
+            }
+            let value = if clamp_value {
+                p.value.clamp(0.0, 100.0)
+            } else {
+                p.value
+            };
+            *fixed += usize::from(value != p.value);
+            let time_beats = p.time_beats.clamp(0.0, MAX_PLACEMENT_BEATS);
+            *fixed += usize::from(time_beats != p.time_beats);
+            Some(automation::AutomationPoint {
+                id: p.id,
+                time_beats,
+                value,
+                tension: p.tension,
+            })
+        })
+        .collect()
+}
+
 /// `clip_placement::Placement` from its on-disk record, or `None` (one report line) for a
 /// placement no editor could have made: a start or pinned length that is not a number, a
 /// negative start, a pinned length of zero or less, or any value over `MAX_PLACEMENT_BEATS`.
@@ -1389,7 +1421,7 @@ impl SlimphonicApp {
                 &format!("MIDI clip {:?}", mld.name),
                 &mut warnings,
             );
-            let automation_lanes_data = mld.automation_lanes;
+            let controllers_data = mld.controllers;
             let note_expressions_data = mld.note_expressions;
             let performance_data = mld.performance;
             let meter = self.time_sig();
@@ -1448,43 +1480,38 @@ impl SlimphonicApp {
                 }
                 (None, None) => continue,
             };
-            let lane_owner = clip.name.clone();
-            clip.automation_lanes = automation_lanes_data
-                .into_iter()
-                .map(|lane_data| {
-                    let target = match lane_data.target {
-                        project::MidiAutomationTargetData::Cc { number } => {
-                            midi_clip::MidiAutomationTarget::Cc(number)
-                        }
-                        project::MidiAutomationTargetData::PitchBend => {
-                            midi_clip::MidiAutomationTarget::PitchBend
-                        }
-                        project::MidiAutomationTargetData::ModWheel => {
-                            midi_clip::MidiAutomationTarget::ModWheel
-                        }
-                    };
-                    let instances = lane_data
-                        .instances
-                        .into_iter()
-                        .filter_map(|ad| {
-                            let what = format!("MIDI clip {lane_owner:?}, automation lane");
-                            let placement = placement_from_data(
-                                ad.placement,
-                                &mut warnings,
-                                &mut audit,
-                                &what,
-                            )?;
-                            let id = adopt_id(ad.id, &mut taken_ids);
-                            Some(AutomationClipInstance {
-                                id,
-                                clip_id: ad.clip_id,
-                                placement,
-                            })
-                        })
-                        .collect();
-                    midi_clip::MidiAutomationLane { target, instances }
-                })
-                .collect();
+            for data in controllers_data {
+                let target = match data.target {
+                    project::MidiAutomationTargetData::Cc { number } => {
+                        midi_clip::MidiAutomationTarget::Cc(number)
+                    }
+                    project::MidiAutomationTargetData::PitchBend => {
+                        midi_clip::MidiAutomationTarget::PitchBend
+                    }
+                    project::MidiAutomationTargetData::ModWheel => {
+                        midi_clip::MidiAutomationTarget::ModWheel
+                    }
+                };
+                let mut fixed = 0;
+                let mut points = points_from_data(data.points, true, &mut fixed);
+                points.sort_by(|a, b| a.time_beats.total_cmp(&b.time_beats));
+                for (i, p) in points.iter_mut().enumerate() {
+                    p.id = i as u64 + 1;
+                }
+                let what = format!("MIDI clip {:?}, {} curve", clip.name, target.label());
+                if points.is_empty() || clip.controllers.iter().any(|c| c.target == target) {
+                    warnings.push(format!("{what}: no points or a second curve, skipped"));
+                    continue;
+                }
+                if fixed > 0 {
+                    let line = format!("{what}: {fixed} point(s) dropped or clamped");
+                    audit.line(&mut warnings, line);
+                }
+                clip.controllers.push(midi_clip::ControllerCurve {
+                    target,
+                    points: points.into(),
+                });
+            }
             clip.skips_midi_effects = mld.skips_midi_effects;
             clip.pitch_view = match mld.pitch_view.as_deref() {
                 None | Some("piano") => midi_clip::PitchView::Piano,
@@ -1601,31 +1628,9 @@ impl SlimphonicApp {
                 continue;
             }
             let mut points_fixed = 0;
-            let points: Vec<automation::AutomationPoint> = ald
-                .points
-                .into_iter()
-                .filter_map(|p| {
-                    if !(p.time_beats.is_finite() && p.value.is_finite() && p.tension.is_finite()) {
-                        points_fixed += 1;
-                        return None;
-                    }
-                    // A tempo axis ends at its 0 and 100; a knob's value is the plugin's to clamp.
-                    let value = if domain == automation::ClipDomain::Knob {
-                        p.value
-                    } else {
-                        p.value.clamp(0.0, 100.0)
-                    };
-                    points_fixed += usize::from(value != p.value);
-                    let time_beats = p.time_beats.clamp(0.0, MAX_PLACEMENT_BEATS);
-                    points_fixed += usize::from(time_beats != p.time_beats);
-                    Some(automation::AutomationPoint {
-                        id: p.id,
-                        time_beats,
-                        value,
-                        tension: p.tension,
-                    })
-                })
-                .collect();
+            // A tempo axis ends at its 0 and 100; a knob's value is the plugin's to clamp.
+            let clamp = domain != automation::ClipDomain::Knob;
+            let points = points_from_data(ald.points, clamp, &mut points_fixed);
             let length_beats = if ald.length_beats.is_finite() {
                 ald.length_beats.clamp(0.0, MAX_PLACEMENT_BEATS)
             } else {
@@ -1977,7 +1982,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Drops the placements on track and MIDI-clip lanes whose clip is a tempo or adjustment
+    /// Drops the placements on track lanes whose clip is a tempo or adjustment
     /// clip (`automation::clip_fits`): a hand-edited file can name one there.
     fn drop_misplaced_automation(&mut self, warnings: &mut LoadWarnings) {
         let library = &self.automation_library;
@@ -1995,20 +2000,9 @@ impl SlimphonicApp {
                 .retain(|i| !misplaced(i, LaneOwner::Track(idx)));
             dropped += before - track.automation_instances.len();
         }
-        for clip in &mut self.midi_library {
-            for lane in &mut clip.automation_lanes {
-                let owner = LaneOwner::MidiLane {
-                    midi_clip_id: clip.id,
-                    target: lane.target,
-                };
-                let before = lane.instances.len();
-                lane.instances.retain(|i| !misplaced(i, owner));
-                dropped += before - lane.instances.len();
-            }
-        }
         if dropped > 0 {
             warnings.push(format!(
-                "{dropped} tempo or adjustment clip placement(s) sat on a track or MIDI lane; \
+                "{dropped} tempo or adjustment clip placement(s) sat on a track; \
                  they belong on the tempo row and were dropped"
             ));
         }
@@ -2081,30 +2075,6 @@ impl SlimphonicApp {
             .retain(|i| ok(i.effective_length(automation)));
         for _ in self.tempo_row.instances.len()..before {
             audit.drop_line(warnings, "tempo row", "its length is over the limit");
-        }
-        for clip in &mut self.midi_library {
-            let automation = &self.automation_library;
-            let before = clip
-                .automation_lanes
-                .iter()
-                .map(|l| l.instances.len())
-                .sum::<usize>();
-            for lane in &mut clip.automation_lanes {
-                lane.instances
-                    .retain(|i| ok(i.effective_length(automation)));
-            }
-            let after = clip
-                .automation_lanes
-                .iter()
-                .map(|l| l.instances.len())
-                .sum::<usize>();
-            for _ in after..before {
-                audit.drop_line(
-                    warnings,
-                    &format!("MIDI clip {:?}, automation lane", clip.name),
-                    "its length is over the limit",
-                );
-            }
         }
     }
 

@@ -9,7 +9,7 @@ use super::{placement_from_data, PlacementAudit};
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::load_safety::LoadWarnings;
 use crate::project::pieces::{self, ClipBody};
-use crate::{midi_clip, project, InstrumentKind, SlimphonicApp};
+use crate::{project, InstrumentKind, SlimphonicApp};
 use test_tmp::TestDir;
 
 /// A scratch project folder and wav that remove themselves, also when an assert fails.
@@ -24,16 +24,17 @@ impl Drop for Rig {
     }
 }
 
-/// A saved project with one clip of each kind placed at beat 0: a MIDI clip carrying a
-/// clip-bound lane, a sample clip and an automation clip.
+/// A saved project with one clip of each kind placed at beat 0: a MIDI clip, a sample clip
+/// and an automation clip.
 fn saved(name: &str) -> Rig {
     let dir = TestDir::new(&format!("slimphonic_placement_{name}"));
     let wav = temp_wav(&format!("placement_{name}"), 44100, 44100);
     let rig = Rig { dir, wav };
     let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::Sampler);
-    let midi = app.add_midi_clip_at(synth, 0.0);
-    app.add_midi_clip_automation_at(midi, midi_clip::MidiAutomationTarget::Cc(1), 0.0, 4.0);
+    app.add_midi_clip_at(synth, 0.0);
+    // An empty new clip would be discarded with its editor.
+    app.midi_library[0].discard_if_closed_empty = false;
     let sample = app.add_track(InstrumentKind::Sample);
     app.create_sample_instance(sample, &rig.wav, 0.0);
     let auto = app.add_automation_track();
@@ -43,7 +44,7 @@ fn saved(name: &str) -> Rig {
 }
 
 /// Every placement of the lists called `list` in `json` (`midi_instances`, `sample_instances`,
-/// `automation_instances`, or a clip-bound lane's `instances`).
+/// `automation_instances`).
 fn placements<'a>(json: &'a mut Value, list: &str, out: &mut Vec<&'a mut Value>) {
     match json {
         Value::Object(map) => {
@@ -82,12 +83,7 @@ fn edit_clip(rig: &Rig, is: fn(&ClipBody) -> bool, edit: impl FnOnce(&mut Value)
     );
 }
 
-const LISTS: [&str; 4] = [
-    "midi_instances",
-    "sample_instances",
-    "automation_instances",
-    "instances",
-];
+const LISTS: [&str; 3] = ["midi_instances", "sample_instances", "automation_instances"];
 
 fn open(rig: &Rig) -> SlimphonicApp {
     let mut app = SlimphonicApp::for_test();
@@ -95,18 +91,13 @@ fn open(rig: &Rig) -> SlimphonicApp {
     app
 }
 
-fn instance_counts(app: &SlimphonicApp) -> (usize, usize, usize, usize) {
+fn instance_counts(app: &SlimphonicApp) -> (usize, usize, usize) {
     (
         app.tracks.iter().map(|t| t.midi_instances.len()).sum(),
         app.tracks.iter().map(|t| t.sample_instances.len()).sum(),
         app.tracks
             .iter()
             .map(|t| t.automation_instances.len())
-            .sum(),
-        app.midi_library
-            .iter()
-            .flat_map(|c| &c.automation_lanes)
-            .map(|l| l.instances.len())
             .sum(),
     )
 }
@@ -152,14 +143,14 @@ fn a_nan_or_negative_placement_is_dropped_with_a_line() {
     assert!(judged(data(8.0, 1.0, Some(4.0))).0);
 
     // And through a file, for each kind: a negative start drops that clip only.
-    for kind in 0..4 {
+    for kind in 0..LISTS.len() {
         let rig = saved(&format!("negative_{kind}"));
         edit_placement(&rig, LISTS[kind], |p| p["start_beat"] = json!(-3.0));
         let app = open(&rig);
-        let mut want = [1, 1, 1, 1];
+        let mut want = [1, 1, 1];
         want[kind] = 0;
         let got = instance_counts(&app);
-        assert_eq!([got.0, got.1, got.2, got.3], want, "kind {kind}");
+        assert_eq!([got.0, got.1, got.2], want, "kind {kind}");
         let message = app.status.text().unwrap().to_string();
         assert!(
             message.contains("clip dropped") && message.contains("start is -3"),
@@ -174,7 +165,7 @@ fn a_negative_trim_is_clamped_with_a_line() {
     let rig = saved("trim");
     edit_placement(&rig, "sample_instances", |p| p["trim_start"] = json!(-2.0));
     let app = open(&rig);
-    assert_eq!(instance_counts(&app), (1, 1, 1, 1), "nothing dropped");
+    assert_eq!(instance_counts(&app), (1, 1, 1), "nothing dropped");
     let message = app.status.text().unwrap().to_string();
     assert!(message.contains("trim -2 clamped to 0"), "{message}");
     assert!(!message.contains("dropped"), "{message}");

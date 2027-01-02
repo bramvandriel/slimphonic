@@ -165,8 +165,8 @@ impl SlimphonicApp {
     }
 
     /// `refuse_clip_edit` for deleting library clip `clip`, which also removes every placement
-    /// of it: the Lane of each track that places it, the Song for the tempo row, a MIDI clip's
-    /// piece for its own automation lane. Only a hold counts: a frozen track's placements go.
+    /// of it: the Lane of each track that places it, the Song for the tempo row. Only a hold
+    /// counts: a frozen track's placements go.
     pub(crate) fn refuse_clip_delete(&mut self, clip: crate::ClipRef) -> bool {
         if self.refuse_clip_edit(clip) {
             return true;
@@ -180,10 +180,7 @@ impl SlimphonicApp {
             crate::ClipRef::Midi(_) | crate::ClipRef::Sample(_) => lanes(),
             crate::ClipRef::Automation(id) => (self.all_automation_instances())
                 .filter(|(_, inst)| inst.clip_id == id)
-                .filter_map(|(owner, _)| match owner {
-                    LaneOwner::MidiLane { midi_clip_id, .. } => Some(PieceName::Clip(midi_clip_id)),
-                    owner => self.owner_piece(&owner),
-                })
+                .filter_map(|(owner, _)| self.owner_piece(&owner))
                 .collect(),
         };
         pieces.into_iter().any(|piece| self.refuse_if_held(piece))
@@ -262,7 +259,6 @@ impl SlimphonicApp {
         match owner {
             LaneOwner::Track(i) => self.tracks.get(*i).map(|t| PieceName::Lane(t.id)),
             LaneOwner::TempoRow => Some(PieceName::Song),
-            LaneOwner::MidiLane { .. } => None,
         }
     }
 
@@ -1625,11 +1621,6 @@ impl SlimphonicApp {
             hash_midi_clip(h, clip);
             // Changing the key makes stale only a track whose clip reads it.
             clip.performance.hash_key_into(self.key, h);
-            for lane in &clip.automation_lanes {
-                for lane_inst in &lane.instances {
-                    self.hash_automation_instance(lane_inst.clip_id, h);
-                }
-            }
         }
         for inst in &track.sample_instances {
             format!("{:?}", placement_key(inst.sample_id, &inst.placement)).hash(h);

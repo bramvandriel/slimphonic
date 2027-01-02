@@ -1,10 +1,9 @@
-//! What a click, an eraser stroke and a drag on a lane of placed automation clips do, owner-free: read the input, return `LaneAction`s. The Tracks pane's Automation lane and a piano roll's clip-bound lane both call this, each applying the actions its own way.
+//! What a click, an eraser stroke and a drag on a lane of placed automation clips do, owner-free: read the input, return `LaneAction`s. The Tracks pane's Automation lane and the tempo row both call this, each applying the actions its own way.
 
 use super::*;
 use crate::lane_owner::LaneOwner;
 
-/// Where a lane is and what it snaps to: the lane's own frame (song beats on the Tracks
-/// pane, clip content beats in the piano roll).
+/// Where a lane is and what it snaps to, in song beats.
 pub(crate) struct LaneGeometry<'a> {
     pub view: TimelineView,
     pub rect: egui::Rect,
@@ -39,16 +38,13 @@ pub(crate) enum EraserHit {
 /// and touch none).
 #[derive(Debug)]
 pub(crate) enum LaneAction {
-    /// A primary click or double-click, on a placement or on empty lane; `beat` in the lane's
-    /// frame.
+    /// A primary click or double-click, on a placement or on empty lane.
     Click {
-        owner: LaneOwner,
         click: ListClick,
         instance_id: Option<u64>,
-        beat: f32,
     },
     /// A double-click on a placement (off its curve, or on a point): its clip's editor.
-    /// `rect` is the placement's visible part, main-window local; `None` in a piano roll.
+    /// `rect` is the placement's visible part, main-window local.
     OpenEditor {
         clip_id: u64,
         rect: Option<egui::Rect>,
@@ -251,10 +247,8 @@ impl Lane<'_> {
         };
         let beat = g.view.x_to_beat(g.rect, pos.x).max(0.0);
         out.push(LaneAction::Click {
-            owner: self.owner,
             click,
             instance_id: self.body_at(beat),
-            beat,
         });
         if !click.is_double() {
             return;
@@ -274,7 +268,6 @@ impl Lane<'_> {
                     AutomationDoubleClickOutcome::OpenEditor => LaneAction::OpenEditor {
                         clip_id: inst.clip_id,
                         rect: automation_instance_rect(g.view, g.rect, inst, g.library)
-                            .filter(|_| !matches!(self.owner, LaneOwner::MidiLane { .. }))
                             .map(|rect| rect.intersect(g.rect).intersect(self.ui.clip_rect())),
                     },
                 }
@@ -285,7 +278,7 @@ impl Lane<'_> {
 
     /// A right-click on a point where right-click means the menu opens its point menu; while
     /// it is open it is drawn here and its pick returned as an edit. The state lives in egui
-    /// memory under the lane's id, so the Tracks pane and the piano roll share it.
+    /// memory under the lane's id.
     fn point_menu(&self, out: &mut Vec<LaneAction>) {
         use crate::ui::automation_ui::{interior_point_near, point_near, LANE_POINT_HIT_RADIUS};
         use crate::ui::editor_profile::EditorProfile;

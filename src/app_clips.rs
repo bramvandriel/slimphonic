@@ -775,7 +775,6 @@ impl SlimphonicApp {
                 .iter()
                 .find(|c| c.id == sel.instance_id)
                 .map(|c| ClipRef::Automation(c.clip_id)),
-            LaneOwner::MidiLane { .. } => None,
         }
     }
 
@@ -871,7 +870,6 @@ impl SlimphonicApp {
                     inst.effective_length(&self.automation_library),
                 ))
             }
-            LaneOwner::MidiLane { .. } => None,
         }
     }
 
@@ -1240,14 +1238,20 @@ impl SlimphonicApp {
                 crate::instance_window(inst, &self.midi_library, beats_per_bar)?;
             let notes =
                 crate::performed_expanded(clip, trim, length, clip.loop_region(), 0, self.key);
-            parts.push((inst.start_beat, length, inst.midi_id, notes));
+            let segments = crate::midi_clip::content_segments(trim, length, clip.loop_region());
+            let curves = (clip.controllers.clone(), segments);
+            parts.push((inst.start_beat, length, inst.midi_id, notes, curves));
         }
         parts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (start, first_clip) = (parts.first()?.0, parts.first()?.2);
         let end = parts.iter().map(|p| p.0 + p.1).fold(start, f32::max);
+        let curves: Vec<_> = (parts.iter())
+            .map(|p| (p.0 - start, p.4 .0.clone(), p.4 .1.clone()))
+            .collect();
+        let controllers = crate::midi_clip::controllers_over(&curves);
         let mut played: Vec<_> = parts
             .into_iter()
-            .flat_map(|(at, _, _, notes)| {
+            .flat_map(|(at, _, _, notes, _)| {
                 notes.into_iter().map(move |mut n| {
                     n.offset += at - start;
                     n
@@ -1255,7 +1259,7 @@ impl SlimphonicApp {
             })
             .collect();
         played.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        let new_clip = self.new_plain_clip(first_clip, &played, "consolidated")?;
+        let new_clip = self.new_plain_clip(first_clip, &played, controllers, "consolidated")?;
         let placed = self.place_clip(
             &LaneOwner::Track(track_idx),
             crate::ClipRef::Midi(new_clip),
@@ -1281,7 +1285,7 @@ impl SlimphonicApp {
     ) -> Option<ClipInstanceCopy> {
         match owner {
             LaneOwner::Track(idx) => self.tracks.get(*idx)?.clip_instance_copy(kind, id),
-            LaneOwner::TempoRow | LaneOwner::MidiLane { .. } => {
+            LaneOwner::TempoRow => {
                 let inst = self
                     .automation_instances_of(owner)?
                     .iter()
@@ -1449,7 +1453,6 @@ impl SlimphonicApp {
         let owner = match source {
             LaneOwner::Track(idx) => SelectionOwner::Track(self.tracks.get(*idx)?.id),
             LaneOwner::TempoRow => SelectionOwner::TempoRow,
-            LaneOwner::MidiLane { .. } => return None,
         };
         let dragged = SelectedClipInstance {
             owner,
@@ -1552,7 +1555,7 @@ impl SlimphonicApp {
             LaneOwner::TempoRow if kind == ClipKind::Automation => {
                 by_id(&self.tempo_row.instances, id)
             }
-            LaneOwner::TempoRow | LaneOwner::MidiLane { .. } => None,
+            LaneOwner::TempoRow => None,
         }
     }
 
@@ -1568,7 +1571,7 @@ impl SlimphonicApp {
             LaneOwner::TempoRow if kind == ClipKind::Automation => {
                 by_id_mut(&mut self.tempo_row.instances, id)
             }
-            LaneOwner::TempoRow | LaneOwner::MidiLane { .. } => None,
+            LaneOwner::TempoRow => None,
         }
     }
 

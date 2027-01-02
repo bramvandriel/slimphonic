@@ -524,9 +524,15 @@ conversation, not ad hoc descriptions like "the left panel":
   keyboard's root octave (`app.keyboard.low_octave`, C4 = 60) as its bottom row, or of the lowest
   `clap.note-name` note's octave for a Drum Kit (`piano_roll::initial_bottom_note`).
   The piano roll's bottom pane (`midi_clip::LowerLane`, picked in the key column's corner) shows
-  Vel, Rel, Pan, Tune (the four per-note lanes, `draw_note_value_lane`) or one clip-automation
-  lane. Pan and Tune are bipolar bars about a centre line, the others unipolar; a note at its default
+  Vel, Rel, Pan, Tune (the four per-note lanes, `draw_note_value_lane`) or one controller's curve
+  (Pitch Bend, Mod Wheel, a CC), which belongs to the clip. Pan and Tune are bipolar bars about a
+  centre line, the others unipolar; a note at its default
   draws a ghost tick. The readout while dragging is `Vel 90`, `Rel 64`, `L 30 %`/`R 30 %`, `+2.00 st`.
+  A controller's curve covers the whole clip (200 px lane; picking one writes nothing):
+  double-click adds a point (anywhere while it is empty), drag moves, a drag on the line bends,
+  right-click deletes (the first and last too, an empty curve is gone), "Set value…" as
+  elsewhere, the roll's snap. Pitch Bend shows its centre line; a dense recording draws its line
+  without point circles. Listen edits nothing. Each edit is a step of the roll's own undo.
   A note's Tuning, aftertouch (Pressure) and Brightness curves are drawn in the note itself, one
   line each (white, black above velocity 100; Tuning and Brightness fainter; a value holds to the
   next point, Tuning over ±12; a note without a curve, a single value included, looks as ever),

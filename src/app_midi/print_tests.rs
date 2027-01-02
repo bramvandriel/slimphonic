@@ -212,11 +212,22 @@ fn print_of_a_looped_cropped_placement_writes_every_pass_without_loop_markers_at
     let mut rig = rig(song_notes(), (0.0, 8.0), 3.0, Some(29.0));
     let before = rig.published();
     let start = rig.placement().start_beat;
+    let wheel = crate::midi_clip::MidiAutomationTarget::ModWheel;
+    let wheel = crate::midi_clip::curve(wheel, &[(0.0, 0.0), (8.0, 100.0)]);
+    let source = rig.app.midi_library.iter_mut().find(|c| c.id == CLIP);
+    source.unwrap().controllers = vec![wheel];
 
     rig.app.print_midi_clip(CLIP);
 
     assert_same_sound(&before, &rig.published());
     let printed = rig.clip(rig.printed_id());
+    // Trimmed by 3 and looping over 8: the curve wraps where the notes do.
+    let points = &printed.controllers[0].points;
+    for (beat, value) in [(0.0, 37.5), (5.0, 0.0), (9.0, 50.0), (13.0, 0.0)] {
+        let got = crate::automation::evaluate_curve(points, beat).unwrap();
+        // The stretch ends a 960th short, so its slope differs by that much.
+        assert!((got - value).abs() < 0.05, "beat {beat}: {got}");
+    }
     assert_eq!(printed.loop_region(), None);
     assert_eq!(printed.loop_markers(), (0.0, 0.0));
     let last = printed

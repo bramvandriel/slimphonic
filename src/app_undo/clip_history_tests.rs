@@ -23,6 +23,7 @@ fn step(notes: usize) -> UndoSnapshot {
         selected: HashSet::new(),
         loop_markers: None,
         performance: None,
+        controllers: None,
     }
 }
 

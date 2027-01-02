@@ -3,7 +3,6 @@
 
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::lane_owner::LaneOwner;
-use crate::midi_clip::MidiAutomationTarget;
 use crate::{ClipKind, ClipRef, DragPayload, InstrumentKind, SlimphonicApp};
 
 #[test]
@@ -137,11 +136,6 @@ fn a_clip_fits_the_lanes_the_old_call_sites_offered_it() {
     for (clip, owner, fits) in cases {
         assert_eq!(app.clip_fits(clip, &owner), fits, "{clip:?} on {owner:?}");
     }
-    let lane = LaneOwner::MidiLane {
-        midi_clip_id: midi,
-        target: MidiAutomationTarget::ModWheel,
-    };
-    assert!(app.clip_fits(ClipRef::Automation(knob), &lane));
 }
 
 #[test]

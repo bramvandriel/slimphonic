@@ -558,8 +558,7 @@ fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
             value,
         });
     }
-    // Placed on the Automation track and in the first MIDI clip's own lane.
-    let placed = || crate::AutomationClipInstance {
+    let placed = crate::AutomationClipInstance {
         id: crate::app_state::new_id(),
         clip_id: auto,
         placement: crate::clip_placement::Placement::at(0.0),
@@ -568,13 +567,7 @@ fn clip_world(dir: &TestDir) -> (SlimphonicApp, World) {
         .tracks
         .iter_mut()
         .find(|t| !t.automation_targets.is_empty());
-    on_lane.unwrap().automation_instances.push(placed());
-    app.midi_library[0]
-        .automation_lanes
-        .push(crate::midi_clip::MidiAutomationLane {
-            target: crate::midi_clip::MidiAutomationTarget::ModWheel,
-            instances: vec![placed()],
-        });
+    on_lane.unwrap().automation_instances.push(placed);
     app.add_tempo_clip_at(0.0);
     let tempo = app.automation_library[1].id;
     app.automation_library[1].discard_if_closed_untouched = None;
@@ -941,36 +934,26 @@ fn lane_with(app: &SlimphonicApp, has: fn(&crate::Track) -> bool) -> PieceName {
 fn a_clip_delete_is_refused_when_a_holder_owns_a_lane_that_places_it() {
     crate::settings::with_temp_config_home(|| {
         // Row n deletes by the kind of its clip and holds its n-th piece: the lane that places it.
-        let names = [
-            "a MIDI clip",
-            "a sample clip",
-            "an automation clip",
-            "its own MIDI lane",
-        ];
+        let names = ["a MIDI clip", "a sample clip", "an automation clip"];
         let delete = |a: &mut SlimphonicApp, n, w: &World| match n {
             0 => a.delete_midi_clip(w.midi),
             1 => a.delete_sample_clip(w.sample),
             _ => a.delete_automation_clip(w.auto),
         };
         for (n, what) in names.into_iter().enumerate() {
-            for held in [true, false].into_iter().filter(|&h| h || n == 3) {
-                let dir = TestDir::new(&format!("edit_gate_clip_delete_{n}_{held}"));
-                let (mut app, w) = clip_world(&dir);
-                let piece = [
-                    lane_with(&app, |t| !t.midi_instances.is_empty()),
-                    lane_with(&app, |t| !t.sample_instances.is_empty()),
-                    lane_with(&app, |t| !t.automation_instances.is_empty()),
-                    PieceName::Clip(w.midi),
-                ][n];
-                if held {
-                    app.save.locks.others.insert(piece, "studio-pc".into());
-                }
-                let (before, refusal) = (clips_state(&app), app.edit_refusal(piece));
-                delete(&mut app, n, &w);
-                assert_eq!(clips_state(&app) == before, held, "{what}: held {held}");
-                let named = app.status.text() == refusal.as_deref();
-                assert!(named || !held, "{what}: names the holder");
-            }
+            let dir = TestDir::new(&format!("edit_gate_clip_delete_{n}"));
+            let (mut app, w) = clip_world(&dir);
+            let piece = [
+                lane_with(&app, |t| !t.midi_instances.is_empty()),
+                lane_with(&app, |t| !t.sample_instances.is_empty()),
+                lane_with(&app, |t| !t.automation_instances.is_empty()),
+            ][n];
+            app.save.locks.others.insert(piece, "studio-pc".into());
+            let (before, refusal) = (clips_state(&app), app.edit_refusal(piece));
+            delete(&mut app, n, &w);
+            assert!(clips_state(&app) == before, "{what}");
+            let named = app.status.text() == refusal.as_deref();
+            assert!(named, "{what}: names the holder");
         }
         // A frozen track's placements still go with the clip.
         let dir = TestDir::new("edit_gate_clip_delete_frozen");

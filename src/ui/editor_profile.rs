@@ -1,5 +1,5 @@
 //! What an automation clip's value axis looks like and snaps to, chosen by the clip's kind:
-//! the one place the editor, the lane gestures (Tracks lane, piano roll lane, tempo row) and
+//! the one place the editor, the lane gestures (Tracks lane, tempo row) and
 //! the point menu ask. Points stay 0..100 % of the clip's axis; the profile only names that
 //! axis (labels, grid lines, typed text) and where a dragged value lands.
 

@@ -597,7 +597,7 @@ impl SampleClipInstance {
 }
 
 /// One placement of a library automation clip on an Automation track's
-/// lane (or inside a MIDI clip's own automation lane). The clip carries
+/// lane or on the tempo row. The clip carries
 /// no parameter reference, so placing it on another track changes what
 /// it automates. Follows the clip's length until an edge is dragged.
 #[derive(Clone)]

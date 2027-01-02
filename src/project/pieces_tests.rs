@@ -150,13 +150,13 @@ pub(super) fn rich() -> Pieces {
         .collect();
     let midi = [
         json!({"id": 150, "name": "Bass", "midi_file": "clips/150.mid",
-               "automation_lanes": [{"target": {"kind": "Cc", "number": 74},
-                                     "instances": [{"id": 1, "clip_id": 300, "placement": placement(0.0)}]}],
+               "controllers": [{"target": {"kind": "Cc", "number": 74},
+                                "points": [{"id": 1, "time_beats": 0.0, "value": 50.0, "tension": 0.0}]}],
                "generator": {"kind": "Schrittmacher", "phase": "clip-start", "mode": "pulse",
                              "rows": [schrittmacher_row(36), schrittmacher_row(38)]},
                "note_expressions": [], "skips_midi_effects": true, "pitch_view": "scale"}),
         json!({"id": 100, "name": "Plain", "midi_file": "clips/100.mid",
-               "automation_lanes": [], "generator": null}),
+               "controllers": [], "generator": null}),
     ];
     let sample = json!({"id": 200, "name": "Kick", "path": "samples/kick.wav",
                         "natural_length_secs": 2.0, "tempo_bpm": 100.0});

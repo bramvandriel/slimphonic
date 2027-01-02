@@ -41,6 +41,7 @@ fn cut_with_undo(
         selected: selected_notes.clone(),
         loop_markers: None,
         performance: None,
+        controllers: None,
     };
     if cut_notes(notes, selected_notes, cuts, drop_shorter, next_note_id) {
         history.push(before);
@@ -1320,6 +1321,7 @@ pub(super) fn draw_note_grid(
                     selected: selected_notes.clone(),
                     loop_markers: None,
                     performance: None,
+                    controllers: None,
                 });
             }
         }

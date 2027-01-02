@@ -500,7 +500,6 @@ fn editor_snap_grid(division: u32) -> crate::span_edit::SnapGrid {
 }
 
 /// A knob clip holds 0..100 (percent of the knob's travel) and types that.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn automation_value_axis() -> ValueAxis {
     EditorProfile::of(ClipDomain::Knob, ClipMode::Absolute).axis()
 }
@@ -581,6 +580,57 @@ pub(crate) enum EndPointTimes {
     /// Both ends keep their time; only their values move (a cycle's
     /// shape, pinned to `0..1`).
     Pinned,
+    /// The ends are points like any other (a clip's controller curve): both move in time
+    /// and can be deleted, down to an empty curve, and the line is held beyond them, so a
+    /// double-click there (anywhere, while empty) adds a point.
+    Free,
+}
+
+impl EndPointTimes {
+    /// The point under `pos` that may be deleted.
+    fn removable_near(
+        self,
+        points: &[AutomationPoint],
+        mapping: &CurveMapping,
+        pos: egui::Pos2,
+    ) -> Option<u64> {
+        let (x, y) = (mapping.time_to_x, mapping.value_to_y);
+        match self {
+            Self::Free => point_near(points, &x, &y, pos, POINT_HIT_RADIUS),
+            _ => interior_point_near(points, &x, &y, pos, POINT_HIT_RADIUS),
+        }
+    }
+
+    fn remove(self, points: &mut Vec<AutomationPoint>, point_id: u64) -> bool {
+        match self {
+            Self::Free => {
+                let before = points.len();
+                points.retain(|p| p.id != point_id);
+                points.len() < before
+            }
+            _ => delete_point(points, point_id),
+        }
+    }
+
+    /// Whether `pos` is on the line held beyond the ends, or the curve is empty.
+    fn on_held_line(
+        self,
+        points: &[AutomationPoint],
+        mapping: &CurveMapping,
+        pos: egui::Pos2,
+    ) -> bool {
+        let near = |p: &AutomationPoint| {
+            ((mapping.value_to_y)(p.value) - pos.y).abs() <= LINE_HIT_DISTANCE
+        };
+        let x_of = |p: &AutomationPoint| (mapping.time_to_x)(p.time_beats);
+        self == Self::Free
+            && match (points.first(), points.last()) {
+                (Some(first), Some(last)) => {
+                    (pos.x < x_of(first) && near(first)) || (pos.x > x_of(last) && near(last))
+                }
+                _ => true,
+            }
+    }
 }
 
 /// What a curve owner allows `edit_curve_points` to do.
@@ -718,8 +768,9 @@ fn edit_curve_points_with(
                     open_point_menu(ui, id, points, mapping, rules, pos, true);
                     return None;
                 }
-                let near_line =
-                    curve_distance(points, &time_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
+                let near_line = curve_distance(points, &time_to_x, &value_to_y, pos)
+                    <= LINE_HIT_DISTANCE
+                    || rules.end_times.on_held_line(points, mapping, pos);
                 // Past a free last point (the clip's end) the add makes the new last point.
                 let last_time = points.last().map(|p| p.time_beats);
                 let past_end = rules.end_times == EndPointTimes::LastFree
@@ -752,12 +803,10 @@ fn edit_curve_points_with(
             // from consecutive pairs every frame (`segment_screen_points`),
             // so the line to its former neighbors reconnects for free.
             if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(point_id) =
-                    interior_point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS)
-                {
+                if let Some(point_id) = rules.end_times.removable_near(points, mapping, pos) {
                     let index = index_of(points, point_id);
                     let before = points.clone();
-                    if delete_point(points, point_id) {
+                    if rules.end_times.remove(points, point_id) {
                         before_edit(&before);
                         return index.map(|index| CurveEdit::Deleted { index });
                     }
@@ -785,8 +834,8 @@ fn edit_curve_points_with(
                 let value = rules
                     .value_axis
                     .snap((mapping.y_to_value)(pos.y), rules.snap.is_some());
-                let pin_last = rules.end_times == EndPointTimes::Pinned;
-                move_curve_point(points, point_id, time, value, rules.min_time_gap, pin_last);
+                let ends = rules.end_times;
+                move_curve_point(points, point_id, time, value, rules.min_time_gap, ends);
                 let index = index_of(points, point_id)?;
                 let last = points.len() - 1;
                 if rules.linked_end_values && last > 0 && (index == 0 || index == last) {
@@ -848,9 +897,11 @@ fn open_point_menu(
     let Some(point_id) = point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS) else {
         return;
     };
-    let interior =
-        interior_point_near(points, &time_to_x, &value_to_y, pos, POINT_HIT_RADIUS).is_some();
-    let mut menu = PointMenu::new(pos, point_id, None, interior);
+    let removable = rules
+        .end_times
+        .removable_near(points, mapping, pos)
+        .is_some();
+    let mut menu = PointMenu::new(pos, point_id, None, removable);
     if let Some(point) = typing
         .then(|| points.iter().find(|p| p.id == point_id))
         .flatten()
@@ -902,7 +953,7 @@ fn drive_point_menu(
         PointMenuOutcome::Delete => {
             let before = points.clone();
             let id = points[index].id;
-            if delete_point(points, id) {
+            if rules.end_times.remove(points, id) {
                 before_edit(&before);
                 return Some(Some(CurveEdit::Deleted { index }));
             }
@@ -1226,33 +1277,36 @@ pub(crate) fn move_point(
     time_beats: f32,
     value: f32,
 ) {
-    move_curve_point(&mut clip.points, point_id, time_beats, value, 0.01, false);
+    let ends = EndPointTimes::LastFree;
+    move_curve_point(&mut clip.points, point_id, time_beats, value, 0.01, ends);
     if let Some(last) = clip.points.last().filter(|p| p.id == point_id) {
         clip.length_beats = last.time_beats.max(0.01);
     }
 }
 
 /// Moves point `point_id` to `(time, value)`, its time clamped to stay
-/// `min_gap` clear of both neighbors. The first point never moves in
-/// time; the last only when `pin_last` is off (free to the right, since
-/// nothing follows it).
+/// `min_gap` clear of both neighbors. `ends` says whether an end point may
+/// move in time at all.
 pub(crate) fn move_curve_point(
     points: &mut [AutomationPoint],
     point_id: u64,
     time: f32,
     value: f32,
     min_gap: f32,
-    pin_last: bool,
+    ends: EndPointTimes,
 ) {
     let Some(index) = points.iter().position(|p| p.id == point_id) else {
         return;
     };
-    let is_first = index == 0;
-    let is_last = index == points.len() - 1;
-    let prev_time = if index > 0 {
-        points[index - 1].time_beats
-    } else {
-        0.0
+    let pinned = match ends {
+        EndPointTimes::LastFree => index == 0,
+        EndPointTimes::Pinned => index == 0 || index == points.len() - 1,
+        EndPointTimes::Free => false,
+    };
+    // The first point of a free curve may reach beat 0 itself.
+    let min_time = match index.checked_sub(1) {
+        Some(prev) => points[prev].time_beats + min_gap,
+        None => 0.0,
     };
     let next_time = if index + 1 < points.len() {
         points[index + 1].time_beats
@@ -1261,9 +1315,8 @@ pub(crate) fn move_curve_point(
     };
     let point = &mut points[index];
     point.value = value;
-    if !is_first && !(is_last && pin_last) {
+    if !pinned {
         // A gap so it never lands exactly on a neighbor's time.
-        let min_time = prev_time + min_gap;
         let max_time = next_time - min_gap;
         if max_time > min_time {
             point.time_beats = time.clamp(min_time, max_time);

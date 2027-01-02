@@ -44,7 +44,7 @@ and the UI are strictly separated.
   track's instrument and take clip notes and live keys alike.
 - Play helpers for live MIDI: Grid assist holds an early key until the grid, record
   Strength moves a take's notes towards it (one Undo away), and Latch holds a chord.
-- Track-bound and clip-bound automation, sample-accurate note delivery,
+- Track automation, controller curves in MIDI clips, sample-accurate note delivery,
   plugin delay compensation, an oversampled master clipper.
 - External hardware in and out: an Output Bus sends a mix or MIDI notes to a
   port, an Input Bus records what a synth or an effect unit returns, and Measure latency
