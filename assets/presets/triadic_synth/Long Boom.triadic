@@ -25,7 +25,7 @@
     "Mod Osc 2 -> Osc 3 Type": 0.0,
     "Osc 1 Attack": 0.0,
     "Osc 1 Attack Tension": -0.3,
-    "Osc 1 Coarse": 0.0,
+    "Osc 1 Coarse": -12.0,
     "Osc 1 Decay": 2200.0,
     "Osc 1 Decay Tension": -0.5,
     "Osc 1 Fine": 0.0,
