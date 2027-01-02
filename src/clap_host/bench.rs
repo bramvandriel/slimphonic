@@ -288,7 +288,7 @@ fn set_control(controls: &[EffectControl], name: &str, value: f32) {
 
 /// A TriadicSynth patch with every oscillator, 5 unison voices on Osc 3,
 /// FM then RM cross-mod, a resonant keytracked low-pass with both fades
-/// and the LFO on pitch, filter and amp: its most expensive settings.
+/// and the vibrato and Filter LFO: its most expensive settings.
 const SYNTH_FULL_PATCH: [(&str, f32); 21] = [
     ("Osc 2 Level", 0.8),
     ("Osc 3 Level", 0.6),
@@ -1014,8 +1014,8 @@ fn bench_triadic_synth_voices() {
         ("Osc 2 Level", 0.7),
     ];
     // Sections set up but doing nothing: Osc 2 and a 7-voice Osc 3 at
-    // Level 0, both routes FM at Amount 0, the LFO running at depth 0, the
-    // filter Off with its controls set.
+    // Level 0, both routes FM at Amount 0, vibrato and the Filter LFO at
+    // depth 0, the filter Off with its controls set.
     let sections_off: Vec<(&str, f32)> = vec![
         ("Osc 2 Waveform", 1.0),
         ("Osc 3 Unison Voices", 7.0),

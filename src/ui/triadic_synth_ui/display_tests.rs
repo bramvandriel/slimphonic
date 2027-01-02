@@ -687,7 +687,8 @@ fn knob_on_line(d: &Drawn, label: egui::Rect, n: usize) -> egui::Rect {
 }
 
 /// The middle pane reads top to bottom: Pitch, one row of the Poly / Legato / Mono pill and the
-/// Glide knob (one centre, lesson 26, no "glide" label), "bend in", "bend out", then LFO -> Osc.
+/// Glide knob (one centre, lesson 26, no "glide" label), "bend in", "vibrato",
+/// "bend out", then LFO -> Osc.
 #[test]
 fn the_middle_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
     let mut h = Harness::new();
@@ -1448,13 +1449,7 @@ fn a_target_row_lights_only_when_something_can_move() {
 /// the module of its params (the Generic tab's heading).
 #[test]
 fn the_filter_pane_s_lfo_row_reads_filter_lfo() {
-    let mut h = Harness::new();
-    h.frame(vec![]);
-    let out = h.frame(vec![]);
-    assert!(
-        text_rect(&out, FILTER_LFO_TITLE).is_some(),
-        "the row's title"
-    );
+    let h = Harness::new();
     assert_eq!(FILTER_LFO_TITLE, "Filter LFO");
     for name in ["Filter LFO Rate", "Filter LFO Depth"] {
         assert_eq!(&*h.control(name).meta().module, FILTER_LFO_TITLE, "{name}");

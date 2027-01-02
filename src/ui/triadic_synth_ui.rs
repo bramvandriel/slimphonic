@@ -919,34 +919,39 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         filter_type_row(ui, c);
         filter_knob_row(ui, c, salt);
         ui.separator();
-        fade_row(
+        knob_pair_row(
             ui,
             c,
             salt,
             "cutoff fade-in",
-            "Filter Fade In",
+            ["Filter Fade In Time", "Filter Fade In Semitones"],
             ["triadic.fade_in_time", "triadic.fade_in_semitones"],
+            FADE_FORMATS,
         );
-        fade_row(
+        knob_pair_row(
             ui,
             c,
             salt,
             "cutoff fade-out",
-            "Filter Fade Out",
+            ["Filter Fade Out Time", "Filter Fade Out Semitones"],
             ["triadic.fade_out_time", "triadic.fade_out_semitones"],
+            FADE_FORMATS,
         );
         // The LFO last, set apart: it is not a filter setting.
         ui.separator();
-        lfo_row(
+        knob_pair_row(
             ui,
             c,
             salt,
             FILTER_LFO_TITLE,
-            "Filter LFO",
+            ["Filter LFO Rate", "Filter LFO Depth"],
             ["triadic.filter_lfo_rate", "triadic.filter_lfo_depth"],
-            KnobFormat::Percent {
-                hundred_percent_at: 100.0,
-            },
+            [
+                LFO_RATE_FORMAT,
+                KnobFormat::Percent {
+                    hundred_percent_at: 100.0,
+                },
+            ],
         );
         heading
     })
@@ -955,37 +960,11 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 
 /// The Filter pane's LFO row: the global LFO on the cutoff.
 pub(super) const FILTER_LFO_TITLE: &str = "Filter LFO";
-
-/// One global LFO's row: the knobs of `{prefix} Rate` and `{prefix} Depth`,
-/// `hovers` their text keys (also their widget ids).
-fn lfo_row(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    label: &str,
-    prefix: &str,
-    hovers: [&'static str; 2],
-    depth_format: KnobFormat,
-) {
-    let rate = find(c, &format!("{prefix} Rate"));
-    let depth = find(c, &format!("{prefix} Depth"));
-    let (Some(rate), Some(depth)) = (rate, depth) else {
-        return;
-    };
-    let rate_format = KnobFormat::Raw {
-        decimals: 1,
-        suffix: " Hz",
-    };
-    let knobs = [(rate, rate_format), (depth, depth_format)];
-    let knobs: [RowKnob; 2] = std::array::from_fn(|i| RowKnob {
-        tag: hovers[i],
-        control: knobs[i].0,
-        format: knobs[i].1,
-        hover: texts::text(hovers[i]),
-        centered: false,
-    });
-    knob_row(ui, label, salt, &knobs);
-}
+/// The vibrato's and the Filter LFO's rate.
+const LFO_RATE_FORMAT: KnobFormat = KnobFormat::Raw {
+    decimals: 1,
+    suffix: " Hz",
+};
 
 /// The filter's type buttons: Off, then LP, HP, BP and the combs, each
 /// cycling off, once, twice.
@@ -1106,33 +1085,38 @@ fn pitch_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
             });
         }
     });
-    fade_row(
+    knob_pair_row(
         ui,
         c,
         salt,
         "bend in",
-        "Pitch Start",
+        ["Pitch Start Time", "Pitch Start Semitones"],
         ["triadic.pitch_start_time", "triadic.pitch_start_semitones"],
+        FADE_FORMATS,
     );
-    lfo_row(
+    knob_pair_row(
         ui,
         c,
         salt,
         "vibrato",
-        "Vibrato",
+        ["Vibrato Rate", "Vibrato Depth"],
         ["triadic.vibrato_rate", "triadic.vibrato_depth"],
-        KnobFormat::Raw {
-            decimals: 0,
-            suffix: "\u{a2}",
-        },
+        [
+            LFO_RATE_FORMAT,
+            KnobFormat::Raw {
+                decimals: 0,
+                suffix: "\u{a2}",
+            },
+        ],
     );
-    fade_row(
+    knob_pair_row(
         ui,
         c,
         salt,
         "bend out",
-        "Pitch End",
+        ["Pitch End Time", "Pitch End Semitones"],
         ["triadic.pitch_end_time", "triadic.pitch_end_semitones"],
+        FADE_FORMATS,
     );
 }
 
@@ -1162,41 +1146,34 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
     });
 }
 
-/// One fade row: a time knob (`KnobFormat::SecondsFromMs`, the envelope times' 0-32 s curve)
-/// and a semitone knob (the oscillators' Step format, resting at 0 st: no fade). For the
+/// A fade row's formats: a time knob (`KnobFormat::SecondsFromMs`, the envelope times' 0-32 s
+/// curve) and a semitone knob (the oscillators' Step format, resting at 0 st: no fade). For the
 /// filter: where the cutoff (or a comb's tuning) starts, and where it heads after release. For
 /// Pitch: where the note's pitch starts, and where it moves after the note-off.
-/// `prefix` is the params' common name ("Filter Fade In", "Pitch Start"), `hovers` the time
-/// and semitone knobs' text keys (also their widget ids).
-fn fade_row(
+const FADE_FORMATS: [KnobFormat; 2] = [KnobFormat::SecondsFromMs, STEP_FORMAT];
+
+/// A `knob_row` of the two controls called `names`, a bipolar one centred; `hovers` are the
+/// knobs' text keys (also their widget ids).
+fn knob_pair_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     label: &str,
-    prefix: &str,
+    names: [&str; 2],
     hovers: [&'static str; 2],
+    formats: [KnobFormat; 2],
 ) {
-    let time = find(c, &format!("{prefix} Time"));
-    let amount = find(c, &format!("{prefix} Semitones"));
-    let (Some(time), Some(amount)) = (time, amount) else {
+    let [Some(first), Some(second)] = names.map(|name| find(c, name)) else {
         return;
     };
-    let knobs = [
-        RowKnob {
-            tag: hovers[0],
-            control: time,
-            format: KnobFormat::SecondsFromMs,
-            hover: texts::text(hovers[0]),
-            centered: false,
-        },
-        RowKnob {
-            tag: hovers[1],
-            control: amount,
-            format: STEP_FORMAT,
-            hover: texts::text(hovers[1]),
-            centered: true,
-        },
-    ];
+    let controls = [first, second];
+    let knobs: [RowKnob; 2] = std::array::from_fn(|i| RowKnob {
+        tag: hovers[i],
+        control: controls[i],
+        format: formats[i],
+        hover: texts::text(hovers[i]),
+        centered: controls[i].min() < 0.0,
+    });
     knob_row(ui, label, salt, &knobs);
 }
 
