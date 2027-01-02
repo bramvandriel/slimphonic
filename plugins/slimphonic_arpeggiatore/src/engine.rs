@@ -10,7 +10,7 @@ use xorshift::XorShift64Star;
 
 /// The most keys held at once; a press past it is ignored.
 pub const MAX_HELD: usize = 128;
-/// One step sounds at a time (a step ends the last one's notes), so its tones bound this.
+/// A step's tones, or the few strings a guitar pattern leaves ringing, fit.
 const MAX_SOUNDING: usize = MAX_STEP_TONES;
 /// The Random pattern's seed at activation and after every `reset`, so two runs from the same
 /// start play the same notes.
@@ -72,6 +72,8 @@ struct Sounding {
     source_channel: i16,
     /// The [`Timeline::clock`] value its gate ends at.
     off_at: f64,
+    /// The steps until its string's next turn; 1 for all but a guitar's ringing string.
+    steps_left: u8,
 }
 
 pub struct Arp {
@@ -173,11 +175,6 @@ impl Arp {
         }
     }
 
-    /// Ends every sounding step note at `frame`.
-    pub fn end_all(&mut self, frame: u32, sink: &mut impl Sink) {
-        self.end_where(frame, sink, |_| true);
-    }
-
     /// Ends the step notes whose gate is over at `clock`.
     pub fn end_due(&mut self, clock: f64, frame: u32, sink: &mut impl Sink) {
         self.end_where(frame, sink, |s| clock >= s.off_at - CLOCK_EPSILON_BEATS);
@@ -197,18 +194,25 @@ impl Arp {
         }
     }
 
-    /// One step at `frame`: the last step's notes end first, then this step's tones start,
-    /// each to end a gate's share of the step later. A tone above key 127 is dropped; the
-    /// counter advances either way.
+    /// One step at `frame`: the notes whose steps are over end first, then this step's tones
+    /// start (ending a sounding note of the same key), each to end a gate's share of its last
+    /// step later. A tone above key 127 is dropped; the counter advances either way.
     pub fn step(&mut self, settings: &Settings, at: StepAt, frame: u32, sink: &mut impl Sink) {
-        self.end_all(frame, sink);
+        for s in &mut self.sounding[..self.sounding_len] {
+            s.steps_left = s.steps_left.saturating_sub(1);
+        }
+        self.end_where(frame, sink, |s| s.steps_left == 0);
         self.last_line = Some(at.line);
         let random = (self.rng.next_u64() >> 32) as u32;
         let mut tones = [Tone::default(); MAX_STEP_TONES];
+        let mut keys = [0; MAX_HELD];
+        for (key, h) in keys.iter_mut().zip(&self.held[..self.held_len]) {
+            *key = h.key;
+        }
         let count = arp_patterns::step(
             settings.pattern,
             self.counter,
-            self.held_len,
+            &keys[..self.held_len],
             settings.range,
             random,
             &mut tones,
@@ -219,19 +223,23 @@ impl Arp {
             let Some(h) = self.held[..self.held_len].get(tone.index).copied() else {
                 continue;
             };
-            let key = u32::from(h.key) + 12 * u32::from(tone.octave);
-            if key > 127 || self.sounding_len == MAX_SOUNDING {
+            let key = i16::from(h.key) + tone.semitones;
+            let Some(key) = u8::try_from(key).ok().filter(|&k| k <= 127) else {
+                continue;
+            };
+            let channel = h.channel.max(0);
+            self.end_where(frame, sink, |s| s.key == key && s.channel == channel);
+            if self.sounding_len == MAX_SOUNDING {
                 continue;
             }
-            let key = key as u8;
-            let channel = h.channel.max(0);
             if sink.note_on(frame, key, channel, h.velocity) {
                 self.sounding[self.sounding_len] = Sounding {
                     key,
                     channel,
                     source_key: h.key,
                     source_channel: h.channel,
-                    off_at,
+                    off_at: off_at + f64::from(tone.rings - 1) / settings.steps_per_beat,
+                    steps_left: tone.rings,
                 };
                 self.sounding_len += 1;
             }

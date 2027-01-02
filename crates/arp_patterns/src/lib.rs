@@ -2,14 +2,16 @@
 //!
 //! One pure function, [`step`], shared by the app's clip Arp (which plays a clip's written
 //! chords) and an arpeggiator plugin (which plays held keys in real time): for a
-//! [`Pattern`], a step number, the number of held tones, the Range in octaves and one random
+//! [`Pattern`], a step number, the held pitches, the Range in octaves and one random
 //! number it writes that step's tones into a fixed buffer. It allocates nothing and never
 //! panics, so an audio thread may call it.
 //!
 //! Throughout, `L` is the held tones repeated over the Range's octaves, low to high: with
 //! `n` tones and a Range of `r` octaves, `L` is `m = n x r` long, its `j`-th entry tone
-//! `j mod n` at octave `j / n`.
+//! `j mod n` at octave `j / n`. The two guitar patterns play a guitar's grip of the held
+//! chord instead (`guitar.rs`).
 
+mod guitar;
 #[cfg(test)]
 mod tests;
 
@@ -19,11 +21,13 @@ pub const MAX_RANGE: u8 = 3;
 /// plays the lowest of them.
 pub const MAX_STEP_TONES: usize = 16;
 
-/// One tone a step plays: which held tone (0 the lowest) and how many octaves above it.
+/// One tone a step plays: which held tone it stands for (0 the lowest), how many semitones
+/// from it, and for how many steps it rings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Tone {
     pub index: usize,
-    pub octave: u8,
+    pub semitones: i16,
+    pub rings: u8,
 }
 
 /// The order an arpeggio walks the held tones in. Each variant's comment is its definition.
@@ -55,10 +59,15 @@ pub enum Pattern {
     /// 3 walks 0, +1, +2, +1 octaves; a Range of 1 or 2 alternates 0 and +1, so this is the
     /// one pattern that reaches an octave above the Range at a Range of 1.
     OctaveBass,
+    /// Guitar picking: the held chord as a guitar grips it, one string a step over eight
+    /// (bass, G, B, G, high E, G, B, G), each ringing until its string plays again.
+    GuitarPicking,
+    /// Guitar strum: every string of the grip on every step, low to high.
+    GuitarStrum,
 }
 
 impl Pattern {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Up,
         Self::Down,
         Self::UpDown,
@@ -68,6 +77,8 @@ impl Pattern {
         Self::Extended,
         Self::Waltz,
         Self::OctaveBass,
+        Self::GuitarPicking,
+        Self::GuitarStrum,
     ];
 
     /// Its name for a user.
@@ -82,6 +93,8 @@ impl Pattern {
             Self::Extended => "Extended",
             Self::Waltz => "Waltz",
             Self::OctaveBass => "Octave bass",
+            Self::GuitarPicking => "Guitar picking",
+            Self::GuitarStrum => "Guitar strum",
         }
     }
 
@@ -97,38 +110,48 @@ impl Pattern {
             Self::Extended => "extended",
             Self::Waltz => "waltz",
             Self::OctaveBass => "octave_bass",
+            Self::GuitarPicking => "guitar_picking",
+            Self::GuitarStrum => "guitar_strum",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.id() == id)
     }
+
+    /// Whether the Range applies: a guitar's grip has its own.
+    pub fn uses_range(self) -> bool {
+        !matches!(self, Self::GuitarPicking | Self::GuitarStrum)
+    }
 }
 
-/// Writes the tones step `step` (from 0) of `pattern` plays over `held` tones (numbered low
-/// to high) and a Range of `range` octaves (kept to 1..=[`MAX_RANGE`]) into `out`, and
-/// returns how many. `random` is [`Pattern::Random`]'s pick, read by no other pattern. No
-/// held tone: no tone.
+/// Writes the tones step `step` (from 0) of `pattern` plays over the `held` pitches (low to
+/// high) and a Range of `range` octaves (kept to 1..=[`MAX_RANGE`]) into `out`, and returns
+/// how many. `random` is [`Pattern::Random`]'s pick, read by no other pattern. No held
+/// tone: no tone.
 pub fn step(
     pattern: Pattern,
     step: u32,
-    held: usize,
+    held: &[u8],
     range: u8,
     random: u32,
     out: &mut [Tone; MAX_STEP_TONES],
 ) -> usize {
-    if held == 0 {
+    if held.is_empty() {
         return 0;
     }
-    let n = held;
+    let n = held.len();
     let range = usize::from(range.clamp(1, MAX_RANGE));
     let m = n * range;
     let s = step as usize;
-    // The `j`-th entry of `L`.
-    let entry = |j: usize| Tone {
-        index: j % n,
-        octave: (j / n) as u8,
+    // Held tone `index`, `octave` octaves up, for one step.
+    let tone = |index: usize, octave: u8| Tone {
+        index,
+        semitones: 12 * i16::from(octave),
+        rings: 1,
     };
+    // The `j`-th entry of `L`.
+    let entry = |j: usize| tone(j % n, (j / n) as u8);
     let one = |out: &mut [Tone; MAX_STEP_TONES], tone: Tone| {
         out[0] = tone;
         1
@@ -159,20 +182,17 @@ pub fn step(
             } else {
                 n - 1
             };
-            one(out, Tone { index, octave })
+            one(out, tone(index, octave))
         }
         Pattern::Broken => one(out, entry((s / 2 + 2 * (s % 2)) % m)),
         Pattern::Waltz => {
             let octave = (s / 3 % range) as u8;
             if n == 1 || s.is_multiple_of(3) {
-                return one(out, Tone { index: 0, octave });
+                return one(out, tone(0, octave));
             }
             let count = (n - 1).min(MAX_STEP_TONES);
             for (k, slot) in out.iter_mut().take(count).enumerate() {
-                *slot = Tone {
-                    index: k + 1,
-                    octave,
-                };
+                *slot = tone(k + 1, octave);
             }
             count
         }
@@ -181,7 +201,8 @@ pub fn step(
             let top = (range - 1).max(1);
             let k = s % (2 * top);
             let octave = if k <= top { k } else { 2 * top - k } as u8;
-            one(out, Tone { index: 0, octave })
+            one(out, tone(0, octave))
         }
+        Pattern::GuitarPicking | Pattern::GuitarStrum => guitar::step(pattern, step, held, out),
     }
 }

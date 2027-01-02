@@ -311,11 +311,11 @@ fn an_arpeggiatore_slots_wrapper_shows_its_own_panel_and_not_the_generic_one() {
 }
 
 #[test]
-fn the_dropdowns_list_the_nine_patterns_and_the_grids_labels_in_the_plugins_order() {
+fn the_dropdowns_list_the_patterns_and_the_grids_labels_in_the_plugins_order() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new();
         let patterns = pattern_names();
-        assert_eq!(patterns.len(), 9);
+        assert_eq!(patterns.len(), 11);
         assert_eq!(rig.open("Up", &patterns), patterns);
         rig.frames(vec![vec![egui::Event::Key {
             key: egui::Key::Escape,
@@ -460,7 +460,7 @@ fn the_panel_fits_its_window_at_the_measured_size() {
         assert_eq!(
             rig.open("Up", &patterns),
             patterns,
-            "all nine in the window"
+            "every pattern in the window"
         );
     });
 }

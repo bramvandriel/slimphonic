@@ -1614,16 +1614,61 @@ fn two_chords_that_do_not_overlap_each_play_their_own_pattern_from_step_0() {
         for (chord, start) in chord_tones.iter().zip([0.0f32, 2.0]) {
             for step in 0..4u32 {
                 let mut tones = [Tone::default(); MAX_STEP_TONES];
-                let count = arp_patterns::step(pattern, step, 3, 2, 0, &mut tones);
+                let count = arp_patterns::step(pattern, step, chord, 2, 0, &mut tones);
                 for tone in &tones[..count] {
-                    let pitch = chord[tone.index] + 12 * tone.octave;
-                    expected.push((pitch, start + step as f32 * 0.25, step));
+                    let pitch = i16::from(chord[tone.index]) + tone.semitones;
+                    expected.push((pitch as u8, start + step as f32 * 0.25, step));
                 }
             }
         }
         expected.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         assert_eq!(steps_in_order(&out), expected, "{pattern:?}");
     }
+}
+
+/// C3, E3 and G3, whose guitar grip is x32010: C3 E3 G3 C4 E4.
+fn low_c_chord(length: f32) -> Vec<MidiNote> {
+    [48, 52, 55]
+        .into_iter()
+        .map(|p| pitched(p, 0.0, length))
+        .collect()
+}
+
+#[test]
+fn guitar_picking_rings_each_string_until_its_next_turn_or_the_chords_end() {
+    let p = arp_on(arp_patterns::Pattern::GuitarPicking, 4, 1);
+    let out = played(&low_c_chord(2.0), 4.0, None, &p);
+    let mut notes: Vec<_> = out
+        .iter()
+        .map(|n| (n.note, n.offset, n.length_beats))
+        .collect();
+    notes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(
+        notes,
+        [
+            (48, 0.0, 2.0),
+            (55, 0.25, 0.5),
+            (60, 0.5, 1.0),
+            (55, 0.75, 0.5),
+            (64, 1.0, 1.0),
+            (55, 1.25, 0.5),
+            (60, 1.5, 0.5),
+            (55, 1.75, 0.25),
+        ]
+    );
+}
+
+#[test]
+fn guitar_strum_is_spread_by_strum_as_any_chord_is() {
+    let mut p = arp_on(arp_patterns::Pattern::GuitarStrum, 1, 1);
+    p.strum = strum_on(StrumDirection::Alternate, 20).strum;
+    let out = played(&low_c_chord(2.0), 4.0, None, &p);
+    assert_eq!(
+        pitches_in_order(&out),
+        [48, 52, 55, 60, 64, 64, 60, 55, 52, 48]
+    );
+    let later = out.iter().filter(|n| n.offset >= 1.0).count();
+    assert_eq!(later, 5, "{out:?}");
 }
 
 #[test]

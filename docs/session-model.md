@@ -1223,8 +1223,10 @@ chords of the notes as they entered `perform` (`tone_ranks`, before the Arp).
 - **Arp**: each chord played as steps of a `arp_patterns::Pattern`, a step every 1/rate beat from
   the chord's start until its longest tone ends, each step drawing only from the tones still
   held, over Range octaves (a pitch above the piano roll's range is dropped). A tone's first step
-  at its own octave is that written note's occurrence; every other step is added. Random draws
-  per step.
+  at its own pitch is that written note's occurrence; every other step is added. Random draws
+  per step. Guitar picking and Guitar strum play the guitar grip of the held chord instead
+  (`arp_patterns`' `guitar.rs`), with no Range; a picked string's note lasts until its string's
+  next turn, cut where the chord stops.
 - **Chance**: each note after the Arp (an arp step, or a plain note) plays when its draw is under
   p = clamp(C - S(2t - 1)min(C, 1 - C), 0, 1), so 100 % plays everything, 0 % nothing, the mean
   over a chord stays C, and a positive Skew drops the high tones first. The tone position t =

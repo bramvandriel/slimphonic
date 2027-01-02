@@ -457,10 +457,10 @@ fn expected_steps(pattern: Pattern) -> Vec<Vec<i16>> {
         .map(|step| {
             let random = (rng.next_u64() >> 32) as u32;
             let mut tones = [Tone::default(); MAX_STEP_TONES];
-            let n = arp_patterns::step(pattern, step, 3, 1, random, &mut tones);
+            let n = arp_patterns::step(pattern, step, &keys, 1, random, &mut tones);
             let mut step: Vec<i16> = tones[..n]
                 .iter()
-                .map(|t| keys[t.index] + 12 * i16::from(t.octave))
+                .map(|t| i16::from(keys[t.index]) + t.semitones)
                 .collect();
             step.sort();
             step
@@ -488,7 +488,10 @@ fn every_patterns_first_eight_steps_match_arp_patterns_for_three_held_notes() {
     for (i, pattern) in Pattern::ALL.into_iter().enumerate() {
         let mut rig = Rig::new();
         rig.set(PARAM_PATTERN, i as f64);
-        let out = rig.run(8 * STEP, 512, &c_e_g(0), steady(120.0));
+        // The release ends what a guitar pattern leaves ringing.
+        let mut inputs = c_e_g(0).to_vec();
+        inputs.extend([60, 64, 67].map(|key| In::Off(8 * STEP, key)));
+        let out = rig.run(9 * STEP, 512, &inputs, steady(120.0));
         assert_eq!(
             played_steps(&out, 8),
             expected_steps(pattern),
@@ -498,6 +501,30 @@ fn every_patterns_first_eight_steps_match_arp_patterns_for_three_held_notes() {
         assert_paired(&out);
         assert_eq!(ons(&out).len(), offs(&out).len(), "{}", pattern.name());
     }
+}
+
+#[test]
+fn a_picked_string_rings_until_its_next_turn_or_the_release_of_its_key() {
+    let mut rig = Rig::new();
+    rig.set(PARAM_PATTERN, 9.0);
+    let mut inputs = c_e_g(0).to_vec();
+    inputs.extend([60, 64, 67].map(|key| In::Off(8 * STEP, key)));
+    let out = rig.run(9 * STEP, 512, &inputs, steady(120.0));
+    let gate = STEP * 8 / 10;
+    assert_eq!(
+        offs(&out),
+        [
+            (2 * STEP + gate, 67),
+            (4 * STEP + gate, 67),
+            (5 * STEP + gate, 72),
+            (6 * STEP + gate, 67),
+            // The bass rings the whole figure.
+            (7 * STEP + gate, 60),
+            (8 * STEP, 72),
+            (8 * STEP, 76),
+            (8 * STEP, 67)
+        ]
+    );
 }
 
 #[test]

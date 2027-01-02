@@ -11,8 +11,8 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, PerScale};
 use super::widgets::{
     control_dropdown, dropdown_width_for, knob_column, knob_control_ui_value_in_centre,
-    pane_horizontal_margins, titled_pane, DropdownOpts, KnobFormat, KnobSize, PANEL_ROW_GAP,
-    PERCENT_FORMAT,
+    pane_horizontal_margins, titled_pane, widget_state_scope, DropdownOpts, KnobFormat, KnobSize,
+    WidgetState, PANEL_ROW_GAP, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -72,7 +72,7 @@ fn draw_panel_contents(
                 .wrap(),
             );
             // A window is no taller than this pane, and a list opens only inside its window:
-            // room for the Pattern list, all nine entries, under its box.
+            // room for the Pattern list, all its entries, under its box.
             let floor = line_bottom + open_list_height(ui, arp_patterns::Pattern::ALL.len());
             ui.add_space((floor - ui.min_rect().bottom()).max(0.0));
         },
@@ -129,6 +129,9 @@ fn draw_line(
     widths: [f32; 4],
     controls: [f32; 4],
 ) -> f32 {
+    let ranged = find(c, "Pattern")
+        .and_then(|p| arp_patterns::Pattern::ALL.get(p.shown_value().round() as usize))
+        .is_none_or(|p| p.uses_range());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PANEL_ROW_GAP;
         for (i, (name, label)) in COLUMNS.into_iter().enumerate() {
@@ -154,14 +157,16 @@ fn draw_line(
                         rate_labels().collect(),
                         texts::text("arpeggiatore.rate"),
                     ),
-                    2 => knob_control_ui_value_in_centre(
-                        ui,
-                        egui::Id::new((salt, "arp_range")),
-                        ctrl,
-                        KNOB,
-                        RANGE_FORMAT,
-                    )
-                    .on_hover_text(texts::text("performance.arp_range")),
+                    2 => widget_state_scope(ui, WidgetState::active_if(ranged), |ui| {
+                        knob_control_ui_value_in_centre(
+                            ui,
+                            egui::Id::new((salt, "arp_range")),
+                            ctrl,
+                            KNOB,
+                            RANGE_FORMAT,
+                        )
+                        .on_hover_text(texts::text("performance.arp_range"))
+                    }),
                     _ => knob_control_ui_value_in_centre(
                         ui,
                         egui::Id::new((salt, "arp_gate")),
@@ -220,7 +225,11 @@ fn index_dropdown(
         ctrl,
         id_salt,
         labels.len(),
-        |shown| DropdownOpts::new(labels[shown].clone()).width(width),
+        |shown| {
+            DropdownOpts::new(labels[shown].clone())
+                .width(width)
+                .whole_list()
+        },
         |ui, value, selected| ui.selectable_label(selected, &labels[value]),
     )
     .on_hover_text(hover)

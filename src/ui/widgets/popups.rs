@@ -232,11 +232,14 @@ pub(crate) struct DropdownOpts {
     /// The box's widget id, so keyboard focus survives widgets appearing before it; the next
     /// automatic id when `None`.
     pub id: Option<egui::Id>,
+    /// The open list shows every entry instead of scrolling past the usual height.
+    pub whole_list: bool,
 }
 
 impl DropdownOpts {
     pub(crate) fn new(selected_text: impl Into<String>) -> Self {
         Self {
+            whole_list: false,
             id: None,
             width: None,
             truncate: false,
@@ -263,6 +266,11 @@ impl DropdownOpts {
 
     pub(crate) fn truncate(mut self) -> Self {
         self.truncate = true;
+        self
+    }
+
+    pub(crate) fn whole_list(mut self) -> Self {
+        self.whole_list = true;
         self
     }
 }
@@ -311,6 +319,7 @@ pub(crate) fn dropdown<R>(
             color,
             ..opts
         };
+        let whole_list = face.whole_list;
         let response = dropdown_face(ui, face, open);
         let inner = egui::Popup::menu(&response)
             .id(popup_id)
@@ -322,7 +331,11 @@ pub(crate) fn dropdown<R>(
                 // The box is often narrower than its entries: they widen the list.
                 one_line_entries(ui);
                 egui::ScrollArea::vertical()
-                    .max_height(ui.spacing().combo_height)
+                    .max_height(if whole_list {
+                        f32::INFINITY
+                    } else {
+                        ui.spacing().combo_height
+                    })
                     .show(ui, add_contents)
                     .inner
             })

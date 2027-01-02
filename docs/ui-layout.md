@@ -1198,7 +1198,8 @@ cells (`CELL_WIDTH`) in rows of up to three, `widgets::dropdown`, `pill_toggle`,
 Top to bottom:
 - **Arp**: a pattern dropdown across the row with **Off** as its first entry and no caption (its line is
   as high as the dropdown, no caption room under it), then
-  a line with the **Rate** knob and the Range knob. Rate steps through the grid's divisions
+  a line with the **Rate** knob and the Range knob (inactive for "Guitar picking" and "Guitar
+  strum", which have their own range). Rate steps through the grid's divisions
   (`GRID_LABELS`, 1/1 to 1/12) through `division_knob`, the one stepping knob the Arp and the
   rate controls share (`ui/widgets/rate_control.rs`); no value shows in the knob, so its caption
   reads the current division and the hover and drag name it. A turn is one clip-history step.

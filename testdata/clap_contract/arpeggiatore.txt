@@ -9,7 +9,7 @@ note_ports in 1
 note_ports out 1
   id=0 dialects=1 preferred=1 name="Steps out"
 params 4
-  #0 id=0 name="Pattern" module="" min=0.0 max=8.0 flags=0x21
+  #0 id=0 name="Pattern" module="" min=0.0 max=10.0 flags=0x21
   #1 id=1 name="Rate" module="" min=0.0 max=6.0 flags=0x21
   #2 id=2 name="Range" module="" min=1.0 max=3.0 flags=0x21
   #3 id=3 name="Gate" module="" min=5.0 max=100.0 flags=0x20

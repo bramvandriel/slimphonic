@@ -14,8 +14,8 @@ use crate::midi_performance::{
 use crate::texts;
 use crate::ui::widgets::{
     checkbox_ui, division_knob, dropdown, pill, pill_button, pill_toggle, value_gesture_edge,
-    widget_state_scope_why, DropdownOpts, IntKnob, KnobFace, KnobFormat, KnobSize, ValueKnob,
-    WidgetState, KNOB_SPACING,
+    widget_state_scope, widget_state_scope_why, DropdownOpts, IntKnob, KnobFace, KnobFormat,
+    KnobSize, ValueKnob, WidgetState, KNOB_SPACING,
 };
 use eframe::egui;
 use std::ops::RangeInclusive;
@@ -403,7 +403,9 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let _rect = dropdown(
         ui,
         "arp_pattern",
-        DropdownOpts::new(section.pattern.map_or("Off", |p| p.name())).width(width),
+        DropdownOpts::new(section.pattern.map_or("Off", |p| p.name()))
+            .width(width)
+            .whole_list(),
         |ui| {
             let _off = ui.selectable_value(&mut pattern, None, "Off");
             #[cfg(test)]
@@ -468,8 +470,10 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             size: KNOB_SIZE,
             value_in_centre: false,
         };
-        let (changed, _rect) =
-            knob_cell(ui, "Range", |ui| range.show(ui, i32::from(section.range)));
+        let ranged = section.pattern.is_none_or(|p| p.uses_range());
+        let (changed, _rect) = widget_state_scope(ui, WidgetState::active_if(ranged), |ui| {
+            knob_cell(ui, "Range", |ui| range.show(ui, i32::from(section.range)))
+        });
         #[cfg(test)]
         GEOMETRY.note(ui.ctx(), "arp_range", _rect);
         if let Some((value, edge)) = changed {

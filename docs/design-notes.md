@@ -4867,3 +4867,14 @@ Shown name since 2026-12-21: "Slim Wind Instruments" (Bram); the ids, crate and 
 
 The cause log's report, the Online libraries' page benchmark and the drag-and-drop debug state
 machine are removed on Bram's word; the last version is in commit `3a2e333f`.
+
+## Guitar picking and Guitar strum (2027-01-02)
+
+- **The ask** (Bram): a guitar option in the Arp menu rather than a new button; "keep simple
+  rules for the missing notes, it needs to be good, not perfect"; "do try to pay [some]
+  attention to the lowest notes typed in a chord, for example if the user wants to stay in an
+  instruments range. ... our own wind instruments sometimes have only two octaves."
+- **The grip** (`crates/arp_patterns/src/guitar.rs`): open position, frets 0 to 4; the lowest
+  held class is the bass, each higher string takes the lowest fret with a held class, a missing
+  class takes a doubled tone's or the fifth's string. The grip then moves by octaves so the bass
+  is the lowest note as typed: nothing below it, nothing more than two octaves above.

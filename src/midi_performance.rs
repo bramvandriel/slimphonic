@@ -796,10 +796,11 @@ impl RootCache {
 /// first; so a note held over a chord change joins the new chord rather than keeping an
 /// arpeggio of its own going. Each step draws among every note of the pass held at its time
 /// (started in this or an earlier chord, its end after the step), low to high. A step's notes
-/// are a step long, cut where the arpeggio stops and by the edges, with the velocities and
-/// start expressions of the tone they play and no curves; a note an octave offset pushes out
-/// of the piano roll's range is dropped. Random draws per step, keyed on the lowest tone held
-/// at the chord start. Each written note's first step at its own octave in the pass is that
+/// are a step long (a guitar pattern's ring for several), cut where the arpeggio stops and by
+/// the edges, with the velocities and start expressions of the tone they play and no curves; a
+/// note an offset pushes out of the piano roll's range is dropped. Random draws per step, keyed
+/// on the lowest tone held at the chord start. Each written note's first step at its own pitch
+/// in the pass is that
 /// note's occurrence; every other step note is `added`, and a note no step plays that way has
 /// none.
 fn arp(
@@ -828,8 +829,9 @@ fn arp(
     let mut out = Vec::with_capacity(expanded.len() * 4);
     // The pass's notes that may still be held, by pitch (equal pitches in start order).
     let mut live: Vec<usize> = Vec::new();
-    // Per step: the held notes, as indices into `expanded`, low to high.
+    // Per step: the held notes, as indices into `expanded`, low to high, and their pitches.
     let mut held = Vec::new();
+    let mut pitches = Vec::new();
     let mut step_tones = [Tone::default(); MAX_STEP_TONES];
     // Which written notes a step has already played at their own octave.
     let mut sounded = vec![false; expanded.len()];
@@ -861,12 +863,14 @@ fn arp(
             }
             held.clear();
             held.extend(live.iter().copied().filter(|&i| end_of(i) > at + ROUNDING));
+            pitches.clear();
+            pitches.extend(held.iter().map(|&i| expanded[i].note));
             let key = *key_tone.get_or_insert(held[0]);
             let random = dice.arp_random(&expanded[key], step);
             let count = arp_patterns::step(
                 pattern,
                 step,
-                held.len(),
+                &pitches,
                 section.range,
                 random,
                 &mut step_tones,
@@ -874,16 +878,17 @@ fn arp(
             for tone in &step_tones[..count] {
                 let i = held[tone.index];
                 let n = &expanded[i];
-                let pitch = u16::from(n.note) + 12 * u16::from(tone.octave);
-                if tone.octave > 0 && !range.contains(&pitch) {
+                // Never negative: no pattern goes below the lowest held note.
+                let pitch = (i16::from(n.note) + tone.semitones) as u16;
+                if tone.semitones != 0 && !range.contains(&pitch) {
                     continue;
                 }
-                let first = tone.octave == 0 && !sounded[i];
+                let first = tone.semitones == 0 && !sounded[i];
                 sounded[i] |= first;
                 let mut note = ExpandedNote {
                     note: pitch as u8,
                     offset: at,
-                    length_beats: step_len.min(stop - at),
+                    length_beats: (f32::from(tone.rings) * step_len).min(stop - at),
                     velocity: n.velocity,
                     release_velocity: n.release_velocity,
                     expressions: n.expressions,

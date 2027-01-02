@@ -17,7 +17,7 @@ look, not one large file.
 | `crates/analog_character/` | Analog imperfections as reusable parts: the Chaos-to-strength law (`Feature`: off below a start, one straight line to its max at 1), per-note `seed`, `Draws`, a mean-reverting `Drift`. |
 | `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
 | `crates/test_tmp/` | Test-only: `TestDir`, a unique scratch folder under the temp dir that removes itself on drop, panics included. |
-| `crates/arp_patterns/` | Arpeggiator patterns: `Pattern` (nine, each with a stable id) and `step`, the tones one step of an arpeggio plays over the held tones and a Range of octaves; no allocation, for the clip Arp and an arpeggiator plugin alike. |
+| `crates/arp_patterns/` | Arpeggiator patterns: `Pattern` (eleven, each with a stable id) and `step`, the tones one step of an arpeggio plays over the held pitches and a Range of octaves; no allocation, for the clip Arp and an arpeggiator plugin alike. |
 | `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit, and the list of what it decodes (`AUDIO_EXTENSIONS`, `has_audio_extension`). `symphonia` is MPL-2.0, the one non-permissive dependency of a building block: GPL-compatible, per file, used unmodified. |
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
@@ -82,17 +82,19 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   frees and reallocs, per thread) that lets a test prove a hot path
   neither allocates nor frees; never linked into a real build.
 - `arp_patterns` — `step(pattern, step, held, range, random, &mut out)` writes the
-  (tone index, octave) pairs one step plays into a `MAX_STEP_TONES` buffer and returns how
-  many; each `Pattern`'s doc comment is its definition (Bram judges them by ear). Pure and
+  tones one step plays (held tone, semitones from it, steps it rings) into a
+  `MAX_STEP_TONES` buffer and returns how many; `held` is the pitches, low to high; each `Pattern`'s doc comment is its definition (Bram judges them by ear). Pure and
   allocation-free, so the performance panel's clip Arp (`midi_performance.rs`) and a real-time
   arpeggiator share one set of patterns. `L` is the held tones repeated over the Range's
-  octaves, low to high. The nine: Up (`L` low to high, again from the bottom), Down (high to
+  octaves, low to high. The eleven: Up (`L` low to high, again from the bottom), Down (high to
   low), Up-Down (up then down, top and bottom once per turn), Random (any entry of `L`, by the
   random number), Alberti (lowest, top, then each inner tone alternating with the top, once per
   octave of the Range), Broken (up two, back one over `L`), Extended (up then down, top and
   bottom twice), Waltz (the lowest alone, then the others together on the next two steps, per
   octave) and Octave bass (the lowest alternating with itself an octave up; a Range of 3 walks
-  0, +1, +2, +1). Each `Pattern` has a stable `id` for saved files.
+  0, +1, +2, +1), and Guitar picking and Guitar strum, which play the guitar grip of the held
+  chord (`guitar.rs`: standard tuning, frets 0 to 4, moved so its bass is the lowest held note)
+  and ignore the Range. Each `Pattern` has a stable `id` for saved files.
 - `audio_decode` — `AudioFileDecoder` (packet-at-a-time decode, as
   stereo or as decoded), `decode_audio_file` (whole file, stereo) and
   `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
