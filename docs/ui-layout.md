@@ -1681,8 +1681,8 @@ packed atomic each), `triadic_synth_ui.rs` (with `triadic_synth_ui/scope.rs`: wh
 an oscillator's display shows, a basic waveform's or Noise's still
 `StaticTrace` and the live `ChaosScope`, which drops from 30 to 10 fps while
 `audio_load::is_busy`: the CPU light's reading, published by the light each
-frame into the context's memory, busy from 70 % until under 50 %; its Output pane is the Filter,
-the Filter LFO (rate and depth) and, under its own "Out" heading (a separator above it), the Gain knob; the Filter
+frame into the context's memory, busy from 70 % until under 50 %; its Output pane is the Filter
+(its LFO's row between the cutoff's fades) and, under its own "Out" heading (a separator above it), the Gain knob; the Filter
 opens with a "drive" knob row, then a separator (the Pitch block sits atop the middle
 pane, as wide as the Output pane: one cycle pill reading Legato, Legato, Mono over Voice Mode (values 0, 2, 1, off look, lit, bright;
 one width for the widest word, the hover the state's text) with the Glide knob right, unlabelled and

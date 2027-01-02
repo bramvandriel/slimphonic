@@ -248,9 +248,9 @@ Preset management"). The design, from its record (plan A and later):
   columns (Osc rows, middle pane, Output) are one `COLUMN_GAP` (18) apart;
   the panel is 853 x 374 pt (the Osc rows decide the height; the drive row and the two separators fit inside it). The right
   column is Filter (a "drive" knob row under the heading, a separator, then the filter's own
-  rows), Filter LFO, a separator, then an "Out" heading over the Gain knob ("Output Gain"). The
-  Filter pane's LFO row (rate and depth) reads "Filter LFO", as its params' module does;
-  the headings use the arrow glyph without spaces (`icons::LEADS_TO`:
+  rows, the last three "cutoff fade-in", "cutoff LFO", "cutoff fade-out", as the Pitch block
+  has its bends and vibrato), a separator, then an "Out" heading over the Gain knob ("Output Gain"). The
+  headings use the arrow glyph without spaces (`icons::LEADS_TO`:
   "Mod→Osc 2"), the plugin's module names too ("LFO→Osc"); param names keep "->",
   since presets store them by name. Each Osc row reads in working
   order: a large level knob, the display block, step over fine, a separator, its own envelope

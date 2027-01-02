@@ -717,14 +717,16 @@ fn the_middle_pane_reads_pitch_bend_in_bend_out_then_the_lfo() {
         at(&format!("LFO{}OSC", LEADS_TO)).top(),
     ];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    let cutoff = ["fade-in", "LFO", "fade-out"].map(|row| at(&format!("cutoff {row}")).top());
+    assert!(cutoff.is_sorted(), "{cutoff:?}");
     let columns = |label| [0, 1].map(|n| knob_on_line(&d, at(label), n).center().x);
     for (label, like) in [
         ("bend in", "bend in"),
         ("vibrato", "bend in"),
         ("bend out", "bend in"),
         ("cutoff fade-in", "cutoff fade-in"),
+        ("cutoff LFO", "cutoff fade-in"),
         ("cutoff fade-out", "cutoff fade-in"),
-        (FILTER_LFO_TITLE, "cutoff fade-in"),
     ] {
         assert!(at(label).height() < 16.0, "{label} wraps");
         let knob = knob_on_line(&d, at(label), 0);
@@ -844,7 +846,7 @@ fn each_pitch_knob_and_the_gain_knob_moves_its_parameter_in_one_undo_step() {
 }
 
 /// The Filter column reads Filter, the drive row, a separator, then the filter's own rows; the
-/// Out heading has a separator above it, under the Filter LFO row; the drive knob's hover is its
+/// Out heading has a separator above it, under the cutoff fade-out row; the drive knob's hover is its
 /// text.
 #[test]
 fn the_drive_row_sits_under_the_filter_heading_and_a_separator_sits_above_out() {
@@ -852,10 +854,10 @@ fn the_drive_row_sits_under_the_filter_heading_and_a_separator_sits_above_out() 
     h.frame(vec![]);
     let out = h.frame(vec![]);
     let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
-    let (filter, drive, lfo, out_heading) = (
+    let (filter, drive, fade_out, out_heading) = (
         at("FILTER").center().y,
         at("drive"),
-        at(FILTER_LFO_TITLE).center().y,
+        at("cutoff fade-out").center().y,
         at("OUT").center().y,
     );
     // The y of every horizontal rule drawn in the Filter column.
@@ -879,7 +881,7 @@ fn the_drive_row_sits_under_the_filter_heading_and_a_separator_sits_above_out() 
         1,
         "one rule under drive"
     );
-    assert_eq!(between(lfo, out_heading), 1, "one rule above Out");
+    assert_eq!(between(fade_out, out_heading), 1, "one rule above Out");
     let knob = knob_on_line(&drawn(&out), drive, 0);
     h.frame(vec![egui::Event::PointerMoved(knob.center())]);
     for _ in 0..3 {
@@ -1442,17 +1444,6 @@ fn a_target_row_lights_only_when_something_can_move() {
             "Osc {} {label} at depth {depth} after {set:?}",
             o + 1
         );
-    }
-}
-
-/// The Filter pane's LFO row is titled "Filter LFO", as the plugin names
-/// the module of its params (the Generic tab's heading).
-#[test]
-fn the_filter_pane_s_lfo_row_reads_filter_lfo() {
-    let h = Harness::new();
-    assert_eq!(FILTER_LFO_TITLE, "Filter LFO");
-    for name in ["Filter LFO Rate", "Filter LFO Depth"] {
-        assert_eq!(&*h.control(name).meta().module, FILTER_LFO_TITLE, "{name}");
     }
 }
 

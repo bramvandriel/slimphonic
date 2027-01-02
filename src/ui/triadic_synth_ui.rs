@@ -898,8 +898,7 @@ fn draw_output_box(
 }
 
 /// Filter controls: the title, a drive knob row and a separator, the Off/LP/HP/BP and C1/C2 pills,
-/// the Cut/Res/Key/Mix knobs, the cutoff Fade in / Fade out rows, then the LFO
-/// row set apart below a separator -- the last three all `knob_row`s.
+/// the Cut/Res/Key/Mix knobs, then the cutoff's fade-in, LFO and fade-out rows.
 /// Content only (no pane wrapper), same shape as `envelope_contents`,
 /// shared by the real Output pane and the width probe.
 fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> PaneHeading {
@@ -932,18 +931,7 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
             ui,
             c,
             salt,
-            "cutoff fade-out",
-            ["Filter Fade Out Time", "Filter Fade Out Semitones"],
-            ["triadic.fade_out_time", "triadic.fade_out_semitones"],
-            FADE_FORMATS,
-        );
-        // The LFO last, set apart: it is not a filter setting.
-        ui.separator();
-        knob_pair_row(
-            ui,
-            c,
-            salt,
-            FILTER_LFO_TITLE,
+            "cutoff LFO",
             ["Filter LFO Rate", "Filter LFO Depth"],
             ["triadic.filter_lfo_rate", "triadic.filter_lfo_depth"],
             [
@@ -953,13 +941,20 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
                 },
             ],
         );
+        knob_pair_row(
+            ui,
+            c,
+            salt,
+            "cutoff fade-out",
+            ["Filter Fade Out Time", "Filter Fade Out Semitones"],
+            ["triadic.fade_out_time", "triadic.fade_out_semitones"],
+            FADE_FORMATS,
+        );
         heading
     })
     .inner
 }
 
-/// The Filter pane's LFO row: the global LFO on the cutoff.
-pub(super) const FILTER_LFO_TITLE: &str = "Filter LFO";
 /// The vibrato's and the Filter LFO's rate.
 const LFO_RATE_FORMAT: KnobFormat = KnobFormat::Raw {
     decimals: 1,
