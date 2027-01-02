@@ -156,19 +156,38 @@ fn a_low_block_sags() {
     assert!(early - late > 0.05, "early {early}, late {late}");
 }
 
-/// Kepler's equation is solved: three Newton steps land within 1e-9 for
-/// the largest eccentricity.
+/// The orbit's quick formulas stay within -80 dB of the exact ones (libm,
+/// Kepler's equation iterated to the end), up to the largest eccentricity.
 #[test]
-fn the_orbit_solves_kepler_s_equation() {
-    let e: f64 = 0.5;
-    for i in 0..10_000 {
-        let m = TAU * i as f64 / 10_000.0;
-        let mut big_e = m + e * m.sin();
-        for _ in 0..3 {
-            let (s, c) = big_e.sin_cos();
-            big_e -= (big_e - e * s - m) / (1.0 - e * c);
+fn the_orbit_is_within_80_db_of_kepler_solved_to_the_end() {
+    for e in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5] {
+        for (angle, precession) in [(0.0, 0.0), (0.4, 1.9), (0.8, 3.7), (0.96, 6.2)] {
+            let orbit = Orbit {
+                angle,
+                eccentricity: e,
+                precession,
+                moon_radius: 0.2,
+                moon_phase: precession,
+            };
+            let worst = (0..10_000).fold(0.0f64, |worst, i| {
+                let p = i as f64 / 10_000.0;
+                let m = TAU * p - precession;
+                let mut big_e = m + e * m.sin();
+                for _ in 0..30 {
+                    big_e -= (big_e - e * big_e.sin() - m) / (1.0 - e * big_e.cos());
+                }
+                let (x, y) = (big_e.cos() + 0.5 * e, (1.0 - e * e).sqrt() * big_e.sin());
+                let (ps, pc) = precession.sin_cos();
+                let (ms, mc) = (MOON_RATIO * TAU * p + precession).sin_cos();
+                let (ox, oy) = (x * pc - y * ps + 0.2 * mc, x * ps + y * pc + 0.2 * ms);
+                let (s, c) = angle.sin_cos();
+                let (l, r) = orbit_sample(p, 1e-3, &orbit);
+                worst
+                    .max((l - (oy * c - ox * s)).abs())
+                    .max((r - (oy * c + ox * s)).abs())
+            });
+            assert!(worst < 1e-4, "e {e}, angle {angle}: off by {worst:e}");
         }
-        assert!((big_e - e * big_e.sin() - m).abs() < 1e-9, "M {m}");
     }
 }
 

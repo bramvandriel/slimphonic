@@ -43,7 +43,10 @@
   (`analog.rs`, 2026-11-02, `plans/20261102_TriadicSynthUpdate.md`; the
   old skew is gone): at 0 the clean waveform bit for bit, with Chaos an
   analog model per waveform (the sine an orbit read from two turned
-  directions, Kepler-timed, precessing, with a moon; the saw's curved
+  directions, Kepler-timed, precessing, with a moon; Kepler is a series
+  guess and one Halley step on our own polynomial sines, not libm, because
+  every stacked copy pays it, `orbit_sample` inlined so a copy's fixed
+  angles fold away; the saw's curved
   ramp and finite reset; the block's imprecise width and tilt; the
   triangle's curved, unequal slopes; the saw-block both; the tilt filters the wave's
   AC part only, `y = HP(x - DC) + DC`, with `basic::SAW_BLOCK_MEAN` (-0.4, derived from the

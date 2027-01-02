@@ -12,7 +12,7 @@
 //!   period, so the pitch, stays exact), lets the ellipse precess slowly,
 //!   and adds a moon: an epicycle at twice the orbit rate whose phase
 //!   wanders. All are formulas of the phase; Kepler's equation is solved by
-//!   three Newton steps, no simulation.
+//!   a closed guess and one Halley step, no simulation.
 //! - **Saw:** a curved ramp (a capacitor charging along a curve, not a
 //!   line) and a finite reset (a steep slope, not a jump).
 //! - **Block:** an imprecise pulse width (50/50 toward 45/55, per note and
@@ -36,7 +36,7 @@
 //!
 //! [`CALIBRATION`]'s table is the one place for the numbers.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_2_PI, FRAC_PI_2, TAU};
 
 use analog_character::{Draws, Drift, DriftRate, Feature};
 
@@ -251,7 +251,33 @@ fn orbit_fade(dt: f64) -> f64 {
     ((ORBIT_FADE.1 - dt) / (ORBIT_FADE.1 - ORBIT_FADE.0)).clamp(0.0, 1.0)
 }
 
+/// (sin x, cos x) by two short polynomials, within 4e-6, for the few turns
+/// the orbit's angles span. Branchless and a fraction of libm's cost, which
+/// every stacked copy pays several times a sample.
+#[inline(always)]
+fn sin_cos(x: f64) -> (f64, f64) {
+    let quarter = (x * FRAC_2_PI).round_ties_even();
+    let r = x - quarter * FRAC_PI_2;
+    let r2 = r * r;
+    let s = r * (1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 - r2 / 5040.0)));
+    let c = 1.0 + r2 * (-0.5 + r2 * (1.0 / 24.0 - r2 / 720.0));
+    let q = quarter as i64 as u64;
+    let (a, b) = if q & 1 == 0 { (s, c) } else { (c, s) };
+    let sign = |v: f64, q: u64| f64::from_bits(v.to_bits() ^ ((q & 2) << 62));
+    (sign(a, q), sign(b, q.wrapping_add(1)))
+}
+
+/// (sin (a + d), cos (a + d)) from (sin a, cos a), for `d` within ±0.7.
+#[inline(always)]
+fn turn((s, c): (f64, f64), d: f64) -> (f64, f64) {
+    let d2 = d * d;
+    let sd = d * (1.0 + d2 * (-1.0 / 6.0 + d2 / 120.0));
+    let cd = 1.0 + d2 * (-0.5 + d2 * (1.0 / 24.0 - d2 / 720.0));
+    (s * cd + c * sd, c * cd - s * sd)
+}
+
 /// The sine orbit at phase `p` (wrapped): (L, R).
+#[inline(always)]
 fn orbit_sample(p: f64, dt: f64, orbit: &Orbit) -> (f64, f64) {
     let fade = orbit_fade(dt);
     let e = orbit.eccentricity * fade;
@@ -261,27 +287,28 @@ fn orbit_sample(p: f64, dt: f64, orbit: &Orbit) -> (f64, f64) {
     // zero crossing at the cycle's start, and Chaos rising from 0 never
     // jumps the phase.
     let m = TAU * p - orbit.precession;
-    // Kepler's equation M = E − e·sin E, three Newton steps from a good
-    // start: within 1e-9 for e up to 0.5.
-    let mut big_e = m + e * m.sin();
-    for _ in 0..3 {
-        let (s, c) = big_e.sin_cos();
-        big_e -= (big_e - e * s - m) / (1.0 - e * c);
-    }
-    let (s, c) = big_e.sin_cos();
+    // Kepler's equation M = E − e·sin E: the series up to e³ (E = M + ahead),
+    // then one Halley step. Both moves are small, so E's sine and cosine turn
+    // from M's.
+    let (sm, cm) = sin_cos(m);
+    let ahead = e * sm * (1.0 + e * (cm + e * (1.5 * cm * cm - 0.5)));
+    let (s, c) = turn((sm, cm), ahead);
+    let (f, df) = (ahead - e * s, 1.0 - e * c);
+    let d = f * df / (df * df - 0.5 * f * e * s);
+    let (s, c) = turn((s, c), -d);
     // Centred so the orbit's time average is 0 (cos E averages −e/2 over
     // Kepler time); the minor axis √(1 − e²).
     let x = c + 0.5 * e;
     let y = (1.0 - e * e).sqrt() * s;
-    let (ps, pc) = orbit.precession.sin_cos();
+    let (ps, pc) = sin_cos(orbit.precession);
     let (mut ox, mut oy) = (x * pc - y * ps, x * ps + y * pc);
     let moon = orbit.moon_radius * fade;
     if moon > 0.0 {
-        let (ms, mc) = (MOON_RATIO * TAU * p + orbit.moon_phase).sin_cos();
+        let (ms, mc) = sin_cos(MOON_RATIO * TAU * p + orbit.moon_phase);
         ox += moon * mc;
         oy += moon * ms;
     }
-    let (as_, ac) = orbit.angle.sin_cos();
+    let (as_, ac) = sin_cos(orbit.angle);
     (oy * ac - ox * as_, oy * ac + ox * as_)
 }
 
