@@ -6,7 +6,7 @@
   "comment": "The LFO opens and closes the FM in time with the song, one wobble per quarter note. Change the rate for other rhythms.",
   "params": {
     "Drive": 45.0,
-    "Filter Chaos": 0.35,
+    "Filter Chaos": 0.1,
     "Filter Cutoff": 1900.0,
     "Filter Fade In Semitones": 0.0,
     "Filter Fade In Time": 200.0,

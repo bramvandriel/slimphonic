@@ -2,7 +2,7 @@
 
 Its oscillators and the one waveform list are `crates/chaos_osc`
 (`crates/chaos_osc/CLAUDE.md`); the panel is `src/ui/triadic_synth_ui.rs`;
-its 30 factory presets are `assets/presets/triadic_synth/*.triadic`, every parameter explicit,
+its factory presets are `assets/presets/triadic_synth/*.triadic`, every parameter explicit,
 Bram's to edit: run from the checkout, Save overwrites them (`docs/design-notes.md`, "20260922.
 Preset management"). The design, from its record (plan A and later):
 

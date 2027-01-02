@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Keys",
-  "comment": "A bell from two sines in the ratio 2 to 7, with a faint second partial that beats against it. Let it ring.",
+  "comment": "A bell from two sines in the ratio 2 to 7, with a fainter one beside it that beats slowly. Let it ring.",
   "params": {
     "Drive": 0.0,
     "Filter Chaos": 0.0,
@@ -53,7 +53,7 @@
     "Osc 2 Waveform": 0.0,
     "Osc 3 Attack": 0.0,
     "Osc 3 Attack Tension": -0.3,
-    "Osc 3 Coarse": 12.0,
+    "Osc 3 Coarse": 0.0,
     "Osc 3 Decay": 2600.0,
     "Osc 3 Decay Tension": -0.5,
     "Osc 3 Fine": 4.0,

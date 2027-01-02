@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Lead",
-  "comment": "Seven wide saws around a centre one, with the low end filtered off. Play big chords.",
+  "comment": "Seven wide saws around a centre one, another an octave up, with the low end filtered off. Play big chords.",
   "params": {
     "Drive": 0.0,
     "Filter Chaos": 0.0,

@@ -6,7 +6,7 @@
   "comment": "Voices without words: a wide saw stack through a vowel-like band, each voice with its own vibrato.",
   "params": {
     "Drive": 0.0,
-    "Filter Chaos": 0.45,
+    "Filter Chaos": 0.1,
     "Filter Cutoff": 880.0,
     "Filter Fade In Semitones": 0.0,
     "Filter Fade In Time": 200.0,
@@ -74,7 +74,7 @@
     "Osc LFO Retrig": 0.0,
     "Osc LFO Shape": 3.0,
     "Osc LFO Sync": 0.0,
-    "Output Gain": -7.5,
+    "Output Gain": -11.0,
     "Pitch End Semitones": 0.0,
     "Pitch End Time": 200.0,
     "Pitch Start Semitones": 0.0,

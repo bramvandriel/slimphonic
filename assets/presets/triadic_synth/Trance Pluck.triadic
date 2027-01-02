@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Pluck",
-  "comment": "Five saws behind a low-pass that snaps shut. Made for fast arpeggios and a delay.",
+  "comment": "Six saws behind a low-pass that snaps shut. Made for fast arpeggios and a delay.",
   "params": {
     "Drive": 0.0,
     "Filter Chaos": 0.2,

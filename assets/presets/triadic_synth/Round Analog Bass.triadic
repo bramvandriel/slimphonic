@@ -6,7 +6,7 @@
   "comment": "Three oscillators, slightly apart, through a low-pass that snaps shut. The everyday bass.",
   "params": {
     "Drive": 25.0,
-    "Filter Chaos": 0.45,
+    "Filter Chaos": 0.1,
     "Filter Cutoff": 560.0,
     "Filter Fade In Semitones": 26.0,
     "Filter Fade In Time": 230.0,
@@ -74,7 +74,7 @@
     "Osc LFO Retrig": 0.0,
     "Osc LFO Shape": 0.0,
     "Osc LFO Sync": 0.0,
-    "Output Gain": -5.0,
+    "Output Gain": -5.5,
     "Pitch End Semitones": 0.0,
     "Pitch End Time": 200.0,
     "Pitch Start Semitones": 0.0,

@@ -6,7 +6,7 @@
   "comment": "Noise whistling through a narrow band that wanders up and down. Higher keys howl higher.",
   "params": {
     "Drive": 0.0,
-    "Filter Chaos": 0.8,
+    "Filter Chaos": 0.1,
     "Filter Cutoff": 1100.0,
     "Filter Fade In Semitones": 0.0,
     "Filter Fade In Time": 200.0,
@@ -74,7 +74,7 @@
     "Osc LFO Retrig": 0.0,
     "Osc LFO Shape": 3.0,
     "Osc LFO Sync": 0.0,
-    "Output Gain": 2.0,
+    "Output Gain": -6.5,
     "Pitch End Semitones": 0.0,
     "Pitch End Time": 200.0,
     "Pitch Start Semitones": 0.0,

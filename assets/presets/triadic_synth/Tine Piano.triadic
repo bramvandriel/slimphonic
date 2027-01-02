@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Keys",
-  "comment": "A mellow electric piano: a short FM ping over two sines, swaying softly. Play harder for more, the mod wheel for bite.",
+  "comment": "A mellow electric piano: a short FM ping over two sines, swaying softly. The mod wheel adds bite.",
   "params": {
     "Drive": 12.0,
     "Filter Chaos": 0.0,

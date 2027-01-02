@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Bass",
-  "comment": "Two saws 30 cents apart over a clean sub, dark and slowly moving. Hold long, low notes and let them beat; overlapping notes slide.",
+  "comment": "Two saws 30 cents apart over a sine, dark and slowly moving. Hold long, low notes and let them beat; overlapping notes slide.",
   "params": {
     "Drive": 30.0,
     "Filter Chaos": 0.3,

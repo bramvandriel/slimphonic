@@ -6,7 +6,7 @@
   "comment": "One key plays a whole minor chord, filtered to a hollow stab. Feed it to a long delay and ride the Cutoff.",
   "params": {
     "Drive": 25.0,
-    "Filter Chaos": 0.55,
+    "Filter Chaos": 0.1,
     "Filter Cutoff": 620.0,
     "Filter Fade In Semitones": 20.0,
     "Filter Fade In Time": 320.0,
@@ -74,7 +74,7 @@
     "Osc LFO Retrig": 0.0,
     "Osc LFO Shape": 0.0,
     "Osc LFO Sync": 0.0,
-    "Output Gain": 0.5,
+    "Output Gain": -3.5,
     "Pitch End Semitones": 0.0,
     "Pitch End Time": 200.0,
     "Pitch Start Semitones": 0.0,

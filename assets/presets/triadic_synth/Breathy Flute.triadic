@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Wind",
-  "comment": "A nearly pure tone with breath around it, a puff at the start and a slow vibrato. Best above middle C.",
+  "comment": "A nearly pure tone with breath around it, a puff at the start and a vibrato. Best above middle C.",
   "params": {
     "Drive": 0.0,
     "Filter Chaos": 0.3,
