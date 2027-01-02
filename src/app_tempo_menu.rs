@@ -130,14 +130,34 @@ impl SlimphonicApp {
         }
     }
 
-    /// A start-tempo edit is over: asks to restretch the sample clips it moved.
+    /// A start-tempo edit is over.
     pub(crate) fn finish_start_tempo_edit(&mut self) {
         self.tempo_drag_open = false;
         if let Some(from) = self.tempo_edit_from.take() {
-            if from != self.tempo_bpm && self.clips_a_tempo_change_moves() > 0 {
-                self.pending_tempo_restretch = Some((from, self.tempo_bpm));
-            }
+            self.tempo_edited_from(from);
         }
+    }
+
+    /// After a start-tempo edit from `from`: asks to restretch the sample clips it moved, or,
+    /// with none to ask about, says what the curves inside notes did.
+    fn tempo_edited_from(&mut self, from: f32) {
+        if from == self.tempo_bpm {
+            return;
+        }
+        if self.clips_a_tempo_change_moves() > 0 {
+            self.pending_tempo_restretch = Some((from, self.tempo_bpm));
+        } else if let Some(words) = self.curves_follow_tempo() {
+            self.status.info(words);
+        }
+    }
+
+    /// The words about curves inside notes, when a MIDI clip holds one: they are in beats,
+    /// so they follow the tempo by themselves.
+    pub(crate) fn curves_follow_tempo(&self) -> Option<&'static str> {
+        let mut notes = self.midi_library.iter().flat_map(|c| c.notes.iter());
+        notes
+            .any(|n| n.expressions.iter().any(|e| e.is_curve()))
+            .then_some("Aftertouch and bends inside notes follow the new tempo too.")
     }
 
     /// One tap of the menu's Tap at `now` seconds. From the fourth tap the start tempo follows
@@ -179,9 +199,7 @@ impl SlimphonicApp {
             return;
         }
         if let Some(from) = tap.from.take() {
-            if from != self.tempo_bpm && self.clips_a_tempo_change_moves() > 0 {
-                self.pending_tempo_restretch = Some((from, self.tempo_bpm));
-            }
+            self.tempo_edited_from(from);
         }
     }
 }

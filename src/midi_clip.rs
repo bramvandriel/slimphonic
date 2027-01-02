@@ -19,6 +19,13 @@ pub enum NoteExpressionKind {
 }
 
 impl NoteExpressionKind {
+    /// The kinds that can change inside a note; Pan is one value per note.
+    pub const CURVED: [NoteExpressionKind; 3] = [
+        NoteExpressionKind::Tuning,
+        NoteExpressionKind::Pressure,
+        NoteExpressionKind::Brightness,
+    ];
+
     pub const ALL: [NoteExpressionKind; 4] = [
         NoteExpressionKind::Pan,
         NoteExpressionKind::Tuning,
@@ -113,6 +120,39 @@ pub struct NoteExpression {
 pub const MAX_EXPRESSION_POINTS: usize = 512;
 
 impl NoteExpression {
+    /// Whether the value changes inside the note. Such a curve is recorded, not edited.
+    pub fn is_curve(&self) -> bool {
+        self.points.len() > 1
+    }
+
+    /// The points of the stretch from `from` beats into the note, `length` long: the value
+    /// in force at `from` opens it, later points shift, those at or past the end go. A
+    /// negative `from` leaves the curve where it was, its first value held before it.
+    pub fn cut(&self, from: f32, length: f32) -> Vec<ExpressionPoint> {
+        let open = ExpressionPoint {
+            offset_beats: 0.0,
+            value: self.value_at(from),
+        };
+        // The first point's value is the opening one wherever it lands.
+        let later = self.points.iter().skip(1);
+        let later = later
+            .filter(|p| p.offset_beats > from && p.offset_beats - from < length)
+            .map(|p| ExpressionPoint {
+                offset_beats: p.offset_beats - from,
+                value: p.value,
+            });
+        std::iter::once(open).chain(later).collect()
+    }
+
+    /// One value, the neutral one: a note stores no entry for it.
+    fn is_neutral(&self) -> bool {
+        !self.is_curve()
+            && self
+                .points
+                .iter()
+                .all(|p| p.value == self.kind.default_value())
+    }
+
     /// The value at `offset_beats`: the last point at or before it (a step
     /// curve; the first point is at offset 0, so before it is that value too).
     pub fn value_at(&self, offset_beats: f32) -> f32 {
@@ -260,36 +300,45 @@ impl MidiNote {
 }
 
 impl MidiNote {
-    /// Moves every point of `kind` by `delta`, each clamped to the kind's range.
-    /// A note with no entry or one point behaves as `set_expression` on the
-    /// start value plus `delta`; a curve keeps its entry (and its shape).
-    pub fn shift_expression(&mut self, kind: NoteExpressionKind, delta: f32) {
-        let curved = self
-            .expressions
-            .iter()
-            .any(|e| e.kind == kind && e.points.len() > 1);
-        if !curved {
-            self.set_expression(kind, self.expression(kind) + delta);
-            return;
-        }
-        let (lo, hi) = kind.range();
-        if let Some(e) = self.expressions.iter_mut().find(|e| e.kind == kind) {
-            for p in &mut e.points {
-                p.value = (p.value + delta).clamp(lo, hi);
-            }
-        }
-    }
-
-    /// Sets the length; a shorter note drops the curve points that now start
-    /// at or past its end (the first point always stays). Lengthening adds none.
-    pub fn set_length(&mut self, length_beats: f32) {
+    /// Makes the note the stretch from clip beat `start_beat`, `length_beats` long, its curves
+    /// cropped to it: what stays plays where it did.
+    pub fn crop(&mut self, start_beat: f32, length_beats: f32) {
+        let from = start_beat - self.start_beat;
+        self.start_beat = start_beat;
         self.length_beats = length_beats;
         for e in &mut self.expressions {
-            let mut index = 0;
-            e.points.retain(|p| {
-                index += 1;
-                index == 1 || p.offset_beats < length_beats
-            });
+            e.points = e.cut(from, length_beats);
+        }
+        self.expressions.retain(|e| !e.is_neutral());
+    }
+
+    /// Glue's curves: `next`'s follow this note's from where it starts, and where only one
+    /// of the two has a kind the other holds the neutral value.
+    pub fn join_curves(&mut self, next: &MidiNote) {
+        let at = next.start_beat - self.start_beat;
+        for kind in NoteExpressionKind::CURVED {
+            if !self.has_expression(kind) && !next.has_expression(kind) {
+                continue;
+            }
+            let points_of = |n: &MidiNote| match n.expressions.iter().find(|e| e.kind == kind) {
+                Some(e) => e.points.clone(),
+                None => vec![ExpressionPoint {
+                    offset_beats: 0.0,
+                    value: kind.default_value(),
+                }],
+            };
+            let mut points = points_of(self);
+            points.retain(|p| p.offset_beats < at);
+            points.extend(points_of(next).into_iter().map(|p| ExpressionPoint {
+                offset_beats: p.offset_beats + at,
+                ..p
+            }));
+            points.dedup_by(|later, kept| later.value == kept.value);
+            self.expressions.retain(|e| e.kind != kind);
+            let joined = NoteExpression { kind, points };
+            if !joined.is_neutral() {
+                self.expressions.push(joined);
+            }
         }
     }
 }
@@ -518,9 +567,8 @@ impl LowerLane {
             LowerLane::Velocity => "Vel".to_string(),
             LowerLane::Release => "Rel".to_string(),
             LowerLane::Expression(NoteExpressionKind::Pan) => "Pan".to_string(),
-            LowerLane::Expression(NoteExpressionKind::Tuning) => "Tune".to_string(),
-            LowerLane::Expression(NoteExpressionKind::Pressure) => "Press".to_string(),
-            LowerLane::Expression(NoteExpressionKind::Brightness) => "Bright".to_string(),
+            // Only Pan and Tuning have a lane.
+            LowerLane::Expression(_) => "Tune".to_string(),
             LowerLane::Automation(t) => t.short_label(),
         }
     }
@@ -1005,28 +1053,11 @@ pub(crate) struct ExpandedNote {
 }
 
 /// `n`'s curves for the part of it that plays: from `cut` beats into the note,
-/// for `length` beats. The first point is the value at the cut; points past the
-/// end are dropped.
+/// for `length` beats (`NoteExpression::cut`).
 fn playing_curves(n: &MidiNote, cut: f32, length: f32) -> [Vec<ExpressionPoint>; 3] {
-    use NoteExpressionKind as K;
-    [K::Tuning, K::Pressure, K::Brightness].map(|kind| {
-        let Some(e) = n.expressions.iter().find(|e| e.kind == kind) else {
-            return Vec::new();
-        };
-        let mut out = vec![ExpressionPoint {
-            offset_beats: 0.0,
-            value: e.value_at(cut),
-        }];
-        out.extend(
-            e.points
-                .iter()
-                .filter(|p| p.offset_beats > cut && p.offset_beats - cut < length)
-                .map(|p| ExpressionPoint {
-                    offset_beats: p.offset_beats - cut,
-                    value: p.value,
-                }),
-        );
-        out
+    NoteExpressionKind::CURVED.map(|kind| {
+        let e = n.expressions.iter().find(|e| e.kind == kind);
+        e.map_or_else(Vec::new, |e| e.cut(cut, length))
     })
 }
 
@@ -1580,26 +1611,54 @@ mod expression_tests {
         n
     }
 
-    #[test]
-    fn shift_expression_moves_every_point_by_the_delta_and_clamps() {
-        let mut n = curved();
-        let (_, hi) = NoteExpressionKind::Tuning.range();
-        n.shift_expression(NoteExpressionKind::Tuning, 5.0);
-        let v: Vec<f32> = n.expressions[0].points.iter().map(|p| p.value).collect();
-        assert_eq!(v, vec![7.0, 2.0, (6.0f32 + 5.0).clamp(-hi, hi)]);
-        n.shift_expression(NoteExpressionKind::Tuning, 1000.0);
-        assert!(n.expressions[0].points.iter().all(|p| p.value == hi));
-        assert_eq!(n.expressions[0].points.len(), 3);
+    fn pairs(points: &[ExpressionPoint]) -> Vec<(f32, f32)> {
+        points.iter().map(|p| (p.offset_beats, p.value)).collect()
     }
 
     #[test]
-    fn shift_expression_on_a_plain_note_is_set_expression() {
-        let mut n = curved();
-        n.expressions.clear();
-        n.shift_expression(NoteExpressionKind::Tuning, 3.0);
-        assert_eq!(n.expression(NoteExpressionKind::Tuning), 3.0);
-        n.shift_expression(NoteExpressionKind::Tuning, -3.0);
-        assert!(n.expressions.is_empty());
+    fn a_cut_opens_with_the_value_in_force_and_keeps_the_points_inside() {
+        let e = curved().expressions.remove(0);
+        type Case = (f32, f32, &'static [(f32, f32)]);
+        let cases: [Case; 5] = [
+            // from before: the curve stays where it was, its first value before it
+            (-0.25, 1.25, &[(0.0, 2.0), (0.65, -3.0), (0.95, 6.0)]),
+            (0.1, 0.5, &[(0.0, 2.0), (0.3, -3.0)]),
+            (0.4, 0.6, &[(0.0, -3.0), (0.3, 6.0)]),
+            (1.5, 0.5, &[(0.0, 6.0)]),
+            (0.0, 0.4, &[(0.0, 2.0)]),
+        ];
+        for (from, length, want) in cases {
+            let got = pairs(&e.cut(from, length));
+            assert_eq!(got.len(), want.len(), "{from} {length}: {got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g.0 - w.0).abs() < 1e-6 && g.1 == w.1,
+                    "{from} {length}: {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn glued_curves_follow_at_their_own_place_and_a_missing_one_is_neutral() {
+        let tuning = NoteExpressionKind::Tuning;
+        let mut second = plain();
+        second.start_beat = 1.0;
+        let mut joined = curved();
+        joined.join_curves(&second);
+        let want = [(0.0, 2.0), (0.4, -3.0), (0.7, 6.0), (1.0, 0.0)];
+        assert_eq!(pairs(&joined.expressions[0].points), want);
+        let mut first = plain();
+        second.set_expression(tuning, 3.0);
+        first.join_curves(&second);
+        assert_eq!(
+            pairs(&first.expressions[0].points),
+            [(0.0, 0.0), (1.0, 3.0)]
+        );
+        let mut same = second.clone();
+        same.start_beat = 0.0;
+        same.join_curves(&second);
+        assert_eq!(pairs(&same.expressions[0].points), [(0.0, 3.0)]);
     }
 
     fn plain() -> MidiNote {
@@ -2054,18 +2113,17 @@ mod lower_lane_tests {
     use super::*;
 
     #[test]
-    fn the_five_note_lanes_have_short_labels_that_fit_the_key_column() {
+    fn the_four_note_lanes_have_short_labels_that_fit_the_key_column() {
         let labels: Vec<String> = [
             LowerLane::Velocity,
             LowerLane::Release,
             LowerLane::Expression(NoteExpressionKind::Pan),
             LowerLane::Expression(NoteExpressionKind::Tuning),
-            LowerLane::Expression(NoteExpressionKind::Pressure),
         ]
         .iter()
         .map(LowerLane::short_label)
         .collect();
-        assert_eq!(labels, ["Vel", "Rel", "Pan", "Tune", "Press"]);
+        assert_eq!(labels, ["Vel", "Rel", "Pan", "Tune"]);
         assert_eq!(
             LowerLane::Automation(MidiAutomationTarget::Cc(11)).short_label(),
             "CC 11"

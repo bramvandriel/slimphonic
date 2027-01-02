@@ -1104,14 +1104,14 @@ pub(crate) fn curve_polyline(
 
 /// Folds a polyline's points per whole pixel column (see [`curve_polyline`]).
 #[derive(Default)]
-struct ColumnFold {
+pub(crate) struct ColumnFold {
     out: Vec<egui::Pos2>,
     /// The open column: its first, lowest-y, highest-y and last point.
     column: Option<[egui::Pos2; 4]>,
 }
 
 impl ColumnFold {
-    fn push(&mut self, p: egui::Pos2) {
+    pub(crate) fn push(&mut self, p: egui::Pos2) {
         match &mut self.column {
             Some(c) if p.x.floor() == c[0].x.floor() => {
                 if p.y < c[1].y {
@@ -1146,7 +1146,7 @@ impl ColumnFold {
         }
     }
 
-    fn finish(mut self) -> Vec<egui::Pos2> {
+    pub(crate) fn finish(mut self) -> Vec<egui::Pos2> {
         self.close();
         self.out
     }

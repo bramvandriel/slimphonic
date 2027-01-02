@@ -346,8 +346,6 @@ fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
         LowerLane::Release,
         LowerLane::Expression(NoteExpressionKind::Pan),
         LowerLane::Expression(NoteExpressionKind::Tuning),
-        LowerLane::Expression(NoteExpressionKind::Pressure),
-        LowerLane::Expression(NoteExpressionKind::Brightness),
     ] {
         let ctx = egui::Context::default();
         let mut clip = MidiClip::new(1, "Sweep".to_string());

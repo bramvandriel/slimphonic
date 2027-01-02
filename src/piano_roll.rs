@@ -22,8 +22,7 @@ mod tools_menu;
 
 use crate::midi_clip::{
     note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane, MidiAutomationLane,
-    MidiAutomationTarget, MidiClip, MidiNote, NoteExpression, NoteExpressionKind, PitchView,
-    UndoSnapshot,
+    MidiAutomationTarget, MidiClip, MidiNote, NoteExpressionKind, PitchView, UndoSnapshot,
 };
 use edit_ops::*;
 use key_rows::{draw_held_key, draw_key_row, KeyRowLook, SoundingTint};
@@ -757,21 +756,10 @@ fn nudge_by_wheel(
     }
 }
 
-/// `n` with the lane's value set to `value`. A curved note keeps its shape and moves its
-/// start to `value` (`shift_expression`); setting it flat would throw the curve away.
+/// `n` with the lane's value set to `value` (`set_lane_value`).
 fn painted(lane: LowerLane, n: &MidiNote, value: f32) -> MidiNote {
     let mut n = n.clone();
-    match lane {
-        LowerLane::Expression(k)
-            if n.expressions
-                .iter()
-                .any(|e| e.kind == k && e.points.len() > 1) =>
-        {
-            let (lo, hi) = lane_range(lane);
-            n.shift_expression(k, value.clamp(lo, hi) - n.expression(k));
-        }
-        _ => set_lane_value(lane, &mut n, value),
-    }
+    set_lane_value(lane, &mut n, value);
     n
 }
 

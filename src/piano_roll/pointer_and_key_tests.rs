@@ -1638,14 +1638,12 @@ fn panel_bottoms(lane: LowerLane, size: egui::Vec2) -> (f32, f32) {
 }
 
 fn every_lower_lane() -> Vec<LowerLane> {
-    use crate::midi_clip::NoteExpressionKind::{Brightness, Pan, Pressure, Tuning};
+    use crate::midi_clip::NoteExpressionKind::{Pan, Tuning};
     vec![
         LowerLane::Velocity,
         LowerLane::Release,
         LowerLane::Expression(Pan),
         LowerLane::Expression(Tuning),
-        LowerLane::Expression(Pressure),
-        LowerLane::Expression(Brightness),
         LowerLane::Automation(MidiAutomationTarget::PitchBend),
         LowerLane::Automation(MidiAutomationTarget::Cc(11)),
     ]
@@ -1771,6 +1769,130 @@ fn a_mostly_sideways_drag_also_changes_the_pitch_and_a_pitch_drag_keeps_a_played
     assert_eq!(
         dragged(&mut h, &mut clip, egui::vec2(3.0, ROW_H)),
         (-1, 0.0)
+    );
+}
+
+/// A note on pitch 69 from beat 2 for 4 beats, with `curves` (kind, (offset, value) points).
+fn curved_clip(curves: &[(NoteExpressionKind, &[(f32, f32)])]) -> MidiClip {
+    use crate::midi_clip::{ExpressionPoint, NoteExpression};
+    let mut clip = MidiClip::new(1, "Curves".to_string());
+    let mut n = note(1, 69, 2.0, 4.0);
+    n.expressions = curves
+        .iter()
+        .map(|(kind, points)| NoteExpression {
+            kind: *kind,
+            points: points
+                .iter()
+                .map(|&(offset_beats, value)| ExpressionPoint {
+                    offset_beats,
+                    value,
+                })
+                .collect(),
+        })
+        .collect();
+    clip.notes.push(n);
+    clip
+}
+
+#[test]
+fn a_left_edge_resize_keeps_a_rhythm_in_place_and_one_drag_in_and_out_loses_nothing() {
+    const POINTS: &[(f32, f32)] = &[(0.0, 0.2), (1.0, 0.6), (2.0, 0.9)];
+    let ctx = egui::Context::default();
+    let mut clip = curved_clip(&[(NoteExpressionKind::Pressure, POINTS)]);
+    let frame = |events: Vec<egui::Event>, clip: &mut MidiClip| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            draw_practice_grid(ui, clip, 71, egui::vec2(500.0, 168.0), None);
+        });
+    };
+    frame(Vec::new(), &mut clip);
+    let grid = super::performance_pane::GEOMETRY.get(&ctx, "note_grid");
+    let beat = grid.width() / 8.0;
+    let row = PitchAxis::Piano.span(69);
+    let from = grid.min + egui::vec2(2.0 * beat + 2.0, (row.0 + row.1) / 2.0);
+    let inward = from + egui::vec2(1.5 * beat, 0.0);
+    let points = |clip: &MidiClip| -> Vec<(f32, f32)> {
+        let e = &clip.notes[0].expressions[0];
+        e.points.iter().map(|p| (p.offset_beats, p.value)).collect()
+    };
+    for (release_at, start, want) in [
+        (from, 2.0, POINTS),
+        (inward, 3.5, &[(0.0, 0.6), (0.5, 0.9)][..]),
+    ] {
+        frame(
+            vec![egui::Event::PointerMoved(from), button(true, from)],
+            &mut clip,
+        );
+        frame(vec![egui::Event::PointerMoved(inward)], &mut clip);
+        assert_eq!(clip.notes[0].start_beat, 3.5);
+        frame(vec![egui::Event::PointerMoved(release_at)], &mut clip);
+        frame(vec![button(false, release_at)], &mut clip);
+        assert_eq!(clip.notes[0].start_beat, start);
+        assert_eq!(points(&clip), want);
+    }
+}
+
+#[test]
+fn a_notes_curves_are_lines_in_it_and_a_note_without_them_draws_as_before() {
+    use NoteExpressionKind as K;
+    let shapes = |mut clip: MidiClip| {
+        let ctx = egui::Context::default();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let run = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                draw_practice_grid(ui, &mut clip, 71, egui::vec2(500.0, 168.0), None);
+            });
+            out = run.shapes;
+        }
+        out.into_iter().map(|s| s.shape).collect::<Vec<_>>()
+    };
+    let plain = shapes(curved_clip(&[]));
+    assert_eq!(shapes(curved_clip(&[(K::Pan, &[(0.0, 0.5)])])), plain);
+    let mut drawn = shapes(curved_clip(&[
+        (K::Tuning, &[(0.0, 0.0)]),
+        (K::Pressure, &[(0.0, 0.0), (2.0, 1.0)]),
+        (K::Brightness, &[(0.0, 0.5)]),
+    ]));
+    let lines: Vec<egui::epaint::PathShape> = drawn
+        .iter()
+        .filter(|s| !plain.contains(s))
+        .filter_map(|s| match s {
+            egui::Shape::Path(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    drawn.retain(|s| !matches!(s, egui::Shape::Path(p) if lines.contains(p)));
+    assert_eq!(drawn, plain, "only the lines are added");
+    let [tuning, pressure, brightness] = &lines[..] else {
+        panic!("one line each: {lines:?}");
+    };
+    let ys = |p: &egui::epaint::PathShape| p.points.iter().map(|p| p.y).collect::<Vec<_>>();
+    let flat = ys(tuning);
+    assert_eq!(flat.len(), 2, "one value is a flat line");
+    assert_eq!(
+        flat,
+        ys(brightness),
+        "both neutral values sit in the middle"
+    );
+    // Held to the next point, then to the note's end.
+    let at = &pressure.points;
+    let (first, last) = (at[0], at[at.len() - 1]);
+    let half_way = (first.x + last.x) / 2.0;
+    assert!(first.y > last.y, "{at:?}");
+    assert!(
+        at.iter().all(|p| p.y == first.y || p.y == last.y),
+        "steps, no slope: {at:?}"
+    );
+    assert!(
+        at.iter().all(|p| p.x >= half_way - 1.0 || p.y == first.y),
+        "{at:?}"
+    );
+    assert_ne!(
+        pressure.stroke.color, tuning.stroke.color,
+        "pressure is bright"
     );
 }
 

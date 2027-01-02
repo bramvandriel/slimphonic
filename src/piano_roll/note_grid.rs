@@ -74,8 +74,9 @@ enum DragState {
     /// Resizing one edge of the grabbed note and, if it was part of a
     /// selection, every selected note by the same clamped delta
     /// (`resize_selection_result`).
+    /// `originals` are the notes as they were at the press: each frame crops them anew.
     Resize {
-        notes: Vec<(u64, f32, f32)>,
+        originals: Vec<MidiNote>,
         anchor_id: u64,
         edge: ResizeEdge,
     },
@@ -185,6 +186,47 @@ pub(super) fn note_flash(playhead: Option<f32>, start: f32, bar_beats: f32) -> f
         return 0.0;
     };
     1.0 - ((playhead - start) / (bar_beats / 16.0)).clamp(0.0, 1.0)
+}
+
+/// How much of a Pressure line's brightness a Tuning or Brightness line keeps.
+const DIM_CURVE_SHARE: f32 = 0.5;
+
+/// A note's Tuning, Pressure and Brightness as lines across `fill` (where it plays; `written`
+/// is its outline, which sets the beats' width): a value holds to the next point and the last
+/// to the note's end.
+fn expression_lines<'a>(
+    n: &'a MidiNote,
+    written: egui::Rect,
+    fill: egui::Rect,
+) -> impl Iterator<Item = egui::Shape> + 'a {
+    let inset = (written.height() * 0.2).min(2.0);
+    let per_beat = written.width() / n.length_beats;
+    let x = move |beats: f32| (fill.left() + beats * per_beat).min(fill.right());
+    NoteExpressionKind::CURVED
+        .into_iter()
+        .filter_map(move |kind| {
+            let e = n.expressions.iter().find(|e| e.kind == kind)?;
+            let (lo, hi) = lane_range(LowerLane::Expression(kind));
+            let y = |v: f32| {
+                let t = (v.clamp(lo, hi) - lo) / (hi - lo);
+                egui::lerp((fill.bottom() - inset)..=(fill.top() + inset), t)
+            };
+            let mut line = crate::ui::automation_ui::ColumnFold::default();
+            let mut held = y(n.expression(kind));
+            for p in &e.points {
+                line.push(egui::pos2(x(p.offset_beats), held));
+                held = y(p.value);
+                line.push(egui::pos2(x(p.offset_beats), held));
+            }
+            line.push(egui::pos2(fill.right(), held));
+            let bright = crate::ui::tracks::clip_content_color();
+            let color = match kind {
+                NoteExpressionKind::Pressure => bright,
+                _ => bright.gamma_multiply(DIM_CURVE_SHARE),
+            };
+            let stroke = egui::Stroke::new(1.0_f32, color); // line, not a border: a note's curve
+            Some(egui::Shape::line(line.finish(), stroke))
+        })
 }
 
 /// How strong a ghost note's outline is, of the palette's ghost colour.
@@ -530,7 +572,8 @@ pub(super) fn draw_note_grid(
         let velocity = played_note.map_or(n.velocity, |p| p.velocity);
         let selected = selected_notes.contains(&n.id);
         // A note Chance skipped is its outline alone: it does not play.
-        if !played.is_some_and(|p| p.is_skipped(&n.id)) {
+        let skipped = played.is_some_and(|p| p.is_skipped(&n.id));
+        if !skipped {
             let start = played_note.map_or(n.start_beat, |p| p.start);
             grid_painter.rect_filled(fill, 2.0, note_fill(n.note, velocity, start));
         }
@@ -548,6 +591,9 @@ pub(super) fn draw_note_grid(
             egui::Stroke::new(crate::theme::BORDER_WIDTH, stroke_color),
             egui::StrokeKind::Inside,
         );
+        if !skipped {
+            grid_painter.extend(expression_lines(n, r, fill));
+        }
         let label = note_name_override(n.note, note_name_overrides)
             .map(str::to_string)
             .unwrap_or_else(|| pitch_class_name_in_key(n.note, note_key));
@@ -781,16 +827,14 @@ pub(super) fn draw_note_grid(
                         push_undo(notes, selected_notes, history);
                     }
                     let resize_ids = drag_group(notes, selected_notes, n.id);
-                    let resize_set = |edge: ResizeEdge| DragState::Resize {
-                        notes: resize_ids
-                            .iter()
-                            .filter_map(|id| {
-                                notes
-                                    .iter()
-                                    .find(|nn| nn.id == *id)
-                                    .map(|nn| (nn.id, nn.start_beat, nn.length_beats))
-                            })
-                            .collect(),
+                    // reads every note: it finds the notes of a drag group by id
+                    let originals: Vec<MidiNote> = notes
+                        .iter()
+                        .filter(|nn| resize_ids.contains(&nn.id))
+                        .cloned()
+                        .collect();
+                    let resize_set = |edge, originals| DragState::Resize {
+                        originals,
                         anchor_id: n.id,
                         edge,
                     };
@@ -799,20 +843,15 @@ pub(super) fn draw_note_grid(
                     let grab = edge_grab_inside(left_edge_x, right_edge_x, pos.x);
                     let state = if value_drag {
                         DragState::Value {
-                            // reads every note: it finds the notes of a drag group by id
-                            originals: notes
-                                .iter()
-                                .filter(|nn| resize_ids.contains(&nn.id))
-                                .cloned()
-                                .collect(),
+                            originals,
                             anchor_id: n.id,
                             axis: None,
                             raw: 0.0,
                         }
                     } else if grab == Some(EdgeGrab::Right) {
-                        resize_set(ResizeEdge::Right)
+                        resize_set(ResizeEdge::Right, originals)
                     } else if grab == Some(EdgeGrab::Left) {
-                        resize_set(ResizeEdge::Left)
+                        resize_set(ResizeEdge::Left, originals)
                     } else {
                         let mut move_ids = resize_ids.clone();
                         // Ctrl+drag: leave the originals and drag fresh
@@ -915,7 +954,7 @@ pub(super) fn draw_note_grid(
                         );
                         ringing.ring(&[row], now);
                         let state = DragState::Resize {
-                            notes: vec![(id, first_start, length)],
+                            originals: notes.iter().filter(|n| n.id == id).cloned().collect(),
                             anchor_id: id,
                             edge: ResizeEdge::Right,
                         };
@@ -1039,13 +1078,17 @@ pub(super) fn draw_note_grid(
                     ui.input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers));
                 match state {
                     DragState::Resize {
-                        notes: resize_notes,
+                        originals,
                         anchor_id,
                         edge,
                     } => {
                         let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
+                        let spans: Vec<(u64, f32, f32)> = originals
+                            .iter()
+                            .map(|n| (n.id, n.start_beat, n.length_beats))
+                            .collect();
                         let resolved = resize_selection_result(
-                            &resize_notes,
+                            &spans,
                             anchor_id,
                             edge,
                             delta_beats,
@@ -1054,12 +1097,15 @@ pub(super) fn draw_note_grid(
                         );
                         edit_notes_if_changed(
                             notes,
-                            resolved.into_iter().map(|(id, new_start, new_length)| {
-                                (id, move |n: &mut MidiNote| {
-                                    n.start_beat = new_start;
-                                    n.set_length(new_length);
-                                })
-                            }),
+                            originals
+                                .iter()
+                                .zip(resolved)
+                                .map(|(orig, (id, start, length))| {
+                                    (id, move |n: &mut MidiNote| {
+                                        *n = orig.clone();
+                                        n.crop(start, length);
+                                    })
+                                }),
                         );
                     }
                     DragState::Stretch {

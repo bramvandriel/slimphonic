@@ -1,4 +1,4 @@
-//! The note-value lanes under the grid (Velocity, Release, Pan, Tuning, Pressure) and the
+//! The note-value lanes under the grid (Velocity, Release, Pan, Tuning) and the
 //! automation lane: their gestures, the wheel, the drawing and the readouts.
 
 use super::*;
@@ -169,18 +169,11 @@ fn lane_is_bipolar(lane: LowerLane) -> bool {
     )
 }
 
-fn lane_curve(lane: LowerLane, n: &MidiNote) -> Option<&NoteExpression> {
-    match lane {
-        LowerLane::Expression(k) => n.expressions.iter().find(|e| e.kind == k),
-        _ => None,
-    }
-}
-
 /// How long the value mark runs right of a bar's left edge, in points.
 pub(super) const VALUE_MARK_LEN: f32 = 6.0;
 
 /// The value `n` plays with in `lane`: the played pan or tuning where the played view has one,
-/// else the written value (Velocity is played too; Release and Pressure have no played value).
+/// else the written value (Velocity is played too; Release has no played value).
 fn played_lane_value(
     lane: LowerLane,
     played: Option<&crate::midi_performance::PlayedNotes>,
@@ -203,13 +196,18 @@ pub(super) fn set_lane_value(lane: LowerLane, n: &mut MidiNote, value: f32) {
     let value = value.clamp(lo, hi);
     match lane {
         LowerLane::Release => n.release_velocity = value.round() as u8,
-        LowerLane::Expression(k) => n.set_expression(k, value),
+        // A curve inside a note is recorded, not edited: no gesture sets it.
+        LowerLane::Expression(k) => {
+            if !n.expressions.iter().any(|e| e.kind == k && e.is_curve()) {
+                n.set_expression(k, value);
+            }
+        }
         _ => n.velocity = value.round() as u8,
     }
 }
 
-/// The lane's value for a pointer height, snapped: 1/127 for the unipolar
-/// lanes, 0.05 for pan and whole semitones for tuning; `precise` frees pan and
+/// The lane's value for a pointer height, snapped: whole numbers for velocity and
+/// release, 0.05 for pan and whole semitones for tuning; `precise` frees pan and
 /// steps tuning in cents.
 pub(super) fn lane_value_at(lane: LowerLane, y: f32, rect: egui::Rect, precise: bool) -> f32 {
     let (lo, hi) = lane_range(lane);
@@ -223,11 +221,6 @@ pub(super) fn lane_value_at(lane: LowerLane, y: f32, rect: egui::Rect, precise: 
         LowerLane::Expression(NoteExpressionKind::Pan) => raw,
         LowerLane::Expression(NoteExpressionKind::Tuning) if precise => {
             (raw * 100.0).round() / 100.0
-        }
-        LowerLane::Expression(NoteExpressionKind::Tuning) => raw.round(),
-        LowerLane::Expression(NoteExpressionKind::Pressure) => (raw * 127.0).round() / 127.0,
-        LowerLane::Expression(NoteExpressionKind::Brightness) => {
-            crate::midi_clip::brightness_from_cc74(crate::midi_clip::cc74_from_brightness(raw))
         }
         _ => raw.round(),
     }
@@ -245,17 +238,11 @@ pub(super) fn lane_readout(lane: LowerLane, value: f32) -> String {
             }
         }
         LowerLane::Expression(NoteExpressionKind::Tuning) => format!("{value:+.2} st"),
-        LowerLane::Expression(NoteExpressionKind::Pressure) => {
-            format!("Press {} %", (value * 100.0).round() as i32)
-        }
-        LowerLane::Expression(NoteExpressionKind::Brightness) => {
-            format!("Bright {}", crate::midi_clip::cc74_from_brightness(value))
-        }
         _ => format!("Vel {}", value.round() as i32),
     }
 }
 
-/// The six note lanes (Velocity, Release, Pan, Tuning, Pressure, Brightness): one value per
+/// The four note lanes (Velocity, Release, Pan, Tuning): one value per
 /// note, drawn as a bar. A drag sweeps the pointer's absolute value onto every note it
 /// is in the column of (`reached_notes`), the wheel nudges, a double-click resets to the lane's default.
 /// A right-drag draws a line that sets the notes it spans on release (`ramp_targets`).
@@ -348,30 +335,6 @@ pub(super) fn draw_note_value_lane(
             ],
             egui::Stroke::new(1.0_f32, color), // line, not a border: the note's value mark
         );
-        if tick {
-            continue;
-        }
-        if let Some(curve) = lane_curve(lane, n).filter(|c| c.points.len() > 1) {
-            // The step curve as playback sends it: each value holds to the next point.
-            let end_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
-            let stroke = egui::Stroke::new(1.0_f32, color);
-            for (i, p) in curve.points.iter().enumerate() {
-                let x0 = view.beat_to_x(grid_rect, n.start_beat + p.offset_beats);
-                let x1 = curve
-                    .points
-                    .get(i + 1)
-                    .map_or(end_x, |q| {
-                        view.beat_to_x(grid_rect, n.start_beat + q.offset_beats)
-                    })
-                    .min(end_x);
-                let py = y_of(p.value);
-                painter.line_segment([egui::pos2(x0, py), egui::pos2(x1, py)], stroke);
-                if let Some(q) = curve.points.get(i + 1).filter(|_| x1 > x0) {
-                    painter
-                        .line_segment([egui::pos2(x1, py), egui::pos2(x1, y_of(q.value))], stroke);
-                }
-            }
-        }
     }
 
     let gesture_id = ui.id().with("note_value_lane_gesture");
@@ -608,14 +571,6 @@ pub(super) fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             (LowerLane::Release, "Release velocity"),
             (LowerLane::Expression(NoteExpressionKind::Pan), "Pan"),
             (LowerLane::Expression(NoteExpressionKind::Tuning), "Tuning"),
-            (
-                LowerLane::Expression(NoteExpressionKind::Pressure),
-                "Pressure",
-            ),
-            (
-                LowerLane::Expression(NoteExpressionKind::Brightness),
-                "Bright",
-            ),
         ];
         for (lane, name) in note_lanes {
             if ui.selectable_label(*lower_lane == lane, name).clicked() {

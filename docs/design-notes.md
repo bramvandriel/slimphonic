@@ -2191,6 +2191,9 @@ Added the same evening: a `manual-link` entry
   note queue (`note_input::admit`, `bench_expression_block`); the piano roll draws a note's curve
   in its lane, a drag moves the whole curve (D4), shortening truncates it. Not shipped: VST3 MPE
   (D5), drawing or editing single curve points, curve-aware swing.
+  Since 2027-01-02 (Bram): curves live in the note only. The Pressure and Bright lanes and the
+  lane's curve code are gone, each curve is a line in the note and is not edited, and changes
+  of a note's span crop it (`MidiNote::crop`) where they used to slide or truncate it.
 - **20261031. Browser tree and Manage plugins** (Bram's asks, no plan file). The Samples and
   Clips tabs tidied (broom on the Project heading, a Libraries heading); the Instruments and
   Effects tabs became one tree each (Native, Discovered, From web with Editor's picks / All

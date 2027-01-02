@@ -8,7 +8,7 @@ use super::PitchAxis;
 #[cfg(test)]
 use super::HIGH_NOTE;
 use crate::grid_assist::{self, QuantizeSettings};
-use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression};
+use crate::midi_clip::MidiNote;
 use crate::span_edit::{self, SnapGrid};
 
 /// `beat` on the grid, never before the clip's start.
@@ -199,16 +199,18 @@ pub(super) fn quantize_notes(
         };
         if new_start != start {
             moved.insert(n.id);
-            n.start_beat = new_start;
         }
         // The length is only re-derived when the end is not simply carried along.
-        if settings.ends || !settings.keep_length {
-            let floor = span_edit::min_length_from(new_start, grid, true);
-            let length = (new_end - new_start).max(floor);
-            if length != n.length_beats {
-                n.set_length(length);
-            }
+        let length = if settings.ends || !settings.keep_length {
+            (new_end - new_start).max(span_edit::min_length_from(new_start, grid, true))
+        } else {
+            n.length_beats
+        };
+        // A start moved with the end kept crops the curves; else they move with the note.
+        if new_end != end {
+            n.start_beat = new_start;
         }
+        n.crop(new_start, length);
     }
     let mut lost = HashSet::new();
     // reads every note: quantize changes time only, a locked note counts as a collision too
@@ -254,7 +256,8 @@ pub(super) fn glue_notes(notes: &mut Vec<MidiNote>, selected: &mut HashSet<u64>)
                 if n.start_beat <= last.start_beat + last.length_beats + 1e-4 {
                     let new_end =
                         (last.start_beat + last.length_beats).max(n.start_beat + n.length_beats);
-                    last.set_length(new_end - last.start_beat);
+                    last.join_curves(&n);
+                    last.length_beats = new_end - last.start_beat;
                     continue;
                 }
             }
@@ -282,7 +285,7 @@ pub(super) fn legato_notes(notes: &mut [MidiNote], selected: &HashSet<u64>) {
             continue;
         }
         if let Some(&next_start) = starts.iter().find(|&&s| s > n.start_beat + 1e-4) {
-            n.set_length((next_start - n.start_beat).max(1e-3));
+            n.crop(n.start_beat, (next_start - n.start_beat).max(1e-3));
         }
     }
 }
@@ -306,37 +309,13 @@ pub(super) fn split_note(n: &MidiNote, beat: f32, right_id: u64) -> Option<(Midi
     }
     let offset = beat - n.start_beat;
     let mut left = n.clone();
-    left.set_length(offset);
+    left.crop(n.start_beat, offset);
     left.release_velocity = crate::midi_clip::DEFAULT_RELEASE_VELOCITY;
-    let expressions = n
-        .expressions
-        .iter()
-        .map(|e| {
-            let at_cut = ExpressionPoint {
-                offset_beats: 0.0,
-                value: e.value_at(offset),
-            };
-            let later = e
-                .points
-                .iter()
-                .filter(|p| p.offset_beats > offset)
-                .map(|p| ExpressionPoint {
-                    offset_beats: p.offset_beats - offset,
-                    value: p.value,
-                });
-            NoteExpression {
-                kind: e.kind,
-                points: std::iter::once(at_cut).chain(later).collect(),
-            }
-        })
-        .collect();
-    let right = MidiNote {
+    let mut right = MidiNote {
         id: right_id,
-        start_beat: beat,
-        length_beats: n.length_beats - offset,
-        expressions,
         ..n.clone()
     };
+    right.crop(beat, n.length_beats - offset);
     Some((left, right))
 }
 
@@ -548,6 +527,7 @@ pub(super) fn place_note(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::midi_clip::{ExpressionPoint, NoteExpression};
     use crate::time_signature::TimeSignature;
 
     /// A 4/4 grid of `division` steps per quarter.
@@ -972,6 +952,21 @@ pub(super) mod tests {
             "Keep length is ignored with Ends on"
         );
         assert_eq!(quantized(loose.clone(), false, false, true, 1.0), loose);
+        // A curve moves with a note that keeps its length, and stays put when the end is kept.
+        let mut curved = loose;
+        curved[0].expressions = vec![NoteExpression {
+            kind: crate::midi_clip::NoteExpressionKind::Pressure,
+            points: [(0.0, 0.2), (0.5, 0.6)]
+                .map(|(offset_beats, value)| ExpressionPoint {
+                    offset_beats,
+                    value,
+                })
+                .to_vec(),
+        }];
+        for (keep_length, offset) in [(true, 0.5), (false, 0.9)] {
+            let out = quantized(curved.clone(), true, false, keep_length, 1.0);
+            assert!((out[0].expressions[0].points[1].offset_beats - offset).abs() < 1e-6);
+        }
     }
 
     #[test]

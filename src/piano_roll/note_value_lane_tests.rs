@@ -152,7 +152,6 @@ fn fine_mods() -> egui::Modifiers {
 
 const PAN: LowerLane = LowerLane::Expression(NoteExpressionKind::Pan);
 const TUNING: LowerLane = LowerLane::Expression(NoteExpressionKind::Tuning);
-const PRESSURE: LowerLane = LowerLane::Expression(NoteExpressionKind::Pressure);
 
 #[test]
 fn a_pan_drag_snaps_to_twentieths_in_one_undo_step() {
@@ -193,7 +192,6 @@ fn every_note_lane_paints_by_sweep() {
         (LowerLane::Release, |n| n.release_velocity as f32),
         (PAN, |n| n.expression(NoteExpressionKind::Pan)),
         (TUNING, |n| n.expression(NoteExpressionKind::Tuning)),
-        (PRESSURE, |n| n.expression(NoteExpressionKind::Pressure)),
     ] {
         let mut l = Lane::new(lane);
         // The pointer's height, whatever the lane makes of it, lands on both notes it crosses.
@@ -214,7 +212,7 @@ fn only_the_velocity_lane_sets_the_default_velocity() {
     l.sweep(150.0, 250.0, 132.0);
     assert_eq!(l.default_velocity, l.notes[1].velocity);
     assert_ne!(l.default_velocity, 100);
-    for lane in [LowerLane::Release, PAN, TUNING, PRESSURE] {
+    for lane in [LowerLane::Release, PAN, TUNING] {
         let mut l = Lane::new(lane);
         l.sweep(150.0, 250.0, 132.0);
         assert_eq!(l.default_velocity, 100, "{lane:?}");
@@ -317,17 +315,11 @@ fn a_double_click_on_a_value_bar_is_one_undo_step() {
 }
 
 #[test]
-fn release_velocity_and_pressure_drags_set_their_values() {
+fn a_release_velocity_drag_sets_its_value() {
     let mut l = Lane::new(LowerLane::Release);
     // 16 px of 64 up from the floor is a quarter of 127.
     l.drag(150.0, 150.0, 148.0);
     assert_eq!(l.notes[0].release_velocity, 32);
-    let mut l = Lane::new(PRESSURE);
-    l.drag(150.0, 150.0, 132.0);
-    let v = l.notes[0].expression(NoteExpressionKind::Pressure);
-    assert!((v - 0.5).abs() < 0.005, "{v}");
-    l.drag(150.0, 150.0, 170.0);
-    assert!(!l.notes[0].has_expression(NoteExpressionKind::Pressure));
 }
 
 #[test]
@@ -338,129 +330,25 @@ fn readouts_name_the_value_the_way_the_lane_shows_it() {
     assert_eq!(lane_readout(PAN, 0.3), "R 30 %");
     assert_eq!(lane_readout(PAN, 0.0), "C");
     assert_eq!(lane_readout(TUNING, 2.0), "+2.00 st");
-    assert_eq!(lane_readout(PRESSURE, 0.45), "Press 45 %");
 }
 
-fn tune_curve(l: &mut Lane) {
+#[test]
+fn no_lane_gesture_changes_a_curve() {
     use crate::midi_clip::{ExpressionPoint, NoteExpression};
-    let pt = |offset_beats, value| ExpressionPoint {
-        offset_beats,
-        value,
-    };
+    let mut l = Lane::new(TUNING);
     l.notes[0].expressions.push(NoteExpression {
         kind: NoteExpressionKind::Tuning,
-        points: vec![pt(0.0, 2.0), pt(0.4, -3.0), pt(0.7, 6.0)],
+        points: [(0.0, 2.0), (0.4, -3.0)]
+            .map(|(offset_beats, value)| ExpressionPoint {
+                offset_beats,
+                value,
+            })
+            .to_vec(),
     });
-}
-
-fn curve_values(n: &MidiNote) -> Vec<f32> {
-    n.expressions[0].points.iter().map(|p| p.value).collect()
-}
-
-#[test]
-fn the_lane_draws_a_notes_curve_across_it() {
-    let mut l = Lane::new(TUNING);
-    tune_curve(&mut l);
-    l.frame(Vec::new());
-    // 100 px per beat from x = 100; centre y = 132, 64 px tall, +-12 st.
-    let y_of = |v: f32| 132.0 - v / 12.0 * 32.0;
-    let mut hs = Vec::new();
-    for s in &l.shapes {
-        if let egui::epaint::Shape::LineSegment { points, .. } = &s.shape {
-            if points[0].y == points[1].y && points[1].x > points[0].x && points[0].x >= 100.0 {
-                hs.push((points[0].x, points[1].x, points[0].y));
-            }
-        }
-    }
-    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
-    for (x0, x1, v) in [
-        (100.0, 140.0, 2.0),
-        (140.0, 170.0, -3.0),
-        (170.0, 200.0, 6.0),
-    ] {
-        assert!(
-            hs.iter()
-                .any(|h| near(h.0, x0) && near(h.1, x1) && near(h.2, y_of(v))),
-            "{x0}-{x1} at {v} in {hs:?}"
-        );
-    }
-}
-
-#[test]
-fn dragging_a_curved_notes_bar_moves_the_whole_curve() {
-    let mut l = Lane::new(TUNING);
-    tune_curve(&mut l);
-    // 4 px above the centre is +1.5 st, snapped to 2: the start is 2 already, so go 20 px up
-    // (7.5 st, rounds to 8): a delta of +6.
-    l.drag(150.0, 150.0, 112.0);
-    let v = curve_values(&l.notes[0]);
-    assert_eq!(v, vec![8.0, 3.0, 12.0]);
-    assert_eq!(l.undo_steps(), 1);
-}
-
-#[test]
-fn undo_restores_a_dragged_curve() {
-    let mut l = Lane::new(TUNING);
-    tune_curve(&mut l);
     let before = Vec::clone(&l.notes);
+    set_lane_value(TUNING, &mut l.notes[0], 0.0);
     l.drag(150.0, 150.0, 112.0);
-    let snap = l.history.undo(UndoSnapshot {
-        notes: Vec::clone(&l.notes),
-        selected: HashSet::new(),
-        loop_markers: None,
-        performance: None,
-    });
-    assert_eq!(snap.unwrap().notes, before);
-}
-
-#[test]
-fn double_click_clears_the_curve() {
-    let mut l = Lane::new(TUNING);
-    tune_curve(&mut l);
-    let pos = egui::pos2(150.0, 120.0);
-    l.frame(Vec::new());
-    l.frame(vec![egui::Event::PointerMoved(pos)]);
-    for _ in 0..2 {
-        l.frame(vec![l.button(pos, true)]);
-        l.frame(vec![l.button(pos, false)]);
-    }
-    assert!(l.notes[0].expressions.is_empty());
-}
-
-#[test]
-fn shortening_a_note_drops_the_points_past_its_end_and_undo_restores_them() {
-    let mut l = Lane::new(TUNING);
-    tune_curve(&mut l);
-    let before = l.notes.clone();
-    let mut sel = HashSet::new();
-    sel.insert(1);
-    // Resize through the real path the drag uses.
-    let resolved = super::edit_ops::resize_selection_result(
-        &[(1, 0.0, 1.0)],
-        1,
-        super::ResizeEdge::Right,
-        -0.5,
-        crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::default()),
-        false,
-    );
-    assert_eq!(resolved.len(), 1);
-    let (_, start, len) = resolved[0];
-    l.notes[0].start_beat = start;
-    l.notes[0].set_length(len);
-    assert!(len < 0.7, "{len}");
-    assert_eq!(curve_values(&l.notes[0]), vec![2.0, -3.0]);
-    l.notes = before.clone();
-    assert_eq!(curve_values(&l.notes[0]), vec![2.0, -3.0, 6.0]);
-}
-
-#[test]
-fn lengthening_keeps_the_points() {
-    let mut l = Lane::new(TUNING);
-    tune_curve(&mut l);
-    l.notes[0].set_length(4.0);
-    assert_eq!(curve_values(&l.notes[0]), vec![2.0, -3.0, 6.0]);
-    l.notes[0].set_length(0.0);
-    assert_eq!(curve_values(&l.notes[0]), vec![2.0]);
+    assert_eq!(Vec::clone(&l.notes), before);
 }
 
 impl Lane {
@@ -567,7 +455,7 @@ fn alt_shift_wheel_with_the_delta_swapped_to_x_still_steps_finely_and_alt_alone_
 
 #[test]
 fn a_ramp_is_one_undo_step() {
-    for lane in [LowerLane::Release, PAN, TUNING, PRESSURE] {
+    for lane in [LowerLane::Release, PAN, TUNING] {
         let (mut l, from, to) = ramped_lane();
         l.lane = lane;
         l.right_drag(from, to, true);

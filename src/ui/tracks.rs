@@ -83,8 +83,8 @@ pub(crate) fn add_track_popup_open(ctx: &egui::Context) -> bool {
 pub(crate) use actions::{ClipMenu, LaneMenu};
 pub(crate) use automation_lane::{
     automation_instance_at, automation_instance_rect, automation_point_snap,
-    classify_automation_double_click, draw_automation_instances, AutomationDoubleClickOutcome,
-    AutomationLaneMap, AutomationPointEdit,
+    classify_automation_double_click, clip_content_color, draw_automation_instances,
+    AutomationDoubleClickOutcome, AutomationLaneMap, AutomationPointEdit,
 };
 pub(crate) use automation_lane_gestures::{
     automation_lane_gestures, on_curve, point_grab, EraserHit, EraserStroke, LaneAction,

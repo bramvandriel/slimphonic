@@ -524,10 +524,16 @@ conversation, not ad hoc descriptions like "the left panel":
   keyboard's root octave (`app.keyboard.low_octave`, C4 = 60) as its bottom row, or of the lowest
   `clap.note-name` note's octave for a Drum Kit (`piano_roll::initial_bottom_note`).
   The piano roll's bottom pane (`midi_clip::LowerLane`, picked in the key column's corner) shows
-  Vel, Rel, Pan, Tune, Press, Bright (the six per-note lanes, `draw_note_value_lane`) or one clip-automation
+  Vel, Rel, Pan, Tune (the four per-note lanes, `draw_note_value_lane`) or one clip-automation
   lane. Pan and Tune are bipolar bars about a centre line, the others unipolar; a note at its default
-  draws a ghost tick. The readout while dragging is `Vel 90`, `Rel 64`, `L 30 %`/`R 30 %`, `+2.00 st`,
-  `Press 40 %`, `Bright 50 %`. A note with a recorded curve draws it as a thin step line across the note; a drag moves the whole curve by the bar's delta, shortening a note drops its points past the end (`MidiNote::set_length`). A drag on a selected note moves the whole selection by the same delta, an unselected
+  draws a ghost tick. The readout while dragging is `Vel 90`, `Rel 64`, `L 30 %`/`R 30 %`, `+2.00 st`.
+  A note's Tuning, aftertouch (Pressure) and Brightness are drawn in the note itself, one line each
+  (Pressure bright, the others dimmer; a value holds to the next point, Tuning over ±12; a note
+  without them looks as ever), and cannot be edited there. A curve is cropped by a resize or a cut
+  (what stays plays where it did) and travels with a moved note; a note with a Tuning curve shows
+  its start value in the Tune lane, which leaves it alone. A tempo edit adds "Aftertouch and bends
+  inside notes follow the new tempo too." to the restretch question, or says it on the Status bar.
+  A drag on a selected note moves the whole selection by the same delta, an unselected
   note alone; double-click resets; one undo step per gesture. Model and snaps: `docs/session-model.md`,
   "Per-note expressions".
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
@@ -1241,7 +1247,7 @@ outline: hit-testing never reads the played view. With each pass on and the song
 shows the pass the song plays under the editor's placement, otherwise the first. Fills are not
 swung, and ghost notes of other clips stay written. In the lower lane each bar keeps the written
 value and gets a 6 px value mark (a horizontal line from the bar's left edge, the note's start, in the bar's colour)
-at the played velocity, pan or tuning; Release velocity and Pressure mark the written value. The view is kept per open piano roll in
+at the played velocity, pan or tuning; Release velocity marks the written value. The view is kept per open piano roll in
 `app_state/performed_notes.rs`, rebuilt only when the clip, the pass or the bar length changes.
 
 **Playback in the grid.** A note flashes white as the playhead passes its played start and fades

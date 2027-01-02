@@ -813,9 +813,15 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   0..1 with 0.5 neutral (MPE timbre, CC74); the kind's `range`/`default_value`;
   `brightness_from_cc74`/`cc74_from_brightness` in `midi_clip.rs` map 0..64 to 0..0.5 and
   64..127 to 0.5..1, 64 being exactly 0.5, and invert it) and a list of `ExpressionPoint`s
-  (`offset_beats` from the note start, `value`). Today every lane writes
-  one point at offset 0, so a curve per note is a later editor over the
-  same shape; a MIDI take records curves from MPE input and poly aftertouch (`MidiTake::apply`:
+  (`offset_beats` from the note start, `value`). A lane writes
+  one point at offset 0; a curve (more than one point, `is_curve`) comes only from
+  recording or a file and is not edited: the piano roll draws it in the note
+  (`note_grid::expression_lines`, which draws a single value as a flat line too; Pan is not
+  drawn). In edits it is cropped, never slid: `MidiNote::crop` (`NoteExpression::cut`) serves
+  every change of a note's span that keeps the rest in place (split, edge resize, legato,
+  quantize with the end kept, playback), `join_curves` serves Glue, Stretch scales, a move
+  carries it. A tempo change keeps curves in beats; `curves_follow_tempo` words say so.
+  A MIDI take records curves from MPE input and poly aftertouch (`MidiTake::apply`:
   each `NoteExpression` for an open (channel, note) appends a point, a curve's first point
   always at offset 0, a late starter preceded by the neutral; the step rule `value_at` is
   the last point at or before an offset; when the note closes `thin` drops points within
@@ -871,13 +877,14 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   note joined mid-slide (seek, play-from, loop wrap) starts at the curve's value there. A
   running take and a pan stay on the note-on only.
   *The lane.* The piano roll's bottom pane is a `LowerLane`: Velocity,
-  Release, Pan, Tuning, Pressure, Bright, then the clip-automation targets.
-  Release, Pressure and Bright (snap to the CC74 grid, readout "Bright 64") are unipolar bars like velocity (snap 1/127),
+  Release, Pan, Tuning, then the clip-automation targets.
+  Release is a unipolar bar like velocity,
   Pan and Tuning bipolar about a centre line (the Tuning lane's scale stays ±12; a stored value past it draws at the edge) (pan snaps to 0.05, tuning to
   whole semitones; the fine modifier frees pan and steps tuning in
-  cents; pressure and release stay 1/127 regardless). A note at its
+  cents). A note at its
   default draws a ghost tick, a double-click resets, one undo step per
-  gesture.
+  gesture. A note with a Tuning curve shows its start value and no gesture
+  changes it (`set_lane_value`).
   **Piano roll play range.** A `MidiClip` carries three runtime fields,
   none of them saved, undoable or kept past the editor: `editor_instance`
   (the `(track_id, instance_id)` the roll was opened from;
