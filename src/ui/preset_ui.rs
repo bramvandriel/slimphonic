@@ -1196,7 +1196,7 @@ mod tests {
         assert!(detaching >= 2, "the bowed presets shape their velocity");
     }
 
-    /// Init puts every control of a Triadic Synth (no factory folder, presets carry no state)
+    /// Init puts every control of a Triadic Synth (its presets carry no state)
     /// back to its own default, whatever a loaded preset left.
     #[test]
     fn init_puts_every_triadic_param_back_to_its_default() {

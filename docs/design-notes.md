@@ -1455,9 +1455,9 @@ Letters are chronological. **Done** (`plans/done/`):
   written sorted by name (`PresetFile`'s `serialize_sorted`), so a re-save
   diffs only what changed. The Triadic Synth's factory set (33 files and
   its generator `presets/triadic_factory.rs`) was deleted on 2026-12-13,
-  before the synth's parameter rework; the mechanism stays (a plugin with
-  no folder gets no Factory library, Init resets each control to its
-  default). The Sampler has no presets
+  before the synth's parameter rework. On 2027-01-02 a new set of 30 followed (recipes looked
+  up online, levels matched by K-weighted loudness, a little Chaos or LFO in most; no generator
+  in the tree: the files are the source, and Bram edits them by loading and saving). The Sampler has no presets
   (Bram's decision). Open: factory Drum Kit presets, a Presets tab. On 2026-11-16 a file
   dropped on a plugin's window became a preset load (Bram's methods 1 and 2,
   `plugin_file_drop::drop_use`): audio loads as the sample only on an empty slot or the

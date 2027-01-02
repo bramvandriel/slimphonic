@@ -2,8 +2,8 @@
 
 Its oscillators and the one waveform list are `crates/chaos_osc`
 (`crates/chaos_osc/CLAUDE.md`); the panel is `src/ui/triadic_synth_ui.rs`;
-it has no factory presets (deleted 2026-12-13 ahead of the parameter rework; the preset bar
-and a user's own presets work as for every instrument, `docs/design-notes.md`, "20260922.
+its 30 factory presets are `assets/presets/triadic_synth/*.triadic`, every parameter explicit,
+Bram's to edit: run from the checkout, Save overwrites them (`docs/design-notes.md`, "20260922.
 Preset management"). The design, from its record (plan A and later):
 
 - **A. Additive/Triadic Synth overhaul** — the bundled synth became a
@@ -299,7 +299,7 @@ Preset management"). The design, from its record (plan A and later):
   grow when the Output pane's content (now with the pills row) needs
   more than three of them give it, so the two columns end level
   (`output_shortfall`, measured once with the layout).
-  `glide_tests.rs` holds the proofs. There are no factory presets now.
+  `glide_tests.rs` holds the proofs.
   Speed pass (2026-10-17, Bram's list): a section that does nothing runs
   no code, bit for bit as before (0 differing samples
   in all 38 scenarios, three of which switch Levels, Amounts, LFO depths

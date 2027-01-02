@@ -508,29 +508,36 @@ mod tests {
         )
     }
 
-    /// Every bundled Luthier preset reads, and sets every param in range
-    /// by a name the plugin really has (a renamed param would otherwise
-    /// silently stay at Init).
+    /// Every factory preset of the synths sets exactly the params its plugin has, each in range
+    /// (a renamed param would silently stay as it was).
     #[test]
-    fn luthier_factory_presets_load_with_known_params_in_range() {
-        let id = "com.slimphonic.luthier";
-        let dir = factory_preset_dir(id).expect("assets/presets/luthier");
-        let files = listed_presets(id, &dir);
-        assert!(files.len() >= 6, "{files:?}");
-        for path in files {
-            let preset = read_preset(&path, id).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-            for (name, value) in &preset.params {
-                let spec = physmod_core::params::PARAMS
-                    .iter()
-                    .find(|s| s.name == name)
-                    .unwrap_or_else(|| panic!("{path:?}: no param {name:?}"));
-                let v = *value as f64;
-                assert!(
-                    v >= spec.min - 1e-6 && v <= spec.max + 1e-6,
-                    "{path:?}: {name} = {v} outside {}..{}",
-                    spec.min,
-                    spec.max
-                );
+    fn the_synths_factory_presets_set_every_param_in_range() {
+        for (id, plugin) in [
+            (crate::BUNDLED_LUTHIER_ID, crate::bundled_luthier_path()),
+            (
+                crate::BUNDLED_TRIADIC_SYNTH_ID,
+                crate::bundled_triadic_synth_path(),
+            ),
+        ] {
+            let info = crate::clap_host::plugins_in_file(&plugin)
+                .unwrap()
+                .remove(0);
+            let (_synth, controls) =
+                crate::clap_host::instantiate_instrument(&info, 48_000, 256).unwrap();
+            let files = listed_presets(id, &factory_preset_dir(id).expect("a factory folder"));
+            assert!(!files.is_empty(), "{id}");
+            for path in files {
+                let preset = read_preset(&path, id).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+                assert_eq!(preset.params.len(), controls.len(), "{path:?}");
+                for control in &controls {
+                    let name = control.name();
+                    let value = *preset
+                        .params
+                        .get(&*name)
+                        .unwrap_or_else(|| panic!("{path:?}: {name}"));
+                    let range = control.min() - 1e-6..=control.max() + 1e-6;
+                    assert!(range.contains(&value), "{path:?}: {name} = {value}");
+                }
             }
         }
     }
@@ -852,11 +859,5 @@ mod tests {
             !a.starts_with(real),
             "a test stays out of the user's Documents"
         );
-    }
-
-    #[test]
-    fn the_triadic_synth_has_no_factory_folder_while_the_schrittmacher_has_one() {
-        assert!(factory_preset_dir(crate::BUNDLED_TRIADIC_SYNTH_ID).is_none());
-        assert!(factory_preset_dir(crate::midi_generator::SCHRITTMACHER_PRESET_ID).is_some());
     }
 }

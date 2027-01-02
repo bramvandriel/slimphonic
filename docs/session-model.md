@@ -764,7 +764,6 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   save/open. A user's preset load, editor undo of a state or Drum Kit
   pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
   for 32 tracks with 35 000 params.
-  The Triadic Synth has no factory presets (deleted 2026-12-13).
 - `app_eraser.rs` — the right-drag eraser: `update_eraser` computes this
   frame's stroke once before the panes draw; the Tracks pane's lanes
   (placed clips, interior automation points), the Mixer (cables) and the
