@@ -999,8 +999,9 @@ fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
 }
 
 /// Steps `value` by `frac_delta` (a fraction of the full sweep) under
-/// `format`'s mapping; shared by drag and scroll handling. A rounding error away from an end is
-/// that end: three wheel notches up and three down left a level at 7e-9, not at 0.
+/// `format`'s mapping; shared by drag and scroll handling. Within a ten-thousandth of the sweep
+/// from an end (well under the finest drag step) it is that end: three wheel notches up and
+/// three down left a level at 7e-9, not at 0.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
     let stepped = match format.taper() {
         Taper::Linear => (value + frac_delta * (max - min)).clamp(min, max),
@@ -1009,11 +1010,10 @@ fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: Knob
             taper.value_at(t, min, max)
         }
     };
-    let near = (max - min) * 1e-6;
-    match stepped {
-        v if v - min < near => min,
-        v if max - v < near => max,
-        v => v,
+    match format.taper().position_of(stepped, min, max) {
+        t if t < 1e-4 => min,
+        t if t > 1.0 - 1e-4 => max,
+        _ => stepped,
     }
 }
 
