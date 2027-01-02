@@ -999,9 +999,9 @@ fn knob_t(value: f32, min: f32, max: f32, format: KnobFormat) -> f32 {
 }
 
 /// Steps `value` by `frac_delta` (a fraction of the full sweep) under
-/// `format`'s mapping; shared by drag and scroll handling. Within a ten-thousandth of the sweep
-/// from an end (well under the finest drag step) it is that end: three wheel notches up and
-/// three down left a level at 7e-9, not at 0.
+/// `format`'s mapping; shared by drag and scroll handling. A step towards an end that lands
+/// within a ten-thousandth of the sweep of it lands on it: three wheel notches up and three
+/// down left a level at 7e-9, not at 0. Away from an end the smallest step counts.
 fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: KnobFormat) -> f32 {
     let stepped = match format.taper() {
         Taper::Linear => (value + frac_delta * (max - min)).clamp(min, max),
@@ -1011,8 +1011,8 @@ fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: Knob
         }
     };
     match format.taper().position_of(stepped, min, max) {
-        t if t < 1e-4 => min,
-        t if t > 1.0 - 1e-4 => max,
+        t if frac_delta < 0.0 && t < 1e-4 => min,
+        t if frac_delta > 0.0 && t > 1.0 - 1e-4 => max,
         _ => stepped,
     }
 }
@@ -1077,13 +1077,18 @@ mod frequency_knob_tests {
     }
 
     #[test]
-    fn three_notches_up_and_three_down_end_on_zero() {
+    fn three_notches_up_and_three_down_end_on_zero_and_a_tiny_step_leaves_it() {
         let format = KnobFormat::Percent {
             hundred_percent_at: 1.0,
         };
         let step = |v, d| step_knob_value(v, 0.0, 1.0, d, format);
         let up = (0..3).fold(0.0, |v, _| step(v, 0.05));
         assert_eq!((0..3).fold(up, |v, _| step(v, -0.05)), 0.0);
+        let crept = (0..4).fold(0.0, |v, _| step(v, 5e-5));
+        assert!(
+            (crept - 2e-4).abs() < 1e-7,
+            "a slow fine drag leaves the end: {crept}"
+        );
     }
 
     /// The same drag distance moves the bass by exactly as many octaves
