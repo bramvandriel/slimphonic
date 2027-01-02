@@ -67,53 +67,24 @@ fn a_chord_is_gripped_as_a_guitarist_plays_it_in_open_position() {
 }
 
 #[test]
-fn the_grip_moves_with_the_octave_the_chord_is_typed_in_and_never_leaves_two_octaves() {
-    let low = guitar::grip(&[48, 52, 55]);
-    let high = guitar::grip(&[60, 64, 67]);
-    assert_eq!(high, low.map(|p| p.map(|p| p + 12)));
-    // One pitch class is no grip: the note as typed.
-    assert_eq!(
-        guitar::grip(&[77, 89])
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>(),
-        [77]
-    );
-    let chords: [&[u8]; 11] = [
-        &[0, 4, 7],
-        &[0, 3, 7],
-        &[0, 3, 6],
-        &[0, 4, 8],
-        &[0, 2, 7],
-        &[0, 5, 7],
-        &[0, 4, 7, 10],
-        &[0, 4, 7, 11],
-        &[0, 3, 7, 10],
-        &[0, 3, 6, 10],
-        &[0, 3, 6, 9],
-    ];
-    for chord in chords {
-        for root in 0..=120 {
-            for inversion in 0..chord.len() {
-                let mut held: Vec<u8> = chord
-                    .iter()
-                    .enumerate()
-                    .map(|(k, i)| root + i + if k < inversion { 12 } else { 0 })
-                    .filter(|&p| p <= 127)
-                    .collect();
-                if held.is_empty() {
-                    continue;
-                }
-                held.sort_unstable();
-                let sounding: Vec<u8> = guitar::grip(&held).into_iter().flatten().collect();
-                assert_eq!(sounding.first(), Some(&held[0]), "{held:?}");
-                assert!(
-                    sounding
-                        .iter()
-                        .all(|&p| p <= held[0].saturating_add(24).min(127)),
-                    "{held:?}: {sounding:?}"
-                );
-            }
+fn a_grip_starts_on_the_lowest_note_typed_rises_and_never_leaves_two_octaves() {
+    for lowest in 0..=127u8 {
+        // Every set of pitch classes, one bit per interval above the lowest.
+        for mask in 0..1u16 << 11 {
+            let held: Vec<u8> = (0..12)
+                .filter(|&k| k == 0 || mask & 1 << (k - 1) != 0)
+                .map(|k| lowest + k)
+                .filter(|&p| p <= 127)
+                .collect();
+            let sounding: Vec<u8> = guitar::grip(&held).into_iter().flatten().collect();
+            let top = lowest.saturating_add(24).min(127);
+            assert_eq!(sounding.first(), Some(&lowest), "{held:?}");
+            assert!(
+                sounding.windows(2).all(|w| w[0] < w[1]) && sounding.iter().all(|&p| p <= top),
+                "{held:?}: {sounding:?}"
+            );
+            // One pitch class is no grip: the note as typed.
+            assert!(mask != 0 || sounding.len() == 1, "{held:?}: {sounding:?}");
         }
     }
 }

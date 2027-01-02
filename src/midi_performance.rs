@@ -553,7 +553,10 @@ impl Dice {
                 .copied()
                 .unwrap_or([u64::from(n.note), 0, 0]);
         let pass = if self.vary_per_pass { n.pass } else { 0 };
-        xorshift::seed(&[
+        // A pattern may play one written note at several pitches in one step; at the written
+        // pitch the distance adds nothing to the key.
+        let distance = i64::from(n.note) - pitch as i64;
+        let parts = [
             self.seed,
             pitch,
             tick,
@@ -561,7 +564,9 @@ impl Dice {
             u64::from(pass),
             kind as u64,
             u64::from(step),
-        ])
+            distance as u64,
+        ];
+        xorshift::seed(&parts[..parts.len() - usize::from(distance == 0)])
     }
 
     /// [`Self::value`] mapped to [0, 1) (exactly: both steps are exact in an f32).

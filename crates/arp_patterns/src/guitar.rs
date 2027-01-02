@@ -101,9 +101,13 @@ pub(crate) fn step(
     out: &mut [Tone; MAX_STEP_TONES],
 ) -> usize {
     let slots = grip(held);
-    // A string's tone, told from the lowest held note of its pitch class.
+    // A string's tone stands for the held note of its pitch, else the lowest of its class.
     let tone = |pitch: u8, rings: u8| {
-        let index = held.iter().position(|&h| h % 12 == pitch % 12).unwrap_or(0);
+        let index = held
+            .iter()
+            .position(|&h| h == pitch)
+            .or_else(|| held.iter().position(|&h| h % 12 == pitch % 12))
+            .unwrap_or(0);
         Tone {
             index,
             semitones: i16::from(pitch) - i16::from(held[index]),

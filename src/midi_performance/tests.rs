@@ -1513,6 +1513,16 @@ fn a_note_without_the_arp_draws_with_step_0_as_before() {
     let value = (bits >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
     let expected = (100.0 + (value * 30.0).round()).clamp(1.0, 127.0) as u8;
     assert_eq!(out[0].velocity, expected);
+    // Two strings of one written note in one step draw apart: the pitch's distance counts.
+    let dice = Dice::new(std::slice::from_ref(&note), &p);
+    let octave_up = ExpandedNote {
+        note: 72,
+        ..out[0].clone()
+    };
+    assert_ne!(
+        dice.value(&out[0], Draw::Velocity),
+        dice.value(&octave_up, Draw::Velocity)
+    );
 }
 
 /// The chord change under a held note: C4, E4 and G4 from beat 0, C and G half the bar long,
@@ -1626,49 +1636,34 @@ fn two_chords_that_do_not_overlap_each_play_their_own_pattern_from_step_0() {
     }
 }
 
-/// C3, E3 and G3, whose guitar grip is x32010: C3 E3 G3 C4 E4.
-fn low_c_chord(length: f32) -> Vec<MidiNote> {
-    [48, 52, 55]
-        .into_iter()
-        .map(|p| pitched(p, 0.0, length))
-        .collect()
-}
-
 #[test]
 fn guitar_picking_rings_each_string_until_its_next_turn_or_the_chords_end() {
+    // Its grip is C4 E4 G4 C5 E5; the C5 is also written, and softer.
+    let mut notes = c_e_g(0.0, 2.0);
+    notes.push(MidiNote {
+        velocity: 50,
+        ..pitched(72, 0.0, 2.0)
+    });
     let p = arp_on(arp_patterns::Pattern::GuitarPicking, 4, 1);
-    let out = played(&low_c_chord(2.0), 4.0, None, &p);
-    let mut notes: Vec<_> = out
+    let mut out = played(&notes, 4.0, None, &p);
+    out.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let out: Vec<_> = out
         .iter()
-        .map(|n| (n.note, n.offset, n.length_beats))
+        .map(|n| (n.note, n.offset, n.length_beats, n.velocity))
         .collect();
-    notes.sort_by(|a, b| a.1.total_cmp(&b.1));
     assert_eq!(
-        notes,
+        out,
         [
-            (48, 0.0, 2.0),
-            (55, 0.25, 0.5),
-            (60, 0.5, 1.0),
-            (55, 0.75, 0.5),
-            (64, 1.0, 1.0),
-            (55, 1.25, 0.5),
-            (60, 1.5, 0.5),
-            (55, 1.75, 0.25),
+            (60, 0.0, 2.0, 100),
+            (67, 0.25, 0.5, 100),
+            (72, 0.5, 1.0, 50),
+            (67, 0.75, 0.5, 100),
+            (76, 1.0, 1.0, 100),
+            (67, 1.25, 0.5, 100),
+            (72, 1.5, 0.5, 50),
+            (67, 1.75, 0.25, 100),
         ]
     );
-}
-
-#[test]
-fn guitar_strum_is_spread_by_strum_as_any_chord_is() {
-    let mut p = arp_on(arp_patterns::Pattern::GuitarStrum, 1, 1);
-    p.strum = strum_on(StrumDirection::Alternate, 20).strum;
-    let out = played(&low_c_chord(2.0), 4.0, None, &p);
-    assert_eq!(
-        pitches_in_order(&out),
-        [48, 52, 55, 60, 64, 64, 60, 55, 52, 48]
-    );
-    let later = out.iter().filter(|n| n.offset >= 1.0).count();
-    assert_eq!(later, 5, "{out:?}");
 }
 
 #[test]

@@ -232,14 +232,11 @@ pub(crate) struct DropdownOpts {
     /// The box's widget id, so keyboard focus survives widgets appearing before it; the next
     /// automatic id when `None`.
     pub id: Option<egui::Id>,
-    /// The open list shows every entry instead of scrolling past the usual height.
-    pub whole_list: bool,
 }
 
 impl DropdownOpts {
     pub(crate) fn new(selected_text: impl Into<String>) -> Self {
         Self {
-            whole_list: false,
             id: None,
             width: None,
             truncate: false,
@@ -268,12 +265,10 @@ impl DropdownOpts {
         self.truncate = true;
         self
     }
-
-    pub(crate) fn whole_list(mut self) -> Self {
-        self.whole_list = true;
-        self
-    }
 }
+
+/// The rows a dropdown's open list shows before it scrolls.
+const LIST_ROWS: f32 = 12.0;
 
 /// Every dropdown in the app, drawn as the Top menu's are: a flat [`flat_field`] with no
 /// outline, a corner square on hover, the pill's rounding, and an arrow in the darkest
@@ -319,7 +314,6 @@ pub(crate) fn dropdown<R>(
             color,
             ..opts
         };
-        let whole_list = face.whole_list;
         let response = dropdown_face(ui, face, open);
         let inner = egui::Popup::menu(&response)
             .id(popup_id)
@@ -330,12 +324,9 @@ pub(crate) fn dropdown<R>(
                 ui.set_min_width(ui.available_width());
                 // The box is often narrower than its entries: they widen the list.
                 one_line_entries(ui);
+                let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
                 egui::ScrollArea::vertical()
-                    .max_height(if whole_list {
-                        f32::INFINITY
-                    } else {
-                        ui.spacing().combo_height
-                    })
+                    .max_height(LIST_ROWS * row)
                     .show(ui, add_contents)
                     .inner
             })

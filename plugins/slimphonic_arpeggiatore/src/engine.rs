@@ -218,8 +218,11 @@ impl Arp {
             &mut tones,
         );
         self.counter = self.counter.wrapping_add(1);
-        let off_at = at.clock + settings.gate / settings.steps_per_beat * at.length;
         for tone in &tones[..count] {
+            // A ring spans swung steps, long and short by turns: each of its steps counts as 1.
+            let length = if tone.rings > 1 { 1.0 } else { at.length };
+            let off_at = at.clock
+                + (f64::from(tone.rings - 1) + settings.gate * length) / settings.steps_per_beat;
             let Some(h) = self.held[..self.held_len].get(tone.index).copied() else {
                 continue;
             };
@@ -238,7 +241,7 @@ impl Arp {
                     channel,
                     source_key: h.key,
                     source_channel: h.channel,
-                    off_at: off_at + f64::from(tone.rings - 1) / settings.steps_per_beat,
+                    off_at,
                     steps_left: tone.rings,
                 };
                 self.sounding_len += 1;

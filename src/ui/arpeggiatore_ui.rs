@@ -225,11 +225,7 @@ fn index_dropdown(
         ctrl,
         id_salt,
         labels.len(),
-        |shown| {
-            DropdownOpts::new(labels[shown].clone())
-                .width(width)
-                .whole_list()
-        },
+        |shown| DropdownOpts::new(labels[shown].clone()).width(width),
         |ui, value, selected| ui.selectable_label(selected, &labels[value]),
     )
     .on_hover_text(hover)

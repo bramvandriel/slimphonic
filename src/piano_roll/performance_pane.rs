@@ -393,8 +393,8 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
     });
 }
 
-/// Arp: the pattern dropdown ("Off" first, no caption) across the row's three cells (as wide
-/// as "Octave bass" needs), then the Rate and Range knobs on a second line under it.
+/// Arp: the pattern dropdown ("Off" first, no caption) across the row's three cells (the
+/// longest name needs them), then the Rate and Range knobs on a second line under it.
 fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let section = editor.performance.arp;
     section_title(ui, "Arp", texts::text("performance.arp"));
@@ -403,9 +403,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let _rect = dropdown(
         ui,
         "arp_pattern",
-        DropdownOpts::new(section.pattern.map_or("Off", |p| p.name()))
-            .width(width)
-            .whole_list(),
+        DropdownOpts::new(section.pattern.map_or("Off", |p| p.name())).width(width),
         |ui| {
             let _off = ui.selectable_value(&mut pattern, None, "Off");
             #[cfg(test)]
