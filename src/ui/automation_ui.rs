@@ -678,7 +678,7 @@ pub(crate) struct CurveEditResult {
 
 /// All click/drag handling for a free-draw curve in `rect`: drag a point
 /// (clamped between its neighbors), double-click the line to add one,
-/// right-click an interior point to delete it, drag the line itself to
+/// right-click a point to delete it (`EndPointTimes`), drag the line itself to
 /// bend that segment's tension. The one copy of these gestures, shared
 /// by the automation clip editor and the Wummsgeber's cycle view.
 /// `before_edit` gets the point list as it was just before it changes: a

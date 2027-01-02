@@ -256,7 +256,7 @@ fn a_pasted_or_duplicated_note_keeps_its_expressions_and_release_velocity() {
 /// would be caught here even if `paste_notes` itself stayed correct.
 /// The piano roll's safety net for splitting `draw_panel`: hover,
 /// click and drag across the whole window, in Velocity mode and in a
-/// clip-bound automation mode, must never panic, and must reach the
+/// controller lane mode, must never panic, and must reach the
 /// note grid for real (a click on empty grid space adds a note).
 /// With two notes selected, the first click on empty grid space only drops
 /// the selection; the second places a note.

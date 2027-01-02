@@ -281,7 +281,7 @@ pub(super) struct RoutingScratch {
     /// freewheel makes the times synthetic: what an anchored seek is measured against.
     pub(super) heard: Option<(u64, i64)>,
     /// The previous block wrapped the loop partway through, so this one is
-    /// the first to evaluate clip-bound automation after the wrap.
+    /// the first to evaluate controller curves after the wrap.
     pub(super) wrapped_mid_block: bool,
     /// The `reset_generation` and `playing` the previous block saw: a
     /// change to either (a Stop reset, a fresh Play) ends every

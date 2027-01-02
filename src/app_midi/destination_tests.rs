@@ -1,5 +1,5 @@
 //! The MIDI destination (`track_hierarchy::midi_destination`): every MIDI
-//! site (clip playback, live input, the audition, clip-bound CC, lit
+//! site (clip playback, live input, the audition, controller curves, lit
 //! piano-roll keys) reaches the same instruments, each test run against a
 //! single Instrument track and a Group of two.
 

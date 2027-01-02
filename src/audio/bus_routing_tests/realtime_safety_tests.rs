@@ -161,7 +161,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
     let harness = MixHarness::new(vec![source, bus]);
     harness.playing.store(true, Ordering::Relaxed);
     harness.song_end_beats.set(2.0f32);
-    // Automation on the source's Volume and a clip-bound mod-wheel lane,
+    // Automation on the source's Volume and a mod-wheel curve,
     // both overridden by the user below, so the measured wrap ends
     // live overrides.
     harness

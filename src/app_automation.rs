@@ -633,14 +633,7 @@ impl SlimphonicApp {
                 }
                 let segments = midi_clip::content_segments(trim, length, clip.loop_region());
                 for curve in &clip.controllers {
-                    let placed = segments.iter().map(|s| {
-                        automation::PlacedAutomationClip::placed(
-                            instance.start_beat + s.offset,
-                            s.content_start,
-                            s.content_end - s.content_start,
-                            curve.points.clone(),
-                        )
-                    });
+                    let placed = curve.placed(instance.start_beat, &segments);
                     for &recipient in &recipients {
                         match grouped
                             .iter_mut()
@@ -1701,34 +1694,82 @@ mod clip_bound_automation_tests {
             placed.placement.length = crate::clip_placement::PlacementLength::Pinned(length);
         }
 
-        // The same beats after Consolidate: one clip carries what the two placements played.
-        for consolidated in [false, true] {
-            if consolidated {
-                let track = app.tracks[track_idx].id;
-                let picked = app.tracks[track_idx].midi_instances.iter().map(|i| {
-                    let kind = crate::ClipKind::Midi;
-                    crate::app_clips::SelectedClipInstance::on_track(track, kind, i.id)
-                });
-                let picked = picked.collect();
-                app.clip_selection.replace(picked);
-                assert!(app.consolidate_selected_clips());
-                assert_eq!(app.tracks[track_idx].midi_instances.len(), 1);
+        let resolved = app.resolve_midi_automation();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].track_id, app.tracks[track_idx].id);
+        assert_eq!(resolved[0].target, target);
+        let value = |beat| automation::evaluate_track(&resolved[0].track, beat);
+        for (beat, expected) in [
+            (5.0, None),
+            (10.0, Some(50.0)),
+            (14.0, Some(50.0)),
+            (18.0, Some(100.0)),
+            (20.0, Some(50.0)),
+            (21.0, Some(75.0)),
+            (30.0, Some(100.0)),
+        ] {
+            assert_eq!(value(beat), expected, "beat {beat}");
+        }
+    }
+
+    #[test]
+    fn consolidate_plays_what_its_placements_played() {
+        use midi_clip::MidiAutomationTarget::{ModWheel, PitchBend};
+        let ramp: &[(f32, f32)] = &[(0.0, 0.0), (16.0, 100.0)];
+        let flat: &[(f32, f32)] = &[(0.0, 30.0), (4.0, 30.0)];
+        // Each part: its controller and curve, where it sits and how long.
+        for (what, parts) in [
+            (
+                "overlapping",
+                [(ModWheel, ramp, 0.0, 16.0), (ModWheel, flat, 12.0, 8.0)],
+            ),
+            (
+                "contained",
+                [(ModWheel, ramp, 0.0, 16.0), (ModWheel, flat, 8.0, 4.0)],
+            ),
+            (
+                "a bend that starts in part 2",
+                [(ModWheel, ramp, 0.0, 8.0), (PitchBend, flat, 8.0, 4.0)],
+            ),
+        ] {
+            let mut app = SlimphonicApp::for_test();
+            let idx = app.add_track(InstrumentKind::Sampler);
+            let track = app.tracks[idx].id;
+            let mut picked = Vec::new();
+            for (target, points, start, length) in parts {
+                let id = app.create_kept_midi_clip(Some(idx));
+                let clip = app.midi_library.iter_mut().find(|c| c.id == id);
+                clip.unwrap().controllers = vec![midi_clip::curve(target, points)];
+                app.tracks[idx].midi_instances.retain(|i| i.midi_id != id);
+                app.create_midi_instance(idx, id, start);
+                let placed = app.tracks[idx].midi_instances.last_mut().unwrap();
+                placed.placement.length = crate::clip_placement::PlacementLength::Pinned(length);
+                picked.push(crate::app_clips::SelectedClipInstance::on_track(
+                    track,
+                    crate::ClipKind::Midi,
+                    placed.id,
+                ));
             }
-            let resolved = app.resolve_midi_automation();
-            assert_eq!(resolved.len(), 1);
-            assert_eq!(resolved[0].track_id, app.tracks[track_idx].id);
-            assert_eq!(resolved[0].target, target);
-            let value = |beat| automation::evaluate_track(&resolved[0].track, beat);
-            for (beat, expected) in [
-                (5.0, None),
-                (10.0, Some(50.0)),
-                (14.0, Some(50.0)),
-                (18.0, Some(100.0)),
-                (20.0, Some(50.0)),
-                (21.0, Some(75.0)),
-                (30.0, Some(100.0)),
-            ] {
-                assert_eq!(value(beat), expected, "beat {beat}, {consolidated}");
+            let before = app.resolve_midi_automation();
+            app.clip_selection.replace(picked);
+            assert!(app.consolidate_selected_clips());
+            let after = app.resolve_midi_automation();
+            assert_eq!(after.len(), before.len(), "{what}");
+            for played in &before {
+                let now = after.iter().find(|a| a.target == played.target).unwrap();
+                for beat in [
+                    0.0, 4.0, 7.9, 9.0, 10.0, 11.0, 12.5, 14.0, 16.0, 17.0, 19.5, 22.0,
+                ] {
+                    let heard = automation::evaluate_track(&played.track, beat);
+                    // Before its part a bend now rests at the centre.
+                    let heard = heard.or((played.target == PitchBend).then_some(50.0));
+                    let got = automation::evaluate_track(&now.track, beat).unwrap();
+                    let heard = heard.unwrap();
+                    assert!(
+                        (got - heard).abs() < 0.5,
+                        "{what}, beat {beat}: {got} / {heard}"
+                    );
+                }
             }
         }
     }

@@ -1095,7 +1095,7 @@ and none checks `TrackKind::Group` itself:
 - the clip audition and the piano roll's keys (`ClipPreview::handles`,
   `step_held_set`) and the track dropdown's "Group X (n
   instruments)" label (`preview_target_label`),
-- clip-bound CC and pitch bend (`resolve_midi_automation`),
+- controller curves (`resolve_midi_automation`),
 - the piano roll's note names (its first destination instrument's) and lit
   keys (`app_midi::lit_handles_for_clip`: the union of the destinations of
   every track placing the clip, each handle once, so a Group's clip lights
@@ -1285,7 +1285,8 @@ stays in the Clips tab; an unplaced clip prints as a placement of trim 0 over it
 length) and moves the editor to it, as one main-window undo step (`push_app_undo`). A Print that
 would write more than `PRINT_NOTE_LIMIT` (200,000) notes changes nothing and says so in the
 Status bar. The clip's controller curves are written as the notes go
-(`midi_clip::controllers_over`, which Consolidate shares). There is no Print without Arp: Chance
+(`midi_clip::controllers_over`, which Consolidate shares: what playback gives, sampled into
+straight points; a Pitch Bend rests at its centre before its first stretch). There is no Print without Arp: Chance
 rolls on the Arp's output, so the written notes cannot carry it.
 
 *Undo.* Every pane edit is one step in the clip's own history (the piano roll's Ctrl+Z): the
@@ -1802,7 +1803,7 @@ a Browser sample row takes the full gesture, Enter adds its track). The right-bu
 `app_eraser.rs`: one sweep, one undo step, the count in the Status bar;
 a right-button press in eraser mode on a Tracks lane also clears `clip_selection`
 (`TracksPaneActions::clear_clip_selection`), hit or miss; in menu mode it does not.
-A clip-bound CC lane is picked from the named list in `midi_clip.rs` (`NAMED_CCS`;
+A CC lane of the piano roll is picked from the named list in `midi_clip.rs` (`NAMED_CCS`;
 Mod Wheel stays its own `ModWheel` target, Expression is the default); "Other CC..."
 takes the unnamed numbers `cc_is_automatable` allows (not 0, 6, 32, 38, 96-101, 120-127);
 `label()` is the long name, `short_label()` the lane corner's;

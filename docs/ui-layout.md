@@ -980,7 +980,7 @@ this placement, trim and fades included, on the same lane at the first bar line 
 is free for its whole length, and selects it, one undo step; greyed with the reason on a frozen or held lane) is
 `draw_clip_menu` in `ui/tracks/actions.rs`, an Area at the click that a
 press elsewhere or Escape closes; the piano roll's note menu is one
-entry, "Delete note". Where right-click means the menu, a curve point's menu (`ui/point_menu.rs`, one for every free-drawn curve) offers "Set value…" (types the value in the axis's unit, Enter applies, Escape cancels) and, on an interior point, "Delete". Never erased: tracks, library clips, the loop
+entry, "Delete note". Where right-click means the menu, a curve point's menu (`ui/point_menu.rs`, one for every free-drawn curve) offers "Set value…" (types the value in the axis's unit, Enter applies, Escape cancels) and, on a point that may go (an interior one; any of a controller curve's), "Delete". Never erased: tracks, library clips, the loop
 range, knobs.
 
 **Clip selection in the Tracks pane** (`docs/session-model.md`, "Clip

@@ -3,7 +3,9 @@
 //! `MidiNote`, and note naming. The audio engine, automation, MIDI I/O and
 //! the project file build on it; the editor itself is `piano_roll.rs`.
 
-use crate::automation::{evaluate_curve, AutomationPoint, HOLD_BEATS};
+use crate::automation::{
+    evaluate_track, AutomationPoint, PlacedAutomationClip, PlacedAutomationTrack, HOLD_BEATS,
+};
 use crate::midi_performance::Performance;
 use crate::time_signature::TimeSignature;
 use std::collections::HashSet;
@@ -609,72 +611,79 @@ pub(crate) fn curve(target: MidiAutomationTarget, points: &[(f32, f32)]) -> Cont
     }
 }
 
-/// The curves of `parts` as one clip's: each part's curves as played over its
-/// `content_segments` stretches, from beat `at` of the new clip. A later part wins over an
-/// earlier one it overlaps, and each value holds to where the next stretch starts. Known edges:
-/// before a controller's first stretch it has that stretch's first value, and a bent segment
-/// cut by a stretch's start keeps its tension, not its exact shape.
+impl ControllerCurve {
+    /// The curve as a placement at beat `at` playing `segments` places it, one piece per
+    /// stretch. Looped passes that overlap another placement fade one by one (accepted).
+    pub(crate) fn placed<'a>(
+        &'a self,
+        at: f32,
+        segments: &'a [ContentSegment],
+    ) -> impl Iterator<Item = PlacedAutomationClip> + Clone + 'a {
+        segments.iter().map(move |s| {
+            let length = s.content_end - s.content_start;
+            let points = self.points.clone();
+            PlacedAutomationClip::placed(at + s.offset, s.content_start, length, points)
+        })
+    }
+}
+
+/// What playback of `parts` (beat of the new clip, curves, stretches) gives, as one clip's
+/// straight points: eight steps between any piece's edges and points. Before its first
+/// piece Pitch Bend rests at the centre.
 pub(crate) fn controllers_over(
-    parts: &[(f32, Vec<ControllerCurve>, Vec<ContentSegment>)],
+    parts: &[(f32, &[ControllerCurve], Vec<ContentSegment>)],
 ) -> Vec<ControllerCurve> {
-    let mut curves: Vec<(MidiAutomationTarget, Vec<AutomationPoint>)> = Vec::new();
+    let mut pieces: Vec<(MidiAutomationTarget, Vec<PlacedAutomationClip>)> = Vec::new();
     for (at, controllers, segments) in parts {
-        for curve in controllers {
-            let index = curves.iter().position(|c| c.0 == curve.target);
-            let index = index.unwrap_or_else(|| {
-                curves.push((curve.target, Vec::new()));
-                curves.len() - 1
-            });
-            let out = &mut curves[index].1;
-            let point = |time_beats: f32, value: f32, tension: f32| AutomationPoint {
-                id: 0,
-                time_beats,
-                value,
-                tension,
-            };
-            let source = &curve.points;
-            for s in segments {
-                let value_at = |t| evaluate_curve(source, t).unwrap_or_default();
-                let from = at + s.offset;
-                // Going back in time is the next, overlapping part: it wins from here on.
-                let mut held = out.last().map(|l| l.value);
-                while out.last().is_some_and(|l| l.time_beats >= from) {
-                    held = out.pop().map(|l| l.value);
-                }
-                let first = value_at(s.content_start);
-                let gap = out.last().is_some_and(|l| from - HOLD_BEATS > l.time_beats);
-                if let Some(value) = held.filter(|v| gap && *v != first) {
-                    out.push(point(from - HOLD_BEATS, value, 0.0));
-                }
-                let cut = source.iter().rfind(|p| p.time_beats <= s.content_start);
-                out.push(point(from, first, cut.map_or(0.0, |p| p.tension)));
-                // One value just short of the end, where the next stretch starts and drops the
-                // end's own; the end's stays where none follows.
-                let to = (s.content_end - HOLD_BEATS).max(s.content_start);
-                for p in source.iter() {
-                    if p.time_beats > s.content_start && p.time_beats < to {
-                        let time = from + p.time_beats - s.content_start;
-                        out.push(point(time, p.value, p.tension));
-                    }
-                }
-                for t in [to, s.content_end] {
-                    out.push(point(from + t - s.content_start, value_at(t), 0.0));
-                }
+        for curve in *controllers {
+            let placed = curve.placed(*at, segments);
+            match pieces.iter_mut().find(|p| p.0 == curve.target) {
+                Some((_, clips)) => clips.extend(placed),
+                None => pieces.push((curve.target, placed.collect())),
             }
         }
     }
-    curves
-        .into_iter()
-        .map(|(target, mut points)| {
-            for (i, p) in points.iter_mut().enumerate() {
-                p.id = i as u64 + 1;
+    let heard = |(target, clips): (_, Vec<PlacedAutomationClip>)| {
+        let track = PlacedAutomationTrack::new(None, clips);
+        let mut breaks = Vec::new();
+        for c in &track.clips {
+            let (from, to) = (c.start_beats, c.start_beats + c.length_beats);
+            // A hair before an edge too: the value may jump there.
+            breaks.extend([(from - HOLD_BEATS).max(0.0), from, to - HOLD_BEATS, to]);
+            let inside = c.points.iter().map(|p| c.origin_beats + p.time_beats);
+            breaks.extend(inside.filter(|&t| t > from && t < to));
+        }
+        breaks.sort_by(f32::total_cmp);
+        breaks.dedup();
+        let steps = (breaks.windows(2))
+            .flat_map(|w| (0..8).map(move |k| w[0] + (w[1] - w[0]) * k as f32 / 8.0));
+        let start = track.clips.first().map_or(0.0, |c| c.start_beats);
+        let rest = (target == MidiAutomationTarget::PitchBend && start > HOLD_BEATS)
+            .then_some([(0.0, 50.0), (start - HOLD_BEATS, 50.0)]);
+        let sampled = (steps.chain(breaks.last().copied()))
+            .filter_map(|t| Some((t, evaluate_track(&track, t)?)));
+        let mut points: Vec<AutomationPoint> = Vec::new();
+        for (time_beats, value) in rest.into_iter().flatten().chain(sampled) {
+            // The middle of three on a line goes.
+            if let [.., a, b] = &points[..] {
+                let run = (b.time_beats - a.time_beats) / (time_beats - a.time_beats);
+                if (a.value + (value - a.value) * run - b.value).abs() < 1e-3 {
+                    points.pop();
+                }
             }
-            ControllerCurve {
-                target,
-                points: points.into(),
-            }
-        })
-        .collect()
+            points.push(AutomationPoint {
+                id: points.last().map_or(1, |p| p.id + 1),
+                time_beats,
+                value,
+                tension: 0.0,
+            });
+        }
+        ControllerCurve {
+            target,
+            points: points.into(),
+        }
+    };
+    pieces.into_iter().map(heard).collect()
 }
 
 impl MidiClip {

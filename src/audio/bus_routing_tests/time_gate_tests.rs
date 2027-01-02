@@ -692,7 +692,7 @@ const MIDI_TEMPO: f32 = 117.3;
 
 /// Project 1: four synth tracks at 117.3 BPM (a beat is not a whole number of frames). Notes
 /// all over, on and one frame either side of block edges, one ending exactly on an edge; curves
-/// of Tuning, Pressure and Brightness inside notes; clip-bound CC and pitch-bend lanes; an
+/// of Tuning, Pressure and Brightness inside notes; CC and pitch-bend curves; an
 /// Automation track on a test effect's parameter.
 fn midi_project() -> Project {
     let mut p = Project::start();

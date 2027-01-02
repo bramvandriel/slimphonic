@@ -150,7 +150,7 @@ pub trait Instrument: Send {
     /// MIDI effects stage's collecting `note_log::RecordingSink` keeps them, an instrument
     /// ignores them. Set through `note_log::send_bypassing`.
     fn set_event_flags(&mut self, _flags: u8) {}
-    /// A MIDI CC (clip-bound automation and hardware controllers).
+    /// A MIDI CC (clip controller curves and hardware controllers).
     /// Default no-op.
     fn control_change(&mut self, _cc: u8, _value: u8) {}
     /// A 14-bit pitch bend (8192 = center). Default no-op.

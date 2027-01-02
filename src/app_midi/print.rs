@@ -52,8 +52,7 @@ impl SlimphonicApp {
             return;
         }
         let segments = crate::midi_clip::content_segments(trim, length, clip.loop_region());
-        let controllers =
-            crate::midi_clip::controllers_over(&[(0.0, clip.controllers.clone(), segments)]);
+        let controllers = crate::midi_clip::controllers_over(&[(0.0, &clip.controllers, segments)]);
         // The placement it switches is a clip of that track's Lane.
         let lane = |(track, _): (u64, u64)| crate::project::pieces::PieceName::Lane(track);
         if placement.is_some_and(|p| self.refuse_if_held(lane(p))) {

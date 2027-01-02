@@ -225,7 +225,7 @@ fn print_of_a_looped_cropped_placement_writes_every_pass_without_loop_markers_at
     let points = &printed.controllers[0].points;
     for (beat, value) in [(0.0, 37.5), (5.0, 0.0), (9.0, 50.0), (13.0, 0.0)] {
         let got = crate::automation::evaluate_curve(points, beat).unwrap();
-        // The stretch ends a 960th short, so its slope differs by that much.
+        // Straight points sampled from playback.
         assert!((got - value).abs() < 0.05, "beat {beat}: {got}");
     }
     assert_eq!(printed.loop_region(), None);

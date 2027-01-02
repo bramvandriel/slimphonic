@@ -1,8 +1,8 @@
-//! Automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets and knob tapers.
+//! Automation through the callback: controller curves, user overrides, plugin-parameter targets and knob tapers.
 
 use super::*;
 
-/// A flat clip-bound lane sends its value once, not every block; a
+/// A flat controller curve sends its value once, not every block; a
 /// seek, a loop wrap, a Stop and a new instrument each re-send it once.
 #[test]
 fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument() {

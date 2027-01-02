@@ -243,6 +243,25 @@ fn ctrl_drag_copies_an_instance_of_the_same_library_clip() {
     assert!(starts[1] > 4.0);
 }
 
+#[test]
+fn dragging_a_clips_right_edge_trims_it_in_one_undo_step() {
+    let (mut app, ctx) = app_with_track();
+    let clip = tempo_clip(&mut app, TEMPO_CLIP, 50.0);
+    place(&mut app, clip, 0.0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let off_curve = egui::vec2(-1.0, 12.0);
+    let from = lane_point(&app, &probe, 4.0) + off_curve;
+    let to = lane_point(&app, &probe, 8.0) + off_curve;
+    let length =
+        |app: &SlimphonicApp| app.tempo_row.instances[0].effective_length(&app.automation_library);
+    let steps = app.undo.undo_stack.len();
+    drag_with(&mut app, &ctx, from, to, egui::Modifiers::NONE);
+    assert!((length(&app) - 8.0).abs() < 0.5, "{}", length(&app));
+    assert_eq!(app.undo.undo_stack.len(), steps + 1);
+    app.undo();
+    assert_eq!(length(&app), 4.0);
+}
+
 /// Releases a carried Browser clip at `pos` over the pane.
 fn drop_at(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {

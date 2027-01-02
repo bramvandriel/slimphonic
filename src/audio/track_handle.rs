@@ -452,14 +452,14 @@ pub struct TrackHandle {
     /// Audio thread: after that reset a Group member chases the Group's sounding notes, at
     /// the first block that feeds its instrument and can (`SoundingNotes::chase`).
     pub(super) group_chase_due: AtomicBool,
-    /// The last clip-bound automation value sent to the instrument per MIDI
+    /// The last clip controller value sent to the instrument per MIDI
     /// controller (`controller_slot`), `CONTROLLER_UNSENT` when the next
     /// evaluation must send. Audio thread only, besides `set_instrument`
     /// forgetting them under the instrument lock.
     pub(super) sent_controllers: [AtomicU16; CONTROLLER_SLOTS],
     /// Per controller slot (as `sent_controllers`), the
     /// `automation_override` epoch a live CC/pitch bend last arrived in:
-    /// the clip-bound lane on that controller stays silent for the rest of
+    /// the clips' curve on that controller stays silent for the rest of
     /// that pass, so a hardware knob the user turned keeps its value.
     pub(super) controller_override: [AtomicU64; CONTROLLER_SLOTS],
 }
@@ -469,10 +469,9 @@ pub(super) const CONTROLLER_SLOTS: usize = 129;
 /// Outside every CC (0..127) and pitch-bend (0..16383) value.
 pub(super) const CONTROLLER_UNSENT: u16 = u16::MAX;
 
-/// `sent_controllers`'s index and the wire value for one clip-bound
-/// automation target at `value_percent` (0..100). 0..100% maps to CC
-/// 0..127; pitch bend centers 50% on 8192 so a fresh flat clip (0%) doesn't
-/// yank pitch to the floor.
+/// `sent_controllers`'s index and the wire value for one clip controller
+/// at `value_percent` (0..100). 0..100% maps to CC 0..127; pitch bend has
+/// 50% at its centre, 8192.
 pub(super) fn controller_slot(
     target: crate::midi_clip::MidiAutomationTarget,
     value_percent: f32,
@@ -638,7 +637,7 @@ impl TrackHandle {
         })
     }
 
-    /// Makes the next clip-bound automation evaluation re-send every
+    /// Makes the next clip controller evaluation re-send every
     /// controller: after a seek, a loop wrap, a reset or a new instrument,
     /// the instrument's controller state can no longer be assumed.
     pub(super) fn forget_sent_controllers(&self) {
@@ -1493,7 +1492,7 @@ impl TrackHandle {
     }
 
     /// The one live-event entry (MIDI thread or GUI), never locks `instrument`: lights or
-    /// unlights a note's key at once, takes a controller over from clip-bound automation, and
+    /// unlights a note's key at once, takes a controller over from the clips' curves, and
     /// queues the event for the audio thread tagged with its recordable device (`source`).
     pub fn push_live(&self, event: LiveEvent, source: LiveSource) {
         match event {
@@ -1667,7 +1666,7 @@ impl TrackHandle {
         let (event, t_ns, source) = self.live_events.pop_timed()?;
         let offset = timing.offset(t_ns);
         capture.capture(event, source, self.id, offset);
-        // The producer already latched `controller_override`, so the clip-bound lane stays
+        // The producer already latched `controller_override`, so the clips' curve stays
         // quiet for the rest of the pass; forgetting its last send makes it re-assert once
         // that ends.
         match event {

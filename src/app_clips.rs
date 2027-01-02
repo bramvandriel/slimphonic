@@ -1229,6 +1229,7 @@ impl SlimphonicApp {
     fn consolidate_midi_instances(&mut self, track_idx: usize, ids: &[u64]) -> Option<u64> {
         let beats_per_bar = self.time_sig().bar_beats();
         let mut parts = Vec::new();
+        let mut curves = Vec::new();
         for inst in self.tracks[track_idx]
             .midi_instances
             .iter()
@@ -1239,19 +1240,17 @@ impl SlimphonicApp {
             let notes =
                 crate::performed_expanded(clip, trim, length, clip.loop_region(), 0, self.key);
             let segments = crate::midi_clip::content_segments(trim, length, clip.loop_region());
-            let curves = (clip.controllers.clone(), segments);
-            parts.push((inst.start_beat, length, inst.midi_id, notes, curves));
+            curves.push((inst.start_beat, clip.controllers.as_slice(), segments));
+            parts.push((inst.start_beat, length, inst.midi_id, notes));
         }
         parts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (start, first_clip) = (parts.first()?.0, parts.first()?.2);
         let end = parts.iter().map(|p| p.0 + p.1).fold(start, f32::max);
-        let curves: Vec<_> = (parts.iter())
-            .map(|p| (p.0 - start, p.4 .0.clone(), p.4 .1.clone()))
-            .collect();
+        curves.iter_mut().for_each(|c| c.0 -= start);
         let controllers = crate::midi_clip::controllers_over(&curves);
         let mut played: Vec<_> = parts
             .into_iter()
-            .flat_map(|(at, _, _, notes, _)| {
+            .flat_map(|(at, _, _, notes)| {
                 notes.into_iter().map(move |mut n| {
                     n.offset += at - start;
                     n

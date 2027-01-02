@@ -1,4 +1,4 @@
-//! Track-bound and clip-bound automation, evaluated once per block.
+//! Track automation and clip controller curves, evaluated once per block.
 
 use super::*;
 use crate::atomic_value::HeardSlot;
@@ -301,7 +301,7 @@ pub(super) fn slot_input_latency(
     }
 }
 
-/// Clip-bound automation, sent to each track's instrument.
+/// The clips' controller curves, sent to each track's instrument.
 pub(super) fn send_clip_automation(
     shared: &EngineShared,
     tracks: &[Arc<TrackHandle>],
@@ -318,7 +318,7 @@ pub(super) fn send_clip_automation(
         stop_offset,
         ..
     } = *clock;
-    // Clip-bound automation: resolved to MIDI CC/pitch bend on the named
+    // Controller curves: resolved to MIDI CC/pitch bend on the named
     // track's instrument, never through `ParameterId`, and sent only when
     // the wire value changed (`sent_controllers`), plus once on the first
     // block after a seek or a loop wrap.
