@@ -2472,14 +2472,13 @@ impl SlimphonicApp {
             self.pending_tempo_restretch = None;
             return;
         }
-        let mut message = format!(
+        let curves = self.curves_follow_tempo().map(|words| format!(" {words}"));
+        let message = format!(
             "The tempo changed from {old:.2} to {new:.2} BPM. Restretch {count} sample \
              clip(s) so they keep their length in beats, or leave them as they are (longer \
-             or shorter on the grid)?"
+             or shorter on the grid)?{}",
+            curves.unwrap_or_default()
         );
-        if let Some(words) = self.curves_follow_tempo() {
-            message = format!("{message} {words}");
-        }
         let Some(answer) =
             crate::ui::confirm_modal(ctx, "Tempo changed", &message, &["Restretch", "Leave"], 1)
         else {

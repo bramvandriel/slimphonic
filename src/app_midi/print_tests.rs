@@ -5,7 +5,7 @@ use super::print::PRINT_NOTE_LIMIT;
 use super::*;
 use crate::audio::CurvedNote;
 use crate::clip_placement::PlacementLength;
-use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression, NoteExpressionKind};
+use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpressionKind};
 use crate::midi_performance::{self, Performance};
 
 /// The largest difference allowed between a note's length before and after a flat Print:
@@ -45,26 +45,13 @@ fn song_notes() -> Vec<MidiNote> {
             id += 1;
         }
     }
-    notes[1].expressions.push(NoteExpression {
-        kind: NoteExpressionKind::Tuning,
-        points: vec![
-            ExpressionPoint {
-                offset_beats: 0.0,
-                value: 0.5,
-            },
-            ExpressionPoint {
-                offset_beats: 0.25,
-                value: -1.0,
-            },
-        ],
-    });
-    notes[4].expressions.push(NoteExpression {
-        kind: NoteExpressionKind::Pan,
-        points: vec![ExpressionPoint {
-            offset_beats: 0.0,
-            value: -0.4,
-        }],
-    });
+    let tuning = [(0.0, 0.5), (0.25, -1.0)];
+    notes[1] = notes[1]
+        .clone()
+        .with_curve(NoteExpressionKind::Tuning, &tuning);
+    notes[4] = notes[4]
+        .clone()
+        .with_curve(NoteExpressionKind::Pan, &[(0.0, -0.4)]);
     notes
 }
 

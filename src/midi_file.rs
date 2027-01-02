@@ -47,13 +47,6 @@ pub struct SmfNote {
     pub expressions: Vec<NoteExpression>,
 }
 
-/// The kinds a `.mid` carries.
-const SMF_KINDS: [NoteExpressionKind; 3] = [
-    NoteExpressionKind::Tuning,
-    NoteExpressionKind::Pressure,
-    NoteExpressionKind::Brightness,
-];
-
 /// The pitch-bend range written for every member channel, in semitones, unless a note's
 /// tuning needs the wider one.
 const MPE_BEND_RANGE: f32 = 12.0;
@@ -74,7 +67,7 @@ impl SmfNote {
             expressions: n
                 .expressions
                 .iter()
-                .filter(|e| SMF_KINDS.contains(&e.kind))
+                .filter(|e| NoteExpressionKind::CURVED.contains(&e.kind))
                 .cloned()
                 .collect(),
         }
@@ -99,7 +92,7 @@ impl SmfNote {
             release_velocity: self.release_velocity,
             expressions: Vec::new(),
         };
-        for kind in SMF_KINDS {
+        for kind in NoteExpressionKind::CURVED {
             let (lo, hi) = kind.range();
             let mut points: Vec<ExpressionPoint> = self
                 .curve(kind)
@@ -130,7 +123,7 @@ fn bend_value(tuning: f32, range: f32) -> u16 {
 }
 
 /// A sounding note on read: start tick, velocity, and its tuning, pressure and brightness
-/// curves (the `SMF_KINDS` order), each starting with its value at the note-on.
+/// curves (`CURVED` order), each starting with its value at the note-on.
 struct HeldNote {
     start: u32,
     velocity: u8,
@@ -284,9 +277,11 @@ pub fn smf_bytes(notes: &[SmfNote], loop_beats: Option<(f32, f32)>) -> (Vec<u8>,
             .iter()
             .any(|p| p.value != kind.default_value())
     };
-    let mpe = notes
-        .iter()
-        .any(|n| SMF_KINDS.iter().any(|&k| non_neutral(n, k)));
+    let mpe = notes.iter().any(|n| {
+        NoteExpressionKind::CURVED
+            .iter()
+            .any(|&k| non_neutral(n, k))
+    });
     // A neutral brightness is written too once any note is not, so a reused channel does
     // not carry the last note's CC74.
     let any_brightness = notes
@@ -407,7 +402,7 @@ pub fn smf_bytes(notes: &[SmfNote], loop_beats: Option<(f32, f32)>) -> (Vec<u8>,
                     crate::midi_clip::cc74_from_brightness(value),
                 ],
             };
-            for kind in SMF_KINDS {
+            for kind in NoteExpressionKind::CURVED {
                 if kind == NoteExpressionKind::Brightness && !any_brightness {
                     continue;
                 }
@@ -538,7 +533,7 @@ impl HeldNotes {
         if self.count[c] > MAX_CURVED_PER_CHANNEL {
             return;
         }
-        let kind = SMF_KINDS[curve];
+        let kind = NoteExpressionKind::CURVED[curve];
         for held in self.keys[c].values_mut().flatten() {
             if held.start <= tick {
                 let offset = (tick - held.start) as f32 / division as f32;
@@ -853,7 +848,9 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                     };
                     if let Some(held) = active.pop(channel, note) {
                         let mut expressions = Vec::new();
-                        for (kind, points) in SMF_KINDS.into_iter().zip(held.curves) {
+                        for (kind, points) in
+                            NoteExpressionKind::CURVED.into_iter().zip(held.curves)
+                        {
                             if points.iter().all(|p| p.value == kind.default_value()) {
                                 continue;
                             }

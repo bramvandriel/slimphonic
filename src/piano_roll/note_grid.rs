@@ -188,41 +188,51 @@ pub(super) fn note_flash(playhead: Option<f32>, start: f32, bar_beats: f32) -> f
     1.0 - ((playhead - start) / (bar_beats / 16.0)).clamp(0.0, 1.0)
 }
 
-/// How much of a Pressure line's brightness a Tuning or Brightness line keeps.
-const DIM_CURVE_SHARE: f32 = 0.5;
-
-/// A note's Tuning, Pressure and Brightness as lines across `fill` (where it plays; `written`
-/// is its outline, which sets the beats' width): a value holds to the next point and the last
-/// to the note's end.
+/// A note's Tuning, Pressure and Brightness curves as lines across `fill` (where it plays, at
+/// `velocity`; `written` is its outline, which sets the beats' width): a value holds to the
+/// next point and the last to the fill's end.
 fn expression_lines<'a>(
     n: &'a MidiNote,
     written: egui::Rect,
     fill: egui::Rect,
+    velocity: u8,
 ) -> impl Iterator<Item = egui::Shape> + 'a {
     let inset = (written.height() * 0.2).min(2.0);
     let per_beat = written.width() / n.length_beats;
-    let x = move |beats: f32| (fill.left() + beats * per_beat).min(fill.right());
+    let x = move |beats: f32| fill.left() + beats * per_beat;
+    // White reads on the dark fills, black on the ones lightened past velocity 100.
+    let bright = if velocity <= 100 {
+        egui::Color32::WHITE
+    } else {
+        crate::theme::palette().clip_name
+    };
     NoteExpressionKind::CURVED
         .into_iter()
         .filter_map(move |kind| {
-            let e = n.expressions.iter().find(|e| e.kind == kind)?;
+            let e = n
+                .expressions
+                .iter()
+                .find(|e| e.kind == kind && e.is_curve())?;
             let (lo, hi) = lane_range(LowerLane::Expression(kind));
             let y = |v: f32| {
                 let t = (v.clamp(lo, hi) - lo) / (hi - lo);
                 egui::lerp((fill.bottom() - inset)..=(fill.top() + inset), t)
             };
             let mut line = crate::ui::automation_ui::ColumnFold::default();
-            let mut held = y(n.expression(kind));
-            for p in &e.points {
+            let mut held = y(e.points[0].value);
+            for p in e
+                .points
+                .iter()
+                .take_while(|p| x(p.offset_beats) < fill.right())
+            {
                 line.push(egui::pos2(x(p.offset_beats), held));
                 held = y(p.value);
                 line.push(egui::pos2(x(p.offset_beats), held));
             }
             line.push(egui::pos2(fill.right(), held));
-            let bright = crate::ui::tracks::clip_content_color();
             let color = match kind {
                 NoteExpressionKind::Pressure => bright,
-                _ => bright.gamma_multiply(DIM_CURVE_SHARE),
+                _ => bright.gamma_multiply(0.7),
             };
             let stroke = egui::Stroke::new(1.0_f32, color); // line, not a border: a note's curve
             Some(egui::Shape::line(line.finish(), stroke))
@@ -592,7 +602,7 @@ pub(super) fn draw_note_grid(
             egui::StrokeKind::Inside,
         );
         if !skipped {
-            grid_painter.extend(expression_lines(n, r, fill));
+            grid_painter.extend(expression_lines(n, r, fill, velocity));
         }
         let label = note_name_override(n.note, note_name_overrides)
             .map(str::to_string)
@@ -833,11 +843,6 @@ pub(super) fn draw_note_grid(
                         .filter(|nn| resize_ids.contains(&nn.id))
                         .cloned()
                         .collect();
-                    let resize_set = |edge, originals| DragState::Resize {
-                        originals,
-                        anchor_id: n.id,
-                        edge,
-                    };
                     // The same capped, proportional edge zones as a
                     // placed clip, so a short note is mostly body.
                     let grab = edge_grab_inside(left_edge_x, right_edge_x, pos.x);
@@ -848,10 +853,16 @@ pub(super) fn draw_note_grid(
                             axis: None,
                             raw: 0.0,
                         }
-                    } else if grab == Some(EdgeGrab::Right) {
-                        resize_set(ResizeEdge::Right, originals)
-                    } else if grab == Some(EdgeGrab::Left) {
-                        resize_set(ResizeEdge::Left, originals)
+                    } else if let Some(side @ (EdgeGrab::Left | EdgeGrab::Right)) = grab {
+                        DragState::Resize {
+                            originals,
+                            anchor_id: n.id,
+                            edge: if side == EdgeGrab::Left {
+                                ResizeEdge::Left
+                            } else {
+                                ResizeEdge::Right
+                            },
+                        }
                     } else {
                         let mut move_ids = resize_ids.clone();
                         // Ctrl+drag: leave the originals and drag fresh

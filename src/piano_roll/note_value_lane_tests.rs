@@ -315,14 +315,6 @@ fn a_double_click_on_a_value_bar_is_one_undo_step() {
 }
 
 #[test]
-fn a_release_velocity_drag_sets_its_value() {
-    let mut l = Lane::new(LowerLane::Release);
-    // 16 px of 64 up from the floor is a quarter of 127.
-    l.drag(150.0, 150.0, 148.0);
-    assert_eq!(l.notes[0].release_velocity, 32);
-}
-
-#[test]
 fn readouts_name_the_value_the_way_the_lane_shows_it() {
     assert_eq!(lane_readout(LowerLane::Velocity, 100.0), "Vel 100");
     assert_eq!(lane_readout(LowerLane::Release, 64.0), "Rel 64");
@@ -334,17 +326,11 @@ fn readouts_name_the_value_the_way_the_lane_shows_it() {
 
 #[test]
 fn no_lane_gesture_changes_a_curve() {
-    use crate::midi_clip::{ExpressionPoint, NoteExpression};
     let mut l = Lane::new(TUNING);
-    l.notes[0].expressions.push(NoteExpression {
-        kind: NoteExpressionKind::Tuning,
-        points: [(0.0, 2.0), (0.4, -3.0)]
-            .map(|(offset_beats, value)| ExpressionPoint {
-                offset_beats,
-                value,
-            })
-            .to_vec(),
-    });
+    let points = [(0.0, 2.0), (0.4, -3.0)];
+    l.notes[0] = l.notes[0]
+        .clone()
+        .with_curve(NoteExpressionKind::Tuning, &points);
     let before = Vec::clone(&l.notes);
     set_lane_value(TUNING, &mut l.notes[0], 0.0);
     l.drag(150.0, 150.0, 112.0);

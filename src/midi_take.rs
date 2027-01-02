@@ -154,8 +154,7 @@ impl MidiTake {
                 e.thin(e.kind.thin_tolerance());
             }
             // A curve that ended up flat at neutral says nothing.
-            n.expressions
-                .retain(|e| e.points.iter().any(|p| p.value != e.kind.default_value()));
+            n.expressions.retain(|e| !e.is_neutral());
         }
     }
 

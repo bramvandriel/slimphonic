@@ -72,7 +72,7 @@ pub(super) fn resize_note_left_result(
 
 /// `originals` scaled from the `old` to the `new` box span about the edge that did not move.
 /// Ends are scaled as positions (not `length x ratio`) so the last one lands on the new edge;
-/// curve points scale with the note and `set_length` is not used, as it drops points on a
+/// curve points scale with the note and `MidiNote::crop` is not used, as it drops points on a
 /// shorter note. Each result is a clone of its original, so nothing accumulates over a drag.
 pub(super) fn stretch(originals: &[MidiNote], old: (f32, f32), new: (f32, f32)) -> Vec<MidiNote> {
     let ratio = (new.1 - new.0) / (old.1 - old.0);
@@ -192,25 +192,18 @@ pub(super) fn quantize_notes(
         } else {
             start
         };
-        let new_end = match (settings.ends, settings.keep_length) {
-            (true, _) => toward(end),
-            (false, true) => new_start + n.length_beats,
-            (false, false) => end,
-        };
         if new_start != start {
             moved.insert(n.id);
         }
-        // The length is only re-derived when the end is not simply carried along.
-        let length = if settings.ends || !settings.keep_length {
-            (new_end - new_start).max(span_edit::min_length_from(new_start, grid, true))
+        // The length is only re-derived when the end is not simply carried along: the curves
+        // are then cropped where they lie, else they move with the note.
+        if settings.ends || !settings.keep_length {
+            let new_end = if settings.ends { toward(end) } else { end };
+            let floor = span_edit::min_length_from(new_start, grid, true);
+            n.crop(new_start, (new_end - new_start).max(floor));
         } else {
-            n.length_beats
-        };
-        // A start moved with the end kept crops the curves; else they move with the note.
-        if new_end != end {
             n.start_beat = new_start;
         }
-        n.crop(new_start, length);
     }
     let mut lost = HashSet::new();
     // reads every note: quantize changes time only, a locked note counts as a collision too
@@ -527,7 +520,6 @@ pub(super) fn place_note(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::midi_clip::{ExpressionPoint, NoteExpression};
     use crate::time_signature::TimeSignature;
 
     /// A 4/4 grid of `division` steps per quarter.
@@ -638,19 +630,14 @@ pub(super) mod tests {
         let wide = stretch(&ends_on_bar, (0.0, 12.0), (0.0, 16.0));
         assert_eq!(wide[1].start_beat + wide[1].length_beats, 16.0);
         // Curve points scale with the note; an unmoved border gives the note back bit for bit.
-        let mut curved = note(1, 60, 1.0, 2.0);
-        curved.expressions = vec![NoteExpression {
-            kind: crate::midi_clip::NoteExpressionKind::Pan,
-            points: vec![ExpressionPoint {
-                offset_beats: 1.5,
-                value: 0.5,
-            }],
-        }];
-        let big = stretch(&[curved.clone()], (0.0, 4.0), (0.0, 8.0));
+        let pan = crate::midi_clip::NoteExpressionKind::Pan;
+        let curved = note(1, 60, 1.0, 2.0).with_curve(pan, &[(1.5, 0.5)]);
+        let originals = std::slice::from_ref(&curved);
+        let big = stretch(originals, (0.0, 4.0), (0.0, 8.0));
         assert_eq!(big[0].expressions[0].points[0].offset_beats, 3.0);
-        let small = stretch(&[curved.clone()], (0.0, 4.0), (0.0, 1.0));
+        let small = stretch(originals, (0.0, 4.0), (0.0, 1.0));
         assert_eq!(small[0].expressions[0].points[0].offset_beats, 0.375);
-        assert_eq!(stretch(&[curved.clone()], (0.0, 4.0), (0.0, 4.0)), [curved]);
+        assert_eq!(stretch(originals, (0.0, 4.0), (0.0, 4.0)), originals);
     }
 
     #[test]
@@ -953,16 +940,10 @@ pub(super) mod tests {
         );
         assert_eq!(quantized(loose.clone(), false, false, true, 1.0), loose);
         // A curve moves with a note that keeps its length, and stays put when the end is kept.
-        let mut curved = loose;
-        curved[0].expressions = vec![NoteExpression {
-            kind: crate::midi_clip::NoteExpressionKind::Pressure,
-            points: [(0.0, 0.2), (0.5, 0.6)]
-                .map(|(offset_beats, value)| ExpressionPoint {
-                    offset_beats,
-                    value,
-                })
-                .to_vec(),
-        }];
+        let pressure = crate::midi_clip::NoteExpressionKind::Pressure;
+        let curved = vec![loose[0]
+            .clone()
+            .with_curve(pressure, &[(0.0, 0.2), (0.5, 0.6)])];
         for (keep_length, offset) in [(true, 0.5), (false, 0.9)] {
             let out = quantized(curved.clone(), true, false, keep_length, 1.0);
             assert!((out[0].expressions[0].points[1].offset_beats - offset).abs() < 1e-6);
@@ -1073,17 +1054,8 @@ pub(super) mod tests {
         let mut n = note(1, 60, 1.0, 2.0);
         n.velocity = 90;
         n.release_velocity = 20;
-        n.expressions = vec![NoteExpression {
-            kind: NoteExpressionKind::Pressure,
-            points: [(0.0, 0.2), (0.5, 0.6), (1.5, 0.9)]
-                .into_iter()
-                .map(|(offset_beats, value)| ExpressionPoint {
-                    offset_beats,
-                    value,
-                })
-                .collect(),
-        }];
-        n
+        let points = [(0.0, 0.2), (0.5, 0.6), (1.5, 0.9)];
+        n.with_curve(NoteExpressionKind::Pressure, &points)
     }
 
     fn points(n: &MidiNote) -> Vec<(f32, f32)> {

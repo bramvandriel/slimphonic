@@ -527,9 +527,10 @@ conversation, not ad hoc descriptions like "the left panel":
   Vel, Rel, Pan, Tune (the four per-note lanes, `draw_note_value_lane`) or one clip-automation
   lane. Pan and Tune are bipolar bars about a centre line, the others unipolar; a note at its default
   draws a ghost tick. The readout while dragging is `Vel 90`, `Rel 64`, `L 30 %`/`R 30 %`, `+2.00 st`.
-  A note's Tuning, aftertouch (Pressure) and Brightness are drawn in the note itself, one line each
-  (Pressure bright, the others dimmer; a value holds to the next point, Tuning over ±12; a note
-  without them looks as ever), and cannot be edited there. A curve is cropped by a resize or a cut
+  A note's Tuning, aftertouch (Pressure) and Brightness curves are drawn in the note itself, one
+  line each (white, black above velocity 100; Tuning and Brightness fainter; a value holds to the
+  next point, Tuning over ±12; a note without a curve, a single value included, looks as ever),
+  and cannot be edited there. A curve is cropped by a resize or a cut
   (what stays plays where it did) and travels with a moved note; a note with a Tuning curve shows
   its start value in the Tune lane, which leaves it alone. A tempo edit adds "Aftertouch and bends
   inside notes follow the new tempo too." to the restretch question, or says it on the Status bar.

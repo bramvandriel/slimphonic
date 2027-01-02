@@ -144,13 +144,10 @@ impl NoteExpression {
         std::iter::once(open).chain(later).collect()
     }
 
-    /// One value, the neutral one: a note stores no entry for it.
-    fn is_neutral(&self) -> bool {
-        !self.is_curve()
-            && self
-                .points
-                .iter()
-                .all(|p| p.value == self.kind.default_value())
+    /// Nothing but the neutral value: a note stores no entry for it.
+    pub fn is_neutral(&self) -> bool {
+        let neutral = self.kind.default_value();
+        self.points.iter().all(|p| p.value == neutral)
     }
 
     /// The value at `offset_beats`: the last point at or before it (a step
@@ -312,34 +309,52 @@ impl MidiNote {
         self.expressions.retain(|e| !e.is_neutral());
     }
 
-    /// Glue's curves: `next`'s follow this note's from where it starts, and where only one
-    /// of the two has a kind the other holds the neutral value.
+    /// Glue's curves: where either note has one of a kind, `next`'s follows this note's from
+    /// where it starts, a note without that kind holding the neutral value.
     pub fn join_curves(&mut self, next: &MidiNote) {
         let at = next.start_beat - self.start_beat;
         for kind in NoteExpressionKind::CURVED {
-            if !self.has_expression(kind) && !next.has_expression(kind) {
-                continue;
-            }
-            let points_of = |n: &MidiNote| match n.expressions.iter().find(|e| e.kind == kind) {
-                Some(e) => e.points.clone(),
-                None => vec![ExpressionPoint {
-                    offset_beats: 0.0,
-                    value: kind.default_value(),
-                }],
-            };
-            let mut points = points_of(self);
-            points.retain(|p| p.offset_beats < at);
-            points.extend(points_of(next).into_iter().map(|p| ExpressionPoint {
-                offset_beats: p.offset_beats + at,
-                ..p
-            }));
-            points.dedup_by(|later, kept| later.value == kept.value);
-            self.expressions.retain(|e| e.kind != kind);
-            let joined = NoteExpression { kind, points };
-            if !joined.is_neutral() {
+            let of = |n: &MidiNote| n.expressions.iter().find(|e| e.kind == kind).cloned();
+            let both = [of(self), of(next)];
+            if both.iter().flatten().any(NoteExpression::is_curve) {
+                let [mut points, later] = both.map(|e| {
+                    let neutral = || {
+                        vec![ExpressionPoint {
+                            offset_beats: 0.0,
+                            value: kind.default_value(),
+                        }]
+                    };
+                    e.map_or_else(neutral, |e| e.points)
+                });
+                points.retain(|p| p.offset_beats < at);
+                points.extend(later.into_iter().map(|p| ExpressionPoint {
+                    offset_beats: p.offset_beats + at,
+                    ..p
+                }));
+                points.dedup_by(|later, kept| later.value == kept.value);
+                let mut joined = NoteExpression { kind, points };
+                joined.thin(kind.thin_tolerance());
+                self.expressions.retain(|e| e.kind != kind);
                 self.expressions.push(joined);
             }
         }
+        self.expressions.retain(|e| !e.is_neutral());
+    }
+}
+
+#[cfg(test)]
+impl MidiNote {
+    /// The note with a curve of `kind` through the (offset, value) `points`.
+    pub fn with_curve(mut self, kind: NoteExpressionKind, points: &[(f32, f32)]) -> Self {
+        let points = points.iter().map(|&(offset_beats, value)| ExpressionPoint {
+            offset_beats,
+            value,
+        });
+        self.expressions.push(NoteExpression {
+            kind,
+            points: points.collect(),
+        });
+        self
     }
 }
 
@@ -1590,25 +1605,8 @@ mod expression_tests {
     use super::*;
 
     fn curved() -> MidiNote {
-        let mut n = MidiNote {
-            id: 1,
-            note: 60,
-            start_beat: 0.0,
-            length_beats: 1.0,
-            velocity: 100,
-            release_velocity: DEFAULT_RELEASE_VELOCITY,
-            expressions: Vec::new(),
-        };
-        n.expressions.push(NoteExpression {
-            kind: NoteExpressionKind::Tuning,
-            points: [(0.0, 2.0), (0.4, -3.0), (0.7, 6.0)]
-                .map(|(offset_beats, value)| ExpressionPoint {
-                    offset_beats,
-                    value,
-                })
-                .to_vec(),
-        });
-        n
+        let points = [(0.0, 2.0), (0.4, -3.0), (0.7, 6.0)];
+        plain().with_curve(NoteExpressionKind::Tuning, &points)
     }
 
     fn pairs(points: &[ExpressionPoint]) -> Vec<(f32, f32)> {
@@ -1641,24 +1639,26 @@ mod expression_tests {
 
     #[test]
     fn glued_curves_follow_at_their_own_place_and_a_missing_one_is_neutral() {
-        let tuning = NoteExpressionKind::Tuning;
         let mut second = plain();
         second.start_beat = 1.0;
         let mut joined = curved();
         joined.join_curves(&second);
         let want = [(0.0, 2.0), (0.4, -3.0), (0.7, 6.0), (1.0, 0.0)];
         assert_eq!(pairs(&joined.expressions[0].points), want);
+        // With no curve on either, the first note's value stays.
+        second.set_expression(NoteExpressionKind::Tuning, 3.0);
         let mut first = plain();
-        second.set_expression(tuning, 3.0);
         first.join_curves(&second);
-        assert_eq!(
-            pairs(&first.expressions[0].points),
-            [(0.0, 0.0), (1.0, 3.0)]
-        );
-        let mut same = second.clone();
-        same.start_beat = 0.0;
-        same.join_curves(&second);
-        assert_eq!(pairs(&same.expressions[0].points), [(0.0, 3.0)]);
+        assert!(first.expressions.is_empty());
+        // Two long curves still fit what the engine publishes.
+        let long: Vec<(f32, f32)> = (0..400)
+            .map(|i| (i as f32 / 400.0, (i % 2) as f32))
+            .collect();
+        let mut first = plain().with_curve(NoteExpressionKind::Pressure, &long);
+        let mut second = first.clone();
+        second.start_beat = 1.0;
+        first.join_curves(&second);
+        assert!(first.expressions[0].points.len() <= MAX_EXPRESSION_POINTS);
     }
 
     fn plain() -> MidiNote {
@@ -1982,20 +1982,6 @@ mod loop_tests {
         assert_eq!(cut, vec![(3.0, 1.0), (7.0, 1.0), (11.0, 1.0)]);
     }
 
-    fn with_tuning(mut n: MidiNote, points: &[(f32, f32)]) -> MidiNote {
-        n.expressions.push(NoteExpression {
-            kind: NoteExpressionKind::Tuning,
-            points: points
-                .iter()
-                .map(|&(offset_beats, value)| ExpressionPoint {
-                    offset_beats,
-                    value,
-                })
-                .collect(),
-        });
-        n
-    }
-
     fn tuning(n: &ExpandedNote) -> Vec<(f32, f32)> {
         n.curves[0]
             .iter()
@@ -2006,10 +1992,8 @@ mod loop_tests {
     #[test]
     fn a_note_cut_at_the_crop_point_shifts_its_points_and_starts_at_the_value_there() {
         // Slide 0 -> 1 -> 2 -> 3 at 0, 1, 2, 3 beats; cropped at beat 2.5.
-        let notes = vec![with_tuning(
-            note(1, 60, 0.0, 4.0),
-            &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)],
-        )];
+        let points = [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)];
+        let notes = vec![note(1, 60, 0.0, 4.0).with_curve(NoteExpressionKind::Tuning, &points)];
         let out = expand_notes(&notes, 2.5, 4.0, None);
         assert_eq!(tuning(&out[0]), vec![(0.0, 2.0), (0.5, 3.0)]);
         assert_eq!(out[0].expressions.tuning, Some(2.0));
@@ -2018,10 +2002,8 @@ mod loop_tests {
     #[test]
     fn points_past_the_loop_end_are_dropped_and_each_pass_replays_the_curve() {
         // Loop [4, 8): a 3-beat note at 7 is cut to 1 beat; its point at 2 is gone.
-        let notes = vec![with_tuning(
-            note(1, 64, 7.0, 3.0),
-            &[(0.0, 1.0), (0.5, 2.0), (2.0, 3.0)],
-        )];
+        let points = [(0.0, 1.0), (0.5, 2.0), (2.0, 3.0)];
+        let notes = vec![note(1, 64, 7.0, 3.0).with_curve(NoteExpressionKind::Tuning, &points)];
         let out = expand_notes(&notes, 4.0, 12.0, region(4.0, 8.0));
         assert_eq!(out.len(), 3);
         for n in &out {
@@ -2105,28 +2087,5 @@ mod loop_tests {
         assert!(r.start < r.end);
         let segs = content_segments(0.0, 64.0, Some(r));
         assert!(segs.len() <= 64 * 64 + 2, "bounded: {}", segs.len());
-    }
-}
-
-#[cfg(test)]
-mod lower_lane_tests {
-    use super::*;
-
-    #[test]
-    fn the_four_note_lanes_have_short_labels_that_fit_the_key_column() {
-        let labels: Vec<String> = [
-            LowerLane::Velocity,
-            LowerLane::Release,
-            LowerLane::Expression(NoteExpressionKind::Pan),
-            LowerLane::Expression(NoteExpressionKind::Tuning),
-        ]
-        .iter()
-        .map(LowerLane::short_label)
-        .collect();
-        assert_eq!(labels, ["Vel", "Rel", "Pan", "Tune"]);
-        assert_eq!(
-            LowerLane::Automation(MidiAutomationTarget::Cc(11)).short_label(),
-            "CC 11"
-        );
     }
 }

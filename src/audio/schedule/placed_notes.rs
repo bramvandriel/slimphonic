@@ -7,18 +7,11 @@ use crate::midi_clip::{
 };
 use crate::tempo_map::SongClock;
 
-/// The kinds that can have points after the note-on, in curve-slot order. Pan
-/// rides on the note-on only.
-pub const CURVE_KINDS: [NoteExpressionKind; 3] = [
-    NoteExpressionKind::Tuning,
-    NoteExpressionKind::Pressure,
-    NoteExpressionKind::Brightness,
-];
-
 /// A placed note with its curves, GUI side: every step that builds placed notes
 /// (`expand_notes`, the per-destination merge, `Swing::apply`) carries the points
 /// with their note. A curve is empty or sorted by offset with its first point at
-/// offset 0; offsets are beats from the note's start.
+/// offset 0; offsets are beats from the note's start. The slots are in
+/// `NoteExpressionKind::CURVED` order (pan rides on the note-on only).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurvedNote {
     pub note: PlacedMidiNote,
@@ -38,7 +31,7 @@ impl CurvedNote {
     pub fn with_expressions(note: PlacedMidiNote, expressions: &[NoteExpression]) -> Self {
         let mut curved = Self::plain(note);
         for e in expressions {
-            if let Some(slot) = CURVE_KINDS.iter().position(|k| *k == e.kind) {
+            if let Some(slot) = NoteExpressionKind::CURVED.iter().position(|k| *k == e.kind) {
                 curved.curves[slot] = e.points.clone();
             }
         }
@@ -116,7 +109,7 @@ impl PlacedNotes {
         for (note_idx, n) in notes.iter().enumerate() {
             let start = f64::from(n.note.start_beat);
             let mut slots = [(0u32, 0u16); 3];
-            for (slot, kind) in CURVE_KINDS.iter().enumerate() {
+            for (slot, kind) in NoteExpressionKind::CURVED.iter().enumerate() {
                 let curve = &n.curves[slot];
                 let count = curve.len().min(MAX_EXPRESSION_POINTS);
                 slots[slot] = (points.len() as u32, count as u16);

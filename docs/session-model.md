@@ -816,8 +816,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`offset_beats` from the note start, `value`). A lane writes
   one point at offset 0; a curve (more than one point, `is_curve`) comes only from
   recording or a file and is not edited: the piano roll draws it in the note
-  (`note_grid::expression_lines`, which draws a single value as a flat line too; Pan is not
-  drawn). In edits it is cropped, never slid: `MidiNote::crop` (`NoteExpression::cut`) serves
+  (`note_grid::expression_lines`; a single value draws nothing, Pan is never drawn). In edits it is cropped, never slid: `MidiNote::crop` (`NoteExpression::cut`) serves
   every change of a note's span that keeps the rest in place (split, edge resize, legato,
   quantize with the end kept, playback), `join_curves` serves Glue, Stretch scales, a move
   carries it. A tempo change keeps curves in beats; `curves_follow_tempo` words say so.

@@ -4,10 +4,7 @@
 
 use super::*;
 use crate::computer_keyboard::DEFAULT_KEY;
-use crate::midi_clip::{
-    content_segments, expand_notes, ExpressionPoint, LoopRegion, NoteExpression,
-    DEFAULT_RELEASE_VELOCITY,
-};
+use crate::midi_clip::{content_segments, expand_notes, LoopRegion, DEFAULT_RELEASE_VELOCITY};
 
 /// `expanded` performed as a placement from content beat 0 over `window` beats without a
 /// loop.
@@ -314,17 +311,8 @@ fn with_vary_per_pass_off_pass_two_equals_pass_one_and_with_it_on_they_differ() 
 fn pan_and_tuning_shift_the_start_value_and_every_curve_point_by_the_same_amount() {
     let mut note = pitched(60, 0.0, 2.0);
     note.set_expression(NoteExpressionKind::Pan, 0.1);
-    note.expressions.push(NoteExpression {
-        kind: NoteExpressionKind::Tuning,
-        points: [(0.0, 0.5), (0.5, -1.0), (1.5, 2.0)]
-            .into_iter()
-            .map(|(offset_beats, value)| ExpressionPoint {
-                offset_beats,
-                value,
-            })
-            .collect(),
-    });
-    let notes = vec![note];
+    let points = [(0.0, 0.5), (0.5, -1.0), (1.5, 2.0)];
+    let notes = vec![note.with_curve(NoteExpressionKind::Tuning, &points)];
     let written = expand_notes(&notes, 0.0, 4.0, None);
     let out = played(&notes, 4.0, None, &humanize_on(15, [0, 0, 0, 0, 50, 20]));
     let (w, n) = (&written[0], &out[0]);

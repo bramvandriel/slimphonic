@@ -1774,23 +1774,13 @@ fn a_mostly_sideways_drag_also_changes_the_pitch_and_a_pitch_drag_keeps_a_played
 
 /// A note on pitch 69 from beat 2 for 4 beats, with `curves` (kind, (offset, value) points).
 fn curved_clip(curves: &[(NoteExpressionKind, &[(f32, f32)])]) -> MidiClip {
-    use crate::midi_clip::{ExpressionPoint, NoteExpression};
     let mut clip = MidiClip::new(1, "Curves".to_string());
-    let mut n = note(1, 69, 2.0, 4.0);
-    n.expressions = curves
-        .iter()
-        .map(|(kind, points)| NoteExpression {
-            kind: *kind,
-            points: points
-                .iter()
-                .map(|&(offset_beats, value)| ExpressionPoint {
-                    offset_beats,
-                    value,
-                })
-                .collect(),
-        })
-        .collect();
-    clip.notes.push(n);
+    let n = note(1, 69, 2.0, 4.0);
+    clip.notes.push(
+        curves
+            .iter()
+            .fold(n, |n, (kind, points)| n.with_curve(*kind, points)),
+    );
     clip
 }
 
@@ -1850,11 +1840,12 @@ fn a_notes_curves_are_lines_in_it_and_a_note_without_them_draws_as_before() {
         out.into_iter().map(|s| s.shape).collect::<Vec<_>>()
     };
     let plain = shapes(curved_clip(&[]));
-    assert_eq!(shapes(curved_clip(&[(K::Pan, &[(0.0, 0.5)])])), plain);
+    // A single value is no curve.
+    assert_eq!(shapes(curved_clip(&[(K::Tuning, &[(0.0, 2.0)])])), plain);
+    // The pressure point past the note's end is left out.
     let mut drawn = shapes(curved_clip(&[
-        (K::Tuning, &[(0.0, 0.0)]),
-        (K::Pressure, &[(0.0, 0.0), (2.0, 1.0)]),
-        (K::Brightness, &[(0.0, 0.5)]),
+        (K::Tuning, &[(0.0, 0.0), (1.0, 2.0)]),
+        (K::Pressure, &[(0.0, 0.0), (2.0, 1.0), (10.0, 0.0)]),
     ]));
     let lines: Vec<egui::epaint::PathShape> = drawn
         .iter()
@@ -1866,17 +1857,9 @@ fn a_notes_curves_are_lines_in_it_and_a_note_without_them_draws_as_before() {
         .collect();
     drawn.retain(|s| !matches!(s, egui::Shape::Path(p) if lines.contains(p)));
     assert_eq!(drawn, plain, "only the lines are added");
-    let [tuning, pressure, brightness] = &lines[..] else {
+    let [tuning, pressure] = &lines[..] else {
         panic!("one line each: {lines:?}");
     };
-    let ys = |p: &egui::epaint::PathShape| p.points.iter().map(|p| p.y).collect::<Vec<_>>();
-    let flat = ys(tuning);
-    assert_eq!(flat.len(), 2, "one value is a flat line");
-    assert_eq!(
-        flat,
-        ys(brightness),
-        "both neutral values sit in the middle"
-    );
     // Held to the next point, then to the note's end.
     let at = &pressure.points;
     let (first, last) = (at[0], at[at.len() - 1]);

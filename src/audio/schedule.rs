@@ -428,7 +428,8 @@ pub(super) fn schedule_segment(
                     // Chase: a note joined mid-slide starts at the curve's value
                     // here, not at its first point.
                     let here = seg_start + i64::from(restart.unwrap_or(offset_base) - offset_base);
-                    for (slot, kind) in CURVE_KINDS.iter().enumerate() {
+                    let kinds = crate::midi_clip::NoteExpressionKind::CURVED;
+                    for (slot, kind) in kinds.iter().enumerate() {
                         if let Some(v) = placed.value_at_sample(idx, slot, here, song) {
                             set_start_value(&mut expressions, *kind, v);
                         }

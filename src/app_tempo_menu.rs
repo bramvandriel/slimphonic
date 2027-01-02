@@ -130,20 +130,14 @@ impl SlimphonicApp {
         }
     }
 
-    /// A start-tempo edit is over.
+    /// A start-tempo edit is over: asks to restretch the sample clips it moved, or, with none
+    /// to ask about, says what the curves inside notes did.
     pub(crate) fn finish_start_tempo_edit(&mut self) {
         self.tempo_drag_open = false;
-        if let Some(from) = self.tempo_edit_from.take() {
-            self.tempo_edited_from(from);
-        }
-    }
-
-    /// After a start-tempo edit from `from`: asks to restretch the sample clips it moved, or,
-    /// with none to ask about, says what the curves inside notes did.
-    fn tempo_edited_from(&mut self, from: f32) {
-        if from == self.tempo_bpm {
+        let from = self.tempo_edit_from.take();
+        let Some(from) = from.filter(|&f| f != self.tempo_bpm) else {
             return;
-        }
+        };
         if self.clips_a_tempo_change_moves() > 0 {
             self.pending_tempo_restretch = Some((from, self.tempo_bpm));
         } else if let Some(words) = self.curves_follow_tempo() {
@@ -198,9 +192,8 @@ impl SlimphonicApp {
         if !std::mem::take(&mut tap.step_open) {
             return;
         }
-        if let Some(from) = tap.from.take() {
-            self.tempo_edited_from(from);
-        }
+        self.tempo_edit_from = tap.from.take();
+        self.finish_start_tempo_edit();
     }
 }
 
