@@ -1,6 +1,6 @@
 //! The menu on a free-drawn curve point (where the control scheme's right-click means the
-//! menu): "Set value…" types the point's value in its axis's unit, "Delete" removes an
-//! interior point. One widget for every curve: `edit_curve_points` (the automation editor,
+//! menu): "Set value…" types the point's value in its axis's unit, "Delete" removes the
+//! point where its curve allows it. One widget for every curve: `edit_curve_points` (the automation editor,
 //! the Wummsgeber's and LFO-macher's curves) and the lane gestures on placed automation
 //! clips both open it and apply its outcome.
 

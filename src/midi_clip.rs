@@ -628,7 +628,7 @@ impl ControllerCurve {
 }
 
 /// What playback of `parts` (beat of the new clip, curves, stretches) gives, as one clip's
-/// straight points: eight steps between any piece's edges and points. Before its first
+/// straight points: 32 steps (a full bend stays within 1 %) between any piece's edges and points. Before its first
 /// piece Pitch Bend rests at the centre.
 pub(crate) fn controllers_over(
     parts: &[(f32, &[ControllerCurve], Vec<ContentSegment>)],
@@ -656,7 +656,7 @@ pub(crate) fn controllers_over(
         breaks.sort_by(f32::total_cmp);
         breaks.dedup();
         let steps = (breaks.windows(2))
-            .flat_map(|w| (0..8).map(move |k| w[0] + (w[1] - w[0]) * k as f32 / 8.0));
+            .flat_map(|w| (0..32).map(move |k| w[0] + (w[1] - w[0]) * k as f32 / 32.0));
         let start = track.clips.first().map_or(0.0, |c| c.start_beats);
         let rest = (target == MidiAutomationTarget::PitchBend && start > HOLD_BEATS)
             .then_some([(0.0, 50.0), (start - HOLD_BEATS, 50.0)]);

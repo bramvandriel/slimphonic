@@ -1739,7 +1739,10 @@ mod clip_bound_automation_tests {
             for (target, points, start, length) in parts {
                 let id = app.create_kept_midi_clip(Some(idx));
                 let clip = app.midi_library.iter_mut().find(|c| c.id == id);
-                clip.unwrap().controllers = vec![midi_clip::curve(target, points)];
+                let mut curve = midi_clip::curve(target, points);
+                // The ramp bends all the way, so a stretch too coarsely sampled shows.
+                std::sync::Arc::make_mut(&mut curve.points)[0].tension = 1.0;
+                clip.unwrap().controllers = vec![curve];
                 app.tracks[idx].midi_instances.retain(|i| i.midi_id != id);
                 app.create_midi_instance(idx, id, start);
                 let placed = app.tracks[idx].midi_instances.last_mut().unwrap();
